@@ -56,6 +56,10 @@ from perdura.kernel.context.aggregate_reduction import (
     select_context_schedules,
     select_context_work,
 )
+from perdura.kernel.context.carried_steps import (
+    carried_steps_command_definition,
+    carried_steps_message_definition,
+)
 from perdura.kernel.context.change import context_changed_message_definition
 from perdura.kernel.context.code_run_definitions import (
     code_run_command_definitions,
@@ -953,6 +957,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *code_run_message_definitions(),
         inference_prompt_message_definition(),
         *context_editing_message_definitions(),
+        carried_steps_message_definition(),
         workspace_handoff_message(),
         *delegation_message_definitions(),
         *routing_message_definitions(),
@@ -1063,6 +1068,7 @@ def context_command_definitions(
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),
         *context_editing_command_definitions(),
+        carried_steps_command_definition(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),

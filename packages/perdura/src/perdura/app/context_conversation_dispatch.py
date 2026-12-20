@@ -373,6 +373,23 @@ class ContextConversationDispatcher:
                     await self._admit_wake(
                         state, retry, state.record.control_occurred_at
                     )
+                elif state.runs and awaits_system_recovery(state.runs[-1]):
+                    # First of all inputs: the replacement answers what its Run
+                    # was started for, and reads what arrived since beside it.
+                    failed = state.runs[-1]
+                    if (
+                        failed.transition_message_id is None
+                        or failed.transitioned_at is None
+                    ):
+                        raise ValueError(
+                            "Recovery requires committed execution failure evidence"
+                        )
+                    await self._admit_wake(
+                        state,
+                        failed.transition_message_id,
+                        failed.transitioned_at,
+                        recovery_of=failed.invocation.run_id,
+                    )
                 elif wake is not None:
                     await self._admit_wake(
                         state,
@@ -395,21 +412,6 @@ class ContextConversationDispatcher:
                         state,
                         event_input.message_id,
                         state.inbox.frame(event_input.message_id).meta.at,
-                    )
-                elif state.runs and awaits_system_recovery(state.runs[-1]):
-                    failed = state.runs[-1]
-                    if (
-                        failed.transition_message_id is None
-                        or failed.transitioned_at is None
-                    ):
-                        raise ValueError(
-                            "Recovery requires committed execution failure evidence"
-                        )
-                    await self._admit_wake(
-                        state,
-                        failed.transition_message_id,
-                        failed.transitioned_at,
-                        recovery_of=failed.invocation.run_id,
                     )
                 elif opening is not None and not (
                     pending_conversation and state.record.layer is AgentRole.WORKSPACE

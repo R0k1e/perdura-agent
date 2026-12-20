@@ -40,6 +40,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_CONVERSATION_INPUT = "context.conversation_input"
     CONTEXT_RUN = "context.execution"
     CONTEXT_RUN_CONFIGURATION = "context.run_configuration"
+    CONTEXT_RUN_CONFIGURATION_PART = "context.run_configuration_part"
     CONTEXT_STEP = "context.step"
     CONTEXT_CURRENT_STEP = "context.current_step"
     CONTEXT_NAMESPACE_HEAD = "context.namespace_head"
@@ -129,6 +130,7 @@ def accepts_partition_catalog(
         ActorStatePartition.CONTEXT_WORKSPACE_GRANTS,
         ActorStatePartition.CONTEXT_SECTIONS_HEAD,
         ActorStatePartition.CONTEXT_SECTION_ENTRY,
+        ActorStatePartition.CONTEXT_RUN_CONFIGURATION_PART,
     }
     return actual == tuple(
         partition

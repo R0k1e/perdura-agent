@@ -58,9 +58,11 @@ def decide_pause_run(
     run = context.run(data.run_id)
     if context.record.lifecycle is not ContextLifecycle.OPEN:
         raise ValueError("Only an execution in an open Context can be paused")
-    if run.phase not in {RunPhase.QUEUED, RunPhase.RUNNING}:
-        raise ValueError("Only current unfinished execution can be paused")
     active = context.active_step(data.run_id)
+    if run.phase not in {RunPhase.QUEUED, RunPhase.RUNNING} and not (
+        run.phase is RunPhase.PAUSING and active is None
+    ):
+        raise ValueError("Only current unfinished execution can be paused")
     updated = run.model_copy(
         update={
             "phase": RunPhase.PAUSING if active is not None else RunPhase.PAUSED,

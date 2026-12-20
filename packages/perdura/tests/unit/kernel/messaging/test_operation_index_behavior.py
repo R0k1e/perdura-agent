@@ -408,3 +408,19 @@ def test_operation_references_follow_context_order_across_executions(
         assert state.referring_to("child-goal") == tuple(expected)
     reopened = OperationState.model_validate_json(state.model_dump_json())
     assert reopened.referring_to("child-goal") == tuple(expected)
+
+
+def test_a_decision_recorded_under_an_earlier_identity_is_found() -> None:
+    """A store of an earlier release names its decisions by the whole digest."""
+
+    step_id = "57748296459c9b9a137c50a48b2ec04eb81e265b5173b51586d0b452890ee553"  # pragma: allowlist secret
+    digest = "635dc2320429578fa27e065ad66d339fefeecad99b5bb3a835f2c9eabf4da6fc"  # pragma: allowlist secret
+    recorded = _record(
+        OperationId(digest),
+        run_id="run-0",
+        origin=StepOperationOrigin(step_id=StepId(step_id)),
+        name="model.infer",
+    )
+    state = OperationState(operations=(recorded,))
+    assert state.decision_of(StepId(step_id)) is recorded
+    assert state.decision_of(StepId("step-0")) is None

@@ -57,6 +57,7 @@ from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
+    RunId,
     RuntimeComponentId,
 )
 
@@ -205,12 +206,29 @@ def settle_interrupted_operation(
     )
 
 
+def cancel_unstarted_operations(
+    state: ContextState, run_id: RunId, *, occurred_at: OccurredAt
+) -> tuple[Command, ...]:
+    """Record the calls a Run never began, one that awaits an approval included.
+
+    No Step of the Run comes back to start them.
+    """
+
+    return tuple(
+        _not_started_command(operation, occurred_at=occurred_at)
+        for operation in state.unsettled_operations()
+        if operation.run_id == run_id
+        and operation.phase is OperationPhase.REQUEST_COMMITTED
+    )
+
+
 def plan_interrupted_step_recovery(
     state: ContextState,
     *,
     recovered_by: RuntimeComponentId,
     occurred_at: OccurredAt,
     operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
+    steps_ended: bool = False,
 ) -> tuple[Command, ...]:
     """Settle every active interrupted Step without re-executing Agent code.
 
@@ -232,6 +250,10 @@ def plan_interrupted_step_recovery(
     proof the sandbox began running it; no other durable signal (in-process
     line trackers, tool call buffers) survives a runtime restart to serve as
     one.
+
+    ``steps_ended`` states that this Host runs no Steps. No later Step then
+    takes the work up, so the Run ends whatever the Step had reached, and the
+    inference of its replacement answers the same input.
     """
 
     commands: list[Command] = []
@@ -281,6 +303,7 @@ def plan_interrupted_step_recovery(
         interruption_summary = _step_interruption_summary(
             code_began=execution.code_began,
             code_operation_count=len(code_operation_ids),
+            steps_ended=steps_ended,
         )
         command_id = derive_step_exit_command_id(step.started_message_id)
         commands.append(
@@ -304,6 +327,7 @@ def plan_interrupted_step_recovery(
                         location="run.interrupted_step_recovery",
                     ),
                     interruption=evidence,
+                    steps_ended=steps_ended,
                     message_id=derive_step_terminal_message_id(step.started_message_id),
                     occurred_at=occurred_at,
                     source=RuntimeMessageSource(
@@ -317,7 +341,11 @@ def plan_interrupted_step_recovery(
     return tuple(commands)
 
 
-def _step_interruption_summary(*, code_began: bool, code_operation_count: int) -> str:
+def _step_interruption_summary(
+    *, code_began: bool, code_operation_count: int, steps_ended: bool
+) -> str:
+    if not code_began and steps_ended:
+        return "This Step's code did not start"
     if not code_began:
         return (
             "This Step's code did not start; the same work runs again as a fresh Step"
@@ -388,6 +416,7 @@ __all__ = [
     "RUNTIME_INTERRUPTED_DURING_EXECUTION",
     "InterruptedOperationDecision",
     "InterruptedOperationRecovery",
+    "cancel_unstarted_operations",
     "plan_interrupted_step_recovery",
     "settle_interrupted_operation",
 ]

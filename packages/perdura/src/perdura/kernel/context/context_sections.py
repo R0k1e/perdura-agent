@@ -148,6 +148,9 @@ class ContextSectionsHead(BaseModel):
     # Whether the sections were seeded from what this Context held before
     # they existed; a Context created since is seeded empty at its first fact.
     seeded: bool = False
+    # The Steps before this number are in the sections, as entries or in a
+    # summary; a Context that never ran one stays at 0.
+    carried_steps: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     # The version the latest Maintenance published, 0 before any.
     published_version: int = Field(default=0, ge=0)
     # The published version a budget request was last made for: a context
@@ -338,6 +341,7 @@ def assemble_sections(
 
 
 __all__ = [
+    "ENTRY_SOURCE_LIMIT",
     "ENTRY_TEXT_CHARS",
     "INSTRUCTIONS_KIND",
     "NO_EDIT_SOURCES",

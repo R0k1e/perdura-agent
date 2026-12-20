@@ -90,6 +90,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_PLUGIN_DISABLEMENT,
     CONTEXT_RUN,
     CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
     CONTEXT_STEP,
 )
 from perdura.kernel.context.definitions import OPEN_CONTEXT
@@ -144,7 +145,8 @@ from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadli
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
+from perdura.kernel.run.configuration_parts import restored_configurations
+from perdura.kernel.run.configuration_storage import StoredRun
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
@@ -681,13 +683,16 @@ class ContextSupervisor:
                 read_current_state_partitions,
                 context_store_path(self._instance_root, context_id),
                 scope=MessageScope.CONTEXT,
-                partitions=(CONTEXT_RUN_CONFIGURATION.partition,),
+                partitions=(
+                    CONTEXT_RUN_CONFIGURATION.partition,
+                    CONTEXT_RUN_CONFIGURATION_PART.partition,
+                ),
             )
         )
-        configurations = {
-            configuration_ref(item).sha256: item
-            for item in CONTEXT_RUN_CONFIGURATION.payloads(materialization)
-        }
+        configurations = restored_configurations(
+            CONTEXT_RUN_CONFIGURATION.payloads(materialization),
+            CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
+        )
         return tuple(
             run.hydrate(configurations[run.configuration_ref.sha256]) for run in runs
         )

@@ -168,3 +168,5 @@ class RecoverInterruptedStep(RunCommand):
     attempt: AttemptOrdinal
     error: StepError
     interruption: StepInterruptionEvidence
+    # The Host runs no Steps: no later Step of this Run can go on with the work.
+    steps_ended: bool = False
