@@ -44,6 +44,14 @@ def explicit_run_security(configuration: ResolvedContext) -> RequestFlags:
     )
 
 
+def run_flags(run: RunRecord) -> RequestFlags:
+    """The flags a Run was admitted under."""
+
+    if run.request_flags is not None:
+        return run.request_flags
+    return explicit_run_security(run.configuration)
+
+
 def narrowest_flags(
     candidates: Iterable[RequestFlags], *, instance: RequestFlags
 ) -> RequestFlags:
@@ -115,7 +123,7 @@ def code_run_security(
     run_id = submitting_request(state, submission)
     if run_id is None:
         return RequestFlags()
-    return explicit_run_security(state.run(run_id).configuration)
+    return run_flags(state.run(run_id))
 
 
 def submitted_now_security(
@@ -123,7 +131,7 @@ def submitted_now_security(
 ) -> RequestFlags:
     """The flags code this Run submits now would run under."""
 
-    flags = explicit_run_security(run.configuration)
+    flags = run_flags(run)
     limit = limit_beside_running_code(state, flags, instance=instance)
     return flags if limit is None else limit.flags
 
@@ -140,7 +148,7 @@ def code_call_security(state: ContextState, operation: OperationRecord) -> Reque
     run_id = requesting_run(state, record.run_id, record.subscription_id)
     if run_id is None:
         return RequestFlags()
-    return explicit_run_security(state.run(run_id).configuration)
+    return run_flags(state.run(run_id))
 
 
 def narrower_sandbox(

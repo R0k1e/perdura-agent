@@ -9,6 +9,7 @@ from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_name import RUN_NAME_MAX_CHARS, RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.resolution import ResolvedContext
@@ -108,6 +109,11 @@ class RunFacts(BaseModel):
     responsible_endpoint_id: EndpointId
     driver: LlmDriverSpec
     permission_goal_epoch: int = Field(ge=0)
+    # The flags it was admitted under, absent on Runs recorded before. Work it
+    # started reads them here, so nobody opens an ended Run's configuration.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     step_ids: tuple[StepId, ...] = ()
     attempt: AttemptOrdinal | None = None
     transition_message_id: MessageId | None = None

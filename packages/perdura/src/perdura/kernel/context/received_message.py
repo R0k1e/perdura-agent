@@ -1,6 +1,7 @@
 """A receiver's input reference to the sole Message in its Channel owner's store."""
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     Message,
     MessageMeta,
@@ -66,6 +67,10 @@ class ContextMessageReceived(BaseModel):
     # Source, target and basis of this delivery. Absent on receipts recorded
     # before deliveries stated their basis.
     routing: DeliveryRouting | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The flags of the sender's work, absent when they are not known.
+    request_flags: RequestFlags | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -198,7 +203,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         addressing=payload.addressing,
         alert=payload.alert,
         code_run_id=payload.code_run_id,
-        request_flags=payload.request_flags,
+        request_flags=payload.request_flags
+        if received.request_flags is None
+        else received.request_flags,
     )
     projected = communication.model_copy(
         update={

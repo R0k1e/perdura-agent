@@ -108,11 +108,21 @@ the flags of the request that started that work, until the goal changes:
 | A CodeRun result, a decision, a long-running reminder or a full inference | The Run that submitted the code |
 | The end of a call that outlived its code | The Run whose code made the call |
 | A subscription event or a missed timer | The Run that registered the subscription |
-| A delegation result, or a reply from an Agent below | The Run whose code delegated or wrote to it |
+| A delegation result | The Run whose code delegated |
+| A message from an Agent below in the same Workspace | The Run whose work it answers, else its own request; never wider than the work that sent it |
+| A message from an Agent in another Workspace | The Run whose work it answers, else its own request |
+| A delivery report of a message | The Run whose work posted it |
+| A file shown, a result delivered or another fact that names a call | The Run that made the call |
 | An idle or cancelled WorkItem | The latest Run that worked on it, else the request for it |
 | The answer to a card | The Run that posted the card |
 | A recovery or a retry | The Run it goes on from |
-| An input whose request cannot be found | The narrowest of the Instance's and of every Run's of this goal |
+| The health of a connection or of the file watch, and an older record that names no source | The narrowest of the Instance's, the latest Run's and those of unfinished work |
+
+Each Run records its flags when it is admitted, and each message between Agents
+records those of the work that sent it. An ended Run's configuration is read
+only when its record is older than that. `INPUT_FLAGS` in
+`kernel/context/request_flags.py` names every kind of input, and a test refuses
+a waking Message without an entry there.
 
 A child Agent that narrowed work creates, writes to or delegates to works under
 the narrowed flags for that work. A delegation to another Workspace uses that

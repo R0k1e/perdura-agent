@@ -46,6 +46,7 @@ from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.run.runtime_projection import run_flags
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -502,6 +503,7 @@ class ContextAgentMessages:
                         run_id=caller.run_id,
                         step_id=step_id,
                     ),
+                    request_flags=run_flags(source.run(caller.run_id)),
                 ),
             ),
         )

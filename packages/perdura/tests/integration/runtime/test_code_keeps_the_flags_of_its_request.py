@@ -503,3 +503,51 @@ async def test_a_child_agent_works_under_the_flags_of_the_work_that_asks(
             assert {run.configuration.settings.sandbox for run in child.runs} == {
                 SandboxMode.READ_ONLY
             }
+
+
+async def test_a_message_of_a_child_stays_within_the_work_that_sent_it(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child speaks unasked, after its read-only work is done and wider work came."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    release = str(folder / "release")
+    with DelegatedWorkInference(
+        *("Ready.",) * 6,
+        tasks={
+            "count-the-ledger": f"""import asyncio
+from pathlib import Path
+await item.complete(result="counted")
+while not Path({release!r}).exists():
+    await asyncio.sleep(0.05)
+await me.parent.send("The ledger changed")"""
+        },
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "Write the effect file",
+            execute_python_turn(
+                "Hand it over.",
+                "helper = await agents.create('Keep numbers')\n"
+                "item = await helper.delegate('count-' + 'the-ledger')\n"
+                "await item",
+            ),
+        )
+        async with open_lane_host(root) as host:
+            context_id = await _request(
+                host, folder, "workspace-write", SandboxMode.READ_ONLY
+            )
+            await _settled(host, context_id, 1)
+            asked = len((await _requests(host, context_id, 1)).runs)
+            await post_directed_message(host, context_id, "Are you there?")
+            answered = await _requests(host, context_id, asked + 1)
+            assert (
+                answered.runs[-1].configuration.settings.sandbox
+                is SandboxMode.WORKSPACE_WRITE
+            )
+            (folder / "release").touch()
+            told = await _requests(host, context_id, asked + 2)
+            assert told.communication.messages[-1].request_flags is not None
+            assert told.runs[-1].configuration.settings.sandbox is SandboxMode.READ_ONLY
+            assert all(run.request_flags is not None for run in told.runs)

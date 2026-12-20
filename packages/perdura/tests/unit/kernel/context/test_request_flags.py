@@ -1,9 +1,11 @@
 """Every input that continues work carries the flags of the request behind it."""
 
 import pytest
+from helpers.context_definitions import context_message_registry
 from helpers.context_execution import bind_responsible
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -18,7 +20,9 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import MessageName
+from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.notice.message_visibility import WakeNever
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     context_endpoint_id,
@@ -46,6 +50,8 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     ContextInferenceOrigin,
 )
+from perdura.kernel.context.conversation_projection import OWN_INPUTS
+from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
@@ -58,10 +64,19 @@ from perdura.kernel.context.events.models import (
     EventSubscription,
     EventSubscriptionRecord,
 )
+from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.request_flags import carried_flags
+from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
+from perdura.kernel.context.request_flags import (
+    INPUT_FLAGS,
+    carried_flags,
+    configurations_read_for_flags,
+    posted_flags,
+)
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import RunInvocation, RunRecord
@@ -99,7 +114,9 @@ _SANDBOXES = {
 }
 
 
-def _run(record: ContextRecord, identity: str, sandbox: SandboxMode) -> RunRecord:
+def _run(
+    record: ContextRecord, identity: str, sandbox: SandboxMode, *, recorded: bool
+) -> RunRecord:
     return RunRecord.model_construct(
         invocation=RunInvocation(
             context_id=_OWNER,
@@ -107,6 +124,8 @@ def _run(record: ContextRecord, identity: str, sandbox: SandboxMode) -> RunRecor
             operation_id=OperationId(identity),
         ),
         permission_goal_epoch=0,
+        phase=RunPhase.SUCCEEDED,
+        request_flags=RequestFlags(sandbox=sandbox) if recorded else None,
         transition_message_id=MessageId(f"{identity}-ended"),
         configuration=resolve_context(
             ContextLineage(nodes=(record,)),
@@ -118,7 +137,12 @@ def _run(record: ContextRecord, identity: str, sandbox: SandboxMode) -> RunRecor
     )
 
 
-def _state(*, goal_epoch: int = 0, layer: AgentRole = AgentRole.PERSONAL):
+def _state(
+    *,
+    goal_epoch: int = 0,
+    layer: AgentRole = AgentRole.PERSONAL,
+    recorded: bool = True,
+):
     """Two requests of one goal, each with code, a timer, a call and a delegation."""
 
     record = ContextRecord(
@@ -167,7 +191,7 @@ def _state(*, goal_epoch: int = 0, layer: AgentRole = AgentRole.PERSONAL):
                 }
             ),
             "runs": tuple(
-                _run(record, identity, sandbox)
+                _run(record, identity, sandbox, recorded=recorded)
                 for identity, sandbox in _SANDBOXES.items()
             ),
             "code_runs": CodeRunState(
@@ -391,6 +415,18 @@ _FACTS = {
         },
     ),
     "call-end": (SYSCALL_SUCCEEDED, lambda run: {"operation_id": f"{run}-call"}),
+    "delivered-result": (
+        CONTEXT_RESULT_DELIVERED,
+        lambda run: {"operation_id": f"{run}-call", "owner_run_id": run},
+    ),
+    "plugin-fact": (
+        parse_message_name("file.shown"),
+        lambda run: {"operation_id": f"{run}-call"},
+    ),
+    "skill": (
+        RUN_SKILL_DEACTIVATED,
+        lambda run: {"context_id": str(_OWNER), "run_id": run, "name": "ledger"},
+    ),
 }
 
 
@@ -448,9 +484,109 @@ def test_a_reply_from_below_goes_on_with_the_work_that_asked(
     assert _carried(state, "input") == RequestFlags(sandbox=_SANDBOXES[run])
 
 
-def test_unasked_news_from_below_takes_the_narrowest_flags() -> None:
-    state = _with_messages(_state(), _message(context_endpoint_id(_HELPER)))
-    assert _carried(state, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+@pytest.mark.parametrize("sent", [SandboxMode.READ_ONLY, None])
+def test_a_message_from_below_stays_within_the_work_that_sent_it(
+    sent: SandboxMode | None,
+) -> None:
+    """Asked or not, and also after every request of the sender has ended."""
+
+    flags = RequestFlags(sandbox=sent)
+    ended = _state(layer=AgentRole.WORKSPACE)
+    unasked = _with_messages(
+        ended, _message(context_endpoint_id(_HELPER), request_flags=flags)
+    )
+    assert _carried(unasked, "input") == flags
+    question = _message(
+        context_endpoint_id(_OWNER), identity="question", code_run_id="wide-code"
+    )
+    reply = _message(
+        context_endpoint_id(_HELPER), reply_to="question", request_flags=flags
+    )
+    assert _carried(_with_messages(ended, question, reply), "input") == RequestFlags(
+        sandbox=sent or SandboxMode.FULL_ACCESS
+    )
+
+
+def test_a_message_from_another_workspace_leaves_the_flags_of_this_one() -> None:
+    narrow = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    message = _message(context_endpoint_id(_HELPER), request_flags=narrow)
+    assert _carried(_with_messages(_state(), message), "input") == RequestFlags()
+    state = _with_messages(_state(layer=AgentRole.WORKSPACE), message)
+    state = state.model_copy(
+        update={
+            "record": state.record.model_copy(update={"parent_context_id": _HELPER})
+        }
+    )
+    assert _carried(state, "input") == RequestFlags()
+
+
+def test_a_posted_message_states_the_flags_of_the_code_that_sent_it() -> None:
+    sent = _message(context_endpoint_id(_OWNER), code_run_id="wide-code")
+    state = _with_messages(_state(), sent)
+    assert posted_flags(state, sent) == RequestFlags(sandbox=SandboxMode.FULL_ACCESS)
+    record = state.code_runs.records[0]
+    for item in state.code_runs.records:
+        if item.code_run_id == "wide-code":
+            record = item
+    limit = CodeRunLimit(
+        flags=RequestFlags(sandbox=SandboxMode.READ_ONLY),
+        beside=CodeRunId("narrow-code"),
+    )
+    limited = state.model_copy(
+        update={
+            "code_runs": state.code_runs.with_record(
+                record.model_copy(update={"limit": limit})
+            )
+        }
+    )
+    assert posted_flags(limited, sent) == limit.flags
+
+
+def _waking_inputs() -> frozenset[MessageName]:
+    """Every Message the model can be woken by, as the registry declares them."""
+
+    registry = context_message_registry()
+    return OWN_INPUTS | {
+        item.name
+        for item in context_message_definitions()
+        if registry.has_presentation(item.name)
+        and not isinstance(registry.resolve_visibility(item.name).wake, WakeNever)
+    }
+
+
+def test_every_kind_of_input_states_where_its_flags_come_from() -> None:
+    """A new waking Message without an entry in `INPUT_FLAGS` fails here."""
+
+    messages = {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED}
+    assert _waking_inputs() - messages - INPUT_FLAGS.keys() == set()
+    assert {name for name, source in INPUT_FLAGS.items() if source is None} == set(
+        SOURCE_FAILURE_MESSAGE_NAMES
+    )
+
+
+def test_a_recorded_run_is_never_opened_for_its_flags() -> None:
+    """An ended Run's configuration is read for an older record only, and alone."""
+
+    name, payload = _FACTS["code-result"]
+    for recorded, read in ((True, ()), (False, (RunId("narrow"),))):
+        state = _with_fact(_state(recorded=recorded), name, payload("narrow"))
+        assert (
+            configurations_read_for_flags(state, MessageId("input"), recovery_of=None)
+            == read
+        )
+        assert _carried(state, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+
+
+def test_an_old_input_without_a_source_goes_by_unfinished_and_latest_work() -> None:
+    state = _state(recorded=False)
+    ended = state.model_copy(
+        update={"operations": OperationState.model_construct(operations=())}
+    )
+    assert configurations_read_for_flags(
+        ended, MessageId("unknown"), recovery_of=None
+    ) == (RunId("wide"),)
+    assert _carried(ended, "unknown") == RequestFlags()
+    assert _carried(state, "unknown") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
 
 
 def test_a_child_takes_the_flags_its_parent_states_for_the_work() -> None:

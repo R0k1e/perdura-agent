@@ -16,6 +16,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
+from perdura.kernel.run.runtime_projection import explicit_run_security
 from perdura.primitive.identities import MessageId, RunId
 
 
@@ -115,6 +116,7 @@ def admit_run(
         recovery_restarts = previous.system_recovery_restarts + 1
     admitted = RunRecord(
         permission_goal_epoch=state.record.permission_goal_epoch,
+        request_flags=explicit_run_security(configuration),
         system_recovery_restarts=recovery_restarts,
         system_recovery_ceiling=system_recovery_ceiling,
         responsible_endpoint_id=responsible_endpoint_id,

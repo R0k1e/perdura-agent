@@ -74,6 +74,17 @@ from perdura.kernel.syscall.messages import (
 )
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
 
+# A delegated result, a cancel request, an idle reminder and an inference that
+# ran full reach this Agent as inputs.
+OWN_INPUTS = frozenset(
+    {
+        DELEGATION_SETTLED,
+        WORK_CANCEL_REQUESTED,
+        WORK_IDLE_REMINDED,
+        INFERENCE_CONTEXT_FULL,
+    }
+)
+
 
 def conversation_origin_was_admitted(
     state: ContextState, origin: RunCommunicationOrigin
@@ -467,14 +478,7 @@ def project_conversation_input(
         if missed.owner_context_id != state.record.context_id:
             return state
         return _own_input(state, position=position, message=message)
-    if message.meta.name in {
-        DELEGATION_SETTLED,
-        WORK_CANCEL_REQUESTED,
-        WORK_IDLE_REMINDED,
-        INFERENCE_CONTEXT_FULL,
-    }:
-        # A delegated result, a cancel request, an idle reminder and an
-        # inference that ran full reach this Agent as inputs.
+    if message.meta.name in OWN_INPUTS:
         return _own_input(state, position=position, message=message)
     if message.meta.name == INPUT_ROUTED:
         routed = require_closed_frozen_model_instance(
