@@ -33,22 +33,17 @@ _ABSENT = {
         "Code cannot subscribe to files or webhooks yet; "
         "timers, messages and WorkItems are available.",
     ),
-    **dict.fromkeys(
-        (
-            "comms.email",
-            "comms.feishu",
-            "comms.list_configured",
-            "comms.telegram",
-            "comms.weixin",
-        ),
-        "Code cannot set up an account yet; a person adds one in the settings.",
-    ),
 }
 # What ``me`` of a CodeRun does not have, or has with another meaning: its
 # ``me.context`` is the context lists, not this Agent's Handle.
-_ABSENT_BINDINGS = ("me.context", "me.mailbox", "me.packages")
+_ABSENT_BINDINGS = ("me.context", "me.mailbox")
 # Handle types code receives from ``me`` instead of from a Tool.
-_RECEIVERS = ("ChannelHandle", "CommunicationMessageHandle", "AgentHandle")
+_RECEIVERS = (
+    "ChannelHandle",
+    "CommunicationMessageHandle",
+    "AgentHandle",
+    "PackagesHandle",
+)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _ABSENT_NAMES = re.compile(
     "|".join(

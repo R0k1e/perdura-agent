@@ -134,10 +134,10 @@ In the first two modes, touching one needs approval.
 
 With `on-request` (default), allowed operations run at once. Crossing the
 boundary posts an approval card on the Dashboard and on connected messaging
-channels, and the call waits briefly for your answer. If you answer later, the
-Agent wakes and is told the request was approved or denied and that the call
-did not run, so it can run it again; nothing is replayed automatically. With
-`never`, the card is posted but nothing waits and the call is refused. The five
+channels, and the call waits for your answer. An approved call runs once, also
+when you answer after the code that made it has ended; the Agent is then told
+what it did. With `never`, the card is posted but nothing waits and the call is
+refused. The five
 boundary crossings are:
 
 - Writing outside writable roots.
@@ -154,8 +154,8 @@ Agent's reason; a file with its path and access; a web request with its method
 and URL. Messaging channels receive the same facts as text. A card offers four
 choices:
 
-- **Allow once** lets only the item shown run, for the step of work that
-  asked. A later step asks again, even for the same item. On a card that asks
+- **Allow once** lets only the item shown run, for the call that asked. A
+  later call asks again, even for the same item. On a card that asks
   for a watch, it covers that watch on every change until the watch is
   cancelled or that Agent closes.
 - **Allow, don't ask again in this task** covers the item for that workspace
@@ -318,10 +318,25 @@ Notes you may see at start:
 - `http.access ... status=4xx` (`INFO`) and `status=5xx` (`WARNING`): a request
   the Host refused or failed. Routine successful requests are `DEBUG`.
 
-## Email
+## Messaging accounts and email
+
+Ask an Agent to connect a messaging app or a mailbox and it starts the setup
+for you. For an app signed in by QR code, it shows you the code; scan it and
+confirm, and the account is ready once you have. For a mailbox, it asks for the
+address and server details. You complete each step yourself; a setup that is
+not completed in time ends and says why. The Agent can then reply in the
+conversation you choose and read or send mail through the account, within the
+messaging approvals described under Permissions.
 
 A Microsoft mailbox connected through Microsoft sign-in sends through
 Microsoft's mail interface.
+
+## Python packages
+
+An Agent installs the Python packages its code needs into its own
+environment, and its later code imports them. Under the `read-only` sandbox,
+installing or removing a package is a write outside the sandbox: it asks first
+with `on-request` and is refused with `never`.
 
 ## Remote MCP servers
 

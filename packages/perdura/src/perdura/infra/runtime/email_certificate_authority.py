@@ -1,4 +1,4 @@
-"""Hold the actual current Run sources while selecting an Email CA file."""
+"""Hold the actual current sources while selecting an Email CA file."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,7 +21,9 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
-from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
+from perdura.infra.runtime.execution.run_sandbox_profile import (
+    ContextRunSandboxProfileResolver,
+)
 from perdura.infra.runtime.host_file_read import authorized_host_file
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.run.runtime_projection import run_rebind_authority
@@ -34,7 +36,7 @@ class EmailCertificateAuthority:
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem
     directories: ContextDirectories
-    profile: RunSandboxProfileResolver
+    profile: ContextRunSandboxProfileResolver
 
     @asynccontextmanager
     async def prepare(
@@ -42,19 +44,40 @@ class EmailCertificateAuthority:
     ) -> AsyncIterator[AdmittedEmailCertificate]:
         async with self.coordinator.hold():
             state = await self.contexts.snapshot(execution.context_id)
-            run = state.run(execution.run_id)
-            projection = await self.filesystems.projection_held(run)
             policy = await self.configurations.runtime_file_policy(state)
-            authority = run_rebind_authority(state, run, file_policy=policy)
             root = self.directories.instance_root
-            compiled = self.profile(
-                activation=RunActivation(**authority.model_dump()),
-                projection=projection,
-                runtime_root=context_runtime_root(root, execution.context_id),
-                environment_root=context_environment_root(root, execution.context_id),
-                media_inputs_root=context_media_inputs_root(root, execution.context_id),
-                constructor_private_tmp=False,
-            )
+            runtime_root = context_runtime_root(root, execution.context_id)
+            environment_root = context_environment_root(root, execution.context_id)
+            media_inputs_root = context_media_inputs_root(root, execution.context_id)
+            if execution.run_id is None:
+                # Code reads it under the Context's files as they are now.
+                configuration = await self.configurations.configuration_for_held(state)
+                projection = self.filesystems.context_projection_held(configuration)
+                compiled = self.profile.compile_for_owner(
+                    policy=policy,
+                    configuration=configuration,
+                    projection=projection,
+                    runtime_root=runtime_root,
+                    environment_root=environment_root,
+                    media_inputs_root=media_inputs_root,
+                    constructor_private_tmp=False,
+                    runtime_ipc_root=None,
+                    isolation_released=False,
+                    publication_only=False,
+                    constructs_process_home=False,
+                )
+            else:
+                run = state.run(execution.run_id)
+                projection = await self.filesystems.projection_held(run)
+                authority = run_rebind_authority(state, run, file_policy=policy)
+                compiled = self.profile(
+                    activation=RunActivation(**authority.model_dump()),
+                    projection=projection,
+                    runtime_root=runtime_root,
+                    environment_root=environment_root,
+                    media_inputs_root=media_inputs_root,
+                    constructor_private_tmp=False,
+                )
             with authorized_host_file(
                 path,
                 purpose="email-ca-sources",
