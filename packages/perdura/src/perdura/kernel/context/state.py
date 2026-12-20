@@ -1054,15 +1054,17 @@ class ContextState(BaseModel):
         pins = set(self.definition_pins)
         if len(pins) != len(self.definition_pins):
             raise ValueError("Context definition pins must be unique")
-        required_bindings = (
+        # Most Runs share a configuration, and configurations share bindings.
+        configurations = {id(run.configuration): run.configuration for run in self.runs}
+        required_bindings = {
             *self.record.declarations.plugin_bindings,
             *(
                 item.binding
-                for run in self.runs
-                for item in run.configuration.plugins
+                for configuration in configurations.values()
+                for item in configuration.plugins
                 if item.binding is not None
             ),
-        )
+        }
         if any(
             ContextDefinitionPin.from_binding(binding) not in pins
             for binding in required_bindings

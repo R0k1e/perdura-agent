@@ -222,13 +222,17 @@ class ResolvedContext(BaseModel):
             raise ValueError(
                 "Configuration evidence must include every lineage revision"
             )
+        # A Context opens with the configurations of all its Runs, so each origin
+        # is looked up by its two values, not compared as a model.
+        members = {(item.context_id, item.revision) for item in self.lineage}
         names = tuple(item.name for item in self.setting_origins)
         if len(set(names)) != len(names) or set(names) != set(
             ExecutionSettings.model_fields
         ):
             raise ValueError("Every resolved setting requires exactly one origin")
         if any(
-            item.origin is not None and item.origin not in self.lineage
+            item.origin is not None
+            and (item.origin.context_id, item.origin.revision) not in members
             for item in self.setting_origins
         ):
             raise ValueError("Setting provenance is outside the resolved lineage")
@@ -241,7 +245,7 @@ class ResolvedContext(BaseModel):
             if len({item.name for item in selections}) != len(selections):
                 raise ValueError(f"Resolved {label} names must be unique")
             if any(
-                item.origin not in self.lineage
+                (item.origin.context_id, item.origin.revision) not in members
                 or (item.binding is not None and item.binding.name != item.name)
                 for item in selections
             ):
