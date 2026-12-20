@@ -331,12 +331,14 @@ def _inspect_instance_store_generation(
             database_path=database_path,
             violations=violations,
             superseded=superseded,
+            damaged=diagnostics,
         )
     if violations or superseded:
         raise_store_refusal(instance_root, violations, superseded)
     if diagnostics:
         logger.warning(
-            "inspect_instance_store_generation: retained archive diagnostics; "
+            "inspect_instance_store_generation: damaged Context stores; only "
+            "these Contexts are unavailable; "
             "instance_root={!r} diagnostics={!r}",
             str(instance_root),
             tuple(
@@ -352,7 +354,13 @@ def _inspect_instance_store_generation(
         instance_root=instance_root,
         instance_log_path=instance_log_path,
         instance_log_exists=instance_log_path.is_file(),
-        context_roots=tuple(sorted(context_roots, key=str)),
+        context_roots=tuple(
+            sorted(
+                context_roots
+                - {(instance_root / item.relative_path).parent for item in diagnostics},
+                key=str,
+            )
+        ),
         diagnostics=tuple(diagnostics),
     )
 
@@ -592,7 +600,15 @@ def _validate_domain_database(
     database_path: Path,
     violations: list[InstanceStoreViolation],
     superseded: list[SupersededStore],
+    damaged: list[InstanceStoreViolation],
 ) -> None:
+    """Check one store: another format refuses the Instance, damage does not.
+
+    A Context store of this release's format whose content does not read makes
+    only its own Context unavailable, so it is reported and left as it is.
+    """
+
+    is_context = _direct_context_root(instance_root, relative_path) is not None
     metadata = database_path.stat(follow_symlinks=False)
     if database_path.is_symlink() or not stat.S_ISREG(metadata.st_mode):
         violations.append(
@@ -602,6 +618,9 @@ def _validate_domain_database(
                 reason="domain database must be a regular non-symlink file",
             )
         )
+        return
+    if is_context and metadata.st_size == 0:
+        damaged.append(_invalid_message_log(relative_path, "the store is empty"))
         return
     try:
         generation_plan = plan_message_log_generation(database_path)
@@ -652,14 +671,23 @@ def _validate_domain_database(
                 reason=str(error),
             )
         )
-    except (ActorStateUpgradeFailed, LegacyRuntimeStateDetected, ValueError) as error:
-        violations.append(
-            InstanceStoreViolation(
-                relative_path=relative_path,
-                kind=InstanceStoreViolationKind.INVALID_MESSAGE_LOG,
-                reason=str(error),
-            )
+    except LegacyRuntimeStateDetected as error:
+        unreadable = isinstance(error.__cause__, sqlite3.DatabaseError)
+        (damaged if is_context and unreadable else violations).append(
+            _invalid_message_log(relative_path, str(error))
         )
+    except (ActorStateUpgradeFailed, ValueError, sqlite3.DatabaseError) as error:
+        (damaged if is_context else violations).append(
+            _invalid_message_log(relative_path, str(error))
+        )
+
+
+def _invalid_message_log(relative_path: Path, reason: str) -> InstanceStoreViolation:
+    return InstanceStoreViolation(
+        relative_path=relative_path,
+        kind=InstanceStoreViolationKind.INVALID_MESSAGE_LOG,
+        reason=reason,
+    )
 
 
 def _relative_error_path(instance_root: Path, error: OSError) -> Path:

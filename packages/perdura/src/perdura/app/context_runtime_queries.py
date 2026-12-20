@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import HostSecurity
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
@@ -24,12 +25,18 @@ from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefused,
     require_open_lineage,
 )
+from perdura.kernel.context.request_flags import configurations_read_for_flags
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import (
+    StoredRunConfigurationInvalid,
+    UnreadRunConfiguration,
+    configuration_digest,
+)
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
@@ -148,9 +155,11 @@ class ContextRuntimeQueries:
         materializer: ContextRuntimeMaterializer,
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
+        read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
         settled_run: Callable[[RunRecord], ResolvedContext] | None = None,
     ) -> None:
         self._port = port
+        self._read_run = read_run
         self._settled_run = settled_run
         self._security_stamp = security_stamp
         if security is None:
@@ -218,6 +227,10 @@ class ContextRuntimeQueries:
         await self._materializer.release_views(context_id)
 
     async def release_run(self, run: RunRecord) -> None:
+        if isinstance(run.configuration, UnreadRunConfiguration):
+            # Nothing in this process ran it or used its Plugins, so none of
+            # them holds anything for it.
+            return
         await self._materializer.release_run(
             run.configuration, run.invocation.context_id, run.invocation.run_id
         )
@@ -403,6 +416,10 @@ class ContextRuntimeQueries:
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
+        for run_id in configurations_read_for_flags(
+            state, input_message_id, recovery_of=recovery_of
+        ):
+            state = await self.with_flags_of(state, run_id)
         configuration = resolve_run_configuration(
             state,
             lineage,
@@ -440,19 +457,73 @@ class ContextRuntimeQueries:
             )
             if run is None:
                 raise LookupError("Run does not belong to the requested Context")
-            configuration = self.run_configuration(run)
+            configuration = await self.run_configuration(run)
         return configuration
 
-    def run_configuration(self, run: RunRecord) -> ResolvedContext:
+    async def run_configuration(self, run: RunRecord) -> ResolvedContext:
         """The configuration one Run's own facts are read with.
 
-        An unfinished Run executes exactly what it saved. A settled one is only
+        It is read now if the Run's Context left it stored.
+        """
+
+        return self._in_effect(await self.run_with_configuration(run))
+
+    def resident_run_configuration(self, run: RunRecord) -> ResolvedContext:
+        """`run_configuration` for a synchronous decision, after a read prepared it.
+
+        The state the decision is made on may be older than that read, so the
+        Run is taken from its Context's owner.
+        """
+
+        if isinstance(run.configuration, UnreadRunConfiguration):
+            run = self._port.resident_state(run.invocation.context_id).run(
+                run.invocation.run_id
+            )
+        return self._in_effect(run)
+
+    def _in_effect(self, run: RunRecord) -> ResolvedContext:
+        """An unfinished Run executes exactly what it saved. A settled one is only
         read, with the Builtins the running Host ships.
         """
 
         if self._settled_run is None or run.phase not in SETTLED_RUN_PHASES:
             return run.configuration
         return self._settled_run(run)
+
+    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
+        """The Run with the configuration it was admitted with.
+
+        A Context opens without the configurations of its ended Runs; this
+        reads the one of this Run if it is still only stored. To use its
+        Plugins, ask `run_configuration`.
+        """
+
+        if self._read_run is None or not isinstance(
+            run.configuration, UnreadRunConfiguration
+        ):
+            return run
+        return await self._read_run(run.invocation.context_id, run.invocation.run_id)
+
+    async def with_flags_of(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        """The state with what states the flags of one Run, also an ended one.
+
+        Only a Run admitted before Runs recorded their flags needs a read. When
+        its configuration is lost the state says so, and `run_flags` answers.
+        """
+
+        if run_id is None or state.run(run_id).request_flags is not None:
+            return state
+        run = state.run(run_id)
+        try:
+            read = await self.run_with_configuration(run)
+        except StoredRunConfigurationInvalid:
+            logger.exception("A Run lost its flags; run_id={}", run_id)
+            return state.with_lost_configuration(
+                configuration_digest(run.configuration)
+            )
+        return state.with_read_configuration(read.configuration)
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():

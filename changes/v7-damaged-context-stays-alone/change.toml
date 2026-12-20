@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "v7-damaged-context-stays-alone"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member keeps damage in the stored state of one Context from stopping the Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "50a771baef488a9ef5347ed85cc512e42f732524" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Damage in the stored state of one Context stops only that Context, with its cause shown; the Host and the other Contexts work."
+acceptance = ["A Host whose one Context has an unfinished Run with an unreadable configuration starts, answers in another Context, and shows the damaged one with its cause.", "The Host does not restart or retry the damaged Context in a loop, and the stored data is not changed."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An update is not blocked for ever by a Context that was unreadable before it; a Context the update makes unreadable still fails it."
+acceptance = ["An update of an Instance with a Context damaged before it is confirmed, and names that Context and its cause in a warning; the stored data is not changed.", "An update whose new version damages a Context, or cannot open one for another reason, fails and restores the snapshot."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A Context store that cannot be upgraded to a new storage format stays in its old format and only that Context is unavailable; the others are upgraded and the Host starts."
+acceptance = ["A Host start whose format upgrade meets one damaged Context store upgrades the others, starts, and shows the damaged Context as unavailable with its cause; that store is not changed.", "Such a store that reads again is upgraded at a later start.", "The update check passes such a Context with its warning when it was damaged before the update, and fails when the new version's upgrade step damaged it."]
+
+[change.contract.autonomy]
+allowed = ["Isolate the failure where the Host reads all Contexts at its start"]
+requires_confirmation = ["Discarding or rewriting damaged data"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the Host failure with a real Host first, then isolate it in the module that opens Contexts."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Prove with the update transaction that earlier damage and damage by the new version are told apart, then decide it from the upgrade snapshot."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Prove with a real Host start that one damaged store stops the format upgrade, then upgrade each Context store on its own."

@@ -449,7 +449,10 @@ fixed directories (`_instance`, `_instance/db`, `contexts`), inspects canonical 
 Context stores (the root, the format identity and the metadata of each Context,
 never its other partitions), plans registered adjacent upgrades for the complete set, and
 validates the resulting current stores before opening services. Unknown
-revisions are refused before any upgrade.
+revisions are refused before any upgrade. Damage is not a format: a Context
+store that SQLite cannot read, or whose root or metadata does not decode, is
+logged, left as it is and kept out of the upgrade set, and only its Context is
+unavailable. `perdura status` names such a store in a passing store check.
 
 The opened Host holds an Instance-root lease on the validated directory. Once
 the root path names another directory or none, every later read of Instance
@@ -531,7 +534,9 @@ stale package bytes.
 Context writer recovery refuses per owner, not per Instance: an unreadable
 Context store is quarantined by `ContextSupervisor` and answered through the
 typed unavailable boundary while siblings and Instance administration remain
-available. Exact package artifacts are retained for live bindings and
+available. This includes the reads Host start makes before any owner opens, so
+a damaged record of one Context, such as the configuration of an unfinished
+Run, never stops the Host. Exact package artifacts are retained for live bindings and
 nonterminal execution snapshots; settled history is read through its raw-history
 contract. This is independent of process liveness and diagnostics.
 

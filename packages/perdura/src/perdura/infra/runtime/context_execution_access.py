@@ -139,7 +139,7 @@ class LocalContextExecutionAccess:
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
     ) -> ContextState:
-        return self._validate_recorded_call(
+        return await self._validate_recorded_call(
             await self.snapshot(caller), caller, operation, arguments
         )
 
@@ -149,11 +149,11 @@ class LocalContextExecutionAccess:
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
     ) -> ContextState:
-        return self._validate_recorded_call(
+        return await self._validate_recorded_call(
             await self.preparation_state(caller), caller, operation, arguments
         )
 
-    def _validate_recorded_call(
+    async def _validate_recorded_call(
         self,
         state: ContextState,
         caller: ContextCaller,
@@ -164,7 +164,7 @@ class LocalContextExecutionAccess:
         if recorded is None:
             raise ContextAccessDenied("Context operation is absent")
         configuration = (
-            state.run(caller.run_id).configuration
+            await self._configurations.run_configuration(state.run(caller.run_id))
             if caller.run_id is not None
             else self._configurations.resident_configuration(caller.context_id)
         )
@@ -466,7 +466,9 @@ class LocalContextExecutionAccess:
         original = state.run(lifecycle.run_id)
         if original.invocation.context_id != context_id:
             raise ContextAccessDenied("IM setup replay Run belongs to another Context")
-        return original.configuration
+        return (
+            await self._configurations.run_with_configuration(original)
+        ).configuration
 
     async def im_setup_continuation_replay_profile_name(
         self,

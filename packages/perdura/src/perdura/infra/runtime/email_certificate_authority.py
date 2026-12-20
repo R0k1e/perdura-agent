@@ -65,7 +65,9 @@ class EmailCertificateAuthority:
                     constructs_process_home=False,
                 )
             else:
-                run = state.run(execution.run_id)
+                run = await self.configurations.run_with_configuration(
+                    state.run(execution.run_id)
+                )
                 projection = await self.filesystems.projection_held(run)
                 authority = run_rebind_authority(state, run, file_policy=policy)
                 compiled = self.profile(

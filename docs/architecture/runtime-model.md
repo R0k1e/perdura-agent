@@ -439,7 +439,10 @@ A Step whose model request, sandbox start or sandbox preparation the Host stop
 ends has no outcome: its Step and Run stay open, no recovery attempt is spent,
 and the next start recovers the Step as it recovers one lost with its process.
 A native Run whose model request the Host stop ends stays queued, and the next
-start asks again.
+start asks again. So does one that waits for its code: the wait ends with the
+stop request however long it was to last, the code settles as interrupted, and
+the next start goes on with the inference from that result. An environment build
+ends with the stop request too, without publishing anything.
 A process lost before settlement leaves interrupted CodeRuns for recovery,
 never a fabricated terminal result.
 

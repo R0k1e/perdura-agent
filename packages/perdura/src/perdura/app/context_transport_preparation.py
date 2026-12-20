@@ -82,15 +82,19 @@ class ContextTransportPreparation:
         run_id = target.route.execution.run_id
         if run_id is None:
             return self._configurations.resident_configuration(state.record.context_id)
-        return self._configurations.run_configuration(state.run(run_id))
+        return self._configurations.resident_run_configuration(state.run(run_id))
 
     async def prepare_held(self, state: ContextState, target: ProviderTarget) -> None:
         self._coordinator.require_held()
         owner = self._owner(state, target)
         if isinstance(target, EmailDeliveryTarget):
-            await self._configurations.prepare_configuration(
-                self._email_configuration(state, target)
+            run_id = target.route.execution.run_id
+            configuration = (
+                self._configurations.resident_configuration(state.record.context_id)
+                if run_id is None
+                else await self._configurations.run_configuration(state.run(run_id))
             )
+            await self._configurations.prepare_configuration(configuration)
             return
         if owner is not None and owner.scope is OwnerScopeKind.CONTEXT:
             context_id = ContextId(owner.owner_id)

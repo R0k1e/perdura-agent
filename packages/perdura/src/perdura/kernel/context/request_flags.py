@@ -130,8 +130,16 @@ def posted_flags(
         record = state.code_runs.record(CodeRunId(posted.code_run_id))
         if record is not None and record.limit is not None:
             return record.limit.flags
-    author = _author(state, posted.message_id)
+    author = posting_request(state, posted)
     return None if author is None else _run_flags(state, author)
+
+
+def posting_request(
+    state: ContextState, posted: PostedCommunicationMessage
+) -> RunId | None:
+    """The Run whose request one message of this Agent was posted for, if known."""
+
+    return _author(state, posted.message_id)
 
 
 def _sources(
@@ -406,4 +414,5 @@ __all__ = [
     "carried_flags",
     "configurations_read_for_flags",
     "posted_flags",
+    "posting_request",
 ]
