@@ -32,8 +32,7 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.identity_span import IdentitySpan
 from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
+    decision_operation_ids,
 )
 from perdura.primitive.text_redaction import redact_exact_json, redact_exact_text
 from pydantic import (
@@ -1222,13 +1221,13 @@ class OperationState(BaseModel, Generic[Record]):
         `model.infer` for a Step, so this lookup is the whole answer.
         """
 
-        return self.get(
-            OperationId(
-                derive_operation_id(
-                    step_id=str(step_id),
-                    operation_ordinal=DECISION_OPERATION_ORDINAL,
-                )
-            )
+        return next(
+            (
+                decision
+                for identity in decision_operation_ids(str(step_id))
+                if (decision := self.get(OperationId(identity))) is not None
+            ),
+            None,
         )
 
     def append(self, record: OperationRecord) -> Self:

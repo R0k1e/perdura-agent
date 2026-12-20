@@ -258,6 +258,18 @@ commit. Python from an interrupted CodeRun is never resumed or executed again;
 the call stack is not restored. Its settlement is an Inbox input and wakes the
 model by the ordinary wake table.
 
+A Host that runs CodeRuns also settles what an earlier Host left in a Step, and
+runs no Step for it. A call that never began, one awaiting an approval
+included, is recorded as not started; one that had begun is recorded as
+unknown. An interrupted Step is settled as such. The Run that was working then
+fails as stopped, whatever its Step had reached, and its system-recovery
+replacement starts an inference that answers the same original input. That
+replacement comes before any other input that could wake the Context. A Run past
+its last recovery is not replaced. A pausing Run ends paused and a cancelling
+one cancelled, without an inference. Each part repeats after another stop
+until the Run has ended. A decision of a Step is found under the id the store's
+own release gave it, the whole digest or the short one.
+
 A non-open Context or a cancelling CodeRun settles as `cancelled` with the
 recorded cancellation facts and Host-derived Operation evidence. No progress
 or namespace commit is fabricated.

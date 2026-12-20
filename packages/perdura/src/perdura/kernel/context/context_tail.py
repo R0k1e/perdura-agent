@@ -159,7 +159,7 @@ def _is_maintenance_run(state: ContextState, run_id: object) -> bool:
     return staged is not None and staged.run_id == run_id
 
 
-def _seeded(state: ContextState) -> ContextSections:
+def seeded_sections(state: ContextState) -> ContextSections:
     """The sections of a Context that held history before they existed.
 
     Standing context and work history come from its latest Maintenance
@@ -352,7 +352,7 @@ def _work_requests(
 def record_context_section_facts(state: ContextState, message: Message) -> ContextState:
     """The state after one committed message, with its sections kept current."""
 
-    sections = _seeded(state)
+    sections = seeded_sections(state)
     name = str(message.meta.name)
     data = message.data
     if message.meta.name == MESSAGE_POSTED:
@@ -411,5 +411,6 @@ __all__ = [
     "message_entry",
     "publish_maintenance",
     "record_context_section_facts",
+    "seeded_sections",
     "settlement_text",
 ]

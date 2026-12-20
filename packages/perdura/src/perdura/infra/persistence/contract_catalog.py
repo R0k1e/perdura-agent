@@ -404,6 +404,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/run/boundary_refusal.py",
     "packages/perdura/src/perdura/kernel/run/budget_crossing.py",
     "packages/perdura/src/perdura/kernel/run/commands.py",
+    "packages/perdura/src/perdura/kernel/run/configuration_parts.py",
     "packages/perdura/src/perdura/kernel/run/configuration_storage.py",
     "packages/perdura/src/perdura/kernel/run/context_budget_unrelievable.py",
     "packages/perdura/src/perdura/kernel/run/failure.py",

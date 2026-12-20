@@ -119,6 +119,9 @@ class ContextState(BaseModel):
     # Configurations a Run had before its Builtins followed a new release. The
     # facts recorded until then still name them.
     superseded_run_configurations: tuple[ResolvedContext, ...] = ()
+    # The digests of the configurations this store holds as one body, written
+    # before the long fields of configurations were kept once.
+    whole_run_configurations: frozenset[str] = frozenset()
     steps: tuple[StepProjection, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.

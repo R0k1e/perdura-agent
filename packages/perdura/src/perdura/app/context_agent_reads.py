@@ -293,6 +293,9 @@ async def _ref_record(
     for note in state.code_runs.notes:
         if str(note.inference_id) == ref:
             return {"ref": ref, "inference_note": note.text}
+    for step in state.steps:
+        if str(step.step_id) == ref:
+            return {"ref": ref, **_step_history_item(step)}
     item = state.work.get(WorkItemId(ref))
     if item is not None:
         return {"ref": ref, "work_item": item.model_dump(mode="json")}
