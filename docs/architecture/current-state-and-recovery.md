@@ -73,7 +73,8 @@ disposable `history_check` table records the position the log's row invariants
 (dense positions, whole Command batches, fingerprints, reply and cause
 parents) were checked through, and the definitions digest and position the
 typed decode was checked through. A later open checks only the rows after
-those positions; changed definitions decode the whole history once.
+those positions; changed definitions decode the whole history once. The typed
+decode checks the reference of a Run's configuration and does not read its body.
 
 Before serving, closed-ancestor reconciliation reads the validated lifecycle
 metadata of provisioned parents. It checks the Context's directory ownership
@@ -90,6 +91,32 @@ owner's life, which only explicit queries cause.
 
 Schedules, subscriptions, Work, declarations, lineage and configuration are
 current partitions and are read without history.
+
+The configurations of ended Runs stay stored when a Context opens, so the cost
+of opening does not grow with their number. Only those of unfinished Runs are
+read. An ended Run holds an `UnreadRunConfiguration`, which has the digest of
+the stored body and refuses any other read. Loading history follows the same
+rule.
+
+A query that needs one asks `ContextRuntimeQueries.run_configuration`, which
+also resolves its Builtins, or `run_with_configuration` for it as admitted; the
+Context's owner then reads that one record and its parts and keeps them. A
+Command decision is pure and cannot read the store, so one that needs the
+configuration of an ended Run stops before anything is written, and the owner
+reads it and decides again. A configuration of an ended Run that is absent or
+does not read fails that query or Command with its cause. The Context opens and
+works without it, and its record keeps its place in the partition. A missing
+configuration of an unfinished Run still refuses the opening.
+
+Code can outlive the Run whose flags it runs under. When those flags do not
+read, nothing knows what the code may do: code that has not started settles as
+interrupted, and a call that still waits for an approval is cancelled, each
+with the cause. Work that goes on from such a Run, also through a message it
+sent, gets the narrowest flags, so it never may do more than its request. Later
+requests have their own flags. Only a Run from before Runs recorded their flags
+can lose them this way. The prompt after a Run whose model is lost names no
+change of model. Supervision completes an ended Run without its configuration,
+because a process that never read it holds no Plugin resource for that Run.
 
 The store checks record identities, order, digests and the root's equality
 with the MessageLog high-water. A malformed store cannot become an empty
@@ -153,7 +180,10 @@ gone, otherwise `owner_failed` with the kind of its first failure:
 `other`. The refusal detail names the Context whose owner
 cannot open, which for a lineage read is the ancestor. The Dashboard directory
 and the attention query report such a Context, and a Context waiting on an
-unavailable ancestor as `parent_unavailable`, instead of failing their reads. The
+unavailable ancestor as `parent_unavailable`, instead of failing their reads.
+When Personal is the unavailable one, the Host still starts and Instance
+settings work; its workspaces stay readable, and new work in them is refused
+with Personal's cause until a restart opens it. No other Personal is created. The
 directory names an unavailable Context by the title its store records, read
 without opening its owner, and by no title when that store is unreadable too.
 Another Context's execution does not depend on it: memory resolution skips it, a held

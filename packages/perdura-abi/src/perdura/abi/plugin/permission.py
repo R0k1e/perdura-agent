@@ -456,6 +456,7 @@ class PermissionActionKind(StrEnum):
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
     PAGE = "page"
+    FILE = "file"
 
 
 class CommandOperation(StrEnum):
@@ -598,8 +599,22 @@ class PageAction(BaseModel):
     host: str = Field(min_length=1)
 
 
+class FileAction(BaseModel):
+    """The file code opens, as the person sees it on a card.
+
+    Allow once on it covers what code then does through that opened file,
+    at the card's level, until the file is closed or the code's process ends.
+    Opening the file again asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.FILE] = PermissionActionKind.FILE
+    path: str = Field(min_length=1)
+
+
 PermissionAction = Annotated[
-    CommandAction | WebRequestAction | SubscriptionAction | PageAction,
+    CommandAction | WebRequestAction | SubscriptionAction | PageAction | FileAction,
     Field(discriminator="kind"),
 ]
 
@@ -610,6 +625,7 @@ type RequestDisplay = (
     | WebRequestAction
     | SubscriptionAction
     | PageAction
+    | FileAction
 )
 
 
@@ -945,6 +961,7 @@ __all__ = [
     "CommandAction",
     "CommandOperation",
     "CommandRunsAs",
+    "FileAction",
     "FilesystemRefusalAliases",
     "LivePermissionResolver",
     "PageAction",

@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
-
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.messaging.json_codec import canonical_model_json
+from perdura.kernel.context.unread_configuration import configuration_identity
 from perdura.kernel.run.models import RunFacts, RunRecord
-from perdura.primitive.derived_index import DerivedIndex
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -19,15 +16,11 @@ class RunConfigurationRef(BaseModel):
     size: int = Field(gt=0)
 
 
-_CONFIG_REFS: DerivedIndex[ResolvedContext, RunConfigurationRef] = DerivedIndex()
-
-
 def configuration_ref(configuration: ResolvedContext) -> RunConfigurationRef:
-    def compute() -> RunConfigurationRef:
-        body = canonical_model_json(configuration).encode("utf-8")
-        return RunConfigurationRef(sha256=sha256(body).hexdigest(), size=len(body))
-
-    return _CONFIG_REFS.of(configuration, compute)
+    digest, size = configuration_identity(configuration)
+    if size is None:
+        raise ValueError("No Run names this stored configuration")
+    return RunConfigurationRef(sha256=digest, size=size)
 
 
 class StoredRun(RunFacts):

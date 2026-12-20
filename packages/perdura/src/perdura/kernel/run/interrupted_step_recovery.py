@@ -118,8 +118,9 @@ def _not_started_command(
     operation: OperationRecord,
     *,
     occurred_at: OccurredAt,
+    cause: str | None = None,
 ) -> Command:
-    """Record one operation as never dispatched by the lost runtime."""
+    """Record one operation as never dispatched, with the cause if one is known."""
 
     command_id = derive_syscall_command_id(
         operation.operation_id,
@@ -137,9 +138,10 @@ def _not_started_command(
                 code=RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
                 developer=DeveloperDiagnostic(
                     summary="operation did not start, so it had no effect"
+                    + ("" if cause is None else f": {cause}")
                 ),
                 agent_sentence=call_outcome_sentence(
-                    _operation_call_label(operation), CallOutcome.NOT_STARTED
+                    _operation_call_label(operation), CallOutcome.NOT_STARTED, cause
                 ),
                 details={"operation_id": str(operation.operation_id)},
             ),
@@ -204,6 +206,14 @@ def settle_interrupted_operation(
         ),
         outcome_is_unknown=True,
     )
+
+
+def cancel_unstarted_call(
+    operation: OperationRecord, *, cause: str, occurred_at: OccurredAt
+) -> Command:
+    """End a call that was never dispatched and that nothing can dispatch now."""
+
+    return _not_started_command(operation, occurred_at=occurred_at, cause=cause)
 
 
 def cancel_unstarted_operations(
@@ -416,6 +426,7 @@ __all__ = [
     "RUNTIME_INTERRUPTED_DURING_EXECUTION",
     "InterruptedOperationDecision",
     "InterruptedOperationRecovery",
+    "cancel_unstarted_call",
     "cancel_unstarted_operations",
     "plan_interrupted_step_recovery",
     "settle_interrupted_operation",

@@ -175,6 +175,7 @@ from perdura.kernel.context.events.projections import (
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.run_attention import run_needing_attention
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
@@ -645,8 +646,10 @@ class ContextDashboardQueries:
         inference_diagnostic: Callable[
             [ContextId, RunId], RuntimeDiagnosticRecord | None
         ] = lambda _context, _run: None,
+        read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
     ) -> None:
         self._port = port
+        self._read_run = read_run
         self._clock = clock
         self._results = result_queries
         self._work_handoffs = work_handoffs
@@ -2738,6 +2741,10 @@ class ContextDashboardQueries:
             raise LookupError(
                 f"Run does not exist in Context {context_id}: {run_id}"
             ) from error
+        if self._read_run is not None and isinstance(
+            selected.configuration, UnreadRunConfiguration
+        ):
+            selected = await self._read_run(context_id, run_id)
         return await to_thread.run_sync(
             self._run_detail, state, selected, self._clock()
         )

@@ -88,6 +88,7 @@ export const chat = {
       networkOff: "Network is turned off",
       onceCoversWatch: "Allow once covers this watch until it is cancelled or the task ends",
       onceCoversPage: "Allow once covers this page until it leaves {host}",
+      onceCoversFile: "Allow once covers this file until it is closed",
       scheduledCommand: "Scheduled command “{name}” runs {command}",
       onceCoversScheduledCommand: "Allow once covers this scheduled command until it is cancelled or the task ends",
       access: { read: "Read", read_write: "Write" },

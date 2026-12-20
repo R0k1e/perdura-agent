@@ -21,6 +21,10 @@ from anyio import to_thread
 from helpers.held_loop_clock import held_loop_clock
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderStop,
+    bind_provider_stop,
+)
 from perdura.infra.config.host_environment import (
     PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV,
 )
@@ -412,6 +416,51 @@ def test_a_build_that_stops_moving_is_cancelled_and_reported(tmp_path: Path) -> 
         return await _probe_lock(lock_path)
 
     assert anyio.run(stall) == "free"
+
+
+def test_a_build_its_stopping_host_cancels_goes_to_the_waiter(tmp_path: Path) -> None:
+    """The stop leaves no entry and no failure: another Host's build succeeds."""
+
+    identity = _identity("a", "b")
+    caches = {name: _fast_cache(tmp_path / "cache") for name in ("stopped", "waiting")}
+
+    async def race() -> Path:
+        stop = ProviderStop()
+        building = anyio.Event()
+        published: list[Path] = []
+
+        async def held() -> Path:
+            caches["stopped"].open_staging(identity).mkdir()
+            building.set()
+            await anyio.sleep_forever()
+            raise AssertionError("a cancelled build went on")
+
+        async def complete() -> Path:
+            staging = caches["waiting"].open_staging(identity)
+            staging.mkdir()
+            return caches["waiting"].publish(staging, identity)
+
+        async def stopped() -> None:
+            with (
+                bind_provider_stop(stop),
+                pytest.raises(TaskEnvironmentUnavailable, match="Host stopped"),
+            ):
+                await shared_build(caches["stopped"], identity, held)
+            assert not caches["stopped"].entry(identity).exists()
+
+        async def waiting() -> None:
+            published.append(await shared_build(caches["waiting"], identity, complete))
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            async with anyio.create_task_group() as group:
+                group.start_soon(stopped)
+                await building.wait()
+                group.start_soon(waiting)
+                stop.set()
+        return published[0]
+
+    entry = anyio.run(race)
+    assert [path.name for path in entry.parent.iterdir()] == [entry.name]
 
 
 def test_a_waiter_behind_a_holder_that_shows_no_progress_reports_it_as_hung(

@@ -125,6 +125,7 @@ def compose_context_observers(
         delivery_catch_up=CommunicationCatchUp(inbound=ingress, outbound=delivery),
         schedule_clock=SystemScheduleClock(),
         naming=RunNaming(
+            read_run=context_actors.read_run,
             contexts=context_actors,
             directory=lambda: runtime.state.contexts,
             commands=execution_authorities.commands,

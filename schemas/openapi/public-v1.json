@@ -3024,6 +3024,28 @@
         "title": "FileAccess",
         "type": "string"
       },
+      "FileAction": {
+        "additionalProperties": false,
+        "description": "The file code opens, as the person sees it on a card.\n\nAllow once on it covers what code then does through that opened file,\nat the card's level, until the file is closed or the code's process ends.\nOpening the file again asks again.",
+        "properties": {
+          "kind": {
+            "const": "file",
+            "default": "file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileAction",
+        "type": "object"
+      },
       "FileChangeKind": {
         "description": "What a watched path did.\n\nA rename inside a watched root is a deletion of the old name and a creation\nof the new one. There is no `moved`: whether a rename could be reported as\none depended on the watch boundary happening to contain both of its ends,\nso it was never a uniform observation.",
         "enum": [
@@ -4361,6 +4383,7 @@
                 "discriminator": {
                   "mapping": {
                     "command": "#/components/schemas/CommandAction",
+                    "file": "#/components/schemas/FileAction",
                     "page": "#/components/schemas/PageAction",
                     "subscription": "#/components/schemas/SubscriptionAction",
                     "web_request": "#/components/schemas/WebRequestAction"
@@ -4379,6 +4402,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/PageAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileAction"
                   }
                 ]
               },

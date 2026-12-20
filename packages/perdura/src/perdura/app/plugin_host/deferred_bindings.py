@@ -48,6 +48,7 @@ from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
     PermissionTargetEvidence,
     PluginKernelOpContextScope,
+    PluginKernelOpProcessScope,
     PluginKernelOpRegistrar,
     PluginKernelOpRunScope,
     PluginKernelOpShutdown,
@@ -481,6 +482,11 @@ class DeferredRegistrar:
         registrar = self._runtime.acquired
         if isinstance(registrar, PluginKernelOpRunScope):
             await registrar.release_run(context_id, run_id)
+
+    async def release_process(self, context_id: ContextId) -> None:
+        registrar = self._runtime.acquired
+        if isinstance(registrar, PluginKernelOpProcessScope):
+            await registrar.release_process(context_id)
 
     async def shutdown(self) -> None:
         registrar = self._runtime.acquired

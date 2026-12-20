@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.step_mode import StepMode
@@ -39,6 +40,9 @@ from perdura.abi.plugin.events import (
     TimerAtSource,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.run_configuration import (
+    read_stored_run_configuration,
+)
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.message_definition_package import (
     PinnedPluginMessageDefinitionPublicationLoader,
@@ -51,6 +55,7 @@ from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import (
     assemble_context_state,
+    assemble_current_context_state,
     plan_initial_context_state,
 )
 from perdura.kernel.context.definitions import (
@@ -63,7 +68,11 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.presentation_catalog import (
     install_context_message_presentations,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
@@ -280,7 +289,9 @@ class AgingContext:
         )
         return fired, elapsed
 
-    async def admit(self, label: str, wake: MessageId) -> tuple[RunId, float]:
+    async def admit(
+        self, label: str, wake: MessageId, *, settings: ExecutionSettings | None = None
+    ) -> tuple[RunId, float]:
         run_id = RunId(f"{label}-run")
         lineage = ContextLineage(nodes=(self.state.record,))
         elapsed = await self.ask(
@@ -294,7 +305,9 @@ class AgingContext:
                     wake_message_id=wake,
                 ),
                 lineage=lineage,
-                configuration=resolve_context(lineage),
+                configuration=resolve_context(
+                    lineage, defaults=settings or ExecutionSettings()
+                ),
                 responsible=read_responsible(self.state),
                 message_id=MessageId(f"{label}-admitted"),
                 occurred_at=self.tick(),
@@ -451,18 +464,24 @@ class AgingContext:
         await self.read_and_return(label, run_id, decided=decided)
         return run_id
 
-    async def failing_wake(self, label: str) -> RunId:
+    async def failing_wake(
+        self, label: str, *, settings: ExecutionSettings | None = None
+    ) -> RunId:
         """An event wakes an execution, which fails before it reads anything."""
 
         fired, _ = await self.fire(label)
-        run_id, _ = await self.admit(label, fired)
+        run_id, _ = await self.admit(label, fired, settings=settings)
         await self.start(label, run_id)
         await self.fail(label, run_id)
         return run_id
 
 
 @asynccontextmanager
-async def open_aging_context(root: Path) -> AsyncIterator[AgingContext]:
+async def open_aging_context(
+    root: Path, *, reopen: bool = False
+) -> AsyncIterator[AgingContext]:
+    """A running Context owner on a new store, or on the one `root` holds."""
+
     initial = bind_responsible(
         ContextState(
             record=ContextRecord(
@@ -494,13 +513,31 @@ async def open_aging_context(root: Path) -> AsyncIterator[AgingContext]:
     ):
         commands.register(definition)
     commands.close()
-    log = await SQLiteMessageLog.create_exclusive(
-        root / "domain.db",
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
-        initial_plan=plan_initial_context_state(initial),
-    )
+    path = root / "domain.db"
+    owner_id = ActorStateOwnerId(str(CONTEXT_ID))
+    if reopen:
+        log, materialization = await SQLiteMessageLog.open_with_state(
+            path,
+            definitions=definitions,
+            scope=MessageScope.CONTEXT,
+            owner_id=owner_id,
+            validate_history=True,
+        )
+        initial = assemble_current_context_state(
+            materialization or await log.read_current_state()
+        )
+    else:
+        log = await SQLiteMessageLog.create_exclusive(
+            path,
+            definitions=definitions,
+            scope=MessageScope.CONTEXT,
+            owner_id=owner_id,
+            initial_plan=plan_initial_context_state(initial),
+        )
+
+    async def read_configuration(digest: str) -> ResolvedContext:
+        return read_stored_run_configuration(path, digest)
+
     faults: list[BaseException] = []
     actor = ContextActor(
         message_log=log,
@@ -520,9 +557,14 @@ async def open_aging_context(root: Path) -> AsyncIterator[AgingContext]:
         on_fault=faults.append,
         mailbox_capacity=4,
         shutdown_timeout_seconds=30,
+        read_run_configuration=read_configuration,
     )
     async with actor.running():
-        yield AgingContext(actor=actor, definitions=definitions)
+        yield AgingContext(
+            actor=actor,
+            definitions=definitions,
+            clock=1 + len(initial.runs) * 10,
+        )
     if faults:
         raise faults[0]
 

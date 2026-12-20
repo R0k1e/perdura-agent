@@ -20,6 +20,7 @@ from perdura.abi.plugin.permission import (
     CommandScriptSource,
     ContextPermissionObject,
     ExecutionEnvironmentPermissionObject,
+    FileAction,
     FilesystemObjectExtent,
     FilesystemPermissionObject,
     McpServerPermissionObject,
@@ -153,7 +154,12 @@ def _script_title(action: CommandAction, where: str) -> str | None:
 
 def leaving_title(
     items: tuple[AlwaysAllowEntry, ...],
-    action: CommandAction | WebRequestAction | SubscriptionAction | PageAction | None,
+    action: CommandAction
+    | WebRequestAction
+    | SubscriptionAction
+    | PageAction
+    | FileAction
+    | None,
 ) -> str | None:
     """The one action a sandbox card asks for, in plain words.
 
@@ -186,7 +192,11 @@ def leaving_title(
 
 
 def permission_action_lines(
-    action: CommandAction | WebRequestAction | SubscriptionAction | PageAction,
+    action: CommandAction
+    | WebRequestAction
+    | SubscriptionAction
+    | PageAction
+    | FileAction,
 ) -> str:
     """The frozen action a card asks for, one fact per line."""
 
@@ -197,6 +207,13 @@ def permission_action_lines(
             (
                 f"Page: {action.url}",
                 f"Allow once covers this page until it leaves {action.host}.",
+            )
+        )
+    if isinstance(action, FileAction):
+        return "\n".join(
+            (
+                f"File: {action.path}",
+                "Allow once covers this file until it is closed.",
             )
         )
     if (

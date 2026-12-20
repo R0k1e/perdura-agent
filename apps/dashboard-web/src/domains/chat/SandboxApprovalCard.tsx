@@ -123,6 +123,15 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
         <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.onceCoversWatch")}</span></Row>
       </Grid>;
     }
+    if (action?.kind === "file") {
+      return <Grid columns="single" gap="tight" key={index}>
+        <code className="approval-object"><b>{homeRelative(action.path)}</b></code>
+        <Row as="p" gap="normal" wrap="wrap" className="approval-facts">
+          {[...new Set(permission.requirements.map(requirement => requirement.level))].map(level => <span key={level}>{t(level === "read_write" ? "chat.interactionCards.sandbox.access.read_write" : "chat.interactionCards.sandbox.access.read")}</span>)}
+          <span>{t("chat.interactionCards.sandbox.onceCoversFile")}</span>
+        </Row>
+      </Grid>;
+    }
     const items = request.always_allow;
     return <Grid columns="single" gap="tight" key={index}>
       {items.map(item => <code className="approval-object" key={item.target}><ItemText item={item} /></code>)}

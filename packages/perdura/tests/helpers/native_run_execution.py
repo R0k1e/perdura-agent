@@ -94,6 +94,9 @@ class NativeExecutionConfigurationChecks:
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise PermissionError("Context is closed to new execution")
 
+    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
+        return run
+
     async def prepare_configuration(self, configuration: ResolvedContext) -> None:
         """This fixture's runtime loads no Plugin package."""
 

@@ -118,6 +118,12 @@ def read_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest | None
     return UpgradeSnapshotManifest.model_validate_json(payload)
 
 
+def upgrade_snapshot_store(instance_root: Path, store: Path) -> Path:
+    """Where the snapshot keeps its copy of one Instance-relative store."""
+
+    return instance_upgrade_snapshot_root(instance_root) / _STORES_DIRECTORY / store
+
+
 def _copy_database(source: Path, target: Path) -> None:
     ensure_directory(target.parent)
     with (
@@ -196,7 +202,6 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
             "restore_upgrade_snapshot: no retained snapshot; "
             f"instance_root={str(instance_root)!r}"
         )
-    snapshot_stores = instance_upgrade_snapshot_root(instance_root) / _STORES_DIRECTORY
     with InstanceLock(path=instance_lock_path(instance_root), holder=_switch_holder()):
         for store in manifest.stores:
             target = instance_root / store
@@ -204,7 +209,7 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
             for suffix in SQLITE_JOURNAL_SIDECAR_SUFFIXES:
                 target.with_name(target.name + suffix).unlink(missing_ok=True)
             with (
-                (snapshot_stores / store).open("rb") as source,
+                upgrade_snapshot_store(instance_root, store).open("rb") as source,
                 staged_file(
                     target,
                     permissions=_FILE_PERMISSIONS,
@@ -231,4 +236,5 @@ __all__ = [
     "read_upgrade_snapshot",
     "restore_upgrade_snapshot",
     "take_upgrade_snapshot",
+    "upgrade_snapshot_store",
 ]
