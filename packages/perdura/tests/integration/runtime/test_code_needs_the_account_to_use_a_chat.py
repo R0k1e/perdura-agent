@@ -1,0 +1,137 @@
+"""Code reaches an external chat only through the account and peer it may use."""
+
+from ast import literal_eval
+from pathlib import Path
+
+import pytest
+from helpers.attached_im_chat import attach_chat, chat_activation_turns, set_rules
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.scripted_feishu_transport import ScriptedFeishuTransport
+from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.state import ContextState
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
+
+_FROM_CODE = "Written by code"
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the canonical Channel id is quoted into a fixed messaging program; no process or installer is generated.",
+)
+def _use_the_chat(channel_id: str, *, ask: bool) -> str:
+    """Read, send and, when asked to, post a card; name what each one raised."""
+
+    return (
+        f"chat = me.get({channel_id!r})\n"
+        "async def attempt(call):\n"
+        "    try:\n"
+        "        await call\n"
+        "    except (OperationFailed, PermissionError):\n"
+        "        return 'refused'\n"
+        "    return 'done'\n"
+        "read = await attempt(chat.messages(limit=1))\n"
+        f"sent = await attempt(chat.send({_FROM_CODE!r}))\n"
+        + (
+            "asked = await attempt(chat.request_choice('Choose', 'Pick one.', "
+            "question='Which?', options=[{'value': 'a', 'label': 'A'}, "
+            "{'value': 'b', 'label': 'B'}]))\n"
+            if ask
+            else "asked = None\n"
+        )
+        + "(read, sent, asked)"
+    )
+
+
+def _asked(state: ContextState) -> bool:
+    return any(
+        isinstance(message.content, InteractionRequestContent)
+        for message in state.communication.messages
+    )
+
+
+@pytest.mark.parametrize(
+    ("account", "counterpart", "expected"),
+    [
+        ("none", "none", ("refused", "refused", "refused")),
+        ("read_write", "none", ("refused", "refused", "refused")),
+        ("read_write", "read", ("done", "refused", "refused")),
+        ("read_write", "read_write", ("done", "done", None)),
+    ],
+    ids=["account-withdrawn", "peer-withdrawn", "peer-read-only", "allowed"],
+)
+async def test_code_uses_a_chat_only_with_its_account_and_peer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    account: str,
+    counterpart: str,
+    expected: tuple[str | None, ...],
+) -> None:
+    store = tmp_path / "instance"
+    transport = ScriptedFeishuTransport(monkeypatch)
+    async with scripted_inference(
+        store, monkeypatch, chat_activation_turns(transport.chat_id)
+    ) as inference:
+        async with open_lane_host(store) as host:
+            try:
+                chat = await attach_chat(host, inference, transport)
+            finally:
+                inference.release_first_response()
+                transport.close()
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+        inference.load(["Noted.", "The chat was tried."])
+        inference.answer_when(
+            "use-the-chat",
+            execute_python_turn(
+                "Use the chat.",
+                _use_the_chat(chat.channel_id, ask=expected[2] is not None),
+            ),
+        )
+        async with open_lane_host(store) as host:
+            try:
+                server = host_server_state(host.app)
+                # A closed workspace has no rules to change; a message opens it.
+                await post_directed_message(host, chat.context_id, "Open again")
+                await set_rules(
+                    host,
+                    chat.context_id,
+                    {chat.account: account, chat.counterpart: counterpart},
+                    key="change-the-chat",
+                )
+                delivered = len(transport.messages)
+                await post_directed_message(host, chat.context_id, "use-the-chat")
+                ended = await wait_for_context_state(
+                    server,
+                    context_id=chat.context_id,
+                    predicate=lambda state: bool(state.code_runs.settled)
+                    or _asked(state),
+                    what="the code to finish with the chat",
+                )
+                assert not _asked(ended)
+                (run,) = ended.code_runs.settled
+                assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
+                assert run.value_excerpt is not None
+                assert literal_eval(run.value_excerpt) == expected
+                if expected[1] == "done":
+                    await wait_for_context_state(
+                        server,
+                        context_id=chat.context_id,
+                        predicate=lambda _: len(transport.messages) > delivered,
+                        what="the chat to receive the message",
+                    )
+                texts = [str(content) for _, content in transport.messages[delivered:]]
+                assert sum(_FROM_CODE in text for text in texts) == (
+                    1 if expected[1] == "done" else 0
+                )
+            finally:
+                transport.close()

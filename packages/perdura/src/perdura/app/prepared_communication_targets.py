@@ -1,7 +1,10 @@
 """Prepare canonical Channel authority and immutable external delivery targets."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Protocol
+from functools import partial
+from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
@@ -10,7 +13,9 @@ from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_own
 from perdura.abi.plugin.messaging_identity import (
     owns_setup_counterpart,
     resolve_bound_im_account,
+    setup_counterpart_is_owned,
 )
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     MessagingAccountPermissionObject,
@@ -38,18 +43,158 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     EndpointId,
+    InstanceId,
     PluginName,
     RunId,
+    SecretRevision,
 )
+
+if TYPE_CHECKING:
+    from perdura.app.plugin_host.registry import PluginRegistry
+
+
+class ChannelTargetAuthority(Protocol):
+    """Who sends: what names its accounts and the conversations it set up."""
+
+    @property
+    def instance_id(self) -> InstanceId: ...
+
+    def bound_account(
+        self, *, owner: IMProfileOwner, platform: str, name: str
+    ) -> MessagingAccountPermissionObject: ...
+
+    async def owns_counterpart(
+        self, account: MessagingAccountPermissionObject, counterpart_id: str
+    ) -> bool: ...
+
+
+@dataclass(frozen=True)
+class StepChannelTargetAuthority:
+    """The sender is the Step whose kernel context this is."""
+
+    ctx: StepKernelCtx
+
+    @property
+    def instance_id(self) -> InstanceId:
+        return self.ctx.instance_id
+
+    def bound_account(
+        self, *, owner: IMProfileOwner, platform: str, name: str
+    ) -> MessagingAccountPermissionObject:
+        return resolve_bound_im_account(
+            self.ctx, owner=owner, platform=platform, name=name
+        )
+
+    async def owns_counterpart(
+        self, account: MessagingAccountPermissionObject, counterpart_id: str
+    ) -> bool:
+        return await owns_setup_counterpart(self.ctx, account, counterpart_id)
+
+
+@dataclass(frozen=True)
+class ContextChannelTargetAuthority:
+    """The sender is the Context itself, read from its current state."""
+
+    state: ContextState
+    configuration: ResolvedContext
+    registry: PluginRegistry
+    secret_backend: SecretOperationPort
+    im_operations: IMOperationPort
+    instance_id: InstanceId = LOCAL_INSTANCE_ID
+
+    def bound_account(
+        self, *, owner: IMProfileOwner, platform: str, name: str
+    ) -> MessagingAccountPermissionObject:
+        return resolve_bound_im_account(self, owner=owner, platform=platform, name=name)
+
+    async def owns_counterpart(
+        self, account: MessagingAccountPermissionObject, counterpart_id: str
+    ) -> bool:
+        context_id = self.state.record.context_id
+        if account.owner != IMProfileOwner.context(context_id):
+            return False
+        service = project_context_runtime_config(
+            PluginName(account.platform),
+            configuration=self.configuration,
+            registry=self.registry,
+            secret_backend=self.secret_backend,
+        )
+        return setup_counterpart_is_owned(
+            account,
+            counterpart_id,
+            owner_context_id=context_id,
+            service=service,
+            config=IMPluginConfig.model_validate(
+                service.read_plugin_config_payload(account.platform)
+            ),
+            current_revisions=context_secret_revisions(self.state),
+            setup_person_for_conversation=partial(
+                setup_person_for_conversation, self.state
+            ),
+        )
+
+
+def context_secret_revisions(state: ContextState) -> dict[str, SecretRevision]:
+    """The Context's current secret bindings by name."""
+
+    return {
+        str(item.name): item.revision
+        for item in state.record.declarations.secret_bindings
+    }
+
+
+def setup_person_for_conversation(
+    state: ContextState, account: MessagingAccountPermissionObject, chat_id: str
+) -> str | None:
+    """The person whose sign-in opened this conversation of the Context, if any."""
+
+    for row in state.communication.endpoints:
+        descriptor = row.endpoint.descriptor
+        if (
+            isinstance(descriptor, ImEndpointDescriptor)
+            and descriptor.session == chat_id
+            and descriptor.setup_account == account
+            and descriptor.setup_person
+            and descriptor.owner_context_id == state.record.context_id
+            and descriptor.profile_id
+            == gateway_profile_id(account.owner, account.platform, account.profile_name)
+        ):
+            return descriptor.setup_person
+    return None
+
+
+def channel_endpoints(
+    state: ContextState, channel_id: ChannelId
+) -> tuple[CommunicationEndpoint, ...]:
+    return tuple(
+        state.communication.endpoint(item.endpoint_id).endpoint
+        for item in state.communication.memberships
+        if item.channel_id == channel_id
+    )
+
+
+def channel_owner_context(state: ContextState, channel_id: ChannelId) -> ContextId:
+    """The Context that owns a Channel this Context belongs to."""
+
+    owners = {
+        item.source_context_id
+        for item in state.conversation_inputs
+        if item.channel_id == channel_id
+        and item.source_context_id != state.record.context_id
+    }
+    if len(owners) > 1:
+        raise ValueError("A Channel requires one canonical owning Context")
+    return next(iter(owners)) if owners else state.record.context_id
 
 
 async def channel_target_requirements(
-    ctx: StepKernelCtx,
+    authority: ChannelTargetAuthority,
     *,
     channel_owner: ContextId,
     channel_id: ChannelId,
@@ -64,7 +209,9 @@ async def channel_target_requirements(
 ]:
     channel = PermissionRequirement(
         object=ChannelPermissionObject(
-            instance_id=ctx.instance_id, context_id=channel_owner, channel_id=channel_id
+            instance_id=authority.instance_id,
+            context_id=channel_owner,
+            channel_id=channel_id,
         ),
         level=level,
     )
@@ -91,8 +238,7 @@ async def channel_target_requirements(
                 raise PermissionError(
                     "External counterpart has no canonical account owner"
                 )
-            account = resolve_bound_im_account(
-                ctx,
+            account = authority.bound_account(
                 owner=descriptor.profile_owner,
                 platform=descriptor.platform,
                 name=descriptor.connection,
@@ -109,7 +255,7 @@ async def channel_target_requirements(
                 )
             counterpart = PermissionRequirement(
                 object=MessagingCounterpartPermissionObject(
-                    instance_id=ctx.instance_id,
+                    instance_id=authority.instance_id,
                     account=account,
                     counterpart_kind=MessagingCounterpartKind.CHAT,
                     counterpart_id=descriptor.session,
@@ -117,7 +263,7 @@ async def channel_target_requirements(
                 level=level,
             )
             requirements.append(counterpart)
-            if await owns_setup_counterpart(ctx, account, descriptor.session):
+            if await authority.owns_counterpart(account, descriptor.session):
                 ownership.append(counterpart)
             binding = PreparedAccountDeliveryBinding(account=account)
         targets.append(

@@ -191,7 +191,9 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.prepared_communication_targets import (
     RequesterApprovalTargets,
+    StepChannelTargetAuthority,
     channel_target_requirements,
+    context_secret_revisions,
 )
 from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace
 from perdura.app.secret_materialization import (
@@ -897,7 +899,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 targets,
                 members,
             ) = await channel_target_requirements(
-                ctx,
+                StepChannelTargetAuthority(ctx),
                 channel_owner=owner,
                 channel_id=intent.channel_id,
                 sender_endpoint_id=target.sender_endpoint_id,
@@ -1064,10 +1066,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return self._communication().setup_person_for_conversation(account, chat_id)
 
     def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
-        return {
-            str(item.name): item.revision
-            for item in self.snapshot().record.declarations.secret_bindings
-        }
+        return context_secret_revisions(self.snapshot())
 
     def accepted_channel_send_result(self, arguments: JsonObject) -> JsonObject | None:
         state = self.snapshot()

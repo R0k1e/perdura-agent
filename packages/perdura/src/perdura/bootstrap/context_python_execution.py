@@ -103,7 +103,7 @@ from perdura.kernel.execution.profile_config import (
     model_streams_completion,
 )
 from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import ContextId, OccurredAt
 
 
 @dataclass(frozen=True)
@@ -147,6 +147,13 @@ class ContextPythonRuntimeFactory:
     deadline: Callable[[], LocalDeadline]
     storage_available: Callable[[], bool]
     spare_processes: SpareSandboxProcesses | None = None
+
+    async def im_operations(self, context_id: ContextId) -> IMOperationPort:
+        """The accounts one Context can use now, for a call without a Run."""
+
+        return await self.scoped_im.effective_operations(
+            setup_operations=self.setup_im, context_id=context_id, run_id=None
+        )
 
     @asynccontextmanager
     async def __call__(

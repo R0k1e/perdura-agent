@@ -56,7 +56,7 @@ from perdura.abi.plugin.channel import (
     ChannelOperation,
     ChannelSendIntent,
 )
-from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     REGISTER_EVENT_SUBSCRIPTION,
@@ -84,7 +84,6 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
-    ChannelPermissionObject,
     ContextPermissionObject,
     PermissionDeniedError,
     PermissionLevel,
@@ -123,12 +122,19 @@ from perdura.app.context_delegation import (
     terminal_result,
 )
 from perdura.app.context_maintenance import request_maintenance
+from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
     interaction_request_lifecycle,
 )
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
+from perdura.app.prepared_communication_targets import (
+    ContextChannelTargetAuthority,
+    channel_endpoints,
+    channel_owner_context,
+    channel_target_requirements,
+)
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
@@ -195,8 +201,10 @@ from perdura.infra.telemetry.otel import get_tracer
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
+    DirectDeliveryTarget,
     PostCommunicationMessage,
 )
+from perdura.kernel.communication.messages import ImDeliveryTarget
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     InteractionRequestContent,
@@ -311,6 +319,7 @@ from perdura.primitive.identities import (
     ChannelId,
     CommandId,
     ContextId,
+    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -1002,7 +1011,7 @@ class ContextCodeEffects:
                         "A reply must answer a message of the same Channel"
                     )
             if message_by_id(communication, message_id) is None:
-                await self._require_channel_held(
+                targets, members = await self._require_channel_held(
                     state, channel_id, PermissionLevel.READ_WRITE
                 )
                 occurred_at = runtime.clock()
@@ -1028,6 +1037,8 @@ class ContextCodeEffects:
                             origin=None,
                             alert=intent.alert,
                             code_run_id=str(claim.code_run_id),
+                            delivery_targets=targets,
+                            expected_members=members,
                         ),
                     ),
                     deadline=deadline,
@@ -1047,22 +1058,43 @@ class ContextCodeEffects:
 
     async def _require_channel_held(
         self, state: ContextState, channel_id: ChannelId, level: PermissionLevel
-    ) -> None:
-        policy = await self.runtime.configurations.runtime_file_policy(state)
-        channel = PermissionRequirement(
-            object=ChannelPermissionObject(
-                instance_id=policy.instance_id,
-                context_id=self.context_id,
-                channel_id=channel_id,
+    ) -> tuple[tuple[DirectDeliveryTarget, ...], tuple[EndpointId, ...]]:
+        """Check the Channel and every account and peer behind it.
+
+        Returns the checked delivery targets and the Channel's members, which a
+        post states so its commit and each delivery hold to what was checked.
+        """
+
+        runtime = self.runtime
+        policy = await runtime.configurations.runtime_file_policy(state)
+        configuration = await runtime.configurations.configuration_for_held(state)
+        (
+            requirements,
+            ownership,
+            targets,
+            members,
+        ) = await channel_target_requirements(
+            ContextChannelTargetAuthority(
+                state,
+                configuration,
+                runtime.configurations.runtime_for(configuration).registry,
+                runtime.secret_backend,
+                await runtime.im_operations(self.context_id),
+                policy.instance_id,
             ),
+            channel_owner=channel_owner_context(state, channel_id),
+            channel_id=channel_id,
+            sender_endpoint_id=context_endpoint_id(self.context_id),
+            endpoints=channel_endpoints(state, channel_id),
             level=level,
         )
-        decision = policy.resolve((channel,), ownership=(channel,))
+        decision = policy.resolve(requirements, ownership=ownership)
         if not decision.permits_effect:
             raise PermissionDeniedError(
                 tuple(dict.fromkeys((*decision.denied, *decision.missing))),
                 refusal=decision.refusal,
             )
+        return targets, members
 
     async def _read_channel(
         self,
@@ -1562,7 +1594,21 @@ class ContextCodeEffects:
             raise PermissionError("A card needs a person in the Channel")
         if message_by_id(communication, message_id) is not None:
             return message_id
-        await self._require_channel_held(state, channel_id, PermissionLevel.READ_WRITE)
+        targets, members = await self._require_channel_held(
+            state, channel_id, PermissionLevel.READ_WRITE
+        )
+        if not isinstance(card, ApprovalRequest):
+            operations = await runtime.im_operations(self.context_id)
+            for target in targets:
+                provider = target.provider_target
+                if (
+                    isinstance(provider, ImDeliveryTarget)
+                    and provider.provider != DASHBOARD_PLATFORM
+                ):
+                    operations.require_interaction_supported(
+                        endpoint_id=target.endpoint_id,
+                        interaction=render_interaction_request(card),
+                    )
         await runtime.contexts.submit(
             self.context_id,
             Command(
@@ -1583,6 +1629,8 @@ class ContextCodeEffects:
                     reply_to=None,
                     origin=None,
                     code_run_id=code_run_id,
+                    delivery_targets=targets,
+                    expected_members=members,
                 ),
             ),
             deadline=deadline,

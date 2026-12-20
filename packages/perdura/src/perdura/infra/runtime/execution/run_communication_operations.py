@@ -57,7 +57,13 @@ from perdura.app.im_session_attachment import (
     im_session_conversation_name,
 )
 from perdura.app.interaction_use_cases import sent_message_delivery
-from perdura.app.prepared_communication_targets import channel_target_requirements
+from perdura.app.prepared_communication_targets import (
+    StepChannelTargetAuthority,
+    channel_endpoints,
+    channel_owner_context,
+    channel_target_requirements,
+    setup_person_for_conversation,
+)
 from perdura.infra.runtime.execution.run_work_operations import RunMessageContext
 from perdura.kernel.communication.channel_commands import (
     ADD_MEMBER,
@@ -204,20 +210,8 @@ class RunCommunicationOperations:
     ]:
         self.require_member(channel_id)
         state = self.context.snapshot()
-        owners = {
-            item.source_context_id
-            for item in state.conversation_inputs
-            if item.channel_id == channel_id
-            and item.source_context_id != self.context.context_id
-        }
-        if len(owners) > 1:
-            raise ValueError("A Channel requires one canonical owning Context")
-        owner = next(iter(owners)) if owners else self.context.context_id
-        endpoints = tuple(
-            state.communication.endpoint(item.endpoint_id).endpoint
-            for item in state.communication.memberships
-            if item.channel_id == channel_id
-        )
+        owner = channel_owner_context(state, channel_id)
+        endpoints = channel_endpoints(state, channel_id)
         existing = {endpoint.endpoint_id for endpoint in endpoints}
         endpoints = (
             *endpoints,
@@ -228,7 +222,7 @@ class RunCommunicationOperations:
             ),
         )
         return await channel_target_requirements(
-            ctx,
+            StepChannelTargetAuthority(ctx),
             channel_owner=owner,
             channel_id=channel_id,
             sender_endpoint_id=self.sender_endpoint_id,
@@ -723,21 +717,7 @@ class RunCommunicationOperations:
         account: MessagingAccountPermissionObject,
         chat_id: str,
     ) -> str | None:
-        for row in self.context.snapshot().communication.endpoints:
-            descriptor = row.endpoint.descriptor
-            if (
-                isinstance(descriptor, ImEndpointDescriptor)
-                and descriptor.session == chat_id
-                and descriptor.setup_account == account
-                and descriptor.setup_person
-                and descriptor.owner_context_id == self.context.context_id
-                and descriptor.profile_id
-                == gateway_profile_id(
-                    account.owner, account.platform, account.profile_name
-                )
-            ):
-                return descriptor.setup_person
-        return None
+        return setup_person_for_conversation(self.context.snapshot(), account, chat_id)
 
     async def post_setup_person_greeting(
         self,

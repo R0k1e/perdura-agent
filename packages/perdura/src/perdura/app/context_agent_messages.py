@@ -21,7 +21,10 @@ from perdura.abi.plugin.permission import PermissionLevel, PermissionRequirement
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
-from perdura.app.prepared_communication_targets import channel_target_requirements
+from perdura.app.prepared_communication_targets import (
+    StepChannelTargetAuthority,
+    channel_target_requirements,
+)
 from perdura.app.reclaimed_workspace_reopening import (
     ReclaimedWorkspaceSender,
     deliver_to_workspace,
@@ -178,7 +181,7 @@ class ContextAgentMessages:
             targets,
             members,
         ) = await channel_target_requirements(
-            ctx,
+            StepChannelTargetAuthority(ctx),
             channel_owner=request.context_id,
             channel_id=channel_id,
             sender_endpoint_id=sender,
