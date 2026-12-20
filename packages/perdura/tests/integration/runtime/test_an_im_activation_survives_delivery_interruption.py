@@ -9,7 +9,10 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.builtin_plugins import builtin_plugin_module
+from helpers.builtin_plugins import (
+    builtin_plugin_module,
+    builtins_with_edited_source,
+)
 from helpers.context_completion import (
     wait_for_store_completion,
 )
@@ -52,6 +55,10 @@ from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_discovery_source import IMDiscoverySource
 from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.bootstrap import application_host
+from perdura.infra.runtime.builtin_plugin_packages import (
+    canonical_builtin_plugin_packages,
+)
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.communication.models import ImEndpointDescriptor, TextMessageContent
 from perdura.kernel.context.state import ContextState
@@ -557,14 +564,20 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("cut", "outcome"),
+    ("cut", "outcome", "upgraded"),
     [
-        ("acknowledged", OperationOutcome.SUCCEEDED),
-        ("attempting", OperationOutcome.OUTCOME_UNKNOWN),
+        ("acknowledged", OperationOutcome.SUCCEEDED, False),
+        ("attempting", OperationOutcome.OUTCOME_UNKNOWN, False),
+        # A Handle an earlier Run holds is read after its Builtins changed.
+        ("acknowledged", OperationOutcome.SUCCEEDED, True),
     ],
 )
 async def test_restart_uses_the_committed_delivery_outcome_without_resending(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str, outcome: OperationOutcome
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cut: str,
+    outcome: OperationOutcome,
+    upgraded: bool,
 ) -> None:
     root = tmp_path / f"restart-{cut}"
     async with scripted_inference(
@@ -577,6 +590,16 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
         assert counter.read_text().splitlines() == ["send"]
         gate = _SendGate(counter, hold=False)
         _install_provider(monkeypatch, gate)
+        if upgraded:
+            shipped = canonical_builtin_plugin_packages()
+            edited = builtins_with_edited_source(
+                tmp_path / "upgraded",
+                shipped,
+                frozenset(str(item.manifest.name) for item in shipped),
+            )
+            monkeypatch.setattr(
+                application_host, "shipped_builtin_plugin_packages", lambda: edited
+            )
         async with open_lane_host(root) as host:
             resumed = await host.http.get(f"/ui-api/v1/contexts/{evidence.context_id}")
             assert resumed.status_code == 200, resumed.text

@@ -205,13 +205,18 @@ WorkItems, subscriptions, communication, results and resources in the closed
 `CONTEXT_STATE_PARTITIONS` catalog. Disabled declarations have their own keyed
 records; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
-that execution. The owning Context stores each canonical configuration body once
-in the keyed `context.run_configuration` partition. Admission, lifecycle
-history, and the execution partition refer to it by SHA-256 and UTF-8 byte
-length. Body and reference commit together. Typed history resolves exact
-references by key in the same owner, checks the content and the referring
-command's committed range, and restores the admitted configuration. Raw history
-returns the stored reference.
+that execution. Admission, lifecycle history, and the execution partition refer
+to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The
+owning Context stores each configuration once under that digest in the keyed
+`context.run_configuration` partition: the revisions of its lineage, its short
+fields, and the content digest of each longer field. Each such field is kept
+once in `context.run_configuration_part`, so a settings change adds one small
+record and the fields it changed. A body an earlier release stored whole stays
+as it is and is read as it is. Configuration, parts and reference commit
+together. Typed history resolves exact references by key in the same owner,
+puts the parts back, checks the content and the referring command's committed
+range, and restores the admitted configuration. Raw history returns the stored
+reference.
 
 ## Immutable raw history
 

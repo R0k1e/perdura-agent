@@ -14,6 +14,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.dashboard.plugins import (
     DashboardPluginConfigFieldView,
     DashboardPluginConfigView,
+    DashboardRefusedPluginConfigView,
 )
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from pydantic import TypeAdapter
@@ -34,6 +35,7 @@ def plugin_config_view(
     inherited_sources: tuple[PluginConfigValueSource, ...],
     inheritance_units: tuple[PluginConfigInheritanceUnit, ...],
     gateway_connections: tuple[dict[str, object], ...],
+    refused_configuration: DashboardRefusedPluginConfigView | None = None,
 ) -> DashboardPluginConfigView:
     name = str(manifest.name)
     provider = (
@@ -87,7 +89,12 @@ def plugin_config_view(
             "editor_kind": editor_kind,
             "values": snapshot.values,
             "runtime_view": snapshot.runtime_view,
-            "config_state": snapshot.config_state,
+            "config_state": (
+                snapshot.config_state
+                if refused_configuration is None
+                else PluginConfigState.REQUIRED
+            ),
+            "refused_configuration": refused_configuration,
             "required": tuple(
                 field_view(field) for field in snapshot.config_schema.required
             ),

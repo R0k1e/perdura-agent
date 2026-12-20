@@ -24,6 +24,7 @@ from perdura.kernel.context.skill.commands import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import InboxInputKind, input_wakes
+from perdura.kernel.execution.step_report_body import STEP_REPORT
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -77,6 +78,16 @@ def context_input_wakes(
         # read with the next input. A connection that keeps failing would
         # otherwise start a Run for every failure.
         return False
+    if name == STEP_REPORT:
+        # What a Step reports is for the next Step of its Run. A Run that
+        # failed or was cancelled has none, and what replaces it answers the
+        # Run's own input.
+        delivery = state.inbox.first_delivery(message_id)
+        if delivery is not None and state.run(delivery.run_id).phase in (
+            RunPhase.FAILED,
+            RunPhase.CANCELLED,
+        ):
+            return False
     if name in (RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED):
         # A Run's admission activates the Skills it carries on, and that Run
         # reads them in its prompt. Only a change inside a running Step chain

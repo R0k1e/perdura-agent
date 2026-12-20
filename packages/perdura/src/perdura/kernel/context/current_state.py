@@ -55,6 +55,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_RESULT_STORE,
     CONTEXT_RUN,
     CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
     CONTEXT_RUN_INBOX_DELIVERY,
     CONTEXT_RUN_INBOX_FRAME,
     CONTEXT_RUN_NAME,
@@ -113,6 +114,13 @@ from perdura.kernel.messaging.actor_state_planning import (
 )
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.run.configuration_parts import (
+    StoredRunConfiguration,
+    configuration_parts,
+    restored_configurations,
+    stored_configuration,
+    stored_configuration_digest,
+)
 from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -144,6 +152,20 @@ def _namespace_head(
     if len(heads) > 1:
         raise ValueError("A Context has at most one namespace head")
     return heads[0] if heads else None
+
+
+def _stored_whole(state: ContextState, configuration: ResolvedContext) -> bool:
+    return configuration_ref(configuration).sha256 in state.whole_run_configurations
+
+
+def _stored_configuration(
+    state: ContextState, configuration: ResolvedContext
+) -> ResolvedContext | StoredRunConfiguration:
+    """The record of one configuration, in the form its store holds it in."""
+
+    if _stored_whole(state, configuration):
+        return configuration
+    return stored_configuration(configuration)
 
 
 CONTEXT_PARTITION_PROJECTIONS: tuple[
@@ -522,7 +544,26 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
             ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RUN_CONFIGURATION.partition,
                 read_segments=lambda state: (
-                    CONTEXT_RUN_CONFIGURATION.segment(state.run_configurations()),
+                    CONTEXT_RUN_CONFIGURATION.derived_segment(
+                        (),
+                        state.run_configurations(),
+                        partial(_stored_configuration, state),
+                        key_of=lambda item: actor_state_record_key(
+                            configuration_ref(item).sha256
+                        ),
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RUN_CONFIGURATION_PART.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RUN_CONFIGURATION_PART.segment(
+                        configuration_parts(
+                            item
+                            for item in state.run_configurations()
+                            if not _stored_whole(state, item)
+                        )
+                    ),
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
@@ -574,6 +615,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_WORKSPACE_GRANTS.partition,
         CONTEXT_SECTIONS_HEAD.partition,
         CONTEXT_SECTION_ENTRY.partition,
+        CONTEXT_RUN_CONFIGURATION_PART.partition,
     }
 )
 
@@ -715,6 +757,7 @@ class _CurrentFields(TypedDict):
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
     superseded_run_configurations: tuple[ResolvedContext, ...]
+    whole_run_configurations: frozenset[str]
     namespace_head: NamespaceLineageEntry | None
     conversation: ConversationLineage
     run_names: tuple[RunNameEntry, ...]
@@ -769,10 +812,10 @@ def _current_fields(
         for rule in declarations.permissions.rules
     ):
         raise ValueError("Persisted permission rule belongs to another Context")
-    configurations = {
-        configuration_ref(config).sha256: config
-        for config in CONTEXT_RUN_CONFIGURATION.payloads(materialization)
-    }
+    stored_configurations = CONTEXT_RUN_CONFIGURATION.payloads(materialization)
+    configurations = restored_configurations(
+        stored_configurations, CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization)
+    )
     stored_runs = CONTEXT_RUN.payloads(materialization)
     named = {run.configuration_ref.sha256 for run in stored_runs}
     if not named <= configurations.keys():
@@ -798,6 +841,11 @@ def _current_fields(
         ),
         "superseded_run_configurations": tuple(
             config for digest, config in configurations.items() if digest not in named
+        ),
+        "whole_run_configurations": frozenset(
+            stored_configuration_digest(item)
+            for item in stored_configurations
+            if isinstance(item, ResolvedContext)
         ),
         "namespace_head": _namespace_head(materialization),
         "conversation": _conversation(materialization),

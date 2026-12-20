@@ -114,10 +114,17 @@ releases one the Host no longer ships unless an active Skill of the Run needs
 it; third-party Plugins of the Run keep their exact pin. The configuration a
 recorded fact names stays stored, so history reads back as it was written. It
 needs no quiescence: nothing is resident yet, and each claimed CodeRun executes
-the configuration it was claimed with. A configuration the shipped Builtin does not
-accept unchanged keeps its pin and records a `context.builtin_pin_retained`
-diagnostic for the person to resolve through ordinary Plugin edits; the
-Context still opens. The next start finds nothing to change.
+the configuration it was claimed with. A configuration the shipped Builtin does
+not accept stays stored for its old digest and out of effect, and each start
+records a `context.builtin_pin_retained` diagnostic with the cause until a
+person configures the Plugin again or a release accepts the values. The
+Context works without it; an unfinished Run that was admitted with it ends
+with the cause. Otherwise the next start finds nothing to change.
+
+A settled Run, a waiting one included, keeps its saved configuration as it was
+admitted. Reads that need its Plugins, such as a Handle it produced, an email
+delivery it routed or its configuration view, resolve its Builtin pins to the
+shipped Builtins (`settled_run_configuration`).
 
 A pin nothing in the running Host answers resolves to no package: no shipped
 Builtin and no stored Catalog package answers its name, which means a Builtin
@@ -257,6 +264,18 @@ the Operation ledger, not the process), and the time of the latest namespace
 commit. Python from an interrupted CodeRun is never resumed or executed again;
 the call stack is not restored. Its settlement is an Inbox input and wakes the
 model by the ordinary wake table.
+
+A Host that runs CodeRuns also settles what an earlier Host left in a Step, and
+runs no Step for it. A call that never began, one awaiting an approval
+included, is recorded as not started; one that had begun is recorded as
+unknown. An interrupted Step is settled as such. The Run that was working then
+fails as stopped, whatever its Step had reached, and its system-recovery
+replacement starts an inference that answers the same original input. That
+replacement comes before any other input that could wake the Context. A Run past
+its last recovery is not replaced. A pausing Run ends paused and a cancelling
+one cancelled, without an inference. Each part repeats after another stop
+until the Run has ended. A decision of a Step is found under the id the store's
+own release gave it, the whole digest or the short one.
 
 A non-open Context or a cancelling CodeRun settles as `cancelled` with the
 recorded cancellation facts and Host-derived Operation evidence. No progress

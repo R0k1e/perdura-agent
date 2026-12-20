@@ -36,8 +36,7 @@ from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import StepId
 from perdura.primitive.identity_span import identity_span
 from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
+    decision_operation_ids,
 )
 from pydantic import ValidationError
 
@@ -237,7 +236,7 @@ def _measured_decision(
     origin = operation.origin
     if not isinstance(origin, StepOperationOrigin):
         return None
-    if operation.operation_id != _decision_id(origin.step_id):
+    if operation.operation_id not in decision_operation_ids(str(origin.step_id)):
         return None
     step = sources.find_step(origin.step_id)
     if step is None:
@@ -246,13 +245,6 @@ def _measured_decision(
     if tokens is None:
         return None
     return recorded_model_id(operation), int(step.seq), tokens
-
-
-def _decision_id(step_id: StepId) -> str:
-    return derive_operation_id(
-        step_id=str(step_id),
-        operation_ordinal=DECISION_OPERATION_ORDINAL,
-    )
 
 
 class _InferenceBuilder:
