@@ -215,7 +215,7 @@ class ContextCodeInferenceExecutor:
         maintenance = is_idle_maintenance(run.invocation)
         if maintenance:
             anchor = None
-        elif run.invocation.communication_origin is not None:
+        elif state.original_invocation(run).communication_origin is not None:
             # Only the owner's Dashboard and a parent handoff anchor the code
             # this inference submits; any other message is an input like the rest.
             anchor = (

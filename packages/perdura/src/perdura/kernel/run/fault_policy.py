@@ -33,7 +33,11 @@ from perdura.kernel.run.commands import (
     FailRun,
 )
 from perdura.kernel.run.definitions import FAIL_RUN
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
+from perdura.kernel.run.failure import (
+    RunFailure,
+    RunFailureClaimOrigin,
+    RunPluginsUnavailable,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -65,7 +69,7 @@ class RunChildFault(BaseModel):
     category: ErrorCategory
     reason: str
     # Whether the Run runtime could not be built because the Host could not make
-    # its environment, which is a different thing to report than a dead actor.
+    # its environment or load its Plugins, which is a different thing to report than a dead actor.
     environment_unavailable: bool = False
     step_started_message_id: MessageId | None = None
     execution: StepExecutionRecord | None = None
@@ -88,7 +92,9 @@ def run_child_fault(
         error_type=type(error).__name__,
         category=error_category(error),
         reason=str(error),
-        environment_unavailable=isinstance(error, TaskEnvironmentUnavailable),
+        environment_unavailable=isinstance(
+            error, TaskEnvironmentUnavailable | RunPluginsUnavailable
+        ),
         step_started_message_id=step_started_message_id,
         execution=(error.execution if isinstance(error, SandboxCrashError) else None),
     )

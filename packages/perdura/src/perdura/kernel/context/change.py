@@ -45,19 +45,20 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibilityContext,
     WakeNever,
 )
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.context.message_visibility_state import context_visibility_state
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     PluginName,
     RuntimeComponentId,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTEXT_CHANGED = parse_message_name("context.changed")
-CONTEXT_CHANGED_SCHEMA_VERSION = SchemaVersion(1)
-"""The one version `ContextChanged` is the payload shape of."""
 
 
 @unique
@@ -309,7 +310,8 @@ def context_changed_message_definition(reducer: MessageReducer) -> MessageDefini
         name=CONTEXT_CHANGED,
         scope=MessageScope.CONTEXT,
         payload=ContextChanged,
-        schema_version=CONTEXT_CHANGED_SCHEMA_VERSION,
+        schema_version=context_message_version(CONTEXT_CHANGED),
+        migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(CONTEXT_CHANGED),
         reducer=reducer,
     )
 
@@ -353,7 +355,6 @@ def context_changed_messages(
 
 __all__ = [
     "CONTEXT_CHANGED",
-    "CONTEXT_CHANGED_SCHEMA_VERSION",
     "CONTEXT_CHANGED_VISIBILITY",
     "ContextChangeKind",
     "ContextChangeLine",

@@ -58,6 +58,10 @@ from perdura.abi.notice.message_visibility import (
     WakeWhen,
 )
 from perdura.abi.plugin.provider import ModelCompletion
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.observation_render import failure_boundary_statement
 from perdura.kernel.execution.run_operation_facts import run_operation_facts
@@ -78,7 +82,6 @@ from perdura.kernel.run.commands import (
     RunWait,
 )
 from perdura.primitive.identities import (
-    SchemaVersion,
     StepSeq,
 )
 
@@ -151,7 +154,8 @@ def step_report_message_definition(reducer: MessageReducer) -> MessageDefinition
         name=STEP_REPORT,
         scope=MessageScope.CONTEXT,
         payload=StepReport,
-        schema_version=SchemaVersion(1),
+        schema_version=context_message_version(STEP_REPORT),
+        migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(STEP_REPORT),
         reducer=reducer,
     )
 

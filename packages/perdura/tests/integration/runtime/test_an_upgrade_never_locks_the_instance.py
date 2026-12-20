@@ -8,8 +8,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from helpers.conversation_runs import permitted_personal_context, post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.payload_bytes import (
@@ -195,3 +201,59 @@ def test_a_stored_package_the_build_rejects_is_refused_and_removable(
     assert [
         [(item["name"], item["version"]) for item in fact["releases"]] for fact in facts
     ] == [[(_NAME, _VERSION)]]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["step", "native"])
+async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
+    asynchronous: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if asynchronous:
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    content = build_canonical_plugin_package(_write_source(tmp_path / "app")).content
+    instance = tmp_path / "instance"
+    async with scripted_inference(instance, monkeypatch, ()) as inference:
+        inference.hold_first_response()
+        async with open_lane_host(instance) as host:
+            personal = await permitted_personal_context(host)
+            admitted = await host.http.post(
+                "/ui-api/v1/plugins/package",
+                files={"file": ("package.zip", content, "application/zip")},
+                headers={"Idempotency-Key": "admit-tally"},
+            )
+            assert admitted.status_code == 200, admitted.text
+            plugins = await host.http.get(f"/ui-api/v1/contexts/{personal}/plugins")
+            bound = await host.http.patch(
+                f"/ui-api/v1/contexts/{personal}/plugins/{_NAME}/binding",
+                json={
+                    "expected_revision": plugins.json()["revision"],
+                    "decision": "bind",
+                    "version": _VERSION,
+                },
+                headers={"Idempotency-Key": "bind-tally"},
+            )
+            assert bound.status_code == 200, bound.text
+            await post_directed_message(host, personal, "Hello")
+            stopped = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=personal,
+                predicate=lambda state: bool(state.runs),
+                what="the Run to be admitted",
+            )
+            assert stopped.runs[-1].settled_at is None
+        inference.release_first_response()
+        _store_as_an_earlier_build_did(instance)
+
+        async with open_lane_host(instance) as host:
+            opened = await host.http.get("/ui-api/v1/personal-context")
+            assert opened.status_code == 200, opened.text
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=personal,
+                predicate=lambda state: state.runs[0].settled_at is not None,
+                what="the Run to end",
+            )
+    run = state.runs[0]
+    assert run.phase is RunPhase.FAILED
+    assert run.error is not None
+    assert _NAME in run.error.developer.summary

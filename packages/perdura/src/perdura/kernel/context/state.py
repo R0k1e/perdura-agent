@@ -74,6 +74,7 @@ from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
     SETTLED_RUN_PHASES,
+    RunInvocation,
     RunNameEntry,
     RunNameRecord,
     RunRecord,
@@ -115,6 +116,9 @@ class ContextState(BaseModel):
     delivery: DeliveryState = DeliveryState()
     conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
+    # Configurations a Run had before its Builtins followed a new release. The
+    # facts recorded until then still name them.
+    superseded_run_configurations: tuple[ResolvedContext, ...] = ()
     steps: tuple[StepProjection, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.
@@ -173,8 +177,48 @@ class ContextState(BaseModel):
             raise ValueError(f"Run is absent: {run_id}")
         return self.runs[position]
 
+    def original_invocation(self, run: RunRecord) -> RunInvocation:
+        """The invocation whose input a Run answers: its own, or what it recovers."""
+
+        invocation = run.invocation
+        while invocation.recovery_of is not None:
+            invocation = self.run(invocation.recovery_of).invocation
+        return invocation
+
     def run_configurations(self) -> tuple[ResolvedContext, ...]:
-        return _INDEXES.of(self, lambda: _index(self)).configurations
+        """Every configuration a recorded fact of this Context names."""
+
+        named = _INDEXES.of(self, lambda: _index(self)).configurations
+        if not self.superseded_run_configurations:
+            return named
+        return _distinct((*self.superseded_run_configurations, *named))
+
+    def with_run_configurations(
+        self, configurations: Mapping[RunId, ResolvedContext]
+    ) -> ContextState:
+        """Replace some Runs' configurations and keep the ones facts name."""
+
+        recorded = self.run_configurations()
+        runs = tuple(
+            run
+            if (configuration := configurations.get(run.invocation.run_id)) is None
+            else run.model_copy(update={"configuration": configuration})
+            for run in self.runs
+        )
+        current = {
+            configuration_ref(config).sha256
+            for config in _distinct_configurations(runs)
+        }
+        return self.model_copy(
+            update={
+                "runs": runs,
+                "superseded_run_configurations": tuple(
+                    config
+                    for config in recorded
+                    if configuration_ref(config).sha256 not in current
+                ),
+            }
+        )
 
     def prepare_execution_indexes(self) -> None:
         """Build indexes of recovered state before the Context starts accepting commands."""
@@ -1091,9 +1135,14 @@ def _require_namespace_producer(
 def _distinct_configurations(
     runs: tuple[RunRecord, ...],
 ) -> tuple[ResolvedContext, ...]:
+    return _distinct(run.configuration for run in runs)
+
+
+def _distinct(
+    configurations: Iterable[ResolvedContext],
+) -> tuple[ResolvedContext, ...]:
     distinct: dict[str, ResolvedContext] = {}
-    for run in runs:
-        config = run.configuration
+    for config in configurations:
         distinct.setdefault(configuration_ref(config).sha256, config)
     return tuple(distinct.values())
 

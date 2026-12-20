@@ -21,7 +21,7 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
 )
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.run.models import RunRecord
@@ -72,6 +72,12 @@ class _CurrentPolicy(ContextRuntimeQueries):
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         )
+
+    async def configuration_for_held(
+        self, state: ContextState, run_id: RunId | None = None
+    ) -> ResolvedContext:
+        self.coordinator.require_held()
+        return (state.runs[-1] if run_id is None else state.run(run_id)).configuration
 
 
 class _CurrentFilesystem(CurrentRunFilesystem):

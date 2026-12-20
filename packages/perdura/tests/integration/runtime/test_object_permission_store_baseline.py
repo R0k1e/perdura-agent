@@ -31,6 +31,7 @@ from perdura.infra.persistence.message_log.schema import (
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.events.registration import cancelled_commands_program
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 
 from tools.perdura_development.scripts.generation.capture_current_message_log_fixture import (
@@ -77,10 +78,11 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
             restored.events.require(TIMER_SUBSCRIPTION).subscription.source,
             TimerAtSource,
         )
-        # Their retained message actions become firings that wake the model.
+        # Their retained message actions still hand the model a text.
         for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
             record = restored.events.require(subscription_id)
-            assert record.subscription.action is None
+            assert record.subscription.action is not None
+            assert "raise NeedsDecision(" in record.subscription.action.code
             assert record.status is EventSubscriptionStatus.ACTIVE
     finally:
         await log.close()
@@ -118,8 +120,12 @@ async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
         await log.close()
     for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
         record = restored.events.require(subscription_id)
-        assert record.subscription.action is None
         assert record.status is EventSubscriptionStatus.CANCELLED
+    named = cancelled_commands_program(restored.events)
+    assert named is not None
+    subscription_ids, program = named
+    assert set(subscription_ids) == {FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION}
+    assert "print(1)" in program
 
 
 @pytest.mark.anyio
@@ -182,7 +188,8 @@ async def test_a_packed_revision_three_store_retires_its_program_action(tmp_path
     finally:
         await log.close()
     record = restored.events.require(FILE_SUBSCRIPTION)
-    assert record.subscription.action is None
+    assert record.subscription.action is not None
+    assert record.subscription.action.code.count("print(1)") == 200
     assert record.status is EventSubscriptionStatus.CANCELLED
 
 

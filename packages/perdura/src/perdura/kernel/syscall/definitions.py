@@ -12,6 +12,10 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.handle_ready import HandleReady
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -72,7 +76,7 @@ from perdura.kernel.syscall.step_decision_command import (
     project_step_decision_request_fingerprint,
 )
 from perdura.primitive.derived_index import DerivedIndex
-from perdura.primitive.identities import PluginName, RunId, SchemaVersion
+from perdura.primitive.identities import PluginName, RunId
 from pydantic import BaseModel
 
 
@@ -440,14 +444,15 @@ def _decoded_visible_payload(
 def syscall_message_definitions(
     reducer: SyscallMessageReducer,
 ) -> tuple[MessageDefinition, ...]:
-    """Every canonical Syscall fact at schema version 1."""
+    """Every canonical Syscall fact at its current schema version."""
 
     return tuple(
         MessageDefinition(
             name=name,
             scope=MessageScope.CONTEXT,
             payload=payload,
-            schema_version=SchemaVersion(1),
+            schema_version=context_message_version(name),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
             reducer=reducer,
         )
         for name, payload in SYSCALL_PAYLOADS

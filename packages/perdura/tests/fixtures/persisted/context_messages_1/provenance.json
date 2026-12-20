@@ -1,0 +1,11 @@
+{
+  "contract_owner": "message_log_generation",
+  "fixture_version": 1,
+  "producer_commit": "22677c9fb13d64541da6c7156a274d0d8d4954ec",
+  "artifacts": [
+    {
+      "path": "payloads.json",
+      "sha256": "b3fdd7f9a155ac5c821de50aa3c8e9c3731c26c9d8c504986a0f045ba7a673cf"
+    }
+  ]
+}
