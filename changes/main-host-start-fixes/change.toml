@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "main-host-start-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Two moments in which a Host that should start or be restarted is not: a Host that dies between announcing it is ready and telling its supervisor, and a Host that starts while a status query holds the Instance lock."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-20
+statement = "Authorized opening the fix batch for main."
+
+[change.contract]
+version = 1
+approved_base = "c15c378ad3188c81ca80c2bd80cbc67a228013bc" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Host that announced it is ready is restarted when it dies, at whatever moment it dies."
+acceptance = ["A Host killed the moment its ready line is written is restarted by its supervisor."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Asking for an Instance's status never makes a starting Host fail."
+acceptance = ["A Host that starts while another process observes the lock starts.", "Two Hosts still cannot hold one Instance, and a dead holder is still reported as dead."]
+
+[change.contract.autonomy]
+allowed = ["Change the order of the ready signal and the way the lock is observed"]
+requires_confirmation = ["Weakening the exclusive ownership of an Instance"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each with a forced order that fails first, then fix the owner module."
