@@ -213,7 +213,10 @@ class RetryWrappedLLMService:
                 # The host has already asked this wait to end. Another
                 # provider call would spend the stop budget on a retry.
                 raise _stopped_by_host(
-                    model_name=model_name, attempt=attempt, during="before_attempt"
+                    model_name=model_name,
+                    attempt=attempt,
+                    during="before_attempt",
+                    calls=prior_attempts,
                 )
             remaining = deadline.remaining_seconds(anyio.current_time())
             if remaining <= 0.0:
@@ -235,6 +238,7 @@ class RetryWrappedLLMService:
                     request_kwargs=request_kwargs,
                     remaining=remaining,
                     attempt=attempt,
+                    prior_attempts=prior_attempts,
                 )
             except TimeoutError:
                 # The call was made and cancelled; whatever it measured is
@@ -279,6 +283,7 @@ class RetryWrappedLLMService:
                     attempt=attempt,
                     during="attempt",
                     attempt_error=error,
+                    calls=(*prior_attempts, *error.calls()),
                 )
             if prior_attempts:
                 error = error.model_copy(
@@ -376,6 +381,7 @@ class RetryWrappedLLMService:
                             model_name=model_name,
                             attempt=attempt,
                             during="retry_backoff",
+                            calls=prior_attempts,
                         )
             except TimeoutError:
                 return Failure(
@@ -400,6 +406,7 @@ class RetryWrappedLLMService:
         request_kwargs: dict[str, object] | None,
         remaining: float,
         attempt: int,
+        prior_attempts: tuple[ProviderAttempt, ...],
     ) -> InferenceResult:
         """One provider call, ended by its deadline or this host's stop.
 
@@ -442,7 +449,10 @@ class RetryWrappedLLMService:
             return result
         if provider_stop_marked():
             raise _stopped_by_host(
-                model_name=model_name, attempt=attempt, during="attempt"
+                model_name=model_name,
+                attempt=attempt,
+                during="attempt",
+                calls=prior_attempts,
             )
         error = settled.get("error")
         if isinstance(error, Exception):
@@ -671,6 +681,7 @@ def _stopped_by_host(
     model_name: str,
     attempt: int,
     during: str,
+    calls: tuple[ProviderAttempt, ...],
     attempt_error: ProviderError | None = None,
 ) -> ProviderRequestStopped:
     """Log that this host's stop ended the request, and the exception ending it.
@@ -690,7 +701,8 @@ def _stopped_by_host(
     )
     return ProviderRequestStopped(
         f"the host stop ended the inference request model={model_name!r} "
-        f"attempt={attempt} during={during}"
+        f"attempt={attempt} during={during}",
+        calls=calls,
     )
 
 

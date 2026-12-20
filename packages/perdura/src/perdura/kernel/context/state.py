@@ -30,9 +30,11 @@ from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
     CodeRunSettlement,
     CodeRunState,
     CodeRunStillRunning,
+    InferenceContextFull,
 )
 from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.conversation import (
@@ -81,6 +83,7 @@ from perdura.kernel.run.models import (
 )
 from perdura.kernel.run.progress_history import StepProgressHistory
 from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
@@ -1006,6 +1009,10 @@ class ContextState(BaseModel):
                 reminder = CodeRunStillRunning.model_validate(frame.payload)
                 if reminder.context_id != self.record.context_id:
                     raise ValueError("Code reminder input requires its owning Context")
+            elif frame.meta.name == INFERENCE_CONTEXT_FULL:
+                full = InferenceContextFull.model_validate(frame.payload)
+                if full.context_id != self.record.context_id:
+                    raise ValueError("Full inference input requires its owning Context")
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(
                     "owner_context_id"
@@ -1013,6 +1020,10 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
+            elif frame.meta.name in CALL_END_MESSAGE_NAMES:
+                # The end of a call whose code no longer awaited it.
+                if not isinstance(frame.payload, dict):
+                    raise ValueError("Call input requires the end of its own call")
             elif frame.meta.name in _DELEGATION_INPUT_NAMES:
                 # A delegation's result, recorded by the delegator, and a
                 # request to stop delegated work, recorded by its owner.

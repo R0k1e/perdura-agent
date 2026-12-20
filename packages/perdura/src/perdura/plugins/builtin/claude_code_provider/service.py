@@ -591,6 +591,8 @@ class ClaudeCodeSubscriptionService:
             messages = apply_anthropic_prompt_cache_directive(
                 messages,
                 raw_cache_directive,
+                routing_one_hour=self.model_config.args.get("routing_cache_ttl")
+                == "1h",
                 realize=frozenset(
                     {
                         AnthropicCacheBoundaryKind.ROUTING,

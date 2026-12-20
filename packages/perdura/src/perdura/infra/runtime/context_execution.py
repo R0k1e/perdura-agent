@@ -89,6 +89,7 @@ from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_GOAL_CHANGED,
     CodeRunClaim,
     CodeRunOrigin,
     CodeRunOutcome,
@@ -110,6 +111,10 @@ from perdura.kernel.context.events.registration import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import (
+    calls_left_by_code,
+    outlived_its_code,
+)
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
@@ -163,6 +168,7 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
@@ -213,9 +219,12 @@ from perdura.kernel.run.interrupted_step_recovery import (
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    code_run_security,
     run_activation,
     run_rebind_authority,
     same_runtime_binding,
+    with_run_security,
 )
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
@@ -224,6 +233,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -294,6 +304,7 @@ class _RunningCode:
     control_revision: int
     control_message_id: MessageId | None
     policy: CurrentFilePolicy
+    security: RunSecurityOverrides
     execute: ExecuteCodeRun
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
@@ -335,6 +346,20 @@ class CodeRunRuntimeFactory(Protocol):
     def __call__(
         self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
     ) -> AbstractAsyncContextManager[ExecuteCodeRun]: ...
+
+
+class CodeRunHandleWork(Protocol):
+    """The Handle Operations code started, which outlive its CodeRun and process."""
+
+    def owns(self, context_id: ContextId, operation_id: OperationId) -> bool: ...
+
+    async def release_context(self, context_id: ContextId) -> None: ...
+
+
+class ContinueCodeCalls(Protocol):
+    """Finish the calls of ended code that a person decided on."""
+
+    async def __call__(self, context_id: ContextId) -> None: ...
 
 
 class ExecuteContextInference(Protocol):
@@ -466,6 +491,8 @@ class ContextRunLoop:
         code_capacity: CodeResidencyPool,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
+        code_work: CodeRunHandleWork | None = None,
+        continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
@@ -491,6 +518,8 @@ class ContextRunLoop:
         self._code_capacity = code_capacity
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
+        self._code_work = code_work
+        self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
@@ -501,6 +530,7 @@ class ContextRunLoop:
         self._code_value_lock = anyio.Lock()
         self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
+        self._code_ended = anyio.Event()
         self._code_residency_broken = False
         self._dispatching: MessageId | None = None
         self._refused_command: CommandId | None = None
@@ -701,6 +731,7 @@ class ContextRunLoop:
         if current.attempt is None:
             command_id = derive_downstream_command_id(self._anchor(current), FAIL_RUN)
             request = error if isinstance(error, InferenceRequestFailed) else None
+            limit = None if request is None else request.limit
             await self._submit_retry(
                 Command(
                     command_id=command_id,
@@ -723,8 +754,11 @@ class ContextRunLoop:
                             model_failure=None
                             if request is None
                             else request.model_failure,
+                            limit=limit,
                         ),
-                        origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
+                        origin=RunFailureClaimOrigin.SYSTEM_TERMINAL
+                        if limit is None
+                        else RunFailureClaimOrigin.SYSTEM_LIMIT,
                         execution_evidence=evidence,
                         message_id=derive_message_id(command_id, 0),
                         occurred_at=self._clock(),
@@ -1671,17 +1705,88 @@ class ContextRunLoop:
     async def _reconcile_code_effects(
         self, state: ContextState, claim: CodeRunClaim
     ) -> None:
+        """Settle what this CodeRun left unsettled and nothing still runs.
+
+        A Handle whose work goes on records its own end, however its code
+        ended. A call that waits for an approval stays open for its answer.
+        """
+
         for operation in state.current_operations.operations:
             origin = operation.origin
             if (
                 isinstance(origin, CodeRunOperationOrigin)
                 and origin.claim_message_id == claim.claim_id
+                and not (
+                    self._code_work is not None
+                    and self._code_work.owns(self.context_id, operation.operation_id)
+                )
             ):
                 decision = self._operation_recovery(
                     operation, occurred_at=self._clock()
                 )
                 if decision.command is not None:
                     await self._submit_retry(decision.command)
+
+    async def _settle_lost_code_calls(self, state: ContextState) -> None:
+        """End the calls of ended code that the last Host lost while they ran."""
+
+        for operation in state.current_operations.operations:
+            if operation.phase is OperationPhase.EXECUTING and outlived_its_code(
+                state, operation
+            ):
+                decision = self._operation_recovery(
+                    operation, occurred_at=self._clock()
+                )
+                if decision.command is not None:
+                    await self._submit_retry(decision.command)
+
+    async def _continue_calls(self, continue_calls: ContinueCodeCalls) -> None:
+        """Go on with the approved calls whose code has ended, as answers arrive."""
+
+        subscription = self._contexts.subscribe(self.context_id)
+        try:
+            while not self._stopping:
+                state = await self._contexts.current(self.context_id)
+                if state.record.lifecycle is not ContextLifecycle.OPEN:
+                    return
+                if calls_left_by_code(state):
+                    try:
+                        await continue_calls(self.context_id)
+                    except Exception:
+                        # The call is durable: the next change tries it again.
+                        logger.exception(
+                            "Calls of ended code could not continue; context_id={}",
+                            self.context_id,
+                        )
+                await subscription.receive()
+        finally:
+            with anyio.CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _release_code_work(self) -> None:
+        """Stop the Handles code left running, and settle what they leave open."""
+
+        if self._code_work is None:
+            return
+        await self._code_work.release_context(self.context_id)
+        try:
+            state = await self._contexts.current(self.context_id)
+            for operation in state.current_operations.operations:
+                if (
+                    isinstance(operation, NativeOperationRecord)
+                    and isinstance(operation.origin, CodeRunOperationOrigin)
+                    and operation.host_handle_source_operation_id is not None
+                ):
+                    decision = self._operation_recovery(
+                        operation, occurred_at=self._clock()
+                    )
+                    if decision.command is not None:
+                        await self._submit_retry(decision.command)
+        except (ContextCommandRefused, ContextRuntimeUnavailableError):
+            # The next start of this Context settles what it could not record.
+            logger.warning(
+                "Released Handles stay unsettled; context_id={}", self.context_id
+            )
 
     async def _settle_code_run(
         self,
@@ -1887,12 +1992,15 @@ class ContextRunLoop:
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
         changes or a CodeRun leaves it unusable, and is reclaimed after it has
-        run nothing for the configured idle period.
+        run nothing for the configured idle period. It runs under one request's
+        flags at a time: code of a request with other flags waits for the code
+        that is running, then gets a process of its own.
         """
 
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
         resident_policy: CurrentFilePolicy | None = None
+        resident_security: RunSecurityOverrides = {}
         event_cursor = LogPosition(0)
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
@@ -1949,6 +2057,11 @@ class ContextRunLoop:
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
+                        security = code_run_security(state, submission)
+                        if self._code_running and security != resident_security:
+                            self._code_ended = anyio.Event()
+                            await _receive_unless(subscription, self._code_ended)
+                            continue
                         control_revision = state.record.control_revision
                         control_message_id = state.record.control_message_id
                         try:
@@ -1963,11 +2076,13 @@ class ContextRunLoop:
                             continue
                         try:
                             state = await self._contexts.current(self.context_id)
-                            file_policy = (
-                                await self._configurations.runtime_file_policy(state)
+                            file_policy = with_run_security(
+                                await self._configurations.runtime_file_policy(state),
+                                security,
                             )
                             if execute is not None and (
                                 resident_policy is None
+                                or security != resident_security
                                 or not file_policy.keeps_authority_of(resident_policy)
                             ):
                                 for active in tuple(self._code_running.values()):
@@ -1980,6 +2095,7 @@ class ContextRunLoop:
                                 await residency.aclose()
                                 execute = None
                             resident_policy = file_policy
+                            resident_security = security
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
                             if execute is None:
@@ -2012,6 +2128,7 @@ class ContextRunLoop:
                             control_revision=control_revision,
                             control_message_id=control_message_id,
                             policy=file_policy,
+                            security=security,
                             execute=execute,
                         )
                         self._code_running[claim.claim_id] = active
@@ -2021,7 +2138,10 @@ class ContextRunLoop:
                         runs.cancel_scope.cancel()
         finally:
             with anyio.CancelScope(shield=True):
-                await subscription.aclose()
+                try:
+                    await self._release_code_work()
+                finally:
+                    await subscription.aclose()
 
     async def _run_code(
         self, active: _RunningCode, submission: CodeRunSubmission
@@ -2076,6 +2196,7 @@ class ContextRunLoop:
             logger.exception("Code executor lost its claim: {}", claim.claim_id)
         finally:
             self._code_running.pop(claim.claim_id, None)
+            self._code_ended.set()
             if not settled:
                 # The process may still be running this CodeRun's code, so it
                 # is closed once nothing else runs there.
@@ -2204,9 +2325,12 @@ class ContextRunLoop:
         for active in running:
             claim = active.claim
             submission = state.code_runs.running_submission(claim.claim_id)
+            held = (
+                None if policy is None else with_run_security(policy, active.security)
+            )
             if claim.goal_revision != goal_revision:
-                active.cancel("The Context goal changed during this CodeRun")
-            elif policy is None or not policy.keeps_authority_of(active.policy):
+                active.cancel(CODE_RUN_GOAL_CHANGED)
+            elif held is None or not held.keeps_authority_of(active.policy):
                 active.cancel(
                     "The Context execution authority changed during this CodeRun"
                 )
@@ -2217,7 +2341,7 @@ class ContextRunLoop:
             else:
                 # What was widened here counts as held from now on, so taking
                 # it back is a narrowing.
-                active.policy = policy
+                active.policy = held
 
     async def _operator_cancelled_since(
         self, state: ContextState, running: tuple[_RunningCode, ...]
@@ -2339,12 +2463,15 @@ class ContextRunLoop:
                             stopped_at=positions.get(str(claim.claim_id)),
                         )
                     )
+            await self._settle_lost_code_calls(state)
             await self._end_interrupted_maintenance()
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)
                 if self._code_runtime_factory is not None:
                     group.start_soon(self._run_code_queue, self._code_runtime_factory)
+                if self._continue_code_calls is not None:
+                    group.start_soon(self._continue_calls, self._continue_code_calls)
                 task_status.started()
                 while True:
                     remaining = None
@@ -2456,6 +2583,8 @@ class ContextExecutionSupervisor:
         restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
+        code_work: CodeRunHandleWork | None = None,
+        continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
@@ -2478,6 +2607,8 @@ class ContextExecutionSupervisor:
         self._execution = execution_config
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
+        self._code_work = code_work
+        self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
@@ -2565,6 +2696,8 @@ class ContextExecutionSupervisor:
             residency_capacity=self._residency_capacity,
             code_capacity=self._code_capacity,
             code_runtime_factory=self._code_runtime_factory,
+            code_work=self._code_work,
+            continue_code_calls=self._continue_code_calls,
             execute_inference=self._execute_inference,
             operation_recovery=self._operation_recovery,
             transcript_presentation=self._transcript_presentation,

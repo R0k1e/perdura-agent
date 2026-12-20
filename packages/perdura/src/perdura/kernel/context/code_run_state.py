@@ -73,7 +73,9 @@ def code_run_id_forms(command_id: CommandId) -> tuple[CodeRunId, CodeRunId]:
 
 
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
+CODE_RUN_GOAL_CHANGED = "The Context goal changed during this CodeRun"
 CODE_RUN_STILL_RUNNING = parse_message_name("code_run.still_running")
+INFERENCE_CONTEXT_FULL = parse_message_name("inference.context_full")
 
 # A long-running CodeRun reminds its submitter after this much time without
 # progress, and then after twice the previous interval.
@@ -100,6 +102,28 @@ class ContextInferenceOrigin(BaseModel):
     run_id: RunId
     operation_id: OperationId
     input_message_id: MessageId
+
+
+class InferenceContextFull(BaseModel):
+    """An inference that ended because its context was full, its work unfinished.
+
+    It asks for Maintenance, and is the input of the inference that goes on
+    with the work afterwards.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    inference_origin: ContextInferenceOrigin
+    # The input the work answers, kept through every inference that ran full.
+    input_message_id: MessageId
+    conversation_reply_to: MessageId | None = None
+    # What the continuing inference counts its progress on.
+    progress_chain: str = Field(min_length=1)
+    # The Maintenance it asks for, named by the inference's last model request:
+    # this message is the input of the work, and Maintenance does not take it.
+    maintenance_request_id: MessageId
+    reason: str = Field(min_length=1)
 
 
 class CodeRunOrigin(StrEnum):
@@ -242,6 +266,15 @@ class CodeRunOperationSummary(BaseModel):
     name: SyscallName
     outcome: OperationOutcome | None
     certainty: OperationOutcomeCertainty
+
+    @property
+    def waits_for_approval(self) -> bool:
+        """Whether it outlives its CodeRun: only a waiting call is unstarted then."""
+
+        return (
+            self.outcome is None
+            and self.certainty is OperationOutcomeCertainty.NOT_STARTED
+        )
 
 
 class CodeRunStopPoint(BaseModel):
@@ -430,6 +463,14 @@ class InferenceTurnRecord(BaseModel):
     code_run_id: CodeRunId | None = None
     # For a turn without a CodeRun, the WorkItems its Inference served.
     work_item_ids: tuple[WorkItemId, ...] = ()
+    # For an answer that could not run, its no-progress verdict and the chain
+    # it counts on.
+    progress_chain: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    progress: StepProgress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def usage(self) -> UsageMetrics | None:

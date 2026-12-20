@@ -1914,8 +1914,8 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         executor = replace(
             isolated.template,
             context_id=context_id,
-            run_id=run_id,
-            step_id=step_id,
+            origin_run_id=run_id,
+            origin_step_id=step_id,
             operation_id=operation_id,
             operation_origin=origin,
             instance_root=tmp_path,

@@ -298,8 +298,8 @@ class _Fixture:
             commands=MagicMock(),
             coordinator=self.coordinator,
             context_id=record.context_id,
-            run_id=step.run_id,
-            step_id=step.step_id,
+            origin_run_id=step.run_id,
+            origin_step_id=step.step_id,
             operation_id=source.operation_id,
             operation_origin=source.origin,
             instance_root=root,
@@ -342,7 +342,7 @@ class _Fixture:
                 self.executor,
                 operation_id=values["operation_id"],
                 operation_origin=values["operation_origin"],
-                step_id=values["step_id"],
+                origin_step_id=values["step_id"],
             ),
             context_operations=MagicMock(spec=ContextOperationPort),
             live_permissions=self.permissions,
@@ -400,8 +400,8 @@ class _Fixture:
         boundary.template = replace(
             boundary.template,
             context_id=state.record.context_id,
-            run_id=owner.invocation.run_id,
-            step_id=step_id,
+            origin_run_id=owner.invocation.run_id,
+            origin_step_id=step_id,
             operation_origin=StepOperationOrigin(step_id=step_id),
         )
         bind_handle_runtime(boundary)

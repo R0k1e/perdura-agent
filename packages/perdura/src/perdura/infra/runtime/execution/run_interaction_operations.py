@@ -108,7 +108,11 @@ from perdura.kernel.communication.queries import (
     pending_permission_request,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
+from perdura.kernel.context.operation_source import (
+    CodeRunOperationSource,
+    DetachedCallCannotAsk,
+    validate_live_operation_permission_origin,
+)
 from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
@@ -462,7 +466,7 @@ class RunInteractionOperations:
             content=InteractionRequestContent(
                 kind=MessageContentKind.INTERACTION_REQUEST,
                 context_id=self.context.context_id,
-                run_id=self.context.run_id,
+                run_id=self.communication.asking_run_id,
                 request=request,
                 permission_disclosure=disclosure,
             ),
@@ -471,6 +475,7 @@ class RunInteractionOperations:
             occurred_at=self.context.clock(),
             reply_to=None,
             origin=self.communication.origin,
+            code_run_id=self.communication.code_run_id,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
         )
@@ -500,7 +505,7 @@ class RunInteractionOperations:
                 if (
                     operation is None
                     or operation.context_id != self.context.context_id
-                    or operation.run_id != self.context.run_id
+                    or operation.run_id != self.communication.asking_run_id
                     or operation.phase
                     not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
                 ):
@@ -513,6 +518,9 @@ class RunInteractionOperations:
                 if operation.phase is OperationPhase.REQUEST_COMMITTED:
                     operation_id = origin.operation_id
                     authorization_message_id = derive_message_id(command_id, 1)
+            elif isinstance(origin, CodeRunOperationSource):
+                # The call is what proves a card that names no Run.
+                operation_id = origin.operation_id
             await self.context.submit(
                 Command(
                     command_id=command_id,
@@ -533,6 +541,7 @@ class RunInteractionOperations:
                     context_id=self.context.context_id,
                     operation_id=operation_id,
                     request=request,
+                    without_run=isinstance(origin, CodeRunOperationSource),
                 )
         else:
             await self.context.submit(
@@ -787,6 +796,12 @@ class RunInteractionOperations:
                     self.communication.operation_origin,
                     state,
                 )
+            except DetachedCallCannotAsk as error:
+                # What the Context may not do now ends the call; the decision
+                # it had does not stand for another one.
+                raise PermissionDeniedError(
+                    vector, disclosure=disclosure, refusal=decision.refusal
+                ) from error
             except ContextCommandRefused as error:
                 raise PermissionUnavailableError(
                     vector,
@@ -905,6 +920,7 @@ class RunInteractionOperations:
             requirements=permission.requirements,
             blocks=blocks,
             waits_for_decision=waits_for_decision,
+            without_run=self.communication.submission is not None,
         )
         if retained is not None and not _authorization_note_missing(
             state,
@@ -922,10 +938,14 @@ class RunInteractionOperations:
         if reader_id is None:
             raise ValueError("Context operator Channel has no canonical reader")
         route = None
-        if requester_approval_source(state, self.context.run_id) is not None:
+        submission = self.communication.submission
+        asker = (
+            self.context.run_id if submission is None else submission.inference_origin
+        )
+        if asker is not None and requester_approval_source(state, asker) is not None:
             route = await self.requester_targets.prepare(
                 state,
-                self.context.run_id,
+                asker,
                 state.communication.endpoint(reader_id).endpoint,
             )
         await self.post_approval(
@@ -945,6 +965,7 @@ class RunInteractionOperations:
             requirements=permission.requirements,
             blocks=blocks,
             waits_for_decision=waits_for_decision,
+            without_run=submission is not None,
         )
         if retained is None:
             raise RuntimeError("Permission admission did not retain its requirement")
@@ -1145,6 +1166,7 @@ def _recovered_card_id(
     context_id,
     operation_id,
     request: ApprovalRequest,
+    without_run: bool,
 ) -> MessageId:
     """The posted card an admission kept when it did not post a new one."""
 
@@ -1164,6 +1186,7 @@ def _recovered_card_id(
         ),
         blocks=request.blocks,
         waits_for_decision=request.waits_for_decision,
+        without_run=without_run,
     )
     if pending is None:
         raise RuntimeError("Permission admission did not retain its requirement")
@@ -1177,6 +1200,7 @@ def _pending_ids(
     requirements: tuple[PermissionRequirement, ...],
     blocks: tuple[AuthorizationBlock, ...],
     waits_for_decision: bool,
+    without_run: bool,
 ) -> tuple[MessageId, ...] | None:
     identities: list[MessageId] = []
     for requirement in requirements:
@@ -1187,6 +1211,7 @@ def _pending_ids(
             requirement=requirement,
             blocks=blocks,
             waits_for_decision=waits_for_decision,
+            without_run=without_run,
         )
         if posted is None:
             return None

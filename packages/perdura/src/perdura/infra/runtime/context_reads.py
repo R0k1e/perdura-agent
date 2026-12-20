@@ -285,7 +285,7 @@ class LocalOperatorContextReads:
                 owner.run(content.run_id)
             if (
                 owner.record.lifecycle is ContextLifecycle.OPEN
-                and approval_still_applies(owner, content)
+                and approval_still_applies(owner, content, message.message_id)
             ):
                 pending.append(message)
         return tuple(pending)

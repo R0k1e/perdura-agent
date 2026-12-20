@@ -174,7 +174,7 @@ class NativePublicationFileSource:
                     media_type=MediaType(
                         guess_type(path)[0] or "application/octet-stream"
                     ),
-                    location=_submitted_location(target.identity, projection),
+                    location=submitted_location(target.identity, projection),
                 )
         except NativeFilesystemViewUnavailable as error:
             raise PermissionUnavailableError(
@@ -217,7 +217,7 @@ class ManagedPublicationFileSource:
                     media_type=MediaType(
                         guess_type(path)[0] or "application/octet-stream"
                     ),
-                    location=_submitted_location(target.identity, self.projection),
+                    location=submitted_location(target.identity, self.projection),
                 )
             finally:
                 grant.lease.end()
@@ -225,7 +225,7 @@ class ManagedPublicationFileSource:
             target.close()
 
 
-def _submitted_location(
+def submitted_location(
     identity: FilesystemIdentity, projection: ContextFilesystemProjection
 ) -> ResourceLocation | None:
     """Project an already proven canonical source into the operator Files view."""

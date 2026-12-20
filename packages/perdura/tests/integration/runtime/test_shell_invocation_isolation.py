@@ -677,6 +677,100 @@ async def test_a_script_the_session_runs_starts_its_commands_in_the_sessions_gro
 
 
 @pytest.mark.anyio
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS setpgid and exec race")
+async def test_a_command_starts_only_after_the_session_has_finished_forking_it(
+    tmp_path: Path,
+) -> None:
+    """A command that outruns its own fork can miss its process group.
+
+    Bash sets a job's group in the parent and in the child. macOS can lose both
+    calls when the child replaces itself while the parent's is under way, so the
+    command waits for the session. This holds the session right after the fork,
+    for as long as a command that does not wait would need to run.
+    """
+
+    (tmp_path / "hold.sh").write_text(
+        "hold() {\n"
+        '    [ "$!" = "$last_job" ] && return\n'
+        "    last_job=$!\n"
+        '    [ -n "$held" ] && return\n'
+        "    held=1\n"
+        "    for _ in {1..100}; do\n"
+        "        [ -s order ] && break\n"
+        "        command sleep 0.02\n"
+        "    done\n"
+        "    echo session >> order\n"
+        "}\n"
+        "last_job=$!\n"
+        "trap hold DEBUG\n"
+    )
+    async with _session_in_this_test(tmp_path) as shell:
+        await _run(shell, "source", "hold.sh")
+        await _run(shell, "bash", "-c", "echo command >> order")
+
+    assert (tmp_path / "order").read_text().split() == ["session", "command"]
+
+
+@pytest.mark.anyio
+async def test_a_command_gets_its_streams_and_none_of_the_sessions_own_descriptors(
+    tmp_path: Path,
+) -> None:
+    """What the session uses to start and end a command stays with the session."""
+
+    (tmp_path / "unmarked").write_text('echo "unmarked $1"\n')
+    (tmp_path / "unmarked").chmod(0o755)
+    async with _session_in_this_test(tmp_path) as shell:
+        arguments = await _run(shell, "eval", 'echo "count=$#"')
+        descriptors = await _run(shell, "bash", "-c", "echo /dev/fd/*")
+        unmarked = await _run(shell, "./unmarked", "a b")
+        fed = await shell.spawn_with_env(
+            ("bash", "-c", "cat; echo /dev/fd/*"), None, stdin_text="fed"
+        )
+        fed_output = (
+            await asyncio.wait_for(fed.result(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        ).stdout
+
+    # The glob holds the directory itself open while it reads it.
+    assert arguments == "count=0"
+    assert len(descriptors.split()) <= 4, descriptors
+    assert fed_output.splitlines()[0] == "fed"
+    assert len(fed_output.splitlines()[1].split()) <= 4, fed_output
+    assert unmarked == "unmarked a b"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+async def test_stopping_a_script_leaves_no_process_it_started(
+    tmp_path: Path, stop: str
+) -> None:
+    """A process whose own parent has exited still belongs to its script."""
+
+    (tmp_path / "script.sh").write_text(
+        "(sleep 600 & echo $! > orphan.pid)\n"
+        "sleep 600 & echo $! > child.pid\n"
+        "echo $$ > script.pid\n"
+        "wait\n"
+    )
+    async with _session_in_this_test(tmp_path) as shell:
+        running = await shell.spawn(("bash", "script.sh"), None)
+        owned = []
+        for name in ("orphan.pid", "child.pid", "script.pid"):
+            identity = capture_process_identity(await _read_pid(tmp_path / name))
+            assert identity is not None
+            owned.append(identity)
+
+        if stop == "cancel":
+            outcome = await shell.cancel_invocation(running.invocation_id)
+            assert outcome is ShellCancelOutcome.CANCELLED
+        else:
+            await shell.stop()
+
+        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while any(process_identity_still_alive(identity) for identity in owned):
+                await asyncio.sleep(0.05)
+
+
+@pytest.mark.anyio
 async def test_closing_a_session_fails_what_it_ran_and_what_it_queued(
     tmp_path: Path,
 ) -> None:

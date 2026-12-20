@@ -329,6 +329,7 @@ lost to a restart the input passes to the next consumer.
 | A delegated result nobody awaits | Wakes the delegator once; the receipt is already shown to the person |
 | An instructions change by the creator | Yes |
 | Maintenance due | Starts a Maintenance inference |
+| An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
 
 An inference claims every pending input atomically when it starts; input
 arriving during it waits for the next one. A chain of consecutive CodeRun
