@@ -195,6 +195,7 @@ class RegistryCodeInference:
         budget_chars: int | None = None,
         progress_limit: int = 5,
         continues: bool = False,
+        progress_reminder: float | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         looping = self.state_access is not None
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
@@ -304,6 +305,7 @@ class RegistryCodeInference:
                             requested_at=requested_at,
                             admission_deadline=admission_deadline(),
                             turn=turn_key,
+                            progress_reminder=progress_reminder,
                         )
                         recorded = RecordedInference(completion, receipt)
                     except ModelAnswerRejected as rejected:
@@ -425,6 +427,7 @@ class RegistryCodeInference:
         requested_at: OccurredAt,
         admission_deadline: LocalDeadline,
         turn: int | None,
+        progress_reminder: float | None,
     ) -> CodeSubmissionReceipt | None:
         """Commit the answer's code, or the end of an inference that calls none."""
 
@@ -447,6 +450,7 @@ class RegistryCodeInference:
                 occurred_at=self.clock(),
                 admission_deadline=admission_deadline,
                 turn=turn,
+                progress_reminder=progress_reminder,
             )
         await record_inference_end(
             self.writer,

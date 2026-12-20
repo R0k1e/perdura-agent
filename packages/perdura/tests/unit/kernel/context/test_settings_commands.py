@@ -456,6 +456,7 @@ _EVERY_FIELD_INHERITED = ExecutionSettings(
     default_model_id="host-model",
     user_timezone="UTC",
     operation_timeout=12.0,
+    progress_reminder=300.0,
     # access_level and sandbox_mode collapsed into sandbox.
     sandbox=SandboxMode.READ_ONLY,
     approval=ApprovalPolicy.ON_REQUEST,

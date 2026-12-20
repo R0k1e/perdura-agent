@@ -246,7 +246,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="edd9581cb05e7fa4e3fea3231f17901c1094f1997c359e35baaf5eaf8a138449"
     ),
     ActorStatePartition.CONTEXT_SETTINGS: PersistedStructure(
-        digest="a06ce8a2322264d563982fe828556526712e2678812f3ad42de8f1083d151aad"
+        digest="98f84567960e6ad4b5154633d70d73be99748df3a48d18b4e3d94671e7bcec42"
     ),
     ActorStatePartition.CONTEXT_STEP: PersistedStructure(
         digest="91b81c8247f0f16f9cff42e421b468fa8f487343745cf6a2f0c994762b55d9f5"  # pragma: allowlist secret
@@ -438,7 +438,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="003fd76c93502ec11bd56c5fae49dda239b1b1c84a1460aeaf4da80d02fb3e0e"
     ),
     MessageName("context.settings_changed"): PersistedStructure(
-        digest="7153f97ffd14e6062f794002145030d248678106bfcb90172d515532dddc1c32"
+        digest="2b86d6b36b0d9b5e18b1e06914df9b63c134aa7181783d93991806cbc27e0050"
     ),
     MessageName("email.binding_removed"): PersistedStructure(
         digest="5e82c9f991ac464e1dc85d49529771d5e1f278c207f28cd07c2d22bd949d0cd3"
@@ -513,7 +513,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="530a0f118c53f04a1ecaeb7a08967fc610bc74d6156e4eb30f9aa5c3e0161b6c"
     ),
     MessageName("instance.context_provisioning"): PersistedStructure(
-        digest="f667e2c1dbad1da5d2da4bb6c15c03f14243d3a6eea9601b62941195048b7c3a"
+        digest="1a080f8f60905f320ceeb1adaa9c76d6ebef49d2beb5a4fe62d8d4a2896cc54c"
     ),
     MessageName("instance.context_ready"): PersistedStructure(
         digest="b6a3ca0c4ffc076ef1e93dae8d24bf1ab654f1ad22792f7d75e62cf190d6de12"
@@ -705,7 +705,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="f86c9e82bf2d1130d4b880446e0744770df622e1adcb2b25f95f5da6dea36a93"
     ),
     ActorStatePartition.CONTEXT_RUN_CONFIGURATION: PersistedStructure(
-        digest="84efd14a56211c91305093839f7208b24d69417f68af34ff9ab07e6bf96a2616"  # pragma: allowlist secret
+        digest="4a7ca6e5e8a5af288061e4a9f18a06268024b98c0f7db31293b3f920d4f05648"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_RUN_CONFIGURATION_PART: PersistedStructure(
         digest="dd1a8ddb88ad4a7ca9bc392292938772fd0aff56239c2553d81ff51db5dfb1c7"  # pragma: allowlist secret
