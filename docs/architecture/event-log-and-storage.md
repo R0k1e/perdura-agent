@@ -213,7 +213,8 @@ fields, and the content digest of each longer field. Each such field is kept
 once in `context.run_configuration_part`, so a settings change adds one small
 record and the fields it changed. A body an earlier release stored whole stays
 as it is and is read as it is. Configuration, parts and reference commit
-together. Typed history resolves exact references by key in the same owner,
+together. A Context opens without the configurations of its ended Runs; see
+[Current state and recovery](current-state-and-recovery.md). Typed history resolves exact references by key in the same owner,
 puts the parts back, checks the content and the referring command's committed
 range, and restores the admitted configuration. Raw history returns the stored
 reference.

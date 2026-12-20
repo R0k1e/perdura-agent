@@ -29,7 +29,7 @@ from perdura.primitive.identity_span import (
     identical_prefix_length,
     identical_suffix_length,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_serializer
 
 from .actor_current_state import (
     ActorStatePartitionDelta,
@@ -40,6 +40,22 @@ from .actor_current_state import (
     ordinal_payloads_by_key,
 )
 from .actor_state_partitions import ActorStatePartition
+
+
+class KeptRecord(BaseModel):
+    """A stored record the state names without having read it.
+
+    It stays as it is: it equals itself at its ordinal, and writing it refuses.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    record_key: ActorStateRecordKey
+
+    @model_serializer
+    def _refuse_serialization(self) -> dict[str, object]:
+        raise ValueError(f"A kept record cannot be rewritten: {self.record_key!r}")
+
 
 type PartitionRecord = tuple[ActorStateRecordKey, BaseModel]
 type PartitionKeyIndex = Mapping[ActorStateRecordKey, int]
@@ -477,6 +493,7 @@ def initial_partition_delta(
 
 __all__ = [
     "ActorStatePartitionProjection",
+    "KeptRecord",
     "PartitionRecord",
     "PartitionSegment",
     "initial_partition_delta",

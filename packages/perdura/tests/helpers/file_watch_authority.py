@@ -64,6 +64,9 @@ class _CurrentPolicy(ContextRuntimeQueries):
     def __init__(self, coordinator: ContextAdmissionCoordinator):
         self.coordinator = coordinator
 
+    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
+        return run
+
     async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy:
         self.coordinator.require_held()
         return CurrentFilePolicy(
