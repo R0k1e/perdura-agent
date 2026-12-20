@@ -279,16 +279,20 @@ def with_builtin_bindings(
     *,
     replacements: Mapping[PluginBinding, PluginBinding],
     released: frozenset[PluginName],
+    refused: frozenset[PluginName] = frozenset(),
 ) -> ResolvedContext:
     """`configuration` with some Builtin bindings replaced or released.
 
     A saved Plugin configuration names the package digest it was validated
     for, so each one validated for a replaced binding follows the new digest.
+    One the new content does not accept, named in `refused`, keeps its digest
+    and is therefore not in effect.
     """
 
     digests = {
         (old.name, old.content_digest): new.content_digest
         for old, new in replacements.items()
+        if old.name not in refused
     }
 
     def followed[

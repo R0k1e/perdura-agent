@@ -166,11 +166,7 @@ class LocalContextExecutionAccess:
         if recorded is None:
             raise ContextAccessDenied("Context operation is absent")
         configuration = (
-            (
-                await self._configurations.run_with_configuration(
-                    state.run(caller.run_id)
-                )
-            ).configuration
+            await self._configurations.run_configuration(state.run(caller.run_id))
             if caller.run_id is not None
             else self._configurations.resident_configuration(caller.context_id)
         )

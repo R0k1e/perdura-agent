@@ -98,7 +98,8 @@ read. An ended Run holds an `UnreadRunConfiguration`, which has the digest of
 the stored body and refuses any other read. Loading history follows the same
 rule.
 
-A query that needs one asks `ContextRuntimeQueries.run_with_configuration`; the
+A query that needs one asks `ContextRuntimeQueries.run_configuration`, which
+also resolves its Builtins, or `run_with_configuration` for it as admitted; the
 Context's owner then reads that one record and its parts and keeps them. A
 Command decision is pure and cannot read the store, so one that needs the
 configuration of an ended Run stops before anything is written, and the owner
@@ -106,6 +107,12 @@ reads it and decides again. A configuration of an ended Run that is absent or
 does not read fails that query or Command with its cause. The Context opens and
 works without it, and its record keeps its place in the partition. A missing
 configuration of an unfinished Run still refuses the opening.
+
+Code can outlive the Run whose flags it runs under. When those flags do not
+read, nothing knows what the code may do: code that has not started settles as
+interrupted, and a call that still waits for an approval is cancelled, each
+with the cause. Supervision completes an ended Run without its configuration,
+because a process that never read it holds no Plugin resource for that Run.
 
 The store checks record identities, order, digests and the root's equality
 with the MessageLog high-water. A malformed store cannot become an empty
@@ -130,10 +137,17 @@ releases one the Host no longer ships unless an active Skill of the Run needs
 it; third-party Plugins of the Run keep their exact pin. The configuration a
 recorded fact names stays stored, so history reads back as it was written. It
 needs no quiescence: nothing is resident yet, and each claimed CodeRun executes
-the configuration it was claimed with. A configuration the shipped Builtin does not
-accept unchanged keeps its pin and records a `context.builtin_pin_retained`
-diagnostic for the person to resolve through ordinary Plugin edits; the
-Context still opens. The next start finds nothing to change.
+the configuration it was claimed with. A configuration the shipped Builtin does
+not accept stays stored for its old digest and out of effect, and each start
+records a `context.builtin_pin_retained` diagnostic with the cause until a
+person configures the Plugin again or a release accepts the values. The
+Context works without it; an unfinished Run that was admitted with it ends
+with the cause. Otherwise the next start finds nothing to change.
+
+A settled Run, a waiting one included, keeps its saved configuration as it was
+admitted. Reads that need its Plugins, such as a Handle it produced, an email
+delivery it routed or its configuration view, resolve its Builtin pins to the
+shipped Builtins (`settled_run_configuration`).
 
 A pin nothing in the running Host answers resolves to no package: no shipped
 Builtin and no stored Catalog package answers its name, which means a Builtin

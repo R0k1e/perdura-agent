@@ -32,6 +32,10 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
+from helpers.stored_configurations import (
+    admit_later_runs_under_another_configuration,
+    damage_run_configuration,
+)
 from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import (
@@ -861,6 +865,37 @@ async def test_a_restarted_host_waits_on_for_the_same_approval(
             # The store holds the end of the call, so nothing continues it.
             assert (await again.call_ended()).outcome is call.outcome
             assert again.sent() == 0
+
+
+async def test_a_waiting_call_whose_request_lost_its_flags_ends_with_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing knows what the call may do, so no approval can let it go on."""
+
+    async with _store(tmp_path, monkeypatch) as store:
+        async with store.opened() as chat:
+            await chat.ask("send-it", _send(chat.chat.channel_id))
+            card = await chat.asked()
+            state = await chat.wait(
+                lambda current: all(
+                    run.phase in SETTLED_RUN_PHASES for run in current.runs
+                ),
+                "the request to wait for its code",
+            )
+            (claim,) = state.code_runs.running
+            submission = state.code_runs.submission(claim.code_run_id)
+            assert submission is not None and submission.inference_origin is not None
+            request = state.run(submission.inference_origin.run_id)
+            await admit_later_runs_under_another_configuration(chat.host)
+        damage_run_configuration(store.root, request)
+        async with store.opened(first=False) as reopened:
+            call = await reopened.call_ended()
+            assert call.outcome is OperationOutcome.CANCELLED
+            assert call.error is not None
+            assert "settings of its request" in call.error.agent_sentence
+            await reopened.expect_the_model_was_told(call)
+            assert await reopened.card_state(card) == "unanswerable"
+            assert reopened.sent() == 0
 
 
 async def test_an_unknown_effect_of_the_interrupted_code_ends_its_waiting_call(

@@ -19,7 +19,11 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    OperationRecord,
+)
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     TranscriptPresentation,
@@ -121,6 +125,7 @@ from perdura.kernel.context.python_value_retention import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.unread_configuration import StoredRunConfigurationInvalid
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
     RunActivation,
@@ -212,6 +217,7 @@ from perdura.kernel.run.generation_recovery import (
 )
 from perdura.kernel.run.interrupted_step_recovery import (
     InterruptedOperationRecovery,
+    cancel_unstarted_call,
     cancel_unstarted_operations,
     plan_interrupted_step_recovery,
     settle_interrupted_operation,
@@ -243,6 +249,10 @@ from returns.result import Failure, Result, Success
 
 # Each pass rereads the Context, so only edits racing every pass exhaust it.
 _STEP_PREPARATION_ATTEMPTS = 8
+# The Agent reads this as the cause of what could not go on.
+_FLAGS_LOST = (
+    "The stored settings of its request cannot be read, so what it may do is unknown"
+)
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -1773,11 +1783,8 @@ class ContextRunLoop:
                     return
                 if left := calls_left_by_code(state):
                     try:
-                        for operation in left:
-                            # Each goes on under the flags of that Run.
-                            await self._with_configuration_of(
-                                state, code_call_run(state, operation)
-                            )
+                        if await self._end_calls_without_flags(state, left):
+                            continue
                         await continue_calls(self.context_id)
                     except Exception:
                         # The call is durable: the next change tries it again.
@@ -1789,6 +1796,33 @@ class ContextRunLoop:
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()
+
+    async def _end_calls_without_flags(
+        self, state: ContextState, left: tuple[OperationRecord, ...]
+    ) -> bool:
+        """Read the flags each call goes on under, and end those without any.
+
+        Returns whether a call ended. No later answer could let it go on.
+        """
+
+        ended = False
+        for operation in left:
+            try:
+                await self._with_configuration_of(
+                    state, code_call_run(state, operation)
+                )
+            except StoredRunConfigurationInvalid:
+                logger.exception(
+                    "A call of ended code lost its flags; operation_id={}",
+                    operation.operation_id,
+                )
+                await self._submit_retry(
+                    cancel_unstarted_call(
+                        operation, cause=_FLAGS_LOST, occurred_at=self._clock()
+                    )
+                )
+                ended = True
+        return ended
 
     async def _release_code_work(self) -> None:
         """Stop the Handles code left running, and settle what they leave open."""
@@ -2086,11 +2120,24 @@ class ContextRunLoop:
                         submission = unclaimed[0]
                         # Code may outlive the Run whose flags it runs under.
                         origin = submission.inference_origin
-                        state = await self._with_configuration_of(
-                            state, None if origin is None else state.run(origin.run_id)
-                        )
-                        security = code_run_security(state, submission)
-                        if self._code_running and security != resident_security:
+                        try:
+                            state = await self._with_configuration_of(
+                                state,
+                                None if origin is None else state.run(origin.run_id),
+                            )
+                        except StoredRunConfigurationInvalid:
+                            logger.exception(
+                                "Code lost its flags; code_run_id={}",
+                                submission.code_run_id,
+                            )
+                            security = None
+                        else:
+                            security = code_run_security(state, submission)
+                        if (
+                            security is not None
+                            and self._code_running
+                            and security != resident_security
+                        ):
                             self._code_ended = anyio.Event()
                             await _receive_unless(subscription, self._code_ended)
                             continue
@@ -2105,6 +2152,15 @@ class ContextRunLoop:
                                 return
                             raise
                         if await self._cancel_obsolete_code_claim(claim):
+                            continue
+                        if security is None:
+                            await self._settle_code_run(
+                                CodeRunSettlement(
+                                    claim=claim,
+                                    outcome=CodeRunOutcome.INTERRUPTED,
+                                    detail=f"This code did not start. {_FLAGS_LOST}",
+                                )
+                            )
                             continue
                         try:
                             state = await self._contexts.current(self.context_id)

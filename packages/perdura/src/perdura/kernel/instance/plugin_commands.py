@@ -33,6 +33,7 @@ from perdura.kernel.instance.plugin_messages import (
     InstancePluginRemoved,
     InstancePluginSelected,
     InstancePluginUnbound,
+    RetainedPluginConfiguration,
     reduce_instance_plugin_message,
 )
 from perdura.kernel.instance.plugins import (
@@ -103,6 +104,8 @@ class BindInstancePlugin(BaseModel):
     name: PluginName
     version: PluginVersion
     content_digest: PluginContentDigest
+    # Only a release that changes a Builtin carries its configuration over.
+    configuration: RetainedPluginConfiguration | None = None
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -245,6 +248,8 @@ def decide_remove_instance_plugin(
 def decide_bind_instance_plugin(
     command: BindInstancePlugin, state: InstancePluginState
 ) -> tuple[Message, ...]:
+    if command.configuration is not None:
+        _require_builtin_replacement(command, state)
     return _validated_transition(
         state,
         _message(
@@ -255,9 +260,26 @@ def decide_bind_instance_plugin(
                 name=command.name,
                 version=command.version,
                 content_digest=command.content_digest,
+                configuration=command.configuration,
             ),
         ),
     )
+
+
+def _require_builtin_replacement(
+    command: BindInstancePlugin, state: InstancePluginState
+) -> None:
+    """Only one Builtin release may hand its configuration to the next one."""
+
+    previous = state.binding(command.name)
+    if previous is None or any(
+        state.holds_package(command.name, version)
+        for version in (previous.version, command.version)
+    ):
+        raise ValueError(
+            "instance.bind_plugin keeps a configuration only between two contents "
+            f"of one Builtin; name={command.name!r} version={command.version!r}"
+        )
 
 
 def decide_unbind_instance_plugin(

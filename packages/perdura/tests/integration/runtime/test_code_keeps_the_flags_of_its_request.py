@@ -11,16 +11,23 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+import anyio
 import pytest
-from helpers.conversation_runs import post_directed_message
+from helpers.conversation_runs import answered, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ProviderRefusal,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.stored_configurations import (
+    admit_later_runs_under_another_configuration,
+    damage_run_configuration,
 )
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
@@ -225,3 +232,84 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
         assert (folder / "first.txt").exists() is not refused
         assert (folder / "continued.txt").exists() is not refused
         assert _states_refused(inference.received_payloads[3]) is refused
+
+
+async def test_code_whose_request_lost_its_flags_ends_with_the_cause(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Code waits behind code with other flags while the Host stops.
+
+    Its request has ended by then. When the stored configuration of that request
+    does not read, nothing knows what the code may do: it must not run, and the
+    Context must not wait for it.
+    """
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    started = tmp_path / "started"
+    async with scripted_inference(
+        root,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Wait.",
+                f"{_write(str(started))}\nimport asyncio\nawait asyncio.sleep(900)",
+                background=True,
+            ),
+            "Noted.",
+            code_tool_turn("Write it.", _write("lost.txt"), background=True),
+            *("Noted.",) * 6,
+        ),
+    ):
+        async with open_lane_host(root) as host:
+            context_id = await _request(
+                host, folder, "workspace-write", SandboxMode.READ_ONLY
+            )
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda current: bool(current.code_runs.running)
+                and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                what="the first code to start and its request to end",
+            )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not started.exists():
+                    await anyio.sleep(0.05)
+            await post_directed_message(host, context_id, "Write a file")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda current: bool(current.code_runs.unclaimed())
+                and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                what="the second code to wait for the first",
+            )
+            (waiting,) = state.code_runs.unclaimed()
+            assert waiting.inference_origin is not None
+            request = state.run(waiting.inference_origin.run_id)
+            await admit_later_runs_under_another_configuration(host)
+        damage_run_configuration(root, request)
+
+        async with open_lane_host(root) as host:
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda current: len(current.code_runs.settled) == 2
+                and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                what="the code without flags to end",
+            )
+            ended = next(
+                item
+                for item in state.code_runs.settled
+                if item.claim.code_run_id == waiting.code_run_id
+            )
+            assert ended.outcome is CodeRunOutcome.INTERRUPTED
+            assert "settings of its request" in (ended.detail or "")
+            assert not (folder / "lost.txt").exists()
+            # The Context goes on: it answers what comes next.
+            asked = await post_directed_message(host, context_id, "Still there?")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda current: answered(current, asked),
+                what="the next message to be answered",
+            )

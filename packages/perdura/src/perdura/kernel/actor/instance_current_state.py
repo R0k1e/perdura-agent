@@ -17,7 +17,9 @@ from perdura.kernel.instance.plugin_catalog import (
     RefusedPluginCatalogPackage,
 )
 from perdura.kernel.instance.plugins import (
+    InstancePluginConfiguration,
     InstancePluginState,
+    RefusedInstancePluginConfiguration,
 )
 from perdura.kernel.instance.settings_models import (
     HostEnvironmentDefaults,
@@ -184,7 +186,20 @@ def assemble_instance_state(
                 if isinstance(package, RefusedPluginCatalogPackage)
             ),
             bindings=INSTANCE_PLUGIN_BINDING.payloads(materialization),
-            configurations=INSTANCE_PLUGIN_CONFIGURATION.payloads(materialization),
+            configurations=tuple(
+                configuration
+                for configuration in INSTANCE_PLUGIN_CONFIGURATION.payloads(
+                    materialization
+                )
+                if isinstance(configuration, InstancePluginConfiguration)
+            ),
+            refused_configurations=tuple(
+                configuration
+                for configuration in INSTANCE_PLUGIN_CONFIGURATION.payloads(
+                    materialization
+                )
+                if isinstance(configuration, RefusedInstancePluginConfiguration)
+            ),
             selections=INSTANCE_PLUGIN_SELECTION.payloads(materialization),
             activations=INSTANCE_PLUGIN_ACTIVATION.payloads(materialization),
         ),
@@ -352,7 +367,12 @@ _INSTANCE_PARTITION_PROJECTIONS: tuple[
     _projection(
         INSTANCE_PLUGIN_CONFIGURATION,
         lambda state: (
-            INSTANCE_PLUGIN_CONFIGURATION.segment(state.plugins.configurations),
+            INSTANCE_PLUGIN_CONFIGURATION.segment(
+                (
+                    *state.plugins.configurations,
+                    *state.plugins.refused_configurations,
+                )
+            ),
         ),
     ),
     _projection(

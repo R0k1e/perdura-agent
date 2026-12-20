@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -40,7 +40,10 @@ from perdura.app.plugin.package import ManifestPluginPackage
 from perdura.app.plugin_config_view import plugin_config_view
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginNotFoundError
-from perdura.contracts.dashboard.plugins import DashboardPluginConfigView
+from perdura.contracts.dashboard.plugins import (
+    DashboardPluginConfigView,
+    DashboardRefusedPluginConfigView,
+)
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.plugin_commands import (
     CONFIGURE_INSTANCE_PLUGIN,
@@ -59,10 +62,12 @@ from perdura.kernel.plugin_configuration import (
     identity_key_for_removal,
     is_string_keyed_mapping,
     resolve_plugin_configuration,
+    validate_plugin_config_payload,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import PluginContentDigest, PluginName, PluginVersion
 from perdura.primitive.secrets import SecretBackendKind
+from pydantic import ValidationError
 
 if TYPE_CHECKING:
     from perdura.app.plugin.use_cases import PluginUseCases
@@ -159,7 +164,9 @@ class InstancePluginConfigCommands:
                 "Plugin Catalog package is absent; "
                 f"name={plugin_name!r} version={plugin_version!r}"
             )
-        provider_owner = _instance_config_provider_owner(self._registry, binding)
+        provider_owner = instance_config_provider_owner(
+            self._registry, binding.name, binding.version
+        )
         messaging = any(
             spec.platform == plugin_name for spec in self._registry.list_gateway_specs()
         )
@@ -398,32 +405,30 @@ def _require_config_anchored_to_package(
         )
 
 
-def _instance_config_provider_owner(
+def instance_config_provider_owner(
     registry: PluginRegistry,
-    binding: PluginBinding,
+    name: PluginName,
+    version: PluginVersion,
 ) -> str | None:
     scoped_owner = PluginInstanceKey(
         owner_kind=OwnerScopeKind.INSTANCE,
         owner_id="instance",
-        name=str(binding.name),
-        plugin_version=str(binding.version),
+        name=str(name),
+        plugin_version=str(version),
     ).registry_key
-    if (
-        registry.plugin_config_provider_for_owner(str(binding.name), scoped_owner)
-        is not None
-    ):
+    if registry.plugin_config_provider_for_owner(str(name), scoped_owner) is not None:
         return scoped_owner
-    builtin = registry.plugin_package(str(binding.name), str(binding.version))
+    builtin = registry.plugin_package(str(name), str(version))
     if (
         builtin is not None
-        and registry.has_owner(str(binding.name))
+        and registry.has_owner(str(name))
         and registry.plugin_config_provider_for_owner(
-            str(binding.name),
-            str(binding.name),
+            str(name),
+            str(name),
         )
         is not None
     ):
-        return str(binding.name)
+        return str(name)
     return None
 
 
@@ -511,6 +516,73 @@ def normalize_plugin_configuration(
             f"Plugin {package.manifest.name!r} config has unknown fields {unknown!r}"
         )
     return PluginConfigNormalization(payload=_json_object(dict(values)))
+
+
+def plugin_configuration_refusal(
+    registry: PluginRegistry,
+    package: ManifestPluginPackage,
+    config: ValidatedPluginConfig,
+    *,
+    provider_owner: str | None,
+) -> str | None:
+    """Why other content of one Builtin does not accept a saved configuration.
+
+    None means that content accepts every saved value. A field it only adds is
+    no reason to refuse; a saved value it would drop or change is.
+    """
+
+    name = package.manifest.name
+    try:
+        values = validate_plugin_config_payload(
+            config.values, plugin_name=str(name), scope="saved"
+        )
+        normalized = normalize_plugin_configuration(
+            registry, package, dict(values), provider_owner=provider_owner
+        )
+    except ValidationError as error:
+        return "; ".join(
+            f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+            for item in error.errors(include_url=False, include_input=False)
+        )
+    except (ValueError, LookupError, TypeError) as error:
+        return str(error) or type(error).__name__
+    if normalized.credentials:
+        return "a saved value is a credential, which is stored as a secret"
+    changed = tuple(_changed_values(values, normalized.payload, ""))
+    if changed:
+        return f"these saved values are not used any more: {', '.join(changed)}"
+    return None
+
+
+def refused_configuration_view(
+    refusal: str, config: ValidatedPluginConfig
+) -> DashboardRefusedPluginConfigView:
+    return DashboardRefusedPluginConfigView(
+        refusal=refusal, values=_json_object(_config_payload(config))
+    )
+
+
+def _changed_values(saved: object, accepted: object, path: str) -> Iterator[str]:
+    """Name each saved value that differs in what the shipped content accepts."""
+
+    if is_string_keyed_mapping(saved) and is_string_keyed_mapping(accepted):
+        for key, value in saved.items():
+            member = key if not path else f"{path}.{key}"
+            if key in accepted:
+                yield from _changed_values(value, accepted[key], member)
+            elif value is not None:
+                yield member
+        return
+    if (
+        isinstance(saved, list | tuple)
+        and isinstance(accepted, list | tuple)
+        and len(saved) == len(accepted)
+    ):
+        for index, (value, other) in enumerate(zip(saved, accepted, strict=True)):
+            yield from _changed_values(value, other, f"{path}[{index}]")
+        return
+    if saved != accepted:
+        yield path
 
 
 async def _persist_lifted_credentials(
@@ -662,7 +734,9 @@ async def config_view(
         provider_owner=(
             None
             if binding is None
-            else _instance_config_provider_owner(self._registry, binding)
+            else instance_config_provider_owner(
+                self._registry, binding.name, binding.version
+            )
         ),
     )
 
@@ -686,6 +760,7 @@ def _plugin_config_view(
     resolved_config: ResolvedPluginConfiguration[OwnerScopeKind],
     provider_owner: str | None,
 ) -> DashboardPluginConfigView:
+    refused = runtime.state.plugins.refused_configuration(package.name)
     service = _MessagePluginConfigService(
         config=self._config,
         settings=self._settings,
@@ -707,6 +782,11 @@ def _plugin_config_view(
         inheritance_units=_inheritance_units(self, str(package.name)),
         gateway_connections=tuple(
             row.model_dump(mode="python") for row in self.im_connections(runtime)
+        ),
+        refused_configuration=(
+            None
+            if refused is None
+            else refused_configuration_view(refused.refusal, refused.config)
         ),
     )
 

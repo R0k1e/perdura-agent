@@ -1,0 +1,47 @@
+"""Damage what a Context's store holds of one ended Run's configuration."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.kernel.messaging.actor_current_state import actor_state_record_key
+from perdura.kernel.run.configuration_storage import configuration_ref
+from perdura.kernel.run.models import RunRecord
+
+from helpers.http_sdk_lane_app import LaneHost, headers
+
+
+async def admit_later_runs_under_another_configuration(host: LaneHost) -> None:
+    """Keep a later Run from recording, or needing, the configuration to damage.
+
+    A Host that stops may already have admitted the Run that answers the end of
+    its code, and Runs with equal settings share one stored configuration.
+    """
+
+    changed = await host.http.patch(
+        "/ui-api/v1/settings/instance",
+        json={"profile": {"user_timezone": "Asia/Tokyo"}},
+        headers=headers("another-configuration", "another-configuration"),
+    )
+    assert changed.status_code == 200, changed.text
+
+
+def damage_run_configuration(instance_root: Path, run: RunRecord) -> None:
+    """Leave a configuration that does not read. No Host may be running."""
+
+    digest = configuration_ref(run.configuration).sha256
+    store = context_store_path(instance_root, run.invocation.context_id)
+    with closing(sqlite3.connect(store)) as connection, connection:
+        damaged = connection.execute(
+            "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
+            "'context.run_configuration' AND record_key = ?",
+            (str(actor_state_record_key(digest)),),
+        )
+        assert damaged.rowcount == 1
+
+
+__all__ = [
+    "admit_later_runs_under_another_configuration",
+    "damage_run_configuration",
+]

@@ -9,9 +9,14 @@ from pathlib import Path
 
 import pytest
 from helpers.aging_context import CONTEXT_ID, AgingContext, open_aging_context
+from helpers.conversation_runs import converse, personal_context_id
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
+from helpers.queued_inference import scripted_inference
 from helpers.run_operation_services import IsolatedRuntimeMaterializer
+from helpers.stored_configurations import admit_later_runs_under_another_configuration
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -19,6 +24,7 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.kernel.run.configuration_storage import configuration_ref
@@ -223,6 +229,27 @@ async def test_a_decision_on_an_earlier_state_finds_what_its_preparation_read(
             read_run=lambda _context, run_id: context.actor.read_run(run_id),
         )
         earlier = context.state.run(runs[0])
-        await queries.run_with_configuration(earlier)
-        decided = queries.resident_run(earlier)
-        assert decided.configuration.settings.default_model_id == _model(0)
+        await queries.run_configuration(earlier)
+        decided = queries.resident_run_configuration(earlier)
+        assert decided.settings.default_model_id == _model(0)
+
+
+@pytest.mark.anyio
+async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also once it has supervised the Context and answered in it."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 4):
+        async with open_lane_host(root) as host:
+            context_id = await personal_context_id(host)
+            ended = RunId(await converse(host, context_id, "First"))
+            await admit_later_runs_under_another_configuration(host)
+        async with open_lane_host(root) as host:
+            await converse(host, context_id, "Second")
+            state = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context_id)
+            )
+            assert isinstance(state.run(ended).configuration, UnreadRunConfiguration)

@@ -36,7 +36,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId, MessageId, RunId
 
 if TYPE_CHECKING:
@@ -152,9 +152,11 @@ class ContextRuntimeQueries:
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
         read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
+        settled_run: Callable[[RunRecord], ResolvedContext] | None = None,
     ) -> None:
         self._port = port
         self._read_run = read_run
+        self._settled_run = settled_run
         self._security_stamp = security_stamp
         if security is None:
             self._security: Callable[[], HostSecurity] = HostSecurity
@@ -221,7 +223,10 @@ class ContextRuntimeQueries:
         await self._materializer.release_views(context_id)
 
     async def release_run(self, run: RunRecord) -> None:
-        run = await self.run_with_configuration(run)
+        if isinstance(run.configuration, UnreadRunConfiguration):
+            # Nothing in this process ran it or used its Plugins, so none of
+            # them holds anything for it.
+            return
         await self._materializer.release_run(
             run.configuration, run.invocation.context_id, run.invocation.run_id
         )
@@ -450,27 +455,45 @@ class ContextRuntimeQueries:
             )
             if run is None:
                 raise LookupError("Run does not belong to the requested Context")
-            configuration = (await self.run_with_configuration(run)).configuration
+            configuration = await self.run_configuration(run)
         return configuration
 
-    def resident_run(self, run: RunRecord) -> RunRecord:
-        """The Run as its Context's owner holds it now, its configuration read.
+    async def run_configuration(self, run: RunRecord) -> ResolvedContext:
+        """The configuration one Run's own facts are read with.
 
-        For a synchronous decision on a state taken before the read that
-        prepared the decision.
+        It is read now if the Run's Context left it stored.
         """
 
-        if not isinstance(run.configuration, UnreadRunConfiguration):
-            return run
-        return self._port.resident_state(run.invocation.context_id).run(
-            run.invocation.run_id
-        )
+        return self._in_effect(await self.run_with_configuration(run))
+
+    def resident_run_configuration(self, run: RunRecord) -> ResolvedContext:
+        """`run_configuration` for a synchronous decision, after a read prepared it.
+
+        The state the decision is made on may be older than that read, so the
+        Run is taken from its Context's owner.
+        """
+
+        if isinstance(run.configuration, UnreadRunConfiguration):
+            run = self._port.resident_state(run.invocation.context_id).run(
+                run.invocation.run_id
+            )
+        return self._in_effect(run)
+
+    def _in_effect(self, run: RunRecord) -> ResolvedContext:
+        """An unfinished Run executes exactly what it saved. A settled one is only
+        read, with the Builtins the running Host ships.
+        """
+
+        if self._settled_run is None or run.phase not in SETTLED_RUN_PHASES:
+            return run.configuration
+        return self._settled_run(run)
 
     async def run_with_configuration(self, run: RunRecord) -> RunRecord:
-        """The Run with its configuration, read now if its Context left it stored.
+        """The Run with the configuration it was admitted with.
 
-        A Context opens without the configurations of its ended Runs, so a read
-        that needs the one of a Run asks here.
+        A Context opens without the configurations of its ended Runs; this
+        reads the one of this Run if it is still only stored. To use its
+        Plugins, ask `run_configuration`.
         """
 
         if self._read_run is None or not isinstance(

@@ -90,7 +90,7 @@ export const observability = {
       contextOwnerFailed: { title: "The workspace failed", sentence: "The runtime that holds this workspace failed." },
       contextResidencyFailed: { title: "The workspace stopped watching", sentence: "This workspace stopped watching for its events and triggers." },
       contextExecutionFailed: { title: "A run could not continue", sentence: "The runtime could not continue this run." },
-      builtinPinRetained: { title: "An older built-in plugin kept", sentence: "This workspace still uses an older version of a built-in plugin." },
+      builtinPinRetained: { title: "A built-in plugin needs configuration", sentence: "This version does not accept the configuration saved for a built-in plugin in this workspace. The saved values are kept." },
       sandboxRestart: { title: "Execution environment restarted", sentence: "The execution environment restarted." },
       inferenceRetry: { title: "Model request retried", sentence: "A model request failed and was tried again." },
       inferenceRetryExhausted: { title: "Model request retries ran out", sentence: "A model request kept failing until no retry was left." },

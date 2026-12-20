@@ -3,7 +3,7 @@
 import asyncio
 import json
 import queue
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
@@ -20,7 +20,9 @@ class _SDKConnection:
         self.handler = event_handler
 
     async def _connect(self):
-        return None
+        self.owner.connections += 1
+        if self.owner.refusal is not None:
+            raise self.owner.refusal
 
     async def _disconnect(self):
         return None
@@ -83,13 +85,23 @@ class ScriptedFeishuTransport:
         self.acknowledged = asyncio.Event()
         self.card_sent = asyncio.Event()
         self.errors: list[Exception] = []
+        # What the service answers a connection with, and how many it received.
+        self.refusal: Exception | None = None
+        self.connections = 0
         self.cards: list[dict] = []
         self.messages: list[tuple[str, dict]] = []
         self.module = SimpleNamespace(Client=self.connection)
         feishu = builtin_plugin_module("feishu", "adapter")
-        monkeypatch.setattr(feishu, "load_websocket_client_module", lambda: self.module)
         monkeypatch.setattr(feishu.lark.Client, "builder", lambda: _SDKBuilder(self))
-        monkeypatch.setattr(feishu, "fetch_bot_identity", self.bot_identity)
+        self.serve(monkeypatch, feishu)
+
+    def serve(self, monkeypatch: pytest.MonkeyPatch, adapter: ModuleType) -> None:
+        """Also carry the Feishu adapter of another package revision."""
+
+        monkeypatch.setattr(
+            adapter, "load_websocket_client_module", lambda: self.module
+        )
+        monkeypatch.setattr(adapter, "fetch_bot_identity", self.bot_identity)
 
     async def bot_identity(self, config):
         return None

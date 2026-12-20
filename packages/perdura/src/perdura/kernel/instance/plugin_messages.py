@@ -25,6 +25,7 @@ from perdura.kernel.instance.plugins import (
     InstancePluginSelection,
     InstancePluginSelectionSlot,
     InstancePluginState,
+    RefusedInstancePluginConfiguration,
     validate_plugin_namespace_segment,
 )
 from perdura.kernel.messaging.definition_publication_names import INSTANCE_PLUGIN_BOUND
@@ -104,12 +105,31 @@ class InstancePluginRemoved(BaseModel):
     version: PluginVersion
 
 
+class RetainedPluginConfiguration(BaseModel):
+    """The saved configuration goes on with the newly bound Builtin content.
+
+    `refusal` is why that content does not accept it. The values are kept then,
+    and nothing runs with them.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    refusal: str | None = None
+
+
 class InstancePluginBound(BaseModel):
+    """One package bound at the Instance.
+
+    Without `configuration`, a configuration saved for other content is removed:
+    an admitted package never inherits what was set for another one.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: PluginName
     version: PluginVersion
     content_digest: PluginContentDigest
+    configuration: RetainedPluginConfiguration | None = None
 
 
 class InstancePluginUnbound(BaseModel):
@@ -330,16 +350,49 @@ def _reduce_bound(
     remaining_bindings = tuple(
         current for current in state.bindings if current.name != payload.name
     )
-    remaining_configs = tuple(
-        current
-        for current in state.configurations
-        if current.name != payload.name
-        or current.config.content_digest == payload.content_digest
+    configurations = tuple(
+        current for current in state.configurations if current.name != payload.name
     )
+    refused_configurations = tuple(
+        current
+        for current in state.refused_configurations
+        if current.name != payload.name
+    )
+    saved = state.stored_configuration(payload.name)
+    if saved is not None:
+        retained = payload.configuration
+        if retained is not None and retained.refusal is not None:
+            refused_configurations = (
+                *refused_configurations,
+                RefusedInstancePluginConfiguration(
+                    name=saved.name,
+                    config=saved.config,
+                    credential_admissions=saved.credential_admissions,
+                    configuration_message_id=saved.configuration_message_id,
+                    refusal=retained.refusal,
+                ),
+            )
+        elif (
+            retained is not None
+            or saved.config.content_digest == payload.content_digest
+        ):
+            # The message that configured the Plugin stays its authority.
+            configurations = (
+                *configurations,
+                InstancePluginConfiguration(
+                    name=saved.name,
+                    config=saved.config.model_copy(
+                        update={"content_digest": payload.content_digest}
+                    ),
+                    credential_admissions=saved.credential_admissions,
+                    configuration_message_id=saved.configuration_message_id,
+                ),
+            )
     return state.model_copy(
         update={
             "bindings": (*remaining_bindings, binding),
-            "configurations": remaining_configs,
+            "configurations": configurations,
+            "refused_configurations": refused_configurations,
         }
     )
 
@@ -363,6 +416,11 @@ def _reduce_unbound(
             "configurations": tuple(
                 config for config in state.configurations if config.name != payload.name
             ),
+            "refused_configurations": tuple(
+                config
+                for config in state.refused_configurations
+                if config.name != payload.name
+            ),
         }
     )
 
@@ -385,7 +443,16 @@ def _reduce_configured(
     remaining = tuple(
         config for config in state.configurations if config.name != payload.name
     )
-    return state.model_copy(update={"configurations": (*remaining, record)})
+    return state.model_copy(
+        update={
+            "configurations": (*remaining, record),
+            "refused_configurations": tuple(
+                config
+                for config in state.refused_configurations
+                if config.name != payload.name
+            ),
+        }
+    )
 
 
 def _reduce_selected(
@@ -461,5 +528,6 @@ __all__ = [
     "InstancePluginSelected",
     "InstancePluginTransitionError",
     "InstancePluginUnbound",
+    "RetainedPluginConfiguration",
     "reduce_instance_plugin_message",
 ]
