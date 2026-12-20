@@ -447,8 +447,7 @@ def project_conversation_input(
     if isinstance(message.data, SyscallSucceeded | SyscallSettledInError):
         operation = state.operations.require(message.data.operation_id)
         if tells_its_own_end(state, operation):
-            # An open Run is not delivered this, so no Run holds it.
-            return _own_input(state, position=position, message=message, held=False)
+            return _own_input(state, position=position, message=message)
         return state
     if message.meta.name in SOURCE_FAILURE_MESSAGE_NAMES:
         # A source stated refused, unavailable or restored is news the Agent
@@ -513,19 +512,15 @@ def project_conversation_input(
 
 
 def _own_input(
-    state: ContextState, *, position: LogPosition, message: Message, held: bool = True
+    state: ContextState, *, position: LogPosition, message: Message
 ) -> ContextState:
-    """A Context's own runtime fact as an execution input, like a firing.
-
-    ``held`` gives it to the Run that is open now, when there is one.
-    """
+    """A Context's own runtime fact as an execution input, like a firing."""
 
     owner = next(
         (
             run
             for run in state.open_runs()
-            if held
-            and run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
+            if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
             and not is_idle_maintenance(run.invocation)
         ),
         None,
@@ -645,8 +640,24 @@ def assign_conversation_input(state: ContextState, message: Message) -> ContextS
 def reconcile_settled_conversation_input(
     state: ContextState, message: Message
 ) -> ContextState:
-    del message
+    """Release the inputs no Run answers, once the Inbox has the message.
+
+    A Run holds an input through its delivery. A fact the Inbox delivers to no
+    Run has none, so it waits for a Run of its own, not for the one now open.
+    """
+
     replacements: dict[MessageId, ContextConversationInput] = {}
+    arrived = state.conversation_input(message.meta.id)
+    if (
+        arrived is not None
+        and arrived.channel_id is None
+        and arrived.assigned_run_id is not None
+        and state.inbox.delivery_position(arrived.assigned_run_id, arrived.message_id)
+        is None
+    ):
+        replacements[arrived.message_id] = arrived.model_copy(
+            update={"assigned_run_id": None}
+        )
     for item, run_id in state.pending_assigned_inputs():
         if state.run(run_id).phase not in SETTLED_RUN_PHASES:
             continue
