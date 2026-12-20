@@ -25,11 +25,16 @@ id = "REQ-002"
 outcome = "Commands that need a process inside the sandbox (sudo, packages) and shell.external work without a Run."
 acceptance = ["sudo and an in-process one-shot command run from native code with the flags of their request."]
 
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An MCP server configured for the Context is connected when its first CodeRun starts, so code can call it at once."
+acceptance = ["Code of the first CodeRun calls a configured MCP server through its pre-connected Handle without connecting it."]
+
 [change.contract.autonomy]
 allowed = ["Change the shell, browser and MCP drivers to Context ownership"]
 requires_confirmation = ["Changing a decision listed in the plan's section 16"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001", "REQ-002"]
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
 action = "Prove each gap through a real Host first, then fix it in the module that owns it and remove its line from the list of absent tools."
