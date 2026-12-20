@@ -20,11 +20,6 @@ from perdura.abi.execution.effect_deadline import (
 )
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
-from perdura.abi.execution.run_owned_operations import (
-    EventOperation,
-    InteractionOperation,
-    OperationOperation,
-)
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.source_version import SourceRead
@@ -48,9 +43,6 @@ from perdura.abi.execution.work_operations import (
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.channel import (
-    ChannelOperation,
-)
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
@@ -90,7 +82,11 @@ from perdura.app.context_delegation import (
 )
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeView
-from perdura.app.plugin_host.code_run_tool_surface import code_run_tools
+from perdura.app.plugin_host.code_run_tool_surface import (
+    CODE_RUN_INTERNAL_OPERATIONS,
+    CODE_RUN_OPERATIONS,
+    code_run_tools,
+)
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.app.work_result_files import SubmissionFile
@@ -210,13 +206,6 @@ from perdura.kernel.context.operation_source import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import (
-    CANCEL_WORK,
-    COMPLETE_WORK,
-    CREATE_WORK,
-    START_WORK,
-    UPDATE_WORK,
-)
 from perdura.kernel.context.work.models import (
     WorkCancelled,
     WorkCompleted,
@@ -282,10 +271,6 @@ from perdura.primitive.identities import (
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-_WORK_ITEM_MUTATIONS = frozenset(
-    {CREATE_WORK, START_WORK, UPDATE_WORK, COMPLETE_WORK, CANCEL_WORK}
-)
-
 
 def _work_item_value(item: WorkItemRecord) -> JsonObject:
     """A WorkItem as a delegator's handle reads it."""
@@ -347,40 +332,6 @@ class WorkCompletionRequest(BaseModel):
 class WorkCancelRequest(WorkCompletionRequest):
     result: WorkCancellationOutcome = WorkCancellationOutcome.ABANDONED
     note: str | None = None
-
-
-_CREATION_OPERATIONS = frozenset(
-    {ContextHostOperation.CREATE.value, ContextHostOperation.OPEN.value}
-)
-
-_SUBSCRIPTION_CONTROLS = frozenset(
-    {EventOperation.LIST, EventOperation.CANCEL, EventOperation.RESUME}
-)
-
-
-# The cards a CodeRun asks a person.
-_CARD_OPERATIONS = frozenset(
-    {
-        InteractionOperation.REQUEST_APPROVAL.value,
-        InteractionOperation.REQUEST_CONFIRMATION.value,
-        InteractionOperation.COLLECT_INPUT.value,
-        InteractionOperation.COLLECT_SECRET.value,
-        InteractionOperation.CHOOSE_ONE.value,
-        InteractionOperation.CHOOSE_MANY.value,
-    }
-)
-
-# Effects that are one commit in the same hold as their comparison, with
-# nothing prepared before it: one comparison settles whether they happen.
-_COMPARED_AT_COMMIT = _CARD_OPERATIONS | {
-    CREATE_WORK,
-    START_WORK,
-    UPDATE_WORK,
-    COMPLETE_WORK,
-    EventOperation.REGISTER,
-    EventOperation.CANCEL,
-    EventOperation.RESUME,
-}
 
 
 async def _already_started() -> None:
@@ -533,25 +484,7 @@ _DOWNLOAD = "web.download"
 _DOWNLOAD_CANCEL = "web.download_cancel"
 
 # The operations of code that the drivers carry out, as they do for a Step.
-_SHARED_OPERATIONS = frozenset(
-    {
-        *(operation.value for operation in InteractionOperation),
-        *_WORK_ITEM_MUTATIONS,
-        EventOperation.REGISTER.value,
-        *(operation.value for operation in _SUBSCRIPTION_CONTROLS),
-        ChannelOperation.SEND.value,
-        ChannelOperation.MESSAGES.value,
-        ChannelOperation.THREAD.value,
-        *_CREATION_OPERATIONS,
-        ContextHostOperation.SEND.value,
-        ContextHostOperation.DELEGATE.value,
-        ContextHostOperation.HISTORY.value,
-        ContextHostOperation.CAPABILITIES.value,
-        OperationOperation.RESULT_READ.value,
-        _DOWNLOAD,
-        _DOWNLOAD_CANCEL,
-    }
-)
+_CARRIED_BY_DRIVERS = CODE_RUN_OPERATIONS | CODE_RUN_INTERNAL_OPERATIONS
 
 
 @dataclass(frozen=True)
@@ -625,7 +558,7 @@ class ContextCodeEffects:
         even when the Host stops before the driver is reached.
         """
 
-        return name in _SHARED_OPERATIONS and name not in WAIT_ONLY_SYSCALLS
+        return name in _CARRIED_BY_DRIVERS and name not in WAIT_ONLY_SYSCALLS
 
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the calling code."""
@@ -652,7 +585,7 @@ class ContextCodeEffects:
         try:
             if request.based_on:
                 effects = await effects._resting_on(request, operation_id)
-            if request.name in _SHARED_OPERATIONS:
+            if request.name in _CARRIED_BY_DRIVERS:
                 outcome = await effects._through_drivers(
                     request, operation_id, origin, step_id, deadline
                 )
@@ -826,9 +759,8 @@ class ContextCodeEffects:
     ) -> "ContextCodeEffects":
         """These effects bound to the sources a call names.
 
-        ``_confirm_sources_held`` compares them where the effect commits. A
-        call that prepares something first is also compared here, so a stale
-        one prepares nothing.
+        They are compared here, so a stale call prepares nothing, and again
+        in ``_confirm_sources_held`` where its effect commits.
         """
 
         state = await self.runtime.contexts.snapshot(self.context_id)
@@ -838,9 +770,8 @@ class ContextCodeEffects:
             raise PermissionError("based_on requires its current CodeRun")
         effects = replace(self, basis=SourceBasis.of(state, request.based_on, claim))
         await effects._confirm_pages()
-        if request.name not in _COMPARED_AT_COMMIT:
-            async with self.runtime.coordinator.hold():
-                await effects._confirm_sources_held()
+        async with self.runtime.coordinator.hold():
+            await effects._confirm_sources_held()
         return effects
 
     async def _confirm_pages(self) -> None:
