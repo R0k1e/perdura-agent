@@ -413,6 +413,62 @@ async def test_configuring_a_refused_plugin_again_replaces_what_was_kept(
             assert await _view(host, "tool-mcp") == view
 
 
+async def test_a_context_goes_on_without_a_configuration_the_release_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    releases = _Releases(tmp_path, monkeypatch)
+    refusing = releases.edited("refusing", _RESERVED_NAME)
+
+    async def view(host: LaneHost, context_id: str) -> dict[str, object]:
+        path = f"/ui-api/v1/contexts/{context_id}/plugins/tool-mcp/config"
+        response = await host.http.get(path)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def patch(
+        host: LaneHost, context_id: str, values: dict[str, object], key: str
+    ) -> dict[str, object]:
+        current = await view(host, context_id)
+        written = await host.http.patch(
+            f"/ui-api/v1/contexts/{context_id}/plugins/tool-mcp/config",
+            json={"expected_revision": current["revision"], "values": values},
+            headers=headers(key, key),
+        )
+        assert written.status_code == 200, written.text
+        return written.json()["config"]
+
+    reply = execute_python_turn("Take the message.", "return")
+    async with scripted_inference(store, monkeypatch, (reply,) * 6):
+        async with releases.open(store, releases.shipped) as host:
+            personal = await permitted_personal_context(host)
+            saved = await patch(host, personal, _CONFIGURED["tool-mcp"], "configure")
+            await converse(host, personal, "Before the release.")
+
+        for start in range(2):
+            async with releases.open(store, refusing) as host:
+                config = (await view(host, personal))["config"]
+                assert config["config_state"] == "required"
+                assert config["refused_configuration"] == {
+                    "refusal": "the name shared is reserved",
+                    "values": saved["local_values"],
+                }
+                assert config["local_values"] == {}
+                await converse(host, personal, f"After the release, start {start}.")
+
+        async with releases.open(store, releases.shipped) as host:
+            # A release that accepts the kept values puts them back in effect.
+            config = (await view(host, personal))["config"]
+            assert config["local_values"] == saved["local_values"]
+            assert config["refused_configuration"] is None
+
+        async with releases.open(store, refusing) as host:
+            again = await patch(host, personal, _renamed_server(), "configure-again")
+            assert again["refused_configuration"] is None
+            assert [item["name"] for item in again["values"]["servers"]] == ["renamed"]
+            await converse(host, personal, "After configuring it again.")
+
+
 def _ledger(root: Path, version: str, body: str) -> bytes:
     (root / "dev.perdura").mkdir(parents=True)
     (root / "plugin.json").write_text(

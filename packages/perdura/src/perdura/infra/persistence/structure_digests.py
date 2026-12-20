@@ -354,7 +354,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="ebea9e46ad9feb1e2c475652f752698bac3885cbed2cb561a3cff715ed55575a"
     ),
     MessageName("context.builtin_plugins_upgraded"): PersistedStructure(
-        digest="4b83877bf576083daa2117ef38897ae5b7908fc5c162be9ccbce8624d09d0779"
+        digest="7281cf19ce41d876432351e60a648c08a3b3a263ec0385d49eee2bcf3778b1b5"
     ),
     MessageName("context.changed"): PersistedStructure(
         digest="030fc953bdd40d1a9a7eea3226cca3013407b2d3dbea641128a8241530438123"

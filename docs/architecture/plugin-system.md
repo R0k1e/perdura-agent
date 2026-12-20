@@ -103,7 +103,10 @@ Builtin bindings and revalidates their saved configuration through one canonical
 Context Command before any owner opens. A Context that inherits a re-pinned
 binding keeps its own declaration and credential admission under the new
 digest, including while its workspace is reclaimed. Closing and closed
-Contexts retain the revision that identifies their close cascade.
+Contexts retain the revision that identifies their close cascade. A Context
+configuration the shipped content refuses stays stored under the digest it was
+saved for; a configuration whose digest is not the bound one is in effect
+nowhere, so the Context works without it and its Plugin view states the cause.
 Definition loading resolves a Builtin pin by name. The same
 Command releases a local binding nothing in the running Host answers, a removed
 Builtin or a refused package, as a recorded fact. Old

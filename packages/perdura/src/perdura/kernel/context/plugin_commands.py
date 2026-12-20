@@ -103,13 +103,18 @@ class ContextPluginConfigurationReleased(ContextPluginEdit):
 
 
 class ContextBuiltinPluginUpgrade(BaseModel):
-    """One explicitly selected exact replacement and revalidated configuration."""
+    """One explicitly selected exact replacement and revalidated configuration.
+
+    `refusal` is why the new content does not accept the saved configuration.
+    It then stays stored for the content it was saved for and is not in effect.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     old_binding: PluginBinding
     new_binding: PluginBinding
     configuration: ContextPluginConfiguration | None = None
+    refusal: str | None = None
 
 
 class RunBuiltinReplacement(BaseModel):
@@ -453,7 +458,10 @@ def _upgraded_builtin_declarations(
         name = replacement.name
         previous = configurations.get(name)
         if (
-            name in existing
+            (
+                name in existing
+                and existing[name].content_digest != replacement.config.content_digest
+            )
             or name in declarations.disabled_plugins
             or previous is None
             or previous.config.content_digest == replacement.config.content_digest
@@ -482,9 +490,16 @@ def _upgraded_builtin_declarations(
                 raise ContextCommandRefused(
                     "Builtin Plugin upgrade cannot add configuration"
                 )
+        elif replacement is None:
+            if (
+                item.refusal is None
+                and previous.config.content_digest == old.content_digest
+            ):
+                raise ContextCommandRefused(
+                    "Builtin Plugin upgrade must state why it leaves a configuration"
+                )
         elif (
-            replacement is None
-            or previous.config.content_digest != old.content_digest
+            item.refusal is not None
             or replacement.config.content_digest != new.content_digest
             or not _same_repinned_configuration(previous, replacement, message_id)
         ):
