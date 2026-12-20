@@ -10,8 +10,10 @@ from enum import StrEnum
 from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.json import JsonObject
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunRef,
+    DashboardProviderMessageView,
     DashboardTurnUsageView,
 )
 from perdura.contracts.dashboard.inference_configuration import (
@@ -21,6 +23,7 @@ from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import (
     ContextId,
+    MessageId,
     OccurredAt,
     RunId,
 )
@@ -146,6 +149,45 @@ class DashboardInferenceTurnView(BaseModel):
     finish_reason: str | None
     usage: DashboardTurnUsageView | None
     code_run: DashboardCodeRunRef | None
+
+
+class DashboardInferenceRequestPurpose(StrEnum):
+    REPLY = "reply"
+    MAINTENANCE = "maintenance"
+    # The request that proposed the Inference's display name.
+    NAMING = "naming"
+
+
+class DashboardInferenceRequestRef(BaseModel):
+    """One request an Inference sent to its model, without its content."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    request_id: MessageId
+    purpose: DashboardInferenceRequestPurpose
+    turn: int = Field(ge=0)
+    model_id: str
+    requested_at: OccurredAt
+
+
+class DashboardInferenceRequestPage(BaseModel):
+    """The requests of one Inference, newest first, answered or not."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    run_id: RunId
+    items: tuple[DashboardInferenceRequestRef, ...]
+    next_before: MessageId | None
+
+
+class DashboardInferenceRequestView(DashboardInferenceRequestRef):
+    """One request as the model received it, with secrets masked."""
+
+    context_id: ContextId
+    run_id: RunId
+    messages: tuple[DashboardProviderMessageView, ...]
+    tools: tuple[JsonObject, ...]
 
 
 class DashboardInferenceTurnPage(BaseModel):

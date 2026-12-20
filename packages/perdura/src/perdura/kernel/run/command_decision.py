@@ -102,7 +102,7 @@ def _recover_interrupted_step(
     )
     # Shutdown may have admitted a later Step before its code began. The
     # original pre-effect wait still belongs to this Run, not to that Step.
-    continue_authorization = not unknown_effect and any(
+    continue_authorization = not (unknown_effect or data.steps_ended) and any(
         authorization_wait_resumable(context, operation)
         for operation in context.operations.of_run(data.run_id)
     )
@@ -139,10 +139,12 @@ def _recover_interrupted_step(
         terminal=terminal,
         # A Step whose code never began did nothing; its Run continues and a
         # fresh Step re-admits the same work. Only lost code fails the Run.
+        # Without Steps the Run ends here, and a pausing one is paused next.
         transition=(
             RunContinue()
             if terminal.kind is StepTerminalKind.CANCELLED
-            or terminal.interrupted_before_code
+            or (terminal.interrupted_before_code and not data.steps_ended)
+            or (data.steps_ended and run.phase is RunPhase.PAUSING)
             or continue_authorization
             else RunFail(
                 error=RunFailure(

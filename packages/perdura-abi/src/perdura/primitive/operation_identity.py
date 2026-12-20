@@ -10,7 +10,7 @@ DECISION_OPERATION_ORDINAL = 1
 FIRST_SANDBOX_OPERATION_ORDINAL = 2
 
 
-def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
+def _identity_digest(*, step_id: str, operation_ordinal: int) -> str:
     if step_id.strip() == "":
         raise ValueError("derive_operation_id.step_id: expected non-empty StepId")
     if operation_ordinal < 1:
@@ -18,15 +18,32 @@ def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
             "derive_operation_id.operation_ordinal: expected one-based ordinal; "
             f"actual={operation_ordinal}"
         )
+    return sha256_hex(f"step_id={step_id}\noperation_ordinal={operation_ordinal}")
+
+
+def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
     return short_id_from_digest(
         ObjectKind.OPERATION,
-        sha256_hex(f"step_id={step_id}\noperation_ordinal={operation_ordinal}"),
+        _identity_digest(step_id=step_id, operation_ordinal=operation_ordinal),
     )
+
+
+def decision_operation_ids(step_id: str) -> tuple[str, str]:
+    """The ids a Step's decision may be recorded under, the current one first.
+
+    Releases before short ids recorded the whole digest.
+    """
+
+    digest = _identity_digest(
+        step_id=step_id, operation_ordinal=DECISION_OPERATION_ORDINAL
+    )
+    return short_id_from_digest(ObjectKind.OPERATION, digest), digest
 
 
 __all__ = [
     "DECISION_OPERATION_ORDINAL",
     "FIRST_SANDBOX_OPERATION_ORDINAL",
     "OPERATION_ID_ALGORITHM_VERSION",
+    "decision_operation_ids",
     "derive_operation_id",
 ]

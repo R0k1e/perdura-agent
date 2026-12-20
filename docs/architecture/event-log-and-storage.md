@@ -50,6 +50,15 @@ Typed reads hydrate the result and raw history returns its reference.
 SQLite upgrade snapshots use the original Context Resource root when
 restored. Trajectory export hydrates from that root.
 
+`inference.prompt_recorded` keeps each request of a native inference, and each
+naming request, as the Provider adapter received it. Its row holds no long
+text: a text is cut into sections at its own lines, the row names them by
+digest, and the Context store's `prompt_section` table keeps each section once.
+Row and sections commit in one transaction, upgrade snapshots carry the table
+with the store, and nothing rebuilds it. A typed read restores the sections and
+checks each digest; raw history returns the digests. The request's `revision`
+is the digest of its whole content.
+
 Each accepted Command computes its frozen resulting state before persistence.
 One SQLite transaction:
 
@@ -196,13 +205,18 @@ WorkItems, subscriptions, communication, results and resources in the closed
 `CONTEXT_STATE_PARTITIONS` catalog. Disabled declarations have their own keyed
 records; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
-that execution. The owning Context stores each canonical configuration body once
-in the keyed `context.run_configuration` partition. Admission, lifecycle
-history, and the execution partition refer to it by SHA-256 and UTF-8 byte
-length. Body and reference commit together. Typed history resolves exact
-references by key in the same owner, checks the content and the referring
-command's committed range, and restores the admitted configuration. Raw history
-returns the stored reference.
+that execution. Admission, lifecycle history, and the execution partition refer
+to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The
+owning Context stores each configuration once under that digest in the keyed
+`context.run_configuration` partition: the revisions of its lineage, its short
+fields, and the content digest of each longer field. Each such field is kept
+once in `context.run_configuration_part`, so a settings change adds one small
+record and the fields it changed. A body an earlier release stored whole stays
+as it is and is read as it is. Configuration, parts and reference commit
+together. Typed history resolves exact references by key in the same owner,
+puts the parts back, checks the content and the referring command's committed
+range, and restores the admitted configuration. Raw history returns the stored
+reference.
 
 ## Immutable raw history
 

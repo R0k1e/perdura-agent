@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-inference-prompt-record"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member keeps what each native inference showed its model."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "4a24adc9c37404910688c3555f4994cd24215237" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each request of a native inference can be read back as the model received it, from a recorded revision and references to its sections, without storing a whole prompt per request."
+acceptance = ["The content read back equals the request a scripted provider received, also after the Context, the tools and the instruction files changed and the Host restarted.", "Two requests that share a section store it once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Dashboard, the trajectory export and the raw history read that record on request, and no runtime path reads it."
+acceptance = ["The Dashboard shows the prompt of a chosen inference, secrets stay masked, and the existing import rule for raw records covers it."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing prompt record, content-addressed storage and Dashboard prompt reader"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Compare the recorded provider request with the record read back, then extend the existing prompt record owner to native inferences."

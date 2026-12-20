@@ -72,6 +72,11 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
+from perdura.kernel.context.carried_steps import (
+    CARRY_STEPS,
+    CarrySteps,
+    steps_to_carry,
+)
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     REMIND_CODE_RUN,
@@ -207,6 +212,7 @@ from perdura.kernel.run.generation_recovery import (
 )
 from perdura.kernel.run.interrupted_step_recovery import (
     InterruptedOperationRecovery,
+    cancel_unstarted_operations,
     plan_interrupted_step_recovery,
     settle_interrupted_operation,
 )
@@ -1085,6 +1091,32 @@ class ContextRunLoop:
                     ),
                 )
 
+    async def _with_carried_steps(self, state: ContextState) -> ContextState:
+        """The state whose context holds the work its Agent did in Steps.
+
+        One Command carries it, so a stop leaves it undone or done.
+        """
+
+        through = steps_to_carry(state)
+        if through is None:
+            return state
+        command_id = CommandId(
+            derive_intent_digest(str(CARRY_STEPS), str(self.context_id), str(through))
+        )
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=CARRY_STEPS,
+                data=CarrySteps(
+                    through=through,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=self._clock(),
+                    source=_SOURCE,
+                ),
+            )
+        )
+        return await self._contexts.current(self.context_id)
+
     async def _dispatch_context_inference(
         self,
         execute: ExecuteContextInference,
@@ -1093,7 +1125,7 @@ class ContextRunLoop:
         origin: ContextInferenceOrigin,
     ) -> None:
         try:
-            await execute(state, run, origin)
+            await execute(await self._with_carried_steps(state), run, origin)
             current = await self._contexts.current(self.context_id)
             if current.run(run.invocation.run_id).phase not in SETTLED_RUN_PHASES:
                 raise ValueError(
@@ -1370,7 +1402,9 @@ class ContextRunLoop:
             replan=replan,
         )
 
-    async def _reconcile(self, state: ContextState) -> float | None:
+    async def _request_controlled(self, state: ContextState) -> bool:
+        """Ask the Run an operator controlled to pause or cancel, if still due."""
+
         record = state.record
         if (
             record.control_execution_id is not None
@@ -1408,7 +1442,42 @@ class ContextRunLoop:
                 await self._continue(
                     controlled, Command(command_id=command_id, name=name, data=data)
                 )
-                return None
+                return True
+        return False
+
+    async def _end_step_runs(self) -> None:
+        """End every Run whose Steps this Host does not go on with.
+
+        Its interrupted Step is settled already. A Run that was working ends
+        as stopped, which admits a replacement whose inference answers the
+        same input; one asked to pause or to cancel ends as it was asked to.
+        Each part repeats after a stop until the Run has ended.
+        """
+
+        for run in (await self._snapshot()).runs:
+            if run.phase is RunPhase.RUNNING:
+                await self._fail_run(run)
+            elif run.phase is RunPhase.PAUSING:
+                command_id = derive_downstream_command_id(self._anchor(run), PAUSE_RUN)
+                await self._submit_retry(
+                    Command(
+                        command_id=command_id,
+                        name=PAUSE_RUN,
+                        data=PauseRun(
+                            context_id=self.context_id,
+                            run_id=run.invocation.run_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=self._clock(),
+                            source=_SOURCE,
+                        ),
+                    )
+                )
+            elif run.phase is RunPhase.CANCELLING:
+                await self._cancel_now(run)
+
+    async def _reconcile(self, state: ContextState) -> float | None:
+        if await self._request_controlled(state):
+            return None
         # A publishing executor may have written its generation before committing
         # the terminal fact. Reclaim only between dispatches and closed Steps.
         # Generation retention and value pruning read history: a settled
@@ -1608,6 +1677,10 @@ class ContextRunLoop:
         remaining = self._cancellation_remaining(run)
         if remaining is None or remaining > 0:
             return remaining
+        await self._cancel_now(run)
+        return None
+
+    async def _cancel_now(self, run: RunRecord) -> None:
         if run.cancellation_reason is None:
             raise ValueError("Cancellation escalation requires its actual reason")
         command_id = derive_downstream_command_id(self._anchor(run), CANCEL_RUN)
@@ -1628,7 +1701,6 @@ class ContextRunLoop:
                 ),
             ),
         )
-        return None
 
     async def _reconcile_code_effects(
         self, state: ContextState, claim: CodeRunClaim
@@ -2326,6 +2398,20 @@ class ContextRunLoop:
         try:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
+            # A settled Context keeps no interrupted Step and no working Run.
+            ends_steps = self._execute_inference is not None and not isinstance(
+                state, CurrentContextState
+            )
+            if ends_steps:
+                await self._request_controlled(state)
+                for run in state.runs:
+                    if run.phase not in MUTATING_RUN_PHASES:
+                        continue
+                    for command in cancel_unstarted_operations(
+                        state, run.invocation.run_id, occurred_at=self._clock()
+                    ):
+                        await self._submit_retry(command)
+                state = await self._supervised_state()
             self._unsettled_runs.update(
                 run.invocation.run_id
                 for run in state.runs
@@ -2342,6 +2428,7 @@ class ContextRunLoop:
                         recovered_by=RuntimeComponentId("context-execution"),
                         occurred_at=self._clock(),
                         operation_recovery=self._operation_recovery,
+                        steps_ended=ends_steps,
                     )
                 )
             except Exception:
@@ -2354,11 +2441,14 @@ class ContextRunLoop:
                     if run.phase is RunPhase.RUNNING:
                         await self._fail_run(run)
             else:
-                # A Run left RUNNING with no active Step, whether recovery
-                # just settled its interrupted Step or the stop came between
-                # two Steps, lost nothing: reconciliation admits its next Step.
                 for command in recovery_commands:
                     await self._submit_retry(command)
+                # A Run left RUNNING with no active Step, whether recovery
+                # just settled its interrupted Step or the stop came between
+                # two Steps, lost nothing: reconciliation admits its next Step
+                # on a Host that runs Steps.
+                if ends_steps:
+                    await self._end_step_runs()
             if state.code_runs.running:
                 positions = read_code_run_positions(
                     context_runtime_artifacts_root(self._instance_root, self.context_id)

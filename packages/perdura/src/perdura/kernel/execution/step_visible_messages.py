@@ -12,11 +12,7 @@ from __future__ import annotations
 from perdura.abi.execution.syscall import OperationState
 from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.kernel.execution.step_prompt_state import StepPromptState
-from perdura.primitive.identities import OperationId, StepId
-from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
-)
+from perdura.primitive.identities import StepId
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
@@ -45,13 +41,7 @@ def recorded_step_visible_messages(
 ) -> StepVisibleMessagesRecording:
     """Describe one Step's committed canonical Agent-visible mailbox recording."""
 
-    operation_id = OperationId(
-        derive_operation_id(
-            step_id=str(step_id),
-            operation_ordinal=DECISION_OPERATION_ORDINAL,
-        )
-    )
-    if operations.get(operation_id) is None:
+    if operations.decision_of(step_id) is None:
         return StepVisibleMessagesRecording(
             decision_recorded=False,
             visible_messages=None,

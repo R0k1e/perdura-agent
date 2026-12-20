@@ -116,7 +116,7 @@ function OperationTree({ operations, parentId, locatedLine, onLocate }: { operat
   </Grid>;
 }
 
-function PromptMessages({ messages }: { messages: readonly DashboardProviderMessageViewOutput[] }) {
+export function PromptMessages({ messages }: { messages: readonly DashboardProviderMessageViewOutput[] }) {
   return (
     <Grid columns="single" gap="0">
       {messages.map((message, index) => (

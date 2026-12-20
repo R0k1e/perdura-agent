@@ -56,6 +56,10 @@ from perdura.kernel.context.aggregate_reduction import (
     select_context_schedules,
     select_context_work,
 )
+from perdura.kernel.context.carried_steps import (
+    carried_steps_command_definition,
+    carried_steps_message_definition,
+)
 from perdura.kernel.context.change import context_changed_message_definition
 from perdura.kernel.context.code_run_definitions import (
     code_run_command_definitions,
@@ -102,6 +106,10 @@ from perdura.kernel.context.events.definitions import (
 from perdura.kernel.context.export_commands import (
     export_command_definitions,
     export_message_definitions,
+)
+from perdura.kernel.context.inference_prompt_record import (
+    inference_prompt_command_definition,
+    inference_prompt_message_definition,
 )
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.lifecycle_commands import (
@@ -947,7 +955,9 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
+        inference_prompt_message_definition(),
         *context_editing_message_definitions(),
+        carried_steps_message_definition(),
         workspace_handoff_message(),
         *delegation_message_definitions(),
         *routing_message_definitions(),
@@ -1053,10 +1063,12 @@ def context_command_definitions(
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
+        inference_prompt_command_definition(),
         *delegation_command_definitions(),
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),
         *context_editing_command_definitions(),
+        carried_steps_command_definition(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),

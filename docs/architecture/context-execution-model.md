@@ -179,6 +179,15 @@ snapshot, never from raw records, in this order:
 6. the permissions granted so far, the time, the claimed input and the
    memories its text recalls, then its images.
 
+Work an Agent did in Steps is in this snapshot too. Before its first inference
+after such work, one `context.steps_carried` fact writes what the Agent did
+since its last Maintenance into the tail, each Step as its code and its outcome
+at the time of each, and an earlier compressed summary into the work history
+with the Steps it covers as its source. The sections record how far the Steps
+are in, so a stop before the request neither loses nor repeats them, and no
+later prompt reads a Step. Entries are only added: what the Agent wrote or
+edited natively keeps its text and its order.
+
 A cache breakpoint follows each of parts 2, 3 and 4. Nothing that changes
 between two inferences without an edit, such as the time, stands before them.
 `ContextInferenceFacts` gathers what the snapshot does not hold, at the start
@@ -196,6 +205,17 @@ the next result explains why. Adapters preserve empty and malformed
 responses, and item counts are structured completion evidence. Transport
 retry handles transport and capacity failures only. Streaming inference is
 bounded by idle time; healthy chunks do not consume a second total clock.
+
+Every request is committed as `inference.prompt_recorded` just before it is
+sent: the messages and the tools, the inference, its turn, the model and the
+time. A refused or interrupted request therefore has a record too, and a turn
+that is sent again after a restart has one for each sending. A transport retry
+repeats the same request and is an attempt of the turn's completion. Media is
+recorded by path and digest, and configured secrets as a placeholder. The
+record is what the Provider adapter received; the adapter then writes it in its
+own protocol, and shows a model that reads no images a line of text for each.
+The Dashboard reads a CodeRun's prompt and every request of an Inference from
+these records on request. No runtime path reads them.
 
 ## CodeRun submission
 

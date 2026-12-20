@@ -12,6 +12,7 @@ from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryRecord
 from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.kernel.context.inference_prompt_record import INFERENCE_PROMPT_RECORDED
 from perdura.kernel.context.messages import RUN_ADMITTED, RunAdmitted
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.models import StepExecutionRecord
@@ -134,6 +135,7 @@ def decode_stored_message(
     owner_database: Path | None = None,
     run_configuration: Callable[[RunConfigurationRef], ResolvedContext] | None = None,
     step_exit: Callable[[StoredStepExit], StepExitRecorded] | None = None,
+    prompt_sections: Callable[[object], object] | None = None,
 ) -> Message:
     try:
         name = parse_message_name(row.name)
@@ -151,6 +153,10 @@ def decode_stored_message(
             raw_payload = hydrate_result_payload(
                 raw_payload, database=path, owner_database=owner_database
             )
+        if name == INFERENCE_PROMPT_RECORDED:
+            if prompt_sections is None:
+                raise ValueError("A request record requires its owning section store")
+            raw_payload = prompt_sections(raw_payload)
         if name in RUN_CONFIGURATION_MESSAGE_NAMES:
             if run_configuration is None:
                 raise ValueError("Run history requires its owning configuration store")
