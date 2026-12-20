@@ -131,6 +131,11 @@ from perdura.kernel.run.maintenance_round import (
     is_idle_maintenance,
 )
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation, RunRecord
+from perdura.kernel.run.runtime_projection import (
+    code_call_security,
+    flags_for_a_child,
+    instance_flags,
+)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -519,7 +524,7 @@ class ContextConversationDispatcher:
                         )
                     configuration = (
                         await self._configurations.configuration_for_admission_held(
-                            current
+                            current, input_message_id=origin.message_id
                         )
                     )
                     identity = sha256(
@@ -663,6 +668,14 @@ class ContextConversationDispatcher:
                         occurred_at=occurred_at,
                         reply_to=None,
                         origin=None,
+                        request_flags=flags_for_a_child(
+                            code_call_security(
+                                state, state.current_operations.require(operation_id)
+                            ),
+                            instance=instance_flags(policy),
+                        )
+                        if receiver.record.layer is AgentRole.CHILD
+                        else None,
                     ),
                 ),
                 deadline=self._deadline(),
@@ -744,6 +757,15 @@ class ContextConversationDispatcher:
             anchor_message_id=self._delegation_anchor(state, claim, request),
             occurred_at=occurred_at,
             attach=attach,
+            code_run_id=claim.code_run_id,
+            request_flags=flags_for_a_child(
+                code_call_security(
+                    state, state.current_operations.require(operation_id)
+                ),
+                instance=instance_flags(
+                    await self._configurations.runtime_file_policy(state)
+                ),
+            ),
         )
 
     @staticmethod
@@ -1267,7 +1289,7 @@ class ContextConversationDispatcher:
             raise ContextCommandRefused("Context responsibility is not Context-owned")
         lineage = await self._configurations.lineage_for_held(state)
         configuration = await self._configurations.configuration_for_admission_held(
-            state, recovery_of=recovery_of, wake_message_id=message_id
+            state, recovery_of=recovery_of, input_message_id=message_id
         )
         context_id = state.record.context_id
         if idle_maintenance_fits is None:

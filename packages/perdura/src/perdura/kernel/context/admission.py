@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.code_run_definitions import continued_inference
-from perdura.kernel.context.models import (
-    INITIAL_PERMISSION_GOAL_EPOCH,
-    retain_definition_pins,
-)
+from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.open_lineage import require_open_lineage
+from perdura.kernel.context.request_flags import carried_flags
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
@@ -28,41 +25,19 @@ def resolve_run_configuration(
     *,
     defaults: ExecutionSettings | ResolvedSettings,
     recovery_of: RunId | None = None,
-    wake_message_id: MessageId | None = None,
+    input_message_id: MessageId | None = None,
 ) -> ResolvedContext:
-    """Consume operator creation flags for one Run, never as workspace settings.
+    """Resolve one Run's configuration under the flags of the request it serves.
 
-    The initial declaration is already retained by provisioning. Recovery may
-    carry flags from the exact failed Run, and a Run that goes on with the work
-    of a full inference carries those of that inference's Run. A different goal
-    or independent execution resolves only the Instance controls.
+    The flags are the Run's own, never workspace settings: `carried_flags`
+    reads them from the input the Run answers or the Run it recovers.
     """
-    carried_from = recovery_of
-    if (
-        carried_from is None
-        and wake_message_id is not None
-        and (full := continued_inference(state, wake_message_id)) is not None
-    ):
-        carried_from = full.inference_origin.run_id
-    flags = ExecutionSettings()
-    if (
-        not state.runs
-        and state.record.permission_goal_epoch == INITIAL_PERMISSION_GOAL_EPOCH
-        and state.record.creation_requires_activation
-        and state.record.creation_message_id is not None
-    ):
-        flags = state.record.declarations.settings
-    elif carried_from is not None:
-        previous = state.run(carried_from)
-        if previous.permission_goal_epoch == state.record.permission_goal_epoch:
-            flags = ExecutionSettings(
-                **{
-                    name: getattr(previous.configuration.settings, name)
-                    for name in ("sandbox", "approval")
-                    if previous.configuration.setting_origin_for(name).scope
-                    is OwnerScopeKind.CONTEXT
-                }
-            )
+    flags = carried_flags(
+        state,
+        input_message_id,
+        recovery_of=recovery_of,
+        instance=RequestFlags(sandbox=lineage.sandbox, approval=lineage.approval),
+    )
     return resolve_context(
         lineage,
         defaults=defaults,
@@ -122,7 +97,7 @@ def admit_run(
             lineage,
             defaults=defaults,
             recovery_of=invocation.recovery_of,
-            wake_message_id=invocation.wake_message_id,
+            input_message_id=invocation.input_message_id,
         )
     ):
         raise ValueError(

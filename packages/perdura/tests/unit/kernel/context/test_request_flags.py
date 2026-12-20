@@ -1,0 +1,549 @@
+"""Every input that continues work carries the flags of the request behind it."""
+
+import pytest
+from helpers.context_execution import bind_responsible
+from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    OperationRecord,
+    OperationState,
+)
+from perdura.abi.json import JsonValue
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageMeta,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.endpoint import (
+    EndpointKind,
+    context_endpoint_id,
+    dashboard_endpoint_id,
+)
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
+    ImEndpointDescriptor,
+    MessageContentKind,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.kernel.communication.reducer import EndpointProjection
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunLimit,
+    CodeRunOrigin,
+    CodeRunRecord,
+    CodeRunState,
+    CodeRunSubmission,
+    ContextInferenceOrigin,
+)
+from perdura.kernel.context.delegation import (
+    DELEGATION_SETTLED,
+    WORK_CANCEL_REQUESTED,
+    WORK_IDLE_REMINDED,
+)
+from perdura.kernel.context.delegation_records import DelegationRecord
+from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
+from perdura.kernel.context.events.models import (
+    EventState,
+    EventSubscription,
+    EventSubscriptionRecord,
+)
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
+from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.request_flags import carried_flags
+from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
+from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.runtime_projection import (
+    code_run_security,
+    limit_beside_running_code,
+    limit_sentence,
+    narrowest_flags,
+)
+from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+    RuntimeComponentId,
+    SchemaVersion,
+    SubscriptionId,
+    WorkItemId,
+)
+
+pytestmark = pytest.mark.contract_family("runtime.execution")
+
+_AT = OccurredAt(1)
+_OWNER = ContextId("research")
+_HELPER = ContextId("helper")
+_INSTANCE = RequestFlags(
+    sandbox=SandboxMode.WORKSPACE_WRITE, approval=ApprovalPolicy.ON_REQUEST
+)
+_SANDBOXES = {
+    "narrow": SandboxMode.READ_ONLY,
+    "wide": SandboxMode.FULL_ACCESS,
+}
+
+
+def _run(record: ContextRecord, identity: str, sandbox: SandboxMode) -> RunRecord:
+    return RunRecord.model_construct(
+        invocation=RunInvocation(
+            context_id=_OWNER,
+            run_id=RunId(identity),
+            operation_id=OperationId(identity),
+        ),
+        permission_goal_epoch=0,
+        transition_message_id=MessageId(f"{identity}-ended"),
+        configuration=resolve_context(
+            ContextLineage(nodes=(record,)),
+            defaults=ExecutionSettings(
+                sandbox=_INSTANCE.sandbox, approval=_INSTANCE.approval
+            ),
+            run_sandbox=sandbox,
+        ),
+    )
+
+
+def _state(*, goal_epoch: int = 0, layer: AgentRole = AgentRole.PERSONAL):
+    """Two requests of one goal, each with code, a timer, a call and a delegation."""
+
+    record = ContextRecord(
+        context_id=_OWNER,
+        parent_context_id=None,
+        layer=layer,
+        title="Research",
+        instructions="Keep the ledger",
+        permission_goal_epoch=goal_epoch,
+    )
+    state = bind_responsible(ContextState(record=record))
+    owner = state.communication.endpoint(context_endpoint_id(_OWNER))
+    helper = owner.model_copy(
+        update={
+            "endpoint": owner.endpoint.model_copy(
+                update={
+                    "endpoint_id": context_endpoint_id(_HELPER),
+                    "descriptor": owner.endpoint.descriptor.model_copy(
+                        update={"context_id": _HELPER}
+                    ),
+                }
+            )
+        }
+    )
+    dashboard = EndpointProjection(
+        endpoint=CommunicationEndpoint(
+            endpoint_id=dashboard_endpoint_id(_OWNER),
+            descriptor=ImEndpointDescriptor(
+                kind=EndpointKind.IM,
+                platform="dashboard",
+                connection="default",
+                session=_OWNER,
+                name="Operator",
+                owner_context_id=_OWNER,
+                profile_id=None,
+                profile_owner=None,
+            ),
+        ),
+        registered_at=_AT,
+    )
+    return state.model_copy(
+        update={
+            "communication": state.communication.model_copy(
+                update={
+                    "endpoints": (*state.communication.endpoints, helper, dashboard)
+                }
+            ),
+            "runs": tuple(
+                _run(record, identity, sandbox)
+                for identity, sandbox in _SANDBOXES.items()
+            ),
+            "code_runs": CodeRunState(
+                records=tuple(
+                    CodeRunRecord(
+                        seq=seq,
+                        code_run_id=CodeRunId(f"{identity}-{kind}"),
+                        submitted_message_id=MessageId(f"{identity}-{kind}-sent"),
+                        submitted_at=_AT,
+                        origin=CodeRunOrigin.INFERENCE
+                        if kind == "code"
+                        else CodeRunOrigin.SUBSCRIPTION,
+                        run_id=RunId(identity) if kind == "code" else None,
+                        subscription_id=SubscriptionId(f"{identity}-timer")
+                        if kind == "action"
+                        else None,
+                        claim_id=MessageId(f"{identity}-{kind}-claim"),
+                        work_item_ids=(WorkItemId(f"{identity}-work"),)
+                        if kind == "code"
+                        else (),
+                    )
+                    for seq, (identity, kind) in enumerate(
+                        (identity, kind)
+                        for identity in _SANDBOXES
+                        for kind in ("code", "action")
+                    )
+                )
+            ),
+            "events": EventState.model_construct(
+                subscriptions=tuple(
+                    EventSubscriptionRecord.model_construct(
+                        subscription=EventSubscription.model_construct(
+                            subscription_id=SubscriptionId(f"{identity}-timer"),
+                            registered_by_run_id=RunId(identity),
+                        )
+                    )
+                    for identity in _SANDBOXES
+                )
+            ),
+            "operations": OperationState.model_construct(
+                operations=tuple(
+                    OperationRecord.model_construct(
+                        operation_id=OperationId(f"{identity}-call"),
+                        context_id=_OWNER,
+                        run_id=None,
+                        phase=OperationPhase.EXECUTING,
+                        origin=CodeRunOperationOrigin(
+                            claim_message_id=MessageId(f"{identity}-code-claim")
+                        ),
+                        result=None,
+                    )
+                    for identity in _SANDBOXES
+                )
+            ),
+            "delegations": tuple(
+                DelegationRecord(
+                    delegation_id=MessageId(f"{identity}-delegation"),
+                    receiver_context_id=_HELPER,
+                    work_item_id=WorkItemId(f"{identity}-delegated"),
+                    request_message_id=MessageId(f"{identity}-asked"),
+                    task="Sum the ledger",
+                    sent_at=_AT,
+                    code_run_id=CodeRunId(f"{identity}-code"),
+                )
+                for identity in _SANDBOXES
+            ),
+        }
+    )
+
+
+def _carried(
+    state: ContextState, input_id: str | None, *, recovery_of: str | None = None
+) -> RequestFlags:
+    return carried_flags(
+        state,
+        None if input_id is None else MessageId(input_id),
+        recovery_of=None if recovery_of is None else RunId(recovery_of),
+        instance=_INSTANCE,
+    )
+
+
+def _with_fact(
+    state: ContextState, name: MessageName, payload: JsonValue, *, version: int = 1
+) -> ContextState:
+    frame = RunInboxFrame(
+        message_id=MessageId("input"),
+        schema_version=SchemaVersion(version),
+        meta=MessageMeta(
+            id=MessageId("input"),
+            name=name,
+            at=_AT,
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                content_authority=MessageAuthority.RUNTIME,
+                component_id=RuntimeComponentId("test"),
+            ),
+        ),
+        payload=payload,
+    )
+    return state.model_copy(
+        update={"inbox": RunInboxState(frames=(frame,), deliveries=())}
+    )
+
+
+def _with_messages(
+    state: ContextState, *messages: PostedCommunicationMessage
+) -> ContextState:
+    return state.model_copy(
+        update={
+            "communication": state.communication.model_copy(
+                update={"messages": messages}
+            )
+        }
+    )
+
+
+def _message(
+    sender: str,
+    *,
+    identity: str = "input",
+    reply_to: str | None = None,
+    code_run_id: str | None = None,
+    request_flags: RequestFlags | None = None,
+) -> PostedCommunicationMessage:
+    return PostedCommunicationMessage(
+        message_id=MessageId(identity),
+        channel_id=ChannelId("channel"),
+        sender_endpoint_id=sender,
+        content=TextMessageContent(kind=MessageContentKind.TEXT, text="Go on"),
+        attachments=(),
+        reply_to=None if reply_to is None else MessageId(reply_to),
+        occurred_at=_AT,
+        origin=None,
+        code_run_id=code_run_id,
+        request_flags=request_flags,
+    )
+
+
+def _claim(code_run_id: str) -> dict[str, JsonValue]:
+    return {
+        "code_run_id": code_run_id,
+        "context_id": str(_OWNER),
+        "claim_id": f"{code_run_id}-claim",
+    }
+
+
+_FACTS = {
+    "code-result": (
+        CODE_RUN_SETTLED,
+        lambda run: {"claim": _claim(f"{run}-code"), "outcome": "succeeded"},
+    ),
+    "subscription-code-result": (
+        CODE_RUN_SETTLED,
+        lambda run: {"claim": _claim(f"{run}-action"), "outcome": "failed"},
+    ),
+    "long-running-reminder": (
+        CODE_RUN_STILL_RUNNING,
+        lambda run: _claim(f"{run}-code") | {"ordinal": 1, "elapsed_seconds": 600.0},
+    ),
+    "context-full": (
+        INFERENCE_CONTEXT_FULL,
+        lambda run: {
+            "context_id": str(_OWNER),
+            "inference_origin": {
+                "run_id": run,
+                "operation_id": "inference",
+                "input_message_id": "asked",
+            },
+            "input_message_id": "asked",
+            "progress_chain": "chain",
+            "maintenance_request_id": "maintain",
+            "reason": "full",
+        },
+    ),
+    "idle-work": (
+        WORK_IDLE_REMINDED,
+        lambda run: {
+            "context_id": str(_OWNER),
+            "after_run_id": run,
+            "open_work_item_ids": [f"{run}-work"],
+        },
+    ),
+    "delegation-result": (
+        DELEGATION_SETTLED,
+        lambda run: {
+            "delegation_id": f"{run}-delegation",
+            "receiver_context_id": str(_HELPER),
+            "work_item_id": f"{run}-delegated",
+            "outcome": {
+                "phase": "completed",
+                "terminal_message_id": "done",
+            },
+        },
+    ),
+    "work-cancel": (
+        WORK_CANCEL_REQUESTED,
+        lambda run: {"work_item_id": f"{run}-work"},
+    ),
+    "timer": (
+        EVENT_FIRED,
+        lambda run: {
+            "subscription_id": f"{run}-timer",
+            "source": {
+                "kind": "timer",
+                "schedule_id": "schedule",
+                "fired_at": 1,
+                "fire_ordinal": 1,
+            },
+        },
+    ),
+    "missed-timer": (
+        EVENT_TIMER_MISSED,
+        lambda run: {
+            "subscription_id": f"{run}-timer",
+            "owner_context_id": str(_OWNER),
+            "schedule_id": "schedule",
+            "missed_count": 1,
+            "first_missed_at": 1,
+            "last_missed_at": 1,
+            "next_due_at": None,
+        },
+    ),
+    "call-end": (SYSCALL_SUCCEEDED, lambda run: {"operation_id": f"{run}-call"}),
+}
+
+
+@pytest.mark.parametrize("run", _SANDBOXES)
+@pytest.mark.parametrize("fact", _FACTS)
+def test_a_fact_about_started_work_carries_its_flags(fact: str, run: str) -> None:
+    name, payload = _FACTS[fact]
+    state = _with_fact(_state(), name, payload(run))
+    assert _carried(state, "input") == RequestFlags(sandbox=_SANDBOXES[run])
+
+
+@pytest.mark.parametrize("run", _SANDBOXES)
+def test_a_recovery_and_a_retry_carry_the_flags_they_go_on_from(run: str) -> None:
+    expected = RequestFlags(sandbox=_SANDBOXES[run])
+    assert _carried(_state(), None, recovery_of=run) == expected
+    assert _carried(_state(), f"{run}-ended") == expected
+
+
+def test_a_new_goal_ends_the_flags_of_the_old_one() -> None:
+    name, payload = _FACTS["code-result"]
+    for run in _SANDBOXES:
+        state = _with_fact(_state(goal_epoch=1), name, payload(run))
+        assert _carried(state, "input") == RequestFlags()
+        assert _carried(state, None, recovery_of=run) == RequestFlags()
+
+
+def test_an_input_without_a_known_request_takes_the_narrowest_flags() -> None:
+    assert _carried(_state(), "unknown") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    untraced = _with_fact(
+        _state(), CODE_RUN_SETTLED, {"claim": _claim("lost"), "outcome": "succeeded"}
+    )
+    assert _carried(untraced, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+
+
+def test_a_message_from_a_person_starts_its_own_request() -> None:
+    state = _with_messages(_state(), _message(dashboard_endpoint_id(_OWNER)))
+    assert _carried(state, "input") == RequestFlags()
+    changed = _with_fact(_state(), CONTEXT_METADATA_CHANGED, {})
+    assert _carried(changed, "input") == RequestFlags()
+
+
+@pytest.mark.parametrize("run", _SANDBOXES)
+@pytest.mark.parametrize("asked", ["message", "delegation"])
+def test_a_reply_from_below_goes_on_with_the_work_that_asked(
+    run: str, asked: str
+) -> None:
+    question = _message(
+        context_endpoint_id(_OWNER), identity="question", code_run_id=f"{run}-code"
+    )
+    reply = _message(
+        context_endpoint_id(_HELPER),
+        reply_to="question" if asked == "message" else f"{run}-asked",
+    )
+    state = _with_messages(_state(), question, reply)
+    assert _carried(state, "input") == RequestFlags(sandbox=_SANDBOXES[run])
+
+
+def test_unasked_news_from_below_takes_the_narrowest_flags() -> None:
+    state = _with_messages(_state(), _message(context_endpoint_id(_HELPER)))
+    assert _carried(state, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+
+
+def test_a_child_takes_the_flags_its_parent_states_for_the_work() -> None:
+    stated = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    state = _with_messages(
+        _state(layer=AgentRole.CHILD),
+        _message(context_endpoint_id(_HELPER), request_flags=stated),
+    )
+    state = state.model_copy(
+        update={
+            "record": state.record.model_copy(update={"parent_context_id": _HELPER})
+        }
+    )
+    assert _carried(state, "input") == stated
+    unstated = _with_messages(state, _message(context_endpoint_id(_HELPER)))
+    assert _carried(unstated, "input") == RequestFlags()
+
+
+def test_a_child_opens_under_the_flags_of_the_work_that_created_it() -> None:
+    state = _state(layer=AgentRole.CHILD)
+    state = state.model_copy(
+        update={
+            "runs": (),
+            "record": state.record.model_copy(
+                update={
+                    "opened_message_id": MessageId("opened"),
+                    "declarations": ContextDeclarations(
+                        settings=ExecutionSettings(sandbox=SandboxMode.READ_ONLY)
+                    ),
+                }
+            ),
+        }
+    )
+    assert _carried(state, "opened") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+
+
+def test_the_narrowest_flags_are_chosen_for_each_field() -> None:
+    never = RequestFlags(sandbox=SandboxMode.FULL_ACCESS, approval=ApprovalPolicy.NEVER)
+    read_only = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    assert narrowest_flags((never, read_only), instance=_INSTANCE) == RequestFlags(
+        sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER
+    )
+    # A field the Instance decides stays the Instance's while it is narrowest.
+    assert (
+        narrowest_flags(
+            (RequestFlags(), RequestFlags(sandbox=SandboxMode.FULL_ACCESS)),
+            instance=_INSTANCE,
+        )
+        == RequestFlags()
+    )
+
+
+def test_code_beside_narrower_code_records_whose_flags_it_has() -> None:
+    state = _state()
+    running = CodeRunClaim.model_validate(_claim("narrow-code"))
+    submission = CodeRunSubmission.model_construct(
+        code_run_id=running.code_run_id,
+        context_id=_OWNER,
+        subscription_id=None,
+        inference_origin=ContextInferenceOrigin(
+            run_id=RunId("narrow"),
+            operation_id=OperationId("inference"),
+            input_message_id=MessageId("asked"),
+        ),
+    )
+    state = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={"pending": (submission,), "running": (running,)}
+            )
+        }
+    )
+    wide = RequestFlags(sandbox=SandboxMode.FULL_ACCESS)
+    limit = limit_beside_running_code(state, wide, instance=_INSTANCE)
+    assert limit == CodeRunLimit(
+        flags=RequestFlags(sandbox=SandboxMode.READ_ONLY),
+        beside=running.code_run_id,
+    )
+    read_only = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    assert limit_beside_running_code(state, read_only, instance=_INSTANCE) is None
+
+    record = state.code_runs.record(CodeRunId("wide-code"))
+    assert record is not None
+    limited = state.model_copy(
+        update={
+            "code_runs": state.code_runs.with_record(
+                record.model_copy(update={"limit": limit})
+            )
+        }
+    )
+    own = submission.model_copy(update={"code_run_id": record.code_run_id})
+    assert code_run_security(limited, own) == limit.flags
+    assert "CodeRun narrow-code" in (limit_sentence(limited, own.code_run_id) or "")
+    # What the limited code started goes on under its request's own flags.
+    name, payload = _FACTS["code-result"]
+    assert _carried(_with_fact(limited, name, payload("wide")), "input") == wide

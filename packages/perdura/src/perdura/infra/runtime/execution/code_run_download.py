@@ -13,6 +13,7 @@ from perdura.abi.execution.context import (
     FilesystemTargetPort,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationPhase,
@@ -100,7 +101,6 @@ from perdura.kernel.operation.handle_terminal_command import (
 )
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.runtime_projection import (
-    RunSecurityOverrides,
     with_run_security,
 )
 from perdura.kernel.syscall.commands import (
@@ -129,7 +129,7 @@ class CodeRunDownload:
     secret_backend: SecretOperationPort
     clock: Callable[[], OccurredAt]
     deadline: Callable[[], LocalDeadline]
-    security: RunSecurityOverrides
+    security: RequestFlags
 
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
         return with_run_security(

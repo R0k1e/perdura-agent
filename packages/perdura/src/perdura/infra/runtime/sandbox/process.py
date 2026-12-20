@@ -137,6 +137,7 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_CANCEL,
     CODE_RUN_START,
+    CodeRunFileLimit,
     SandboxCodeRunResult,
     read_code_run_positions,
 )
@@ -174,6 +175,7 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_env import (
     build_patch_config,
     build_sandbox_env,
+    file_boundary_config,
     without_launch_environment,
     write_patch_config_file,
 )
@@ -3062,10 +3064,12 @@ class SandboxProcess:
         canonical_code: str,
         code_preparation: CodeRuntimePreparation,
         context: CodeRunContextBinding,
+        file_limit: CodeRunFileLimit | None = None,
     ) -> SandboxCodeRunResult:
         """Start one CodeRun beside any already running and await its end.
 
         `context` travels with the CodeRun's preparation and becomes `me`.
+        `file_limit` holds its file functions below what this process may do.
 
         No deadline bounds it: it ends when its code ends or when
         `cancel_code` cancels it. A dead process ends it with
@@ -3096,6 +3100,12 @@ class SandboxProcess:
                     "code": canonical_code,
                     "preparation_shm_uid": preparation_uid,
                     "trace_context": inject_trace_context(),
+                    "file_limit": None
+                    if file_limit is None
+                    else {
+                        **file_boundary_config(file_limit.profile),
+                        "reason": file_limit.reason,
+                    },
                 },
             )
             result = await asyncio.shield(future)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.plugin.channel import CommunicationSource
@@ -94,6 +95,10 @@ class MessagePosted(BaseModel):
     alert: bool = False
     # The CodeRun that posted it; absent for every other author.
     code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What a parent's narrower work lets the child do for it.
+    request_flags: RequestFlags | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

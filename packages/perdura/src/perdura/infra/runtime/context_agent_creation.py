@@ -3,12 +3,14 @@
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextCreateOptions,
     ContextCreateReceipt,
     ContextHostOperation,
 )
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
@@ -152,6 +154,7 @@ class ContextAgentCreation:
         *,
         operation_id: OperationId,
         instance_id: InstanceId,
+        child_flags: RequestFlags | None,
     ) -> ContextCreateReceipt | FolderApprovalRequired:
         """Create the Agent one current CodeRun operation of `source` asked for.
 
@@ -189,6 +192,7 @@ class ContextAgentCreation:
                 operation_id=operation_id,
                 run_id=None,
                 folder=None,
+                child_flags=child_flags,
             )
         approval = self._folder_approval(
             source,
@@ -257,6 +261,7 @@ class ContextAgentCreation:
         operation_id: OperationId,
         run_id: RunId | None,
         folder: str | None,
+        child_flags: RequestFlags | None = None,
     ) -> ContextCreateReceipt:
         source_id = source.record.context_id
         identity = (source_id, run_id, operation_id)
@@ -306,6 +311,11 @@ class ContextAgentCreation:
                     operation_id=operation_id,
                     source_context_id=source_id,
                     source_run_id=run_id,
+                ),
+                settings=None
+                if child_flags is None or operation is ContextHostOperation.OPEN
+                else ExecutionSettings(
+                    sandbox=child_flags.sandbox, approval=child_flags.approval
                 ),
                 # A child Agent starts with its parent's workspace grants
                 # as they stand now, read under the creation hold.

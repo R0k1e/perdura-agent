@@ -12,6 +12,7 @@ from perdura.abi.execution.sandbox_submission import (
 )
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunExit,
+    CodeRunFileLimit,
     SandboxCodeRunResult,
 )
 from perdura.kernel.context.code_run_state import (
@@ -49,6 +50,7 @@ class CodeRunSandbox(Protocol):
         canonical_code: str,
         code_preparation: CodeRuntimePreparation,
         context: CodeRunContextBinding,
+        file_limit: CodeRunFileLimit | None = None,
     ) -> SandboxCodeRunResult: ...
 
     def code_run_positions(self) -> dict[str, CodeRunStopPoint]: ...
@@ -64,7 +66,10 @@ class ResidentCodeRunExecutor:
         values: PythonValueRepository,
         clock: Callable[[], OccurredAt],
         context: Callable[[], Awaitable[CodeRunContextBinding]],
+        file_limit: Callable[[CodeRunSubmission], Awaitable[CodeRunFileLimit | None]]
+        | None = None,
     ) -> None:
+        self._file_limit = file_limit
         self._context_id = context_id
         self._context = context
         self._process = process
@@ -94,6 +99,9 @@ class ResidentCodeRunExecutor:
                 canonical_code=submission.canonical_code,
                 code_preparation=submission.inputs,
                 context=await self._context(),
+                file_limit=None
+                if self._file_limit is None
+                else await self._file_limit(submission),
             )
         except SandboxCrashError as error:
             return CodeRunSettlement(

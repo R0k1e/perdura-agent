@@ -59,7 +59,10 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.runtime_projection import explicit_run_security
+from perdura.kernel.run.runtime_projection import (
+    instance_flags,
+    submitted_now_security,
+)
 from perdura.primitive.identities import MessageId, OccurredAt
 
 # What a Provider reads as an image. Another file is named with its path, and
@@ -151,7 +154,15 @@ class ContextInferenceFacts:
         runtime = self.runtime
         async with runtime.coordinator.hold():
             authority = await host_file_authority_held(
-                runtime, state, security=explicit_run_security(run.configuration)
+                runtime,
+                state,
+                security=submitted_now_security(
+                    state,
+                    run,
+                    instance=instance_flags(
+                        await runtime.configurations.runtime_file_policy(state)
+                    ),
+                ),
             )
             references = await runtime.authorities.references.deliver_held(
                 state, delivery=version_delivery

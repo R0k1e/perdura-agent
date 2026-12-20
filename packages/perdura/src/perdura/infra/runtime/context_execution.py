@@ -19,6 +19,7 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
@@ -86,6 +87,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     CodeRunClaim,
+    CodeRunLimit,
     CodeRunOrigin,
     CodeRunOutcome,
     CodeRunSettlement,
@@ -213,8 +215,10 @@ from perdura.kernel.run.interrupted_step_recovery import (
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import (
-    RunSecurityOverrides,
     code_run_security,
+    instance_flags,
+    limit_beside_running_code,
+    narrower_sandbox,
     run_activation,
     run_rebind_authority,
     same_runtime_binding,
@@ -298,7 +302,7 @@ class _RunningCode:
     control_revision: int
     control_message_id: MessageId | None
     policy: CurrentFilePolicy
-    security: RunSecurityOverrides
+    security: RequestFlags
     execute: ExecuteCodeRun
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
@@ -1757,7 +1761,9 @@ class ContextRunLoop:
             required_message_id=message_id,
         )
 
-    async def _claim_code_run(self, submission: CodeRunSubmission) -> CodeRunClaim:
+    async def _claim_code_run(
+        self, submission: CodeRunSubmission, limit: CodeRunLimit | None
+    ) -> CodeRunClaim:
         command_id = derive_downstream_command_id(
             MessageId(str(submission.code_run_id)), CLAIM_CODE_RUN
         )
@@ -1766,6 +1772,7 @@ class ContextRunLoop:
             context_id=self.context_id,
             claim_id=derive_message_id(command_id, 0),
             goal_revision=submission.goal_revision,
+            limit=limit,
         )
         await self._submit_retry(
             Command(
@@ -1781,6 +1788,14 @@ class ContextRunLoop:
             required_message_id=claim.claim_id,
         )
         return claim
+
+    async def _current_instance_flags(self, state: ContextState) -> RequestFlags | None:
+        """The Instance's flags, None while the Context may not be read."""
+
+        try:
+            return instance_flags(await self._configurations.runtime_file_policy(state))
+        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
+            return None
 
     async def _cancel_obsolete_code_claim(self, claim: CodeRunClaim) -> bool:
         current = await self._contexts.current(self.context_id)
@@ -1920,15 +1935,17 @@ class ContextRunLoop:
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
         changes or a CodeRun leaves it unusable, and is reclaimed after it has
-        run nothing for the configured idle period. It runs under one request's
-        flags at a time: code of a request with other flags waits for the code
-        that is running, then gets a process of its own.
+        run nothing for the configured idle period. Code never waits for code of
+        a request with other flags. Beside narrower code it runs under the
+        narrower flags. Beside wider code the Host and the process's file
+        functions hold it to its own, while the process's OS sandbox stays the
+        wider one. A process of its own follows once nothing runs.
         """
 
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
         resident_policy: CurrentFilePolicy | None = None
-        resident_security: RunSecurityOverrides = {}
+        resident_security = RequestFlags()
         event_cursor = LogPosition(0)
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
@@ -1986,15 +2003,28 @@ class ContextRunLoop:
                             continue
                         submission = unclaimed[0]
                         security = code_run_security(state, submission)
-                        if self._code_running and security != resident_security:
+                        limit: CodeRunLimit | None = None
+                        if self._code_running:
                             self._code_ended = anyio.Event()
-                            await _receive_unless(subscription, self._code_ended)
-                            continue
+                            instance = await self._current_instance_flags(state)
+                            if instance is not None:
+                                limit = limit_beside_running_code(
+                                    state, security, instance=instance
+                                )
+                            if limit is not None:
+                                security = limit.flags
+                            elif instance is None or narrower_sandbox(
+                                resident_security, security, instance=instance
+                            ):
+                                # The process is about to end: its last code
+                                # settled, or the Context lost its authority.
+                                await _receive_unless(subscription, self._code_ended)
+                                continue
                         control_revision = state.record.control_revision
                         control_message_id = state.record.control_message_id
                         try:
                             async with self._code_value_lock:
-                                claim = await self._claim_code_run(submission)
+                                claim = await self._claim_code_run(submission, limit)
                         except ContextCommandRefused:
                             current = await self._contexts.current(self.context_id)
                             if current.record.lifecycle is not ContextLifecycle.OPEN:
@@ -2004,14 +2034,23 @@ class ContextRunLoop:
                             continue
                         try:
                             state = await self._contexts.current(self.context_id)
-                            file_policy = with_run_security(
-                                await self._configurations.runtime_file_policy(state),
-                                security,
+                            current = await self._configurations.runtime_file_policy(
+                                state
+                            )
+                            file_policy = with_run_security(current, security)
+                            process_policy = with_run_security(
+                                current, resident_security
                             )
                             if execute is not None and (
                                 resident_policy is None
-                                or security != resident_security
-                                or not file_policy.keeps_authority_of(resident_policy)
+                                or not process_policy.keeps_authority_of(
+                                    resident_policy
+                                )
+                                or (
+                                    not self._code_running
+                                    and file_policy.lineage.sandbox
+                                    is not process_policy.lineage.sandbox
+                                )
                             ):
                                 for active in tuple(self._code_running.values()):
                                     active.cancel(
@@ -2022,8 +2061,10 @@ class ContextRunLoop:
                                     await subscription.receive()
                                 await residency.aclose()
                                 execute = None
-                            resident_policy = file_policy
-                            resident_security = security
+                            if execute is None:
+                                resident_security = security
+                                process_policy = file_policy
+                            resident_policy = process_policy
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
                             if execute is None:

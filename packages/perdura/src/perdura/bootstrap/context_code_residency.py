@@ -36,6 +36,7 @@ from perdura.abi.execution.run_owned_operations import (
     InteractionOperation,
 )
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorization,
@@ -211,10 +212,14 @@ from perdura.infra.runtime.execution.run_owned_operation_factory import (
     CodeRunIMAdmission,
     CodeRunOperations,
 )
+from perdura.infra.runtime.execution.run_sandbox_profile import (
+    CompiledRunSandboxProfile,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
+from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -348,9 +353,14 @@ from perdura.kernel.run.generation_recovery import (
     read_latest_namespace_generation,
 )
 from perdura.kernel.run.runtime_projection import (
-    RunSecurityOverrides,
+    call_limit_sentence,
     code_call_security,
     code_run_security,
+    flags_for_a_child,
+    instance_flags,
+    limit_sentence,
+    narrower_sandbox,
+    submitting_request,
     with_run_security,
 )
 from perdura.primitive.durable_io import make_directories
@@ -692,12 +702,13 @@ class ContextCodeEffects:
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
-    security: RunSecurityOverrides
     operations: CodeCallOperations
     # The resident process of running code; a call that outlived its code has none.
     process: SandboxProcess | None
     # What the call being executed rests on, None when it named nothing.
     basis: SourceBasis | None = None
+    # The flags of the code whose call is being executed.
+    security: RequestFlags = NO_REQUEST_FLAGS
 
     def crosses_effect_barrier(self, name: str) -> bool:
         """A message waits for its approval before it starts to be sent."""
@@ -705,7 +716,7 @@ class ContextCodeEffects:
         return name == ChannelOperation.SEND.value
 
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
-        """This Context's current policy under the flags of the code running here."""
+        """This Context's current policy under the flags of the calling code."""
 
         return with_run_security(
             await self.runtime.configurations.runtime_file_policy(state),
@@ -723,15 +734,30 @@ class ContextCodeEffects:
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
         del step_id, step_index
+        state = await self.runtime.contexts.snapshot(self.context_id)
+        operation = state.operations.require(operation_id)
+        effects = replace(self, security=code_call_security(state, operation))
         try:
-            effects = (
-                await self._resting_on(request, operation_id)
-                if request.based_on
-                else self
-            )
-            return await effects._perform(request, operation_id, origin, deadline)
+            if request.based_on:
+                effects = await effects._resting_on(request, operation_id)
+            outcome = await effects._perform(request, operation_id, origin, deadline)
         except SourceRefused as refusal:
             return RecordedSyscallFailure(error=refusal.error)
+        if (
+            isinstance(outcome, RecordedSyscallFailure)
+            and outcome.error.category is SyscallErrorCategory.POLICY
+            and (reason := call_limit_sentence(state, operation)) is not None
+        ):
+            outcome = outcome.model_copy(
+                update={
+                    "error": outcome.error.model_copy(
+                        update={
+                            "agent_sentence": f"{outcome.error.agent_sentence} {reason}"
+                        }
+                    )
+                }
+            )
+        return outcome
 
     async def _resting_on(
         self, request: SyscallRequest, operation_id: OperationId
@@ -1366,6 +1392,12 @@ class ContextCodeEffects:
                 operation,
                 operation_id=operation_id,
                 instance_id=policy.instance_id,
+                child_flags=flags_for_a_child(
+                    self.security,
+                    instance=instance_flags(
+                        await self.runtime.configurations.runtime_file_policy(state)
+                    ),
+                ),
             )
             if isinstance(answer, FolderApprovalRequired):
                 answer = await self._ask_for_folder_held(
@@ -2237,14 +2269,15 @@ class ContextCodeEffects:
                         "The WorkItem event requires a live local WorkItem"
                     )
             running = state.code_runs.running_submission(origin.claim_message_id)
-            inference = None if running is None else running.inference_origin
             occurred_at = runtime.clock()
             if isinstance(source, _TIMER_SOURCES):
                 first_event_timer_due(source, occurred_at)
             subscription = EventSubscription(
                 subscription_id=registered_subscription_id(str(operation_id)),
                 owner_context_id=self.context_id,
-                registered_by_run_id=None if inference is None else inference.run_id,
+                registered_by_run_id=None
+                if running is None
+                else submitting_request(state, running),
                 source=source,
                 filesystem_source=None,
                 action=action,
@@ -2909,7 +2942,6 @@ class ContextCodeRuntimeFactory:
         ).registry
         downloads = await self.downloads.open_context(context_id)
         for operation in waiting:
-            security = code_call_security(state, operation)
             await self._dispatcher(
                 ContextCodeEffects(
                     runtime,
@@ -2920,10 +2952,8 @@ class ContextCodeRuntimeFactory:
                     files.network,
                     self.capabilities,
                     self.creation,
-                    security,
                     self._call_operations(
                         context_id,
-                        security,
                         files.projection,
                         files.compiled.profile,
                         files.user_timezone,
@@ -2963,7 +2993,6 @@ class ContextCodeRuntimeFactory:
     def _call_operations(
         self,
         owner: ContextId,
-        security: RunSecurityOverrides,
         filesystem: ContextFilesystemProjection,
         profile: SandboxProfile,
         user_timezone: str | None,
@@ -2973,6 +3002,7 @@ class ContextCodeRuntimeFactory:
         async def call_operations(
             operation_id: OperationId, origin: CodeRunOperationOrigin
         ) -> RunOwnedOperationExecutor:
+            state = await runtime.contexts.snapshot(owner)
             return CodeRunOperations(
                 factory=runtime.operations(
                     im=await runtime.im_operations(owner),
@@ -2980,7 +3010,9 @@ class ContextCodeRuntimeFactory:
                     activation=None,
                 ),
                 context_id=owner,
-                security=security,
+                security=code_call_security(
+                    state, state.operations.require(operation_id)
+                ),
                 instance_root=runtime.instance_root,
                 filesystem=filesystem,
                 sandbox_profile=profile,
@@ -3025,9 +3057,11 @@ class ContextCodeRuntimeFactory:
                 and not boundary.isolation_released
             )
 
-            def profile(ipc_root: Path | None):
+            def profile(
+                ipc_root: Path | None, applied: CurrentFilePolicy = policy
+            ) -> CompiledRunSandboxProfile:
                 return runtime.profile.compile_for_owner(
-                    policy=policy,
+                    policy=applied,
                     configuration=configuration,
                     projection=filesystem,
                     runtime_root=runtime_root,
@@ -3129,10 +3163,8 @@ class ContextCodeRuntimeFactory:
                     network,
                     self.capabilities,
                     self.creation,
-                    security,
                     self._call_operations(
                         owner,
-                        security,
                         filesystem,
                         compiled.profile,
                         configuration.settings.user_timezone,
@@ -3188,9 +3220,35 @@ class ContextCodeRuntimeFactory:
                     user_timezone=user_timezone,
                 )
 
+            async def file_limit(
+                submission: CodeRunSubmission,
+            ) -> CodeRunFileLimit | None:
+                """What this code may reach when the process may reach more."""
+
+                async with runtime.coordinator.hold():
+                    state = await runtime.contexts.current(owner)
+                    current = await runtime.configurations.runtime_file_policy(state)
+                    flags = code_run_security(state, submission)
+                    reason = limit_sentence(state, submission.code_run_id)
+                    if reason is None and not narrower_sandbox(
+                        flags, security, instance=instance_flags(current)
+                    ):
+                        return None
+                    narrowed = with_run_security(current, flags)
+                    released = resolve_boundary_for_mode(
+                        runtime.process_boundary, narrowed.lineage.sandbox
+                    ).isolation_released
+                    if released:
+                        return None
+                    return CodeRunFileLimit(
+                        profile=profile(None, narrowed).profile,
+                        reason=reason
+                        or "This code has the narrower permissions of its request.",
+                    )
+
             yield _ResidentCodeRuns(
                 ResidentCodeRunExecutor(
-                    owner, process, values, runtime.clock, context_binding
+                    owner, process, values, runtime.clock, context_binding, file_limit
                 ),
                 process,
                 publication,

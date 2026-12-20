@@ -68,8 +68,8 @@ class CurrentFilePolicy(BaseModel):
         return (
             _without_judged_fields(self) == _without_judged_fields(earlier)
             and set(earlier.granted) <= set(self.granted)
-            and _SANDBOX_ORDER.index(before.sandbox)
-            <= _SANDBOX_ORDER.index(after.sandbox)
+            and SANDBOX_ORDER.index(before.sandbox)
+            <= SANDBOX_ORDER.index(after.sandbox)
             and before.network <= after.network
             and set(before.always_allow) <= set(after.always_allow)
             and [_node_identity(node) for node in before.nodes]
@@ -112,7 +112,7 @@ class CurrentFilePolicy(BaseModel):
 
 
 # Each mode permits everything the one before it permits.
-_SANDBOX_ORDER = (
+SANDBOX_ORDER = (
     SandboxMode.READ_ONLY,
     SandboxMode.WORKSPACE_WRITE,
     SandboxMode.FULL_ACCESS,

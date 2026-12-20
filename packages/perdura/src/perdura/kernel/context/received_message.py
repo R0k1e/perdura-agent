@@ -198,6 +198,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         addressing=payload.addressing,
         alert=payload.alert,
         code_run_id=payload.code_run_id,
+        request_flags=payload.request_flags,
     )
     projected = communication.model_copy(
         update={

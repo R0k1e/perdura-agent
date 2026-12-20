@@ -117,6 +117,7 @@ from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.run.runtime_projection import limit_sentence
 from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
 from pydantic import (
@@ -663,6 +664,16 @@ class RunInteractionOperations:
         scope_options: tuple[AlwaysAllowEntry, ...] = (),
     ) -> MessageId:
         block_key = ",".join(block.rule_id for block in blocks)
+        submission = self.communication.submission
+        limit = (
+            None
+            if submission is None
+            else limit_sentence(self.context.snapshot(), submission.code_run_id)
+        )
+        if limit is not None:
+            permission = permission.model_copy(
+                update={"reason": f"{permission.reason.rstrip('.')}. {limit}"}
+            )
         result = await self.post_request(
             approval_card(
                 permission,

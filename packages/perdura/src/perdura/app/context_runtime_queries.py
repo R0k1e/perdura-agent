@@ -396,7 +396,7 @@ class ContextRuntimeQueries:
         state: ContextState,
         *,
         recovery_of: RunId | None = None,
-        wake_message_id: MessageId | None = None,
+        input_message_id: MessageId | None = None,
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
@@ -405,7 +405,7 @@ class ContextRuntimeQueries:
             lineage,
             defaults=self._default_settings(),
             recovery_of=recovery_of,
-            wake_message_id=wake_message_id,
+            input_message_id=input_message_id,
         )
         await self._materializer.ensure(configuration)
         return configuration

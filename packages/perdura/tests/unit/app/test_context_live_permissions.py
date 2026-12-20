@@ -8,7 +8,11 @@ from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.plugin_acquisition_context import context
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy, EscalationKind
+from perdura.abi.execution.sandbox_policy import (
+    ApprovalPolicy,
+    EscalationKind,
+    RequestFlags,
+)
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
@@ -125,8 +129,9 @@ async def test_current_parent_none_does_not_bound_a_sandbox_file_network_or_cont
         assert still.denied == still.missing == still.origins == ()
         source.current = _lineage()
         assert (await resolver.resolve(requirements)).allowed == requirements
+        source.current = _lineage().model_copy(update={"network": False})
         offline = await resolver.resolve(
-            requirements, network=False, approval=ApprovalPolicy.NEVER
+            requirements, flags=RequestFlags(approval=ApprovalPolicy.NEVER)
         )
         assert offline.allowed == (requirements[0], requirements[2])
         assert offline.denied == (requirements[1],)
@@ -199,8 +204,9 @@ async def test_live_file_directory_read_does_not_authorize_an_outside_write(
         refused_inside = await resolver.resolve(
             (inside,),
             workspace_root=workspace,
-            sandbox=SandboxMode.READ_ONLY,
-            approval=ApprovalPolicy.NEVER,
+            flags=RequestFlags(
+                sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER
+            ),
         )
         assert refused_inside.denied == (inside,)
         assert refused_inside.asks == ()

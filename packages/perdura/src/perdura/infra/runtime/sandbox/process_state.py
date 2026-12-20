@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import IO, Any, overload
+from typing import IO, Any, Protocol, overload
 
 from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
@@ -114,6 +114,15 @@ class _CaptureSuppression(threading.local):
     active: bool = False
 
 
+class FileCheck(Protocol):
+    def __call__(
+        self,
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        *,
+        is_write: bool,
+    ) -> None: ...
+
+
 @dataclass
 class SubmissionScope:
     """The state of one running submission: a legacy Step or one CodeRun.
@@ -126,6 +135,8 @@ class SubmissionScope:
 
     # The CodeRun this scope runs, when it runs one; opaque to this module.
     code_run: object | None = None
+    # Refuses the paths this CodeRun may not reach though its process may.
+    file_limit: FileCheck | None = None
     # What the CodeRun awaits right now, for its stop point.
     waiting_for: str | None = None
     current_step_id: StepId | None = None

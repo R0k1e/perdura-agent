@@ -22,6 +22,7 @@ from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextDelegateRequest
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -56,6 +57,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation import (
@@ -306,6 +308,8 @@ class ContextDelegations:
         anchor_message_id: MessageId | None,
         occurred_at: OccurredAt,
         attach: Attach | None,
+        code_run_id: CodeRunId | None = None,
+        request_flags: RequestFlags | None = None,
     ) -> WorkItemRecord:
         """Record and deliver one delegation; return the receiver's WorkItem."""
 
@@ -353,6 +357,10 @@ class ContextDelegations:
             parent=parent,
             anchor_message_id=anchor_message_id,
             attachments=() if attach is None else await attach(command_id, occurred_at),
+            code_run_id=code_run_id,
+            request_flags=request_flags
+            if receiver.record.layer is AgentRole.CHILD
+            else None,
         )
         await self._commands.submit_held(
             delegator_id,
