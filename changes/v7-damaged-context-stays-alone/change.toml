@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-damaged-context-stays-alone"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member keeps damage in the stored state of one Context from stopping the Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "50a771baef488a9ef5347ed85cc512e42f732524" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Damage in the stored state of one Context stops only that Context, with its cause shown; the Host and the other Contexts work."
+acceptance = ["A Host whose one Context has an unfinished Run with an unreadable configuration starts, answers in another Context, and shows the damaged one with its cause.", "The Host does not restart or retry the damaged Context in a loop, and the stored data is not changed."]
+
+[change.contract.autonomy]
+allowed = ["Isolate the failure where the Host reads all Contexts at its start"]
+requires_confirmation = ["Discarding or rewriting damaged data"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the Host failure with a real Host first, then isolate it in the module that opens Contexts."
