@@ -108,7 +108,9 @@ from perdura.kernel.communication.queries import (
     pending_permission_request,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
+from perdura.kernel.context.operation_source import (
+    validate_live_operation_permission_origin,
+)
 from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command

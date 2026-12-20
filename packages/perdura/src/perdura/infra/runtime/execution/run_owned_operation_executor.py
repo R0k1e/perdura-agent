@@ -259,8 +259,10 @@ from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import (
+    validate_live_operation_permission_origin,
+)
 from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
