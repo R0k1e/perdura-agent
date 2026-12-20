@@ -99,7 +99,7 @@ def _failure(server_name: str, error: Exception) -> FailedMcpServer:
     )
 
 
-def _eager_public_name(server_name: str) -> str:
+def mcp_public_name(server_name: str) -> str:
     """Derive a valid, collision-resistant namespace variable name.
 
     ContextCreateSpec.mcp_servers names are operator-configured strings, not
@@ -252,7 +252,7 @@ async def _activate_one_server(
             f"{type(tools).__name__}, expected list; server={server_name!r}"
         )
     return StepRuntimeWorkItemBinding(
-        public_name=_eager_public_name(server_name),
+        public_name=mcp_public_name(server_name),
         handle_type=_MCP_HANDLE_TYPE,
         data={
             "server_name": server_name,
@@ -307,4 +307,5 @@ __all__ = [
     "EagerMcpKernelPort",
     "activate_eager_mcp_servers",
     "bound_mcp_handles",
+    "mcp_public_name",
 ]

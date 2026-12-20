@@ -282,7 +282,9 @@ def _counting_server() -> FastMCP:
     return server
 
 
-async def _declare_server(conversation: _Conversation, url: str) -> None:
+async def _declare_server(
+    conversation: _Conversation, url: str, *, connect_ahead: bool = False
+) -> None:
     path = f"/ui-api/v1/contexts/{conversation.context_id}/plugins/tool-mcp/config"
     current = await conversation.host.http.get(path)
     assert current.status_code == 200, current.text
@@ -293,7 +295,8 @@ async def _declare_server(conversation: _Conversation, url: str) -> None:
             "values": {
                 "servers": [
                     {"name": "counting", "transport": "streamable-http", "url": url}
-                ]
+                ],
+                "mcp_eager_activation": connect_ahead,
             },
             "removals": [],
         },
@@ -326,6 +329,28 @@ async def test_an_mcp_session_serves_the_next_code_until_closed(
         )
         assert closed.outcome is CodeRunOutcome.SUCCEEDED, closed.traceback
         assert closed.value_excerpt == "'closed'"
+
+
+async def test_the_first_code_finds_its_mcp_server_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with (
+        running_mcp_fixture(_counting_server()) as url,
+        _conversation(tmp_path, monkeypatch) as conversation,
+    ):
+        await _declare_server(conversation, url, connect_ahead=True)
+        used = await conversation.run(
+            "call-the-server",
+            "{'type': 'text', 'text': '42'} in "
+            "(await mcp_counting.call('add_one', value=41))['content']",
+        )
+        assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
+        assert used.value_excerpt == "True"
+        again = await conversation.run(
+            "call-it-again", "(await mcp_counting.close())['status']"
+        )
+        assert again.outcome is CodeRunOutcome.SUCCEEDED, again.traceback
+        assert again.value_excerpt == "'closed'"
 
 
 async def test_a_browser_serves_the_next_code_until_closed(

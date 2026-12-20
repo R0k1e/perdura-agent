@@ -55,6 +55,7 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.runtime_settings import MCPSettingsView
 from perdura.abi.plugin.sandbox_bindings import ToolClassSpec
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
@@ -88,6 +89,9 @@ from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_tool_docs,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.runtime_config_binding import (
+    project_context_runtime_config,
+)
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.app.work_result_files import SubmissionFile
 from perdura.bootstrap.code_context_operations import (
@@ -128,6 +132,7 @@ from perdura.infra.runtime.context_submission_files import (
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.execution.eager_mcp_activation import mcp_public_name
 from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
@@ -266,6 +271,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    PluginName,
     StepId,
     WorkItemId,
 )
@@ -482,6 +488,7 @@ class CodeCallOperations(Protocol):
 
 
 _DOWNLOAD = "web.download"
+_TOOL_MCP_PLUGIN = "tool-mcp"
 _DOWNLOAD_CANCEL = "web.download_cancel"
 
 _AWAIT_COMPLETION = "work.await_completion"
@@ -535,6 +542,26 @@ class _CallSources:
 
     async def confirm_held(self) -> None:
         await self.effects._confirm_sources_held()
+
+
+def _mcp_to_connect_ahead(
+    runtime: ContextPythonRuntimeFactory,
+    configuration: ResolvedContext,
+    registry: PluginRegistry,
+) -> dict[str, str]:
+    """The configured MCP servers a Context connects ahead, by Handle name."""
+
+    settings = MCPSettingsView.model_validate(
+        project_context_runtime_config(
+            PluginName(_TOOL_MCP_PLUGIN),
+            configuration=configuration,
+            registry=registry,
+            secret_backend=runtime.secret_backend,
+        ).read_plugin_config_payload(_TOOL_MCP_PLUGIN)
+    )
+    if not settings.mcp_eager_activation:
+        return {}
+    return {mcp_public_name(server.name): server.name for server in settings.servers}
 
 
 @dataclass(frozen=True)
@@ -1718,14 +1745,21 @@ class ContextCodeRuntimeFactory:
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
             user_timezone = configuration.settings.user_timezone
+            mcp_ahead = _mcp_to_connect_ahead(runtime, configuration, registry)
 
             async def context_binding() -> CodeRunContextBinding:
+                nonlocal mcp_ahead
+                state = await runtime.contexts.snapshot(owner)
+                # The Context's first CodeRun connects them; its Handles stay.
+                connect_mcp = {} if state.code_runs.settled else mcp_ahead
+                mcp_ahead = {}
                 return code_run_context_binding(
-                    await runtime.contexts.snapshot(owner),
+                    state,
                     workspace=filesystem.workdir,
                     agentdir=filesystem.shared_root,
                     userdir=filesystem.user_root,
                     user_timezone=user_timezone,
+                    connect_mcp=connect_mcp,
                 )
 
             async def started_as_now(state: ContextState) -> bool:

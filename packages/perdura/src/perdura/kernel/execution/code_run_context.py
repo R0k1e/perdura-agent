@@ -59,6 +59,7 @@ def code_run_context_binding(
     agentdir: Path,
     userdir: Path,
     user_timezone: str | None,
+    connect_mcp: dict[str, str] | None = None,
 ) -> CodeRunContextBinding:
     """The ``me`` binding of a Context's CodeRuns at this committed state."""
 
@@ -75,6 +76,7 @@ def code_run_context_binding(
         settings=StepSettingsBinding(user_timezone=user_timezone),
         dashboard_channel_id=channel.definition.channel_id,
         parent=parent_channel_binding(state, context_id=context_id),
+        connect_mcp=connect_mcp or {},
     )
 
 
