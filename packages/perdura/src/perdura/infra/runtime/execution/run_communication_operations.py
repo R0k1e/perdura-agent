@@ -44,6 +44,7 @@ from perdura.abi.plugin.messaging_identity import (
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     MessagingAccountPermissionObject,
+    PermissionDeniedError,
     PermissionLevel,
     PermissionRequirement,
 )
@@ -105,11 +106,12 @@ from perdura.kernel.communication.reducer import (
     CommunicationTransitionError,
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
-from perdura.kernel.context.code_run_state import CodeRunSubmission
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
     LiveOperationSource,
+    calling_code,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
@@ -181,6 +183,10 @@ class RunCommunicationOperations:
         return self.context.run_id
 
     @property
+    def from_code(self) -> bool:
+        return isinstance(self.operation_origin, CodeRunOperationSource)
+
+    @property
     def submission(self) -> CodeRunSubmission | None:
         """The running code behind a CodeRun's call; None for a Step's."""
 
@@ -195,11 +201,20 @@ class RunCommunicationOperations:
         return submission
 
     @property
-    def code_run_id(self) -> str | None:
-        """The CodeRun a message states as its source; None for a Step's."""
+    def code_run_id(self) -> CodeRunId | None:
+        """The CodeRun a message states as its source; None for a Step's.
 
-        submission = self.submission
-        return None if submission is None else str(submission.code_run_id)
+        A call approved after its code ended is still the call of that code.
+        """
+
+        source = self.operation_origin
+        if not isinstance(source, CodeRunOperationSource):
+            return None
+        state = self.context.snapshot()
+        claim = calling_code(state, state.operations.require(source.operation_id))
+        if claim is None:
+            raise PermissionError("The code that made this call has ended")
+        return claim.code_run_id
 
     @property
     def sender_endpoint_id(self) -> EndpointId:
@@ -333,6 +348,8 @@ class RunCommunicationOperations:
             )
         if operation is ChannelOperation.SEND:
             intent = ChannelSendIntent.model_validate(arguments)
+            if self.from_code:
+                self._require_reply_in_its_channel(intent)
             requirements, ownership, targets, members = await self.channel_requirements(
                 ctx, intent.channel_id, PermissionLevel.READ_WRITE
             )
@@ -368,11 +385,47 @@ class RunCommunicationOperations:
             ownership=ownership,
         )
 
+    async def require_delivery_accounts(
+        self, ctx: StepKernelCtx, targets: tuple[DirectDeliveryTarget, ...]
+    ) -> None:
+        """Refuse code's message when an account that must deliver it is withdrawn.
+
+        Delivery refuses it too, but later: the call would report a message
+        that never leaves.
+        """
+
+        if not self.from_code:
+            return
+        accounts = tuple(
+            PermissionRequirement(
+                object=binding.account, level=PermissionLevel.READ_WRITE
+            )
+            for target in targets
+            if isinstance(target.provider_target, ImDeliveryTarget)
+            and isinstance(
+                binding := target.provider_target.binding,
+                PreparedAccountDeliveryBinding,
+            )
+        )
+        withdrawn = await ctx.live_permissions.resolve(accounts, ownership=accounts)
+        if withdrawn.denied:
+            raise PermissionDeniedError(withdrawn.denied, refusal=withdrawn.refusal)
+
+    def _require_reply_in_its_channel(self, intent: ChannelSendIntent) -> None:
+        if not intent.reply_to_message_id:
+            return
+        original = message_by_id(
+            self.context.snapshot().communication, MessageId(intent.reply_to_message_id)
+        )
+        if original is None or original.channel_id != intent.channel_id:
+            raise PermissionError("A reply must answer a message of the same Channel")
+
     async def _execute_channel_send(
         self, prepared: PreparedChannelSend, ctx: StepKernelCtx
     ) -> JsonObject:
         intent = prepared.intent
         self.require_member(intent.channel_id)
+        await self.require_delivery_accounts(ctx, prepared.targets)
         posted = await self._post_channel_text(
             channel_id=intent.channel_id,
             sender_endpoint_id=self.sender_endpoint_id,

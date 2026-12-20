@@ -57,20 +57,17 @@ def _use_the_chat(channel_id: str, *, ask: bool) -> str:
     )
 
 
-def _question(state: ContextState) -> PostedCommunicationMessage | None:
-    """The question the code posted; a refusal's own notice is not one."""
+def _questions(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
+    """The questions the code posted; a refusal's own notice is not one."""
 
-    return next(
-        (
-            message
-            for message in state.communication.messages
-            if isinstance(message.content, InteractionRequestContent)
-            and (
-                not isinstance(message.content.request, ApprovalRequest)
-                or message.content.request.waits_for_decision
-            )
-        ),
-        None,
+    return tuple(
+        message
+        for message in state.communication.messages
+        if isinstance(message.content, InteractionRequestContent)
+        and (
+            not isinstance(message.content.request, ApprovalRequest)
+            or message.content.request.waits_for_decision
+        )
     )
 
 
@@ -124,16 +121,17 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                 )
                 delivered = len(transport.messages)
                 await post_directed_message(host, chat.context_id, "use-the-chat")
-                if expected[1] == "refused":
-                    # The send waits for the operator, who keeps the rule.
+                # Each call waits for the operator, who keeps the rule.
+                for asked in range(expected[:2].count("refused")):
                     waiting = await wait_for_context_state(
                         server,
                         context_id=chat.context_id,
-                        predicate=lambda state: _question(state) is not None,
-                        what="the send to ask for what it lacks",
+                        predicate=lambda state, asked=asked: (
+                            len(_questions(state)) > asked
+                        ),
+                        what="the call to ask for what it lacks",
                     )
-                    card = _question(waiting)
-                    assert card is not None
+                    card = _questions(waiting)[asked]
                     assert isinstance(card.content, InteractionRequestContent)
                     assert isinstance(card.content.request, ApprovalRequest)
                     assert len(transport.messages) == delivered
@@ -144,7 +142,9 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                             "reply_to_message_id": str(card.message_id),
                             "response": {"intent": "approval", "decision": "deny"},
                         },
-                        headers=headers("keep-the-rule", "keep-the-rule"),
+                        headers=headers(
+                            f"keep-the-rule-{asked}", f"keep-the-rule-{asked}"
+                        ),
                     )
                     assert kept.status_code == 200, kept.text
                 ended = await wait_for_context_state(

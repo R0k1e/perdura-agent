@@ -159,6 +159,7 @@ from perdura.infra.runtime.execution.python_value_syscall import (
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     UnpublishedHostStorageError,
 )
+from perdura.infra.runtime.source_reconciliation import SourceRefused
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -675,6 +676,8 @@ def _normalized_provider_error(
     operation_id: OperationId,
     tool: FailingTool | None,
 ) -> SyscallError:
+    if isinstance(error, SourceRefused):
+        return error.error
     if isinstance(error, UnpublishedHostStorageError):
         # This refusal is structural, not a request for another File grant.
         # The Python adapter supplies the caller's path; never publish an

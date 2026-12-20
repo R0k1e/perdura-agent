@@ -589,7 +589,8 @@ async def _end_the_code(chat: _Chat, how: str) -> PostedCommunicationMessage:
         }[how]
     ), ended.traceback
     # The code is over; its call is not.
-    assert _send_outcomes(ended) == (None,)
+    state = await chat.wait(lambda _: True, "the call the code left")
+    assert _send_outcomes(ended) == (None,), str(_send_call(state))
     assert await chat.card_state(card) == "awaiting_response"
     return card
 

@@ -42,6 +42,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
@@ -68,7 +69,7 @@ class ReferencedChannelTarget(BaseModel):
 
 class ContextChannelSender(Protocol):
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment: ...
 
     def workspace_sender(
@@ -122,7 +123,7 @@ class ContextAgentMessages:
         self._clock = clock
 
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment:
         return await self._access.result_attachment(caller, version_id)
 

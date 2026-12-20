@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.live_code_run import (
     CODE_RUN,
@@ -16,12 +17,14 @@ from helpers.live_code_run import (
 )
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
 )
+from perdura.abi.execution.syscall_wait import bind_code_end
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalResponse,
@@ -53,6 +56,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.interrupted_step_recovery import settle_interrupted_operation
@@ -266,6 +270,58 @@ async def test_a_stopped_host_leaves_the_waiting_call_open(
         boundary.state.operations.require(_CALL), occurred_at=OccurredAt(12)
     )
     assert decision.command is None
+
+
+class _AccessWithoutTheCode:
+    """The Context admits no preparation for code that is gone."""
+
+    async def preparation_state(self, _caller: object) -> ContextState:
+        raise ContextAccessDenied("The code that made this call has ended")
+
+
+@pytest.mark.parametrize("how", ["cancelled", "ended"])
+async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
+    tmp_path: Path, how: str
+) -> None:
+    """Preparation posts the card; the wait begins only with the next attempt."""
+
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(boundary, _TOOL, operation_id=_CALL)
+    card = await _ask(boundary, executor)
+    queue = boundary.state.code_runs
+    (claim,) = queue.running
+    boundary.state = boundary.state.model_copy(
+        update={
+            "code_runs": queue.model_copy(
+                update={
+                    "pending": tuple(
+                        item.model_copy(update={"cancel_reason": "A person stopped it"})
+                        for item in queue.pending
+                    )
+                }
+                if how == "cancelled"
+                else {
+                    "pending": (),
+                    "running": (),
+                    "settled": (
+                        CodeRunSettlement(
+                            claim=claim, outcome=CodeRunOutcome.SUCCEEDED
+                        ),
+                    ),
+                }
+            )
+        }
+    )
+    end = anyio.Event()
+    if how == "ended":
+        end.set()
+    executor = replace(executor, access=_AccessWithoutTheCode())
+    with bind_code_end(end), pytest.raises(AuthorizationWaitSuspended):
+        await executor.require_permissions((_FOLDER,), reason="Write there")
+    authorization = boundary.state.operations.require(_CALL).authorization
+    assert authorization is not None
+    assert authorization.state is OperationAuthorizationState.AWAITING
+    assert authorization.request_message_ids == (card.message_id,)
 
 
 async def test_a_call_of_code_has_no_run_to_borrow(tmp_path: Path) -> None:

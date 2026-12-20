@@ -64,6 +64,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.execution.syscall_wait import bound_code_end
 from perdura.abi.execution.verified_route import (
     AdmissionLease,
     GrantedObject,
@@ -100,6 +101,7 @@ from perdura.abi.plugin.host_ports import (
     PreparedEffectPort,
 )
 from perdura.abi.plugin.im_setup_permission import im_setup_permission
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.messaging_identity import read_im_profiles, resolve_im_account
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.observation_shown import ObservationShownFact
@@ -121,6 +123,7 @@ from perdura.abi.plugin.permission import (
     PermissionDisclosure,
     PermissionDisclosureContext,
     PermissionLevel,
+    PermissionRequiredError,
     PermissionRequirement,
     PermissionUnavailableError,
     PermissionUnavailableReason,
@@ -213,6 +216,8 @@ from perdura.infra.runtime.context_execution_access import require_recorded_call
 from perdura.infra.runtime.egress_grant import grant_egress
 from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
 from perdura.infra.runtime.execution.pre_effect_authorization import (
+    AuthorizationVerdict,
+    approval_verdict,
     authorization_note_target,
     note_authorization,
 )
@@ -231,6 +236,7 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     InteractionSupportPort,
     PreparedInteractionQuery,
     RunInteractionOperations,
+    requested_requirements,
 )
 from perdura.infra.runtime.execution.run_work_operations import RunWorkOperations
 from perdura.infra.runtime.execution.web_transfer_operation import (
@@ -259,6 +265,7 @@ from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
     CodeRunCaller,
@@ -292,6 +299,7 @@ from perdura.kernel.operation.records import (
     project_operation_result,
 )
 from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_FAILURE,
@@ -389,7 +397,21 @@ class ResourceRegistrarPort(Protocol):
 
 
 class SubmissionFileReader(Protocol):
-    async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile: ...
+    async def read_held(
+        self, caller: ContextCaller | CodeRunCaller, path: str
+    ) -> SubmissionFile: ...
+
+
+class CallSources(Protocol):
+    """The source versions one call rests on."""
+
+    async def confirm_pages(self) -> None:
+        """Ask the pages again when the call waited for an approval."""
+        ...
+
+    async def confirm_held(self) -> None:
+        """Compare files and Runtime revisions; the caller holds the Context."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -493,7 +515,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     secret_backend: SecretOperationPort
     services: RunOperationServices
     mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = ()
+    sources: CallSources | None = None
     _posted_message_ids: list[MessageId] = field(default_factory=list, init=False)
+    _committed: list[CommandId] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
         from_code = isinstance(self.operation_origin, CodeRunOperationOrigin)
@@ -679,6 +703,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def submit(self, command: Command) -> AppendReceipt:
         self.coordinator.require_held()
+        if command.name not in {
+            ADMIT_PERMISSION_APPROVAL,
+            RECORD_SYSCALL_AUTHORIZATION,
+        }:
+            # Later commits belong to an effect that already began.
+            if self.sources is not None and not self._committed:
+                await self.sources.confirm_held()
+            self._committed.append(command.command_id)
         receipt = await self.access.submit(self.operation_caller, command)
         posted_id: MessageId | None = None
         if command.name == POST_MESSAGE:
@@ -929,10 +961,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def _require_recorded_user_reply(
         self, state: ContextState, arguments: JsonObject
     ) -> None:
-        if self._source(
-            state
-        ).request.tool_name == "channel.reply" and answers_a_person(
-            arguments, state.communication
+        if (
+            self.origin_run_id is not None
+            and self._source(state).request.tool_name == "channel.reply"
+            and answers_a_person(arguments, state.communication)
         ):
             require_held_user_reply(
                 owner=self.context_id,
@@ -953,6 +985,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if operation is not ChannelOperation.SEND:
                 return None, None
             self._require_recorded_user_reply(state, arguments)
+            if self.origin_run_id is None:
+                # Code speaks only on the Channels its own Context is a member of.
+                return None, None
             intent = ChannelSendIntent.model_validate(arguments)
             owners = {
                 item.source_context_id
@@ -1015,7 +1050,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             cross_context,
         ) = await deliver_to_workspace(
             self.coordinator.hold,
-            self.services.context_messages.workspace_sender(self.caller),
+            None
+            if self.origin_run_id is None
+            else self.services.context_messages.workspace_sender(self.caller),
             admit,
             prepare_held,
         )
@@ -1023,7 +1060,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             return prepared
 
         async def execute(
-            _caller: ContextCaller, execution: StepKernelCtx
+            _caller: ContextCaller | CodeRunCaller, execution: StepKernelCtx
         ) -> SyscallResult | JsonValue:
             async with self.coordinator.hold():
                 await self._validate_source()
@@ -1036,7 +1073,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 return await prepared.invoke(execution)
 
         return PreparedEffect(
-            provider_input=self.caller,
+            provider_input=self.operation_caller,
             _execute=execute,
             requirements=prepared.requirements,
             ownership=prepared.ownership,
@@ -1253,10 +1290,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         for path in dict.fromkeys(files):
             if path.startswith("result:"):
                 staged[path] = await self.services.context_messages.result_attachment(
-                    self.caller, MessageId(path.removeprefix("result:"))
+                    self.operation_caller, MessageId(path.removeprefix("result:"))
                 )
             else:
-                item = await self.services.submission_files.read_held(self.caller, path)
+                item = await self.services.submission_files.read_held(
+                    self.operation_caller, path
+                )
                 staged.setdefault(item.canonical_path or path, item)
         return tuple(staged.values())
 
@@ -1402,7 +1441,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ):
 
             async def commit(
-                _caller: ContextCaller, execution: StepKernelCtx
+                _caller: ContextCaller | CodeRunCaller, execution: StepKernelCtx
             ) -> SyscallResult | JsonValue:
                 if self.coordinator.held_by_current_task():
                     return await self._invoke_interaction_held(prepared, execution)
@@ -1410,7 +1449,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     return await self._invoke_interaction_held(prepared, execution)
 
             return PreparedEffect(
-                provider_input=self.caller,
+                provider_input=self.operation_caller,
                 _execute=commit,
                 requirements=prepared.requirements,
                 ownership=prepared.ownership,
@@ -1497,6 +1536,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     async def _grant_waiting(
         self, attempt: Callable[[], Awaitable[_Granted]]
     ) -> _Granted:
+        async def attempt_or_wait() -> _Granted:
+            await self._wait_for_open_card()
+            return await attempt()
+
         return await grant_with_approval(
             coordinator=self.coordinator,
             contexts=self.contexts,
@@ -1505,7 +1548,43 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             validate_source=self._approval_source_validator(),
             remember_always=self.services.remember_always_allow,
             note=self._note_pre_effect_authorization,
-            attempt=attempt,
+            attempt=attempt_or_wait,
+        )
+
+    async def _wait_for_open_card(self) -> None:
+        """Wait on the card this call of code already asked, if it is unanswered.
+
+        A preparation posts the card under its own hold and waits in a later
+        attempt. Its code may be cancelled or end between the two, or during
+        that attempt, and may then ask nothing: evaluating the permissions
+        again would fail a call that only waits. The wait itself decides what
+        becomes of a call whose code is gone. A call continued after its code
+        ended waits for nothing and is evaluated.
+        """
+
+        if bound_code_end() is None:
+            return
+        state = await self.contexts.snapshot(self.context_id)
+        operation = self._source(state)
+        authorization = operation.authorization
+        if (
+            authorization is None
+            or approval_verdict(state, operation) is not AuthorizationVerdict.PENDING
+        ):
+            return
+        asked = tuple(
+            (requirement, message_id)
+            for message_id in authorization.request_message_ids
+            if isinstance(
+                content := state.communication.posted_message(message_id).content,
+                InteractionRequestContent,
+            )
+            and isinstance(content.request, ApprovalRequest)
+            for requirement in requested_requirements(content.request.permissions)
+        )
+        raise PermissionRequiredError(
+            requirements=tuple(requirement for requirement, _ in asked),
+            request_message_ids=tuple(message_id for _, message_id in asked),
         )
 
     async def require_permissions(
@@ -1560,11 +1639,15 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 refusal_aliases=refusal_aliases,
                 display=display,
             )
+            if self.sources is not None:
+                await self.sources.confirm_held()
             await claim()
             return granted
 
         if self.coordinator.held_by_current_task():
             return await attempt()
+        if self.sources is not None:
+            await self.sources.confirm_pages()
         return await self._grant_waiting(attempt)
 
     async def _require_permissions_held(

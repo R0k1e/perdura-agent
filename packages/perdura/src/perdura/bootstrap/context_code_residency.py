@@ -2,7 +2,7 @@
 
 import ast
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
@@ -14,6 +14,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
+    ContextCaller,
     ContextCreateOptions,
     ContextDelegateRequest,
     ContextFolderApprovalPending,
@@ -23,7 +24,10 @@ from perdura.abi.execution.context_operations import (
     ContextTargetRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.effect_deadline import current_effect_barrier
+from perdura.abi.execution.effect_deadline import (
+    bind_effect_barrier,
+    current_effect_barrier,
+)
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
     EventRegisterRequest,
@@ -50,6 +54,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
@@ -142,7 +147,9 @@ from perdura.app.prepared_communication_targets import (
     channel_owner_context,
     channel_target_requirements,
 )
+from perdura.app.work_result_files import SubmissionFile
 from perdura.bootstrap.code_run_downloads import CodeRunDownloads
+from perdura.bootstrap.code_run_kernel_context import code_run_kernel_context
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_source_checks import (
     changed_context_sources,
@@ -190,6 +197,7 @@ from perdura.infra.runtime.execution.recorded_runtime_factory import (
     recorded_handle_authorities,
 )
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+    BoundVfsSyscallExecutor,
     RecordedSandboxSyscallDispatcher,
     normalize_vfs_error,
     step_operation_origin,
@@ -288,7 +296,11 @@ from perdura.kernel.context.events.registration import (
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.observation import active_agent_subscriptions
-from perdura.kernel.context.operation_source import calling_code, calls_left_by_code
+from perdura.kernel.context.operation_source import (
+    CodeRunCaller,
+    calling_code,
+    calls_left_by_code,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
@@ -542,6 +554,10 @@ class CodeDownloadCancel(BaseModel):
     download_id: str = Field(min_length=1)
 
 
+async def _already_started() -> None:
+    """The entry of a wait, which its recorder already marked."""
+
+
 def _authorization(
     state: ContextState, operation_id: OperationId
 ) -> OperationAuthorization | None:
@@ -690,6 +706,58 @@ class CodeCallOperations(Protocol):
 _SEND_REASON = "Send to every exact Channel counterpart before reading outgoing files"
 
 
+# The operations of code that the drivers carry out, as they do for a Step.
+_SHARED_OPERATIONS = frozenset(
+    {
+        *(operation.value for operation in InteractionOperation),
+        ChannelOperation.SEND.value,
+        ChannelOperation.MESSAGES.value,
+        ChannelOperation.THREAD.value,
+    }
+)
+
+
+@dataclass(frozen=True)
+class _CodeSubmissionFiles:
+    """Read what code publishes through the files its own process holds."""
+
+    publications: PublicationFiles
+    policy: CurrentFilePolicy
+
+    async def read_held(
+        self, caller: ContextCaller | CodeRunCaller, path: str
+    ) -> SubmissionFile:
+        if caller.context_id != self.policy.context_id:
+            raise PermissionError("Publication belongs to another Context")
+        file = await to_thread.run_sync(self.publications.read, path, self.policy)
+        return SubmissionFile(
+            name=file.name,
+            content=file.content,
+            media_type=file.media_type,
+            location=file.location,
+            canonical_path=file.canonical_path,
+        )
+
+
+@dataclass(frozen=True)
+class _CallSources:
+    """Compare the sources of one call where its effect commits."""
+
+    effects: "ContextCodeEffects"
+    operation_id: OperationId
+    asked: OperationAuthorization | None
+
+    async def confirm_pages(self) -> None:
+        effects = self.effects
+        state = await effects.runtime.contexts.current(effects.context_id)
+        if _authorization(state, self.operation_id) != self.asked:
+            # The wait may have been long, so its pages are asked again.
+            await effects._confirm_pages()
+
+    async def confirm_held(self) -> None:
+        await self.effects._confirm_sources_held()
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
@@ -709,9 +777,13 @@ class ContextCodeEffects:
     security: RequestFlags = NO_REQUEST_FLAGS
 
     def crosses_effect_barrier(self, name: str) -> bool:
-        """A message waits for its approval before it starts to be sent."""
+        """A driver checks permissions first, then marks entry.
 
-        return name == ChannelOperation.SEND.value
+        A wait is under way from its record on: what it waits for is its own
+        even when the Host stops before the driver is reached.
+        """
+
+        return name in _SHARED_OPERATIONS and name not in WAIT_ONLY_SYSCALLS
 
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the calling code."""
@@ -731,14 +803,21 @@ class ContextCodeEffects:
         deadline: LocalDeadline,
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
-        del step_id, step_index
+        del step_index
         state = await self.runtime.contexts.snapshot(self.context_id)
         operation = state.operations.require(operation_id)
         effects = replace(self, security=code_call_security(state, operation))
         try:
             if request.based_on:
                 effects = await effects._resting_on(request, operation_id)
-            outcome = await effects._perform(request, operation_id, origin, deadline)
+            if request.name in _SHARED_OPERATIONS:
+                outcome = await effects._through_drivers(
+                    request, operation_id, origin, step_id, deadline
+                )
+            else:
+                outcome = await effects._perform(
+                    request, operation_id, origin, deadline
+                )
         except SourceRefused as refusal:
             return RecordedSyscallFailure(error=refusal.error)
         if (
@@ -756,6 +835,68 @@ class ContextCodeEffects:
                 }
             )
         return outcome
+
+    async def _through_drivers(
+        self,
+        request: SyscallRequest,
+        operation_id: OperationId,
+        origin: OperationOrigin,
+        step_id: StepId,
+        deadline: LocalDeadline,
+    ) -> RecordedSyscallOutcome:
+        """Carry the call out as a Step's call is: by the driver of its name."""
+
+        if not isinstance(origin, CodeRunOperationOrigin):
+            raise PermissionError("A call of code requires its current CodeRun")
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            policy = await self._file_policy(state)
+            configuration = await runtime.configurations.configuration_for_held(state)
+            selected = runtime.configurations.runtime_for(configuration)
+        operations = replace(
+            await self.operations(operation_id, origin),
+            sources=None
+            if self.basis is None
+            else _CallSources(
+                self,
+                operation_id,
+                _authorization(state, operation_id),
+            ),
+        )
+        operations = replace(
+            operations,
+            services=replace(
+                operations.services,
+                submission_files=_CodeSubmissionFiles(self.publications, policy),
+            ),
+        )
+        context = await code_run_kernel_context(
+            runtime,
+            request=request,
+            operations=operations,
+            configuration=configuration,
+            policy=policy,
+            security=self.security,
+            filesystem=self.publications.projection,
+            process=self.process,
+            network=None,
+            deadline=deadline,
+        )
+        with (
+            nullcontext()
+            if self.crosses_effect_barrier(request.name)
+            else bind_effect_barrier(_already_started)
+        ):
+            return await BoundVfsSyscallExecutor(
+                dispatcher=selected.dispatcher, context_factory=lambda **_call: context
+            ).execute(
+                request,
+                operation_id=operation_id,
+                origin=origin,
+                step_id=step_id,
+                deadline=deadline,
+            )
 
     async def _resting_on(
         self, request: SyscallRequest, operation_id: OperationId

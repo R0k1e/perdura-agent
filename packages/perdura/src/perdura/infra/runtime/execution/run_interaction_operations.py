@@ -56,6 +56,7 @@ from perdura.abi.plugin.permission import (
     PluginRequestFacts,
     RequestDisplay,
     RuntimeResourcePermissionObject,
+    is_person_answered_object,
 )
 from perdura.abi.plugin.permission_presentation import (
     leaving_title,
@@ -215,6 +216,9 @@ class RunInteractionOperations:
         if operation in {InteractionOperation.GET, InteractionOperation.STATE}:
             try:
                 query = InteractionQueryIntent.model_validate(arguments)
+                if self.communication.from_code:
+                    # Code awaits an answer for as long as it runs.
+                    query = query.model_copy(update={"settle_seconds": None})
                 posted = message_by_id(
                     self.context.snapshot().communication, query.request_message_id
                 )
@@ -385,6 +389,7 @@ class RunInteractionOperations:
     async def _execute_create(
         self, prepared: PreparedInteractionCreate, ctx: StepKernelCtx
     ) -> JsonObject:
+        await self.communication.require_delivery_accounts(ctx, prepared.targets)
         result = await self.post_request(
             prepared.request,
             prepared.channel_id,
@@ -392,6 +397,8 @@ class RunInteractionOperations:
             delivery_targets=prepared.targets,
             expected_members=prepared.members,
         )
+        if self.communication.from_code:
+            return result
         settings = (
             self.context.snapshot().run(self.context.run_id).configuration.settings
         )
@@ -414,6 +421,7 @@ class RunInteractionOperations:
     ) -> JsonObject:
         if prepared.goal_epoch != self.context.snapshot().record.permission_goal_epoch:
             raise PermissionError("Approval request belongs to an expired task goal")
+        await self.communication.require_delivery_accounts(ctx, prepared.targets)
         return await self.request_approval(
             prepared.intent.permissions,
             prepared.intent.channel_id,
@@ -442,6 +450,7 @@ class RunInteractionOperations:
         delivery_targets: tuple[DirectDeliveryTarget, ...] = (),
         expected_members: tuple[EndpointId, ...] | None = None,
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
+        authorizes_call: bool = True,
     ) -> JsonObject:
         self.require_membership(channel_id)
         state = self.context.snapshot()
@@ -494,7 +503,7 @@ class RunInteractionOperations:
                     self.interaction_support.require_interaction_supported(
                         endpoint_id=draft.endpoint_id, interaction=rendered
                     )
-        if isinstance(request, ApprovalRequest):
+        if isinstance(request, ApprovalRequest) and authorizes_call:
             operation_id = None
             authorization_message_id = None
             origin = self.communication.operation_origin
@@ -636,6 +645,27 @@ class RunInteractionOperations:
         decision = self._honor_denied_answers(
             await self.live_permissions.resolve(requested_requirements(permissions))
         )
+        if self.communication.from_code:
+            card = approval_card(
+                missing_permission(permissions, decision),
+                goal_epoch=goal_epoch,
+                always_allow=decision.asks,
+                scope_options=decision.scope_options,
+            )
+            if any(is_person_answered_object(item.object) for item in decision.missing):
+                # A person answers for each of these, so no answer outlives its use.
+                card = card.model_copy(
+                    update={"allow_task": False, "allow_always": False}
+                )
+            # The code reads this answer itself; its call waits for no approval.
+            return await self.post_request(
+                card,
+                channel_id,
+                InteractionOperation.REQUEST_APPROVAL.value,
+                delivery_targets=delivery_targets,
+                expected_members=expected_members,
+                authorizes_call=False,
+            )
         message_id = await self.post_approval(
             missing_permission(permissions, decision),
             channel_id,
@@ -665,11 +695,11 @@ class RunInteractionOperations:
         scope_options: tuple[AlwaysAllowEntry, ...] = (),
     ) -> MessageId:
         block_key = ",".join(block.rule_id for block in blocks)
-        submission = self.communication.submission
+        code_run_id = self.communication.code_run_id
         limit = (
             None
-            if submission is None
-            else limit_sentence(self.context.snapshot(), submission.code_run_id)
+            if code_run_id is None
+            else limit_sentence(self.context.snapshot(), code_run_id)
         )
         if limit is not None:
             permission = permission.model_copy(
@@ -940,7 +970,7 @@ class RunInteractionOperations:
             requirements=permission.requirements,
             blocks=blocks,
             waits_for_decision=waits_for_decision,
-            without_run=self.communication.submission is not None,
+            without_run=self.communication.from_code,
             among=self._own_cards(state)
             if waits_for_decision and always_allow
             else None,
@@ -1019,11 +1049,13 @@ class RunInteractionOperations:
         message_id = query.request_message_id
         state = self.context.snapshot()
         content, _response = self.projection(query)
+        owner = content.run_id if self.communication.from_code else self.context.run_id
         lifecycle = interaction_request_lifecycle(
             communication=state.communication,
             delivery=state.delivery,
             request_message_id=message_id,
-            owning_run_phase=state.run(self.context.run_id).phase,
+            owning_run_phase=None if owner is None else state.run(owner).phase,
+            owned_without_run=owner is None,
         )
         agent_lifecycle = agent_interaction_request_lifecycle(
             content=content, lifecycle=lifecycle
