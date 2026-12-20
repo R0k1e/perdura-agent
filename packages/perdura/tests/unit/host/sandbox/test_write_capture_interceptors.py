@@ -727,6 +727,75 @@ def test_what_agent_code_starts_while_a_path_resolves_is_ledgered_and_confined(
     assert written == {str(tmp_path / name) for name in refusals}
 
 
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda fd: os.open("inside/note.txt", os.O_RDONLY, dir_fd=fd),
+        lambda fd: os.stat("inside/note.txt", dir_fd=fd),
+        lambda fd: os.lstat("inside/note.txt", dir_fd=fd),
+        lambda fd: os.readlink("inside/link", dir_fd=fd),
+        lambda fd: os.symlink("note.txt", "inside/new", dir_fd=fd),
+        lambda fd: os.mkdir("inside/new", dir_fd=fd),
+        lambda fd: os.chmod("inside/note.txt", 0o600, dir_fd=fd),
+        lambda fd: os.utime("inside/note.txt", (0, 0), dir_fd=fd),
+        lambda fd: os.unlink("inside/note.txt", dir_fd=fd),
+        lambda fd: os.rmdir("inside/empty", dir_fd=fd),
+        lambda fd: os.rename("inside/note.txt", "new", src_dir_fd=fd),
+        lambda fd: os.replace("new", "inside/note.txt", dst_dir_fd=fd),
+        lambda fd: shutil.rmtree("inside", dir_fd=fd),
+        lambda fd: os.chmod(fd, 0o700),
+        lambda fd: os.fchmod(fd, 0o700),
+        lambda fd: os.utime(fd, (0, 0)),
+    ],
+    ids=[
+        "open",
+        "stat",
+        "lstat",
+        "readlink",
+        "symlink",
+        "mkdir",
+        "chmod",
+        "utime",
+        "unlink",
+        "rmdir",
+        "rename",
+        "replace",
+        "rmtree",
+        "chmod_itself",
+        "fchmod_itself",
+        "utime_itself",
+    ],
+)
+def test_a_directory_descriptor_reaches_nothing_its_path_would_not(
+    tmp_path: Path, agent_ctx: SandboxProcessContext, act: Callable[[int], object]
+) -> None:
+    """Every check judges a path; a path beside a descriptor is another one."""
+
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    (inside / "empty").mkdir()
+    (inside / "note.txt").write_text("kept", encoding="utf-8")
+    (inside / "link").symlink_to("note.txt")
+
+    def state() -> list[tuple[str, int, int]]:
+        return sorted(
+            (str(path), path.lstat().st_mode, path.lstat().st_mtime_ns)
+            for path in (tmp_path, *tmp_path.rglob("*"))
+        )
+
+    before = state()
+    agent_ctx.in_agent_exec = True
+    descriptor = os.open(tmp_path, os.O_RDONLY)
+    try:
+        with pytest.raises(PermissionError):
+            act(descriptor)
+    finally:
+        agent_ctx.in_agent_exec = False
+        os.close(descriptor)
+
+    assert state() == before
+
+
 def test_unlink_of_an_ungrounded_existing_file_succeeds(
     tmp_path: Path, agent_ctx: SandboxProcessContext
 ) -> None:

@@ -153,6 +153,38 @@ class PythonFileIO:
             self.ctx._write_capture_suppressed = False
         return False
 
+    def refuse_relative(self, name: str, dir_fd: int | None) -> None:
+        """Refuse a path beside a directory descriptor: no check judges that path.
+
+        The checks resolve a path against the work directory, and the descriptor
+        makes the system resolve it against another one. The runtime's own calls,
+        `shutil.rmtree`'s descent among them, are suppressed and stay allowed.
+        """
+
+        if dir_fd is not None and self.ctx.write_capture_active():
+            raise PermissionError(
+                f"{name}: dir_fd-relative calls are refused; dir_fd={dir_fd!r}; "
+                "name the whole path instead"
+            )
+
+    def refuse_directory_descriptor(self, name: str, target: object) -> None:
+        """Refuse to change a directory through a descriptor opened to read it.
+
+        Changing it by path is checked as a write; opening it was checked as a
+        read only.
+        """
+
+        if (
+            isinstance(target, int)
+            and target not in self.files
+            and self.ctx.write_capture_active()
+            and stat_mode.S_ISDIR(os.fstat(target).st_mode)
+        ):
+            raise PermissionError(
+                f"{name}: a directory is not changed by its descriptor; "
+                f"descriptor={target!r}; name its path instead"
+            )
+
     def canonical(self, path: str) -> str:
         previously_suppressed = self.ctx._write_capture_suppressed
         self.ctx._write_capture_suppressed = True
@@ -545,6 +577,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
     native_unlink = os.unlink
     native_mkdir, native_rmdir = os.mkdir, os.rmdir
     native_rename, native_replace = os.rename, os.replace
+    native_fchmod = os.fchmod
     native_chflags = getattr(os, "chflags", None)
     native_path_truncate, native_chmod, native_utime = os.truncate, os.chmod, os.utime
 
@@ -563,6 +596,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         return native_fileio(file, mode, closefd=closefd, opener=opener)
 
     def stat(path, *, dir_fd=None, follow_symlinks=True):
+        owner.refuse_relative("os.stat", dir_fd)
         if isinstance(path, int):
             return fstat(path)
         if dir_fd is None and owner.remote(path, False):
@@ -597,11 +631,13 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         return native_scandir(path)
 
     def lstat(path, *, dir_fd=None):
+        owner.refuse_relative("os.lstat", dir_fd)
         if dir_fd is None and owner.remote(path, False):
             return metadata(owner.call(FileIOAction.LSTAT, owner.absolute(path)))
         return native_lstat(path, dir_fd=dir_fd)
 
     def readlink(path, *, dir_fd=None):
+        owner.refuse_relative("os.readlink", dir_fd)
         if dir_fd is None and owner.remote(path, False):
             value = owner.call(FileIOAction.READLINK, owner.absolute(path))
             if not isinstance(value, str):
@@ -610,6 +646,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         return native_readlink(path, dir_fd=dir_fd)
 
     def symlink(source, destination, target_is_directory=False, *, dir_fd=None):
+        owner.refuse_relative("os.symlink", dir_fd)
         if dir_fd is None and owner.remote(destination, True):
             owner.call(
                 FileIOAction.SYMLINK,
@@ -640,6 +677,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         return native_unlink(path, dir_fd=dir_fd)
 
     def mkdir(path, mode=0o777, *, dir_fd=None):
+        owner.refuse_relative("os.mkdir", dir_fd)
         if dir_fd is None and owner.remote(path, True):
             owner.call(FileIOAction.MKDIR, owner.absolute(path), mode=mode)
             return None
@@ -716,6 +754,8 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         return native_path_truncate(path, length)
 
     def chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
+        owner.refuse_relative("os.chmod", dir_fd)
+        owner.refuse_directory_descriptor("os.chmod", path)
         if (
             not isinstance(path, int)
             and dir_fd is None
@@ -725,6 +765,10 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
             owner.call(FileIOAction.CHMOD, owner.absolute(path), mode=mode)
             return None
         return native_chmod(path, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    def fchmod(fd, mode):
+        owner.refuse_directory_descriptor("os.fchmod", fd)
+        return native_fchmod(fd, mode)
 
     def chflags(path, flags, *, follow_symlinks=True):
         if follow_symlinks and owner.remote(path, True):
@@ -738,6 +782,8 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         os.__dict__["chflags"] = chflags
 
     def utime(path, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
+        owner.refuse_relative("os.utime", dir_fd)
+        owner.refuse_directory_descriptor("os.utime", path)
         if (
             not isinstance(path, int)
             and dir_fd is None
@@ -835,6 +881,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         replace=replace,
         truncate=path_truncate,
         chmod=chmod,
+        fchmod=fchmod,
         utime=utime,
     )
     builtins.__dict__["open"] = open_file
