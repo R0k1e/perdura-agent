@@ -30,11 +30,22 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
-_WRITE = """from pathlib import Path
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only a fixed file name is quoted into a fixed write attempt; no process or installer is generated.",
+)
+def _write(name: str) -> str:
+    return f"""from pathlib import Path
 try:
-    Path("{name}").write_text("written", encoding="utf-8")
+    Path({name!r}).write_text("written", encoding="utf-8")
     refused = False
 except (OperationFailed, PermissionError):
     refused = True
@@ -92,9 +103,9 @@ async def test_the_sandbox_of_a_request_bounds_its_code(
             root,
             monkeypatch,
             (
-                execute_python_turn("Write it.", _WRITE.replace("{name}", "first.txt")),
+                execute_python_turn("Write it.", _write("first.txt")),
                 "Noted.",
-                execute_python_turn("Again.", _WRITE.replace("{name}", "later.txt")),
+                execute_python_turn("Again.", _write("later.txt")),
                 "Noted.",
             ),
         ),
