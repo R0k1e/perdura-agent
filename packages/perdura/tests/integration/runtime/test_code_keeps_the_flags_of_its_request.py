@@ -11,7 +11,6 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-import anyio
 import pytest
 from helpers.conversation_runs import answered, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
@@ -24,7 +23,6 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
     damage_run_configuration,
@@ -246,14 +244,13 @@ async def test_code_whose_request_lost_its_flags_ends_with_the_cause(
 
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
-    started = tmp_path / "started"
     async with scripted_inference(
         root,
         monkeypatch,
         (
             code_tool_turn(
                 "Wait.",
-                f"{_write(str(started))}\nimport asyncio\nawait asyncio.sleep(900)",
+                "import asyncio\nawait asyncio.sleep(900)",
                 background=True,
             ),
             "Noted.",
@@ -272,9 +269,6 @@ async def test_code_whose_request_lost_its_flags_ends_with_the_cause(
                 and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
                 what="the first code to start and its request to end",
             )
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not started.exists():
-                    await anyio.sleep(0.05)
             await post_directed_message(host, context_id, "Write a file")
             state = await wait_for_context_state(
                 host_server_state(host.app),

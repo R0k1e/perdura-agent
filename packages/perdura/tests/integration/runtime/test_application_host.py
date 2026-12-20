@@ -48,8 +48,14 @@ from perdura.contracts.public.context_creation import (
 from perdura.infra.config.host_environment import observe_host_environment
 from perdura.infra.config.paths import instance_health_report_path
 from perdura.infra.diagnostics import service as diagnostics_service
-from perdura.infra.persistence.context.layout import ContextDirectories
+from perdura.infra.persistence.context.layout import (
+    ContextDirectories,
+    context_store_path,
+)
 from perdura.infra.persistence.instance.store_layout import instance_private_root
+from perdura.infra.persistence.message_log.run_configuration import (
+    read_stored_run_configuration,
+)
 from perdura.infra.process.managed_process import (
     ManagedProcess,
     ManagedProcessKind,
@@ -79,6 +85,7 @@ from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
 from perdura.kernel.context.actor import ContextActor
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -497,11 +504,18 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         # The facts recorded before the restart name a configuration with the
         # older email digest, and it stays readable beside the Run's current one.
         reopened = await second.runtime.snapshot(context_id)
+        store = context_store_path(store_root, context_id)
+        recorded = tuple(
+            read_stored_run_configuration(store, configuration.sha256)
+            if isinstance(configuration, UnreadRunConfiguration)
+            else configuration
+            for configuration in reopened.run_configurations()
+        )
         assert any(
             item.binding is not None
             and item.binding.name == PluginName("email")
             and item.binding.content_digest == first_digest
-            for configuration in reopened.run_configurations()
+            for configuration in recorded
             for item in configuration.plugins
         )
         assert set(historical_pins) <= set(reopened.definition_pins)
