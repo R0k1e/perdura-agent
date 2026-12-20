@@ -27,6 +27,7 @@ from perdura.abi.plugin.channel import (
     ChannelMediaMessageData,
     ChannelMessageData,
     ChannelMessageMeta,
+    ChannelMessageOriginView,
     ChannelMessageReplyParentView,
     ChannelMessageReplySummaryView,
     ChannelMessageView,
@@ -58,13 +59,11 @@ from perdura.app.reclaimed_workspace_reopening import (
     reaching,
 )
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.app.run_execution_observations import observe_run_execution_message
 from perdura.contracts.dashboard.projection import (
     DashboardProjectionEvent,
     DashboardProjectionEventKind,
     DashboardQueryFamily,
 )
-from perdura.contracts.execution_events import RunEventKind, RunExecutionEvent
 from perdura.contracts.messaging.channels import (
     ChannelEvent,
     ChannelEventKind,
@@ -129,11 +128,19 @@ from perdura.kernel.communication.transform import (
     project_agent_interaction_request,
     projected_attachments,
 )
+from perdura.kernel.context.code_run_definitions import (
+    CodeRunSubmitted,
+    InferenceEnded,
+    settled_answers,
+)
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSettlement
+from perdura.kernel.context.conversation_projection import awaited_message_id
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
+from perdura.kernel.context.routing import InputRouted
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
     ContextState,
-    CurrentContextState,
 )
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.instance.context_provisioning import ContextDirectory
@@ -160,6 +167,11 @@ from perdura.kernel.run.messages import (
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjectionFacts
+from perdura.kernel.syscall.messages import (
+    SyscallRequested,
+    SyscallSettledInError,
+    SyscallSucceeded,
+)
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -168,7 +180,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     StepId,
 )
@@ -180,21 +191,23 @@ _STREAM_KEEPALIVE_INTERVAL_SECONDS = 15.0
 _CHANGE_COALESCE_SECONDS = 1.0
 
 
-def _message_execution(message: Message) -> tuple[RunId | None, StepId | None]:
+def _message_run(message: Message) -> RunId | None:
+    """The Inference this Message started, settled or moved."""
+
     payload = message.data
-    if isinstance(payload, RunStarted):
-        return payload.run_id, None
+    if isinstance(payload, (RunStarted, StepExitRecorded)):
+        return payload.run_id
     if isinstance(payload, RunChanged):
-        return payload.run.invocation.run_id, None
+        return payload.run.invocation.run_id
     if isinstance(payload, StepStarted):
-        return payload.step.run_id, payload.step.step_id
-    if isinstance(payload, StepExitRecorded):
-        return payload.run_id, payload.step_id
-    return None, None
+        return payload.step.run_id
+    if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
+        return payload.inference_origin.run_id
+    return None
 
 
 def _failed_run(message: Message) -> RunId | None:
-    """The Run this Message failed, whose taken-in Messages now read as failed."""
+    """The Inference this Message failed, whose taken-in Messages read as failed."""
 
     payload = message.data
     if isinstance(payload, StepExitRecorded) and payload.phase is RunPhase.FAILED:
@@ -204,12 +217,48 @@ def _failed_run(message: Message) -> RunId | None:
     return None
 
 
+def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
+    """The inputs whose consumer this Message changed.
+
+    Awaiting code, a subscription or a route takes an input; a wait that ended
+    without its answer gives it back.
+    """
+
+    payload = message.data
+    if isinstance(payload, EventFired):
+        return set() if payload.claimed_input is None else {payload.claimed_input}
+    if isinstance(payload, InputRouted):
+        return {payload.input_message_id}
+    if isinstance(payload, (SyscallRequested, SyscallSucceeded)):
+        return {
+            item.source_message_id
+            for item in state.conversation_inputs
+            if item.claimed_by is not None
+            and item.claimed_by.consumer_id == payload.operation_id
+        }
+    if isinstance(payload, SyscallSettledInError):
+        anchor = awaited_message_id(state.operations.require(payload.operation_id))
+        return {
+            item.source_message_id
+            for item in state.conversation_inputs
+            if anchor is not None
+            and item.channel_id is not None
+            and state.communication.posted_message(item.source_message_id).reply_to
+            == anchor
+        }
+    if isinstance(payload, CodeRunSettlement):
+        return set(payload.unread_answers)
+    if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
+        return set(settled_answers(state, payload.inference_origin.input_message_id))
+    return set()
+
+
 def _channel_delivery_updates(
     state: ContextState,
     channel_id: ChannelId,
     at: LogPosition,
     message: Message,
-    step: StepProjectionFacts | None,
+    ended_step: StepProjectionFacts | None,
 ) -> list[PostedCommunicationMessage]:
     affected = {
         delivery.message_id for delivery in state.inbox.deliveries_at_log_position(at)
@@ -221,24 +270,21 @@ def _channel_delivery_updates(
             for delivery in state.inbox.deliveries_of_run(failed_run)
         )
     payload = message.data
+    if isinstance(payload, StepStarted):
+        affected.update(payload.step.inbox_message_ids)
+    if ended_step is not None:
+        affected.update(ended_step.inbox_message_ids)
     if isinstance(payload, ConversationInputAssigned):
         affected.add(payload.origin.message_id)
     if isinstance(payload, RunAdmitted):
         origin = payload.run.invocation.communication_origin
         if origin is not None:
             affected.add(origin.message_id)
-    if step is not None and (
-        (
-            isinstance(payload, StepStarted)
-            and step.started_message_id == message.meta.id
-        )
-        or (
-            isinstance(payload, StepExitRecorded)
-            and step.terminal_message_id == message.meta.id
-        )
-    ):
-        affected.update(step.inbox_message_ids)
-
+    if isinstance(payload, (CodeRunSubmitted, InferenceEnded)):
+        # Either can end an Inference, which takes its input in.
+        if payload.inference_origin is not None:
+            affected.add(payload.inference_origin.input_message_id)
+    affected.update(_reconsumed_inputs(state, message))
     index = communication_index(state.communication)
     positions = sorted(
         position
@@ -254,31 +300,25 @@ def _merged_context_change(
 ) -> DashboardProjectionEvent:
     """One change for the Messages read together.
 
-    Families are the union of what each Message changes; a Run or Step identity
+    Families are the union of what each Message changes; an Inference identity
     is stated only when every merged Message names that same one.
     """
 
-    executions = []
+    run_ids: set[RunId | None] = set()
     names = []
     for _, _, message in page:
-        executions.append(_message_execution(message))
+        run_ids.add(_message_run(message))
         names.append(message.meta.name)
         scoped = projected_change_names(message)
         if scoped:
-            executions.append((None, None))
+            run_ids.add(None)
             names.extend(scoped)
-    run_ids = {run_id for run_id, _ in executions}
-    step_ids = {step_id for _, step_id in executions}
     run_id = next(iter(run_ids)) if len(run_ids) == 1 else None
-    step_id = (
-        next(iter(step_ids)) if run_id is not None and len(step_ids) == 1 else None
-    )
     families = families_for_message_names(names)
     return DashboardProjectionEvent(
         kind=DashboardProjectionEventKind.CHANGED,
         context_id=context_id,
         run_id=run_id,
-        step_id=step_id,
         families=families,
         cursor=encode_message_log_cursor(page[-1][0], context_id=context_id),
     )
@@ -302,9 +342,6 @@ class ContextCommunicationRuntime(Protocol):
     def command_time(self) -> OccurredAt: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
     async def read_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage: ...
-    async def read_run_stream_after(
         self, context_id: ContextId, position: LogPosition, *, limit: int
     ) -> MessageLogPage: ...
     async def get_message(
@@ -418,12 +455,31 @@ def endpoint_identity(
     )
 
 
-def _consuming_inference(
-    state: ContextState, deliveries: Sequence[RunInboxDelivery]
-) -> OperationId | None:
-    """The inference that took a Message in, whichever of its Runs ran it.
+def _message_origin(
+    state: ContextState, message: PostedCommunicationMessage
+) -> ChannelMessageOriginView | None:
+    if message.code_run_id is not None:
+        record = state.code_runs.record(CodeRunId(message.code_run_id))
+        return ChannelMessageOriginView(
+            context_id=state.record.context_id,
+            run_id=None if record is None else record.run_id,
+            code_run_id=message.code_run_id,
+        )
+    if message.origin is None:
+        return None
+    return ChannelMessageOriginView(
+        context_id=message.origin.context_id,
+        run_id=message.origin.run_id,
+        code_run_id=str(message.origin.step_id),
+    )
 
-    An inference consumes the Message for every Run it was delivered to.
+
+def _reading_inference(
+    state: ContextState, deliveries: Sequence[RunInboxDelivery]
+) -> RunId | None:
+    """The Inference opened for a Message it then read, if one was.
+
+    It consumes the Message for every Inference the Message was delivered to.
     """
 
     for delivery in deliveries:
@@ -435,12 +491,8 @@ def _consuming_inference(
         input_id = (
             invocation.wake_message_id if incoming is None else incoming.message_id
         )
-        if (
-            run.phase is RunPhase.SUCCEEDED
-            and not run.step_ids
-            and input_id == delivery.message_id
-        ):
-            return invocation.operation_id
+        if run.phase is RunPhase.SUCCEEDED and input_id == delivery.message_id:
+            return invocation.run_id
     return None
 
 
@@ -448,7 +500,6 @@ def channel_message_view(
     message: PostedCommunicationMessage,
     *,
     state: ContextState,
-    receiving_steps: Mapping[RunId, StepId | None] | None = None,
 ) -> ChannelMessageView:
     sender = endpoint_identity(state, message.sender_endpoint_id)
     parent = (
@@ -507,27 +558,13 @@ def channel_message_view(
     else:
         raise ValueError("Unsupported communication content")
     recorded = state.inbox.deliveries_of_message(message.message_id)
-    inference_operation_id = _consuming_inference(state, recorded)
+    reading = _reading_inference(state, recorded)
     received = state.conversation_input(message.message_id)
     claimed_by = None if received is None else received.claimed_by
     deliveries = []
     for delivery in recorded:
-        step_id = delivery.reserved_by_step_id
-        if delivery.phase is not RunInboxDeliveryPhase.PENDING:
-            step_id = (
-                receiving_steps.get(delivery.run_id)
-                if receiving_steps is not None
-                else next(
-                    (
-                        step.step_id
-                        for step in reversed(state.steps)
-                        if step.run_id == delivery.run_id
-                        and message.message_id in step.inbox_message_ids
-                    ),
-                    None,
-                )
-            ) or step_id
-        # A claim consumes the Message without a Run, so the delivery a Run
+        run = state.run(delivery.run_id)
+        # A claim consumes the Message without an Inference, so the delivery one
         # ended without reading stays recorded as pending.
         claim = claimed_by if delivery.phase is RunInboxDeliveryPhase.PENDING else None
         deliveries.append(
@@ -537,12 +574,11 @@ def channel_message_view(
                 phase=delivery.phase
                 if claim is None
                 else RunInboxDeliveryPhase.CONSUMED,
-                step_id=step_id,
-                inference_operation_id=inference_operation_id
-                if delivery.phase is RunInboxDeliveryPhase.CONSUMED and step_id is None
+                read_by_run_id=reading or delivery.run_id
+                if delivery.phase is RunInboxDeliveryPhase.CONSUMED
                 else None,
                 claimed_by=claim,
-                run_failed=run_finally_failed(state.run(delivery.run_id)),
+                run_failed=run_finally_failed(run),
             )
         )
     attachments = []
@@ -565,7 +601,7 @@ def channel_message_view(
             sender_name=sender.display_name,
             sender_is_user=sender.is_user,
             sender_identity=sender,
-            origin=message.origin,
+            origin=_message_origin(state, message),
             reply_parent=reply_parent,
             reply_summary=ChannelMessageReplySummaryView(
                 reply_count=counts[message.message_id]
@@ -699,15 +735,6 @@ class ChannelApplicationService(Protocol):
         after_cursor: MessageLogCursor | None,
         call_context: BoundaryCallContext,
     ) -> Result[AsyncGenerator[ChannelEvent], BoundaryError]: ...
-
-    async def open_run_stream(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        *,
-        after_cursor: MessageLogCursor | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[AsyncGenerator[RunExecutionEvent], BoundaryError]: ...
 
     async def open_projection_stream(
         self,
@@ -1045,46 +1072,20 @@ class ChannelUseCases:
 
         return await boundary_result(execute)
 
-    async def _replay_step(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        step_id: StepId,
-        history: dict[StepId, StepProjectionFacts],
+    async def _ended_step(
+        self, call: BoundaryCallContext, state: ContextState, message: Message
     ) -> StepProjectionFacts | None:
-        try:
-            return state.find_step(step_id)
-        except ContextHistoryNotLoaded:
-            if step_id not in history:
-                history[step_id] = await self._runtime.read_replay_step(
-                    call, state.record.context_id, step_id
-                )
-            return history[step_id]
+        """The Step this Message ended, read alone when its history is not loaded."""
 
-    async def _replay_receiving_steps(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        message_id: MessageId,
-        history: dict[StepId, StepProjectionFacts],
-    ) -> dict[RunId, StepId | None]:
-        receiving_steps: dict[RunId, StepId | None] = {}
-        for delivery in state.inbox.deliveries_of_message(message_id):
-            run_id = delivery.run_id
-            if (
-                delivery.phase is RunInboxDeliveryPhase.PENDING
-                or run_id in receiving_steps
-            ):
-                continue
-            receiving_steps[run_id] = None
-            for step_id in reversed(state.run(run_id).step_ids):
-                step = await self._replay_step(call, state, step_id, history)
-                if step is None or step.run_id != run_id:
-                    raise ValueError("Replay Step does not belong to its recorded Run")
-                if message_id in step.inbox_message_ids:
-                    receiving_steps[run_id] = step_id
-                    break
-        return receiving_steps
+        payload = message.data
+        if not isinstance(payload, StepExitRecorded):
+            return None
+        try:
+            return state.find_step(payload.step_id)
+        except ContextHistoryNotLoaded:
+            return await self._runtime.read_replay_step(
+                call, state.record.context_id, payload.step_id
+            )
 
     async def _stream(
         self,
@@ -1111,7 +1112,6 @@ class ChannelUseCases:
                     if timeout.cancel_called:
                         yield ChannelEvent(kind=ChannelEventKind.KEEPALIVE)
                     continue
-                history: dict[StepId, StepProjectionFacts] = {}
                 for at, _, message in page:
                     cursor = at
                     state = await self._runtime.current(call, context_id)
@@ -1130,16 +1130,12 @@ class ChannelUseCases:
                             )
                             changed.append(thread.root)
                     else:
-                        run_id, step_id = _message_execution(message)
-                        step = (
-                            None
-                            if step_id is None
-                            else await self._replay_step(call, state, step_id, history)
-                        )
-                        if step is not None and step.run_id != run_id:
-                            raise ValueError("Replay event belongs to another Run")
                         changed = _channel_delivery_updates(
-                            state, channel_id, at, message, step
+                            state,
+                            channel_id,
+                            at,
+                            message,
+                            await self._ended_step(call, state, message),
                         )
                     for index, posted in enumerate(changed):
                         if (
@@ -1152,112 +1148,13 @@ class ChannelUseCases:
                             kind=ChannelEventKind.MESSAGE
                             if message.meta.name == MESSAGE_POSTED and index == 0
                             else ChannelEventKind.MESSAGE_UPDATED,
-                            data=channel_message_view(
-                                posted,
-                                state=state,
-                                receiving_steps=(
-                                    await self._replay_receiving_steps(
-                                        call, state, posted.message_id, history
-                                    )
-                                    if isinstance(state, CurrentContextState)
-                                    else None
-                                ),
-                            ),
+                            data=channel_message_view(posted, state=state),
                             cursor=encode_message_log_cursor(
                                 at,
                                 context_id=context_id,
                                 channel_id=channel_id,
                                 event_index=index,
                             ),
-                        )
-        except (anyio.EndOfStream, MessageLogClosed):
-            return
-        finally:
-            await subscription.aclose()
-
-    async def open_run_stream(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        *,
-        after_cursor: MessageLogCursor | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[AsyncGenerator[RunExecutionEvent], BoundaryError]:
-        async def execute() -> AsyncGenerator[RunExecutionEvent]:
-            state = await self._runtime.snapshot(call_context, context_id)
-            state.run(run_id)
-            position, event_index = (
-                (state.log_position, None)
-                if after_cursor is None
-                else decode_message_log_checkpoint(
-                    after_cursor, context_id=context_id, run_id=run_id
-                )
-            )
-            if position > state.log_position:
-                raise ValueError("Run cursor is ahead of its Context log")
-            return self._run_stream(
-                call_context, context_id, run_id, position, event_index
-            )
-
-        return await boundary_result(execute)
-
-    async def _run_stream(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        run_id: RunId,
-        position: LogPosition,
-        event_index: int | None,
-    ) -> AsyncGenerator[RunExecutionEvent]:
-        subscription = self._runtime.subscribe(context_id)
-        cursor = position if event_index is None else LogPosition(max(0, position - 1))
-        try:
-            while True:
-                state = await self._runtime.snapshot(call, context_id)
-                state.run(run_id)
-                page = await self._runtime.read_run_stream_after(
-                    context_id, cursor, limit=256
-                )
-                if not page:
-                    with anyio.move_on_after(
-                        _STREAM_KEEPALIVE_INTERVAL_SECONDS
-                    ) as timeout:
-                        await subscription.receive()
-                    if timeout.cancel_called:
-                        yield RunExecutionEvent(
-                            kind=RunEventKind.KEEPALIVE,
-                            context_id=context_id,
-                            run_id=run_id,
-                            cursor=encode_message_log_cursor(
-                                cursor, context_id=context_id, run_id=run_id
-                            ),
-                        )
-                    continue
-                index = -1
-                for positioned in page:
-                    if positioned[0] != cursor:
-                        cursor = positioned[0]
-                        index = -1
-                    current = await self._runtime.snapshot(call, context_id)
-                    for event in observe_run_execution_message(
-                        positioned, state=current, run_id=run_id
-                    ):
-                        index += 1
-                        if (
-                            cursor == position
-                            and event_index is not None
-                            and index <= event_index
-                        ):
-                            continue
-                        yield event.model_copy(
-                            update={
-                                "cursor": encode_message_log_cursor(
-                                    cursor,
-                                    context_id=context_id,
-                                    run_id=run_id,
-                                    event_index=index,
-                                )
-                            }
                         )
         except (anyio.EndOfStream, MessageLogClosed):
             return

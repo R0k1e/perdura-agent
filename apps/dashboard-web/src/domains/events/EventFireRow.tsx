@@ -40,7 +40,7 @@ const OCCURRENCE_CHARACTER_BUDGET = 20_000;
  *    guarantee this renderer holds, so the failure is caught and stated rather
  *    than crashing the detail that was opened to read it.
  *  - Length is bounded. A payload over the budget is cut and carries its own
- *    omission marker, exactly like a cut `args_excerpt` in Step Detail: the
+ *    omission marker, exactly like a cut `args_excerpt` in CodeRun Detail: the
  *    result is deliberately not parseable JSON, because a cut object dressed up
  *    as a whole one is the more dangerous of the two.
  *  - Encoding is already settled before this point. The value reached the client

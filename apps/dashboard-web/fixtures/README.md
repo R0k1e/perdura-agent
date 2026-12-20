@@ -52,7 +52,7 @@ it checks that the runtime figures, startup phases, storage and Context rail
 leave no English word besides identifiers, workspace names, product names and
 unit symbols.
 `?fixture=workspace-header` gives the supplier workspace a long goal, a timer
-wait in its progress record, and two delivered rows with different Step counts.
+wait in its progress record, and two delivered rows with different CodeRun counts.
 The browser checks the shared header on all six tabs, compares its timer status
 with the conversation panel, and checks the two rows in Overview and Receipts.
 `PERDURA_HEADER_CAPTURES` sets the directory for those captures. `?fixture=unread-landing` shows
@@ -60,7 +60,7 @@ both unread kinds on the supplier workspace, and `?fixture=cross-workspace-decis
 expands the suppliers and research requests in place on Home.
 
 `?fixture=receipt&center=work&connection=local&context=supplier&page=progress` shows a five-day
-receipt with 452 Steps, six results, a repeated delivery, and a long goal and
+receipt with 452 CodeRuns, six results, a repeated delivery, and a long goal and
 originating request. Use `fixture=receipt-short` for a receipt with one delivery.
 Open the receipt from its row in the workspace Overview. These modes support `locale=en`.
 Use `?fixture=receipt-activity` to follow a receipt line into a later page of
@@ -91,7 +91,7 @@ Add `&long-trigger-name=1` to exercise an admitted 80-character name with a
 long unbroken segment in the row and detail header.
 
 Normal mode models a Host that runs the permissions preview: it includes plan
-items, recorded Steps, interactions, approvals that name the directory or the
+items, recorded CodeRuns, interactions, approvals that name the directory or the
 plugin package they decide, result resources, a workspace app listed in the
 Apps center, a workspace whose last job failed, a workspace the person
 archived, and one Perdura reclaimed after its goal returned, which a message
@@ -130,16 +130,16 @@ after capturing the loading state.
 
 | Visible sentence | Dashboard fields |
 | --- | --- |
-| Recorded Step summary and status | `step.intent_summary`, `step.step_seq`, `step.terminal`, `recorded_at` |
+| Recorded CodeRun title and status | `code_run.title`, `code_run.number`, `code_run.terminal`, `recorded_at` |
 | Plan change | `work_change.action`, recorded change details and work item identity |
 | Request and response | `interaction_request.request`, `interaction_response.response`; join by Context, Channel and request Message identity |
 | Submitted result | `result_submission.title`, `submission_id`, `version`, `recorded_at` |
 | Automatic trigger | `event_fired.event_id`, `label`, `run_id`, `recorded_at` |
 
 No invented natural-language rejection reason is shown when the API does not
-return one. Missing Step intent summaries remain absent; a work item’s recorded
-Step identity remains clickable. Plan detail does not print evidence or code.
-Original Step evidence remains available in the shared Step detail surface.
+return one. A CodeRun without a title is named by its number; a work item’s
+CodeRuns remain clickable. Plan detail does not print evidence or code. The
+shared CodeRun detail keeps the code and its Operations.
 Conversation uses the real interaction renderer and its human response labels.
 
 ## Layout catalog

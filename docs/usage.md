@@ -97,7 +97,7 @@ at the first unread message.
 **Receipts** lists Work across workspaces. Pick Today, Yesterday, Last 7 days
 or a custom day or range at the page title. The list includes Work that
 started, delivered or ended in the period, and Today also includes Work still
-open. The time, Steps and cost cover the selected dates. The summary links
+open. The time, code runs and cost cover the selected dates. The summary links
 open **Activity** with the same dates and the matching filter.
 
 A workspace's **Overview** shows its own Work, receipts and submitted files
@@ -293,8 +293,8 @@ For a new local sign-in link, run `perdura dashboard --no-open`.
 The console shows `INFO` and above. On a healthy start it prints the Dashboard
 address, that the listener is loopback-only (remote access is provided by
 Funnel), one line each for the process boundary, remote access and the
-browser module, and a line that the resident services are ready. Requests, model calls, per-step execution and the sandbox's own progress
-are not printed. Start with `perdura --debug start` to print everything, including
+browser module, and a line that the resident services are ready. Requests,
+model calls, code execution and the sandbox's own progress are not printed. Start with `perdura --debug start` to print everything, including
 each HTTP request, at `DEBUG`. A console line shows an identifier such as the
 Context or Run only when it has one; the Host log file keeps every field.
 

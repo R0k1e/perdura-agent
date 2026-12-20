@@ -11,9 +11,9 @@ import pytest
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.context_receipt_period import ReceiptMeasures
 from perdura.app.receipt_buckets import BUCKET_SECONDS, ReceiptBuckets
-from perdura.app.receipt_step_facts import ReceiptCharge, ReceiptStepFact
+from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
 from perdura.kernel.execution.usage import ModelPrices
-from perdura.primitive.identities import RunId, StepId, StepSeq, WorkItemId
+from perdura.primitive.identities import RunId, WorkItemId
 
 FIRST = WorkItemId("work-first")
 SECOND = WorkItemId("work-second")
@@ -30,10 +30,10 @@ def _step(
     *,
     tokens: int,
     cost: float,
-) -> ReceiptStepFact:
-    return ReceiptStepFact(
-        step_id=StepId(f"step-{seq}"),
-        seq=StepSeq(seq),
+) -> ReceiptCodeRunFact:
+    return ReceiptCodeRunFact(
+        code_run_id=f"step-{seq}",
+        number=seq,
         run_id=RunId("run-1"),
         work_item_ids=scope,
         started_at=ORIGIN + start,
@@ -81,7 +81,7 @@ def _one_by_one() -> ReceiptBuckets:
 def _measures(
     buckets: ReceiptBuckets, scope: tuple[WorkItemId, ...] | None
 ) -> ReceiptMeasures:
-    return ReceiptMeasures(buckets, scope, None, ())
+    return ReceiptMeasures(buckets, scope, (), ())
 
 
 def _figures(
@@ -93,7 +93,7 @@ def _figures(
     measures = _measures(buckets, scope)
     spend = measures.spend(PRICES, since, until)
     return (
-        measures.step_count(since, until),
+        measures.code_run_count(since, until),
         measures.seconds(since, min(until, ORIGIN + 10_000)),
         measures.elapsed(since, until),
         spend.usage.input_tokens,

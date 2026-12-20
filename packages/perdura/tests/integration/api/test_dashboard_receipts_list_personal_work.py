@@ -127,7 +127,7 @@ async def test_receipts_lists_a_request_perdura_answered_itself(
                         params={"since": 0, "until": time.time() + 60},
                     )
                     assert period.status_code == 200, period.text
-                    assert period.json()["step_count"] > 0
+                    assert period.json()["code_run_count"] > 0
 
                     seen = await _browser(token, base_url, locale)
 

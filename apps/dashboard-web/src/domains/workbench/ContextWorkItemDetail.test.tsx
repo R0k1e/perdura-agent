@@ -6,9 +6,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
-  item: { work_item_id: "review", goal: "Compare evidence", context_id: "work", phase: "active", availability: "ready", origin: "agent", cancellation_outcome: null, created_by_run_id: "plan-run", created_from_step_id: null, done_when: ["Cite sources"], result_ids: ["report"], wait: null, refs: [], evidence: [], steps: [],
-    activity_steps: [{ context_id: "work", run_id: "plan-run", step_id: "opaque", step_seq: 3, transitions: ["created", "started"], canonical_code: null, attributed_tool_calls: [] }] } as DashboardContextWorkItemDetailViewOutput,
-  context: vi.fn(() => ({ isPending: false, isError: false })),
+  item: { work_item_id: "review", goal: "Compare evidence", context_id: "work", phase: "active", availability: "ready", origin: "agent", cancellation_outcome: null, created_by_run_id: "plan-run", done_when: ["Cite sources"], result_ids: ["report"], wait: null, refs: [], evidence: [], created_from: null,
+    code_runs: [{ context_id: "work", run_id: "plan-run", code_run_id: "opaque", number: 3, origin: "inference", title: "Compare recorded sources", status: "succeeded", submitted_at: 1793173200, started_at: 1793173200, settled_at: 1793173201, operations: [], work_item_transitions: [{ work_item_id: "review", transition: "created" }, { work_item_id: "review", transition: "started" }] }] } as DashboardContextWorkItemDetailViewOutput,
 }));
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: {} }) }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ isPending: false, isError: false, isSuccess: true, data: state.item }) }));
@@ -17,11 +16,9 @@ vi.mock("@/domains/personal/contextQueries", () => ({
   useContextRunsQuery: () => ({ data: { items: [{ run_id: "plan-run", name: "Survey and plan" }] } }),
   useContextResultsQuery: () => ({ data: { items: [{ result_id: "report", title: "Evidence report" }] } }),
 }));
-vi.mock("./contextStepQueries", () => ({ useContextStepFullContext: state.context }));
-vi.mock("@/domains/personal/activityQueries", () => ({ useContextActivity: () => ({ data: { pages: [{ items: [{ kind: "step", context_id: "work", run_id: "plan-run", step_id: "opaque", step_seq: 3, intent_summary: "Compare recorded sources", recorded_at: 1793173200, terminal: { kind: "completed" } }] }] } }) }));
 import { ContextWorkItemDetail } from "./ContextWorkItemDetail";
 
-it("opens a plan item as a page: conditions, results and the Steps that changed it", async () => {
+it("opens a plan item as a page: conditions, results and the CodeRuns that changed it", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"); const root = createRoot(container); const navigate = vi.fn();
   const target = { connectionId: "remote", contextId: "work", runId: null };
@@ -35,7 +32,7 @@ it("opens a plan item as a page: conditions, results and the Steps that changed 
   await act(async () => rows[0]?.querySelector("button")?.click());
   expect(navigate).toHaveBeenLastCalledWith(target, "progress", { kind: "submission", submissionId: "report" });
   await act(async () => rows[1]?.querySelector("button")?.click());
-  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "work", runId: "plan-run" }, "records", { kind: "step", stepId: "opaque" });
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "work", runId: "plan-run" }, "records", { kind: "code_run", codeRunId: "opaque" });
   expect(container.querySelectorAll("pre, details")).toHaveLength(0);
   await act(async () => root.unmount());
 });

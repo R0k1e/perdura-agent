@@ -6,14 +6,13 @@ import { LeafCard } from "@/primitives/LeafCard";
 import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { Panel, PanelBody, fmtClock, fmtNum } from "./SystemViewPrimitives";
 import type { AttentionGroupViewOutput, DashboardAttentionListResponseOutput, RuntimeDiagnosticCodeOutput } from "@/generated/ui/schemas";
-import { stepNumber } from "@/infra/stepNumber";
-import { modelFailureReason, stepFailureReason } from "@/infra/platform/failurePresentation";
+import { codeRunNumber } from "@/infra/codeRunNumber";
+import { modelFailureReason, codeRunFailureReason } from "@/infra/platform/failurePresentation";
 
 export type AttentionSelection = {
   contextId: string;
   runId: string;
-  stepIdx: number | null;
-  stepId: string | null;
+  codeRunId: string | null;
 };
 
 const DIAGNOSTIC_WORDS = {
@@ -39,10 +38,12 @@ export function needsHandling(group: AttentionGroupViewOutput): boolean {
 /** What a group is, in the reader's language, from its kind and typed code. */
 export function groupTitle(group: AttentionGroupViewOutput): string {
   switch (group.kind) {
-    case "step_error":
-      return t("observability.attention.stepErrorTitle");
-    case "tool_failure":
-      return t("observability.attention.toolFailureTitle", { tool: group.subject });
+    case "inference_error":
+      return t("observability.attention.inferenceErrorTitle");
+    case "code_run_error":
+      return t("observability.attention.codeRunErrorTitle");
+    case "operation_failure":
+      return t("observability.attention.operationFailureTitle", { operation: group.subject });
     case "diagnostic":
       return group.diagnostic_code == null
         ? t("observability.attention.diagnosticTitle", { code: group.subject })
@@ -59,14 +60,15 @@ export function groupTitle(group: AttentionGroupViewOutput): string {
 export function groupSentence(group: AttentionGroupViewOutput): string {
   const modelFailure = group.provider_code == null ? null : { code: group.provider_code, attempts: group.attempts ?? null };
   switch (group.kind) {
-    case "step_error":
-      return stepFailureReason({ category: group.error_category ?? null, failure_code: group.failure_code ?? null, model_failure: modelFailure });
-    case "tool_failure":
-      return t("observability.attention.toolFailureSentence");
+    case "inference_error":
+    case "code_run_error":
+      return codeRunFailureReason({ category: group.error_category ?? null, failure_code: group.failure_code ?? null, model_failure: modelFailure });
+    case "operation_failure":
+      return t("observability.attention.operationFailureSentence");
     case "diagnostic":
       if (modelFailure !== null) return modelFailureReason(modelFailure);
       return group.diagnostic_code == null
-        ? t("failure.step.unknown")
+        ? t("failure.codeRun.unknown")
         : t(`observability.attention.diagnostic.${DIAGNOSTIC_WORDS[group.diagnostic_code]}.sentence`);
     case "context_unavailable":
       return t(`observability.attention.unavailableCause.${group.cause ?? "owner_failed"}`);
@@ -87,8 +89,7 @@ export function selectionFor(group: AttentionGroupViewOutput): AttentionSelectio
   return {
     contextId: group.context_id,
     runId: group.run_id,
-    stepIdx: group.latest_step_seq ?? null,
-    stepId: group.latest_step_id ?? null,
+    codeRunId: group.latest_code_run_id ?? null,
   };
 }
 
@@ -106,9 +107,9 @@ function AttentionWhere({
       ) : (
         <code>{runLabel}</code>
       )}
-      {group.latest_step_seq === null || group.latest_step_seq === undefined ? null : (
+      {group.latest_code_run_number === null || group.latest_code_run_number === undefined ? null : (
         <code>
-          {t("observability.attention.stepLabel", { step: stepNumber(group.latest_step_seq) })}
+          {t("observability.attention.codeRunLabel", { codeRun: codeRunNumber(group.latest_code_run_number) })}
         </code>
       )}
       <span>{groupSentence(group)}</span>

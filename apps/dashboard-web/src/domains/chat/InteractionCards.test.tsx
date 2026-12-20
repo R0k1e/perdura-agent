@@ -114,7 +114,7 @@ function buildEvent(
     senderSourceLabel: null,
     sentAt: 1,
     sentAtLabel: "Jun 30, 18:00",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     workItemIds: [],
     tagLabel: "request",
@@ -1279,6 +1279,13 @@ describe("approval card decisions", () => {
     await act(async () => root.unmount());
   });
 
+  it("offers no later rule for a refused request that could only be allowed once", async () => {
+    const { container, root } = await renderCard(fileRequest({ waits_for_decision: false, allow_task: false, allow_always: false }));
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).not.toContain(t("chat.interactionCards.reviewRefusal"));
+    expect(container.textContent).not.toContain(t("chat.interactionCards.reviewFutureOnly"));
+    await act(async () => root.unmount());
+  });
+
   it("reviews a recorded denial in place and shows a stale revision", async () => {
     const parent = blockedRequest();
     const event = buildEvent({ messageKind: "response", messageId: "response-1", replyToMessageId: parent.messageId, interactionRequest: null,
@@ -1504,7 +1511,7 @@ describe("an unanswerable request", () => {
     expect(container.querySelector("textarea")).toBeNull();
     // The conversation still shows that the agent asked.
     expect(container.textContent).toContain("Read the reports directory");
-    expect(container.textContent).toContain("The Run that asked is no longer running");
+    expect(container.textContent).toContain("The code that asked is no longer running");
 
     await act(async () => root.unmount());
   });

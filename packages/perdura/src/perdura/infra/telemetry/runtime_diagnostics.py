@@ -216,17 +216,15 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
         for diagnostic in pending:
             target.publish(diagnostic)
 
-    def latest_step_record(
-        self, context_id: ContextId, run_id: RunId, step_id: StepId
+    def latest_inference_record(
+        self, context_id: ContextId, run_id: RunId
     ) -> RuntimeDiagnosticRecord | None:
-        """The newest diagnostic recorded for one Step, if a readable store holds one."""
+        """The newest diagnostic recorded for one Inference, if a readable store holds one."""
 
         reads = self._reads
         if reads is None:
             return None
-        records = reads.list_records(
-            context_id=context_id, run_id=run_id, step_id=step_id, limit=1
-        )
+        records = reads.list_records(context_id=context_id, run_id=run_id, limit=1)
         return records[0] if records else None
 
 

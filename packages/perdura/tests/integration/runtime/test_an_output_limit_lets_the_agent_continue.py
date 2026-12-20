@@ -20,9 +20,9 @@ import anyio
 import pytest
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_step_context,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_context,
-    read_test_run_step_detail,
 )
 from helpers.queued_inference import (
     OutputLimitTurn,
@@ -31,12 +31,10 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import execute_agent_program
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import Client, ContextId
 
@@ -55,7 +53,7 @@ def _print(ordinal: int) -> ScriptedTurn:
     )
 
 
-def _context_text(context: DashboardStepFullContextView) -> str:
+def _context_text(context: RecordedStepPrompt) -> str:
     chunks: list[str] = []
     for message in context.full_context:
         content = message.content
@@ -129,43 +127,43 @@ async def test_each_output_limit_reply_is_continued_by_the_next_step(
         steps = await read_test_context_steps(store_root, context_id)
 
         async def detail(index: int):
-            return await read_test_run_step_detail(
-                store_root, context_id, steps[index].run_id, steps[index].step_id
+            return await read_test_context_step_detail(
+                store_root, context_id, steps[index].step_id
             )
 
         async def prompt(index: int) -> str:
             return _context_text(
-                await read_test_run_step_context(
-                    store_root, context_id, steps[index].run_id, steps[index].step_id
+                await read_test_context_step_context(
+                    store_root, context_id, steps[index].step_id
                 )
             )
 
         assert inference.request_count == len(responses), "no reply was retried"
         assert run.output == "continued"
         assert [step.status for step in steps] == [
-            *(["failed", "completed"] * 4),
+            *(["failed", "succeeded"] * 4),
             "failed",
             "failed",
-            "completed",
+            "succeeded",
         ], "a Step that runs resets the count of consecutive output limits"
 
         empty = await detail(0)
-        assert empty.canonical_code is None, "an empty length reply ran no code"
+        assert empty.code is None, "an empty length reply ran no code"
         assert empty.finish_reason is None
-        assert empty.terminal_error is not None
-        assert empty.terminal_error.category == "execution_failed"
-        assert (await detail(1)).canonical_code is not None, "the next Step ran"
+        assert empty.error is not None
+        assert empty.error.category == "execution_failed"
+        assert (await detail(1)).code is not None, "the next Step ran"
 
-        assert (await detail(2)).canonical_code is None, "a cut statement ran no code"
+        assert (await detail(2)).code is None, "a cut statement ran no code"
         after_cut = await prompt(3)
         assert "kept = 1\n" in after_cut, "the cut reply's parseable prefix is shown"
 
-        assert (await detail(4)).canonical_code is None, (
+        assert (await detail(4)).code is None, (
             "a length reply whose code parses still did not run"
         )
         assert _PARSED_SOURCE in await prompt(5), "the unrun code is shown whole"
 
-        assert (await detail(6)).canonical_code is None, "prose is not code"
+        assert (await detail(6)).code is None, "prose is not code"
 
 
 @pytest.mark.anyio
@@ -190,20 +188,20 @@ async def test_a_long_reply_cut_inside_its_code_shows_its_beginning(
             run = await execute_agent_program(client, "write one long body")
         context_id = ContextId(run.context_id)
         steps = await read_test_context_steps(store_root, context_id)
-        cut = await read_test_run_step_detail(
-            store_root, context_id, steps[0].run_id, steps[0].step_id
+        cut = await read_test_context_step_detail(
+            store_root, context_id, steps[0].step_id
         )
         after = _context_text(
-            await read_test_run_step_context(
-                store_root, context_id, steps[1].run_id, steps[1].step_id
+            await read_test_context_step_context(
+                store_root, context_id, steps[1].step_id
             )
         )
 
     assert run.output == "continued"
-    assert [step.status for step in steps] == ["failed", "completed"]
-    assert cut.canonical_code is None, "the cut reply ran no code"
-    assert cut.terminal_error is not None
-    assert cut.terminal_error.category == "execution_failed"
+    assert [step.status for step in steps] == ["failed", "succeeded"]
+    assert cut.code is None, "the cut reply ran no code"
+    assert cut.error is not None
+    assert cut.error.category == "execution_failed"
     assert 'open("cut-marker", "w")' in after, "the beginning is shown"
     assert "row 10\n" in after
     assert "row 2990\n" not in after, "the excerpt is bounded"
@@ -265,13 +263,13 @@ async def test_chat_output_limit_shows_cut_code_without_executing_it(
             assert run.output == "continued"
             assert inference.request_count == 2
             steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-            assert [step.status for step in steps] == ["failed", "completed"]
-            first = await read_test_run_step_detail(
-                store_root, ContextId(run.context_id), steps[0].run_id, steps[0].step_id
+            assert [step.status for step in steps] == ["failed", "succeeded"]
+            first = await read_test_context_step_detail(
+                store_root, ContextId(run.context_id), steps[0].step_id
             )
-            assert first.canonical_code is None
-            following = await read_test_run_step_context(
-                store_root, ContextId(run.context_id), steps[1].run_id, steps[1].step_id
+            assert first.code is None
+            following = await read_test_context_step_context(
+                store_root, ContextId(run.context_id), steps[1].step_id
             )
             assert "unrun = 42\n" in _context_text(following)
 

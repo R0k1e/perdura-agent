@@ -1,13 +1,13 @@
-"""What needs handling, derived from recorded Steps, Tool calls, and diagnostics.
+"""What needs handling, derived from CodeRuns, Inferences, and diagnostics.
 
-Failures are read off typed terminal kinds, canonical `ToolCallRecord` errors,
-and stored runtime diagnostics. Nothing here interprets a status string: a Step
-that failed says so in its terminal, and a Tool call that failed says so in its
-canonical record. Occurrences collapse into one group per Run, kind, and
-subject, so a recurring failure is a count rather than a repeated row. A
-failure that a later completed Step or a succeeded execution recovered leaves
-the projection; a failed Step that already names its tool errors is one
-tool-failure group. A failure a later succeeded Run of the same Context
+Failures are read off recorded outcomes, Operation errors, and stored runtime
+diagnostics; nothing here interprets an error text. Occurrences collapse into
+one group per Inference, kind, and subject, so a recurring failure is a count
+rather than a repeated row. A failure that a later succeeded CodeRun of the
+same Inference recovered, or that an Inference succeeded after, leaves the
+projection; a failed CodeRun that names its failed Operations is one
+Operation group, and one whose own code failed is left to the model that
+submitted it. A failure a later succeeded Inference of the same Context
 superseded stays listed as history and no longer counts as needing handling;
 outstanding groups list before history, so a page limit never drops one for a
 superseded group.
@@ -26,7 +26,6 @@ from dataclasses import dataclass, replace
 
 from anyio import to_thread
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.observability import (
     AttentionGroupView,
     AttentionKind,
@@ -38,17 +37,17 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
 )
+from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import code_run_facts
+from perdura.app.code_run_views import code_run_error, stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    StepTerminalKind,
-)
 from perdura.kernel.run.display_name import run_displays
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.kernel.run.models import RunRecord
+from perdura.primitive.identities import ContextId, RunId
 
-_FAILED_TERMINALS = frozenset({StepTerminalKind.FAILED, StepTerminalKind.ERROR})
 _UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
 
 type ContextOpenedAt = Callable[[ContextId], float | None]
@@ -71,8 +70,8 @@ class _Occurrence:
     subject: str
     summary: str
     occurred_at: float | None
-    step_seq: int | None
-    step_id: StepId | None
+    code_run_number: int | None
+    code_run_id: str | None
     unavailable_context_id: ContextId | None = None
     cause: ContextUnavailableCause | None = None
     plugins: tuple[str, ...] = ()
@@ -189,12 +188,10 @@ def _context_occurrences(
     run_names = {
         str(run.invocation.run_id): display.name for run, display in run_displays(state)
     }
+    facts = code_run_facts(state)
     occurrences = [
-        occurrence
-        for step in state.steps
-        for occurrence in _step_occurrences(
-            state, step, context_id=context_id, run_names=run_names
-        )
+        *_code_run_occurrences(state, facts, run_names=run_names),
+        *_inference_occurrences(state, facts, run_names=run_names),
     ]
     occurrences.extend(
         _diagnostic_occurrences(
@@ -202,30 +199,31 @@ def _context_occurrences(
             context_id=context_id,
             run_names=run_names,
             run_phases={run.invocation.run_id: run.phase for run in state.runs},
-            step_index={step.step_id: int(step.seq) for step in state.steps},
+            numbers={str(fact.code_run_id): fact.number for fact in facts},
         )
     )
-    superseded = _superseded(state)
+    superseded = _superseded(state, facts)
     return [
         replace(occurrence, superseded=True) if superseded(occurrence) else occurrence
         for occurrence in occurrences
     ]
 
 
-def _superseded(state: ContextState) -> Callable[[_Occurrence], bool]:
-    """Whether a later Run of this Context succeeded after an occurrence.
+def _superseded(
+    state: ContextState, facts: tuple[CodeRunFact, ...]
+) -> Callable[[_Occurrence], bool]:
+    """Whether a later Inference of this Context succeeded after an occurrence.
 
-    A Run succeeded when it settled succeeded, or when it has not failed or
-    been cancelled and its latest Step completed: a conversation's Run that
-    answered its message and waits for the next one. A Run-owned occurrence is
-    superseded by such a Run admitted after its own; one without a Run by such
-    a Run that completed after it.
+    An Inference succeeded when it settled succeeded, or when it has not failed
+    or been cancelled and its latest CodeRun succeeded: a conversation that
+    answered its message and waits for the next one. An occurrence an Inference
+    owns is superseded by one admitted after it; one without an Inference by
+    one that completed after it.
     """
     position = {run.invocation.run_id: index for index, run in enumerate(state.runs)}
-    latest: dict[RunId, StepProjection] = {}
-    for step in state.steps:
-        if step.terminal is not None:
-            latest[step.run_id] = step
+    latest = {
+        fact.run_id: fact for fact in facts if fact.run_id is not None and fact.settled
+    }
     succeeded: list[tuple[int, float | None]] = []
     for index, run in enumerate(state.runs):
         if run.phase is RunPhase.SUCCEEDED:
@@ -233,16 +231,13 @@ def _superseded(state: ContextState) -> Callable[[_Occurrence], bool]:
                 (index, None if run.settled_at is None else float(run.settled_at))
             )
             continue
-        step = latest.get(run.invocation.run_id)
+        fact = latest.get(run.invocation.run_id)
         if (
             run.phase not in _UNRECOVERED_PHASES
-            and step is not None
-            and step.terminal is not None
-            and step.terminal.kind is StepTerminalKind.COMPLETED
+            and fact is not None
+            and fact.status is DashboardCodeRunStatus.SUCCEEDED
         ):
-            succeeded.append(
-                (index, None if step.terminal_at is None else float(step.terminal_at))
-            )
+            succeeded.append((index, fact.settled_at))
     last_success = max((index for index, _ in succeeded), default=-1)
     last_completed = max((at for _, at in succeeded if at is not None), default=None)
 
@@ -263,7 +258,7 @@ def _recency(group: AttentionGroupView) -> tuple[float, int]:
     # A group with no clock sorts oldest rather than jumping to the top.
     return (
         float("-inf") if group.last_occurred_at is None else group.last_occurred_at,
-        -1 if group.latest_step_seq is None else group.latest_step_seq,
+        -1 if group.latest_code_run_number is None else group.latest_code_run_number,
     )
 
 
@@ -295,8 +290,8 @@ def _group(members: list[_Occurrence]) -> AttentionGroupView:
         occurrence_count=len(members),
         first_occurred_at=min(clocks) if clocks else None,
         last_occurred_at=max(clocks) if clocks else None,
-        latest_step_seq=newest.step_seq,
-        latest_step_id=newest.step_id,
+        latest_code_run_number=newest.code_run_number,
+        latest_code_run_id=newest.code_run_id,
         unavailable_context_id=newest.unavailable_context_id,
         cause=newest.cause,
         plugins=newest.plugins or None,
@@ -330,8 +325,8 @@ def _unavailable_occurrence(
             + (f" ({', '.join(plugins)})" if plugins else "")
         ),
         occurred_at=None,
-        step_seq=None,
-        step_id=None,
+        code_run_number=None,
+        code_run_id=None,
         unavailable_context_id=error.context_id,
         cause=cause,
         plugins=plugins,
@@ -341,7 +336,7 @@ def _unavailable_occurrence(
 def _occurrence_order(occurrence: _Occurrence) -> tuple[float, int]:
     return (
         float("-inf") if occurrence.occurred_at is None else occurrence.occurred_at,
-        -1 if occurrence.step_seq is None else occurrence.step_seq,
+        -1 if occurrence.code_run_number is None else occurrence.code_run_number,
     )
 
 
@@ -352,82 +347,119 @@ def _worst_severity(members: list[_Occurrence]) -> RuntimeDiagnosticSeverity:
     return RuntimeDiagnosticSeverity.WARNING
 
 
-def _step_failure_outstanding(state: ContextState, step: StepProjection) -> bool:
-    if state.run(step.run_id).phase is RunPhase.SUCCEEDED:
-        return False
-    if step.terminal is not None and step.terminal.kind is StepTerminalKind.COMPLETED:
-        return False
-    step_seq = int(step.seq)
-    return not any(
-        other.run_id == step.run_id
-        and int(other.seq) > step_seq
-        and other.terminal is not None
-        and other.terminal.kind is StepTerminalKind.COMPLETED
-        for other in state.steps
+def _outstanding_failures(
+    state: ContextState, facts: tuple[CodeRunFact, ...]
+) -> tuple[CodeRunFact, ...]:
+    """The failed CodeRuns nothing of their own source recovered.
+
+    Newest first: a CodeRun's source is its Inference, or the subscription
+    that submitted it.
+    """
+
+    recovered: set[str] = set()
+    outstanding: list[CodeRunFact] = []
+    for fact in reversed(facts):
+        source = str(fact.run_id or fact.subscription_id)
+        if fact.status is DashboardCodeRunStatus.SUCCEEDED:
+            recovered.add(source)
+        elif fact.failed and source not in recovered:
+            run = None if fact.run_id is None else state.run(fact.run_id)
+            if run is None or not _succeeded_after(run, fact):
+                outstanding.append(fact)
+    return tuple(reversed(outstanding))
+
+
+def _succeeded_after(run: RunRecord, fact: CodeRunFact) -> bool:
+    # An Inference may end while its CodeRuns still run; it recovered only the
+    # failures it could have read.
+    return run.phase is RunPhase.SUCCEEDED and (
+        fact.step is not None
+        or run.settled_at is None
+        or fact.settled_at is None
+        or run.settled_at > fact.settled_at
     )
 
 
-def _step_occurrences(
+def _code_run_occurrences(
     state: ContextState,
-    step: StepProjection,
+    facts: tuple[CodeRunFact, ...],
     *,
-    context_id: ContextId,
     run_names: dict[str, str],
 ) -> list[_Occurrence]:
-    if not _step_failure_outstanding(state, step):
-        return []
-    operations = state.operations.submitted_by_step(step.step_id)
-    occurred_at = _last_terminal_clock(operations)
-    step_seq = int(step.seq)
     found: list[_Occurrence] = []
-    if step.execution is not None:
-        for tool_call in step.execution.tool_calls:
-            if tool_call.error is None:
-                continue
-            found.append(
-                _Occurrence(
-                    kind=AttentionKind.TOOL_FAILURE,
-                    severity=RuntimeDiagnosticSeverity.ERROR,
-                    context_id=context_id,
-                    run_id=step.run_id,
-                    run_name=run_names.get(str(step.run_id)),
-                    subject=tool_call.tool_name,
-                    summary=tool_call.error,
-                    # The Tool call carries a duration, not a wall clock, so the
-                    # owning Step's syscall clock dates it — the same clock its
-                    # Step error would be dated by.
-                    occurred_at=occurred_at,
-                    step_seq=step_seq,
-                    step_id=step.step_id,
-                )
-            )
-    terminal = step.terminal
-    if not found and terminal is not None and terminal.kind in _FAILED_TERMINALS:
-        summary = (
-            terminal.kind.value
-            if terminal.error is None
-            else terminal.error.developer.summary
+    for fact in _outstanding_failures(state, facts):
+        occurrence = _Occurrence(
+            kind=AttentionKind.OPERATION_FAILURE,
+            severity=RuntimeDiagnosticSeverity.ERROR,
+            context_id=fact.context_id,
+            run_id=fact.run_id,
+            run_name=run_names.get(str(fact.run_id)),
+            subject="",
+            summary="",
+            occurred_at=fact.settled_at,
+            code_run_number=fact.number,
+            code_run_id=str(fact.code_run_id),
         )
-        error = terminal.error
-        model_failure = None if error is None else error.model_failure
+        failed = tuple(
+            replace(occurrence, subject=operation.name, summary=operation.error_summary)
+            for operation in stated_operations(state, fact)
+            if operation.error_summary is not None
+        )
+        if failed:
+            found.extend(failed)
+            continue
+        if fact.step is None:
+            # The submitting model reads what its code raised and answers it.
+            continue
+        error = code_run_error(fact)
+        summary = fact.error or fact.status.value
+        failure = None if error is None else error.model_failure
         found.append(
-            _Occurrence(
-                kind=AttentionKind.STEP_ERROR,
-                severity=RuntimeDiagnosticSeverity.ERROR,
-                context_id=context_id,
-                run_id=step.run_id,
-                run_name=run_names.get(str(step.run_id)),
+            replace(
+                occurrence,
+                kind=AttentionKind.CODE_RUN_ERROR,
                 subject=summary,
                 summary=summary,
-                occurred_at=occurred_at,
-                step_seq=step_seq,
-                step_id=step.step_id,
-                error_category=None if error is None else error.category.value,
-                failure_code=None
-                if error is None or error.failure_code is None
-                else str(error.failure_code),
-                provider_code=None if model_failure is None else model_failure.code,
-                attempts=None if model_failure is None else model_failure.attempts,
+                error_category=None if error is None else error.category,
+                failure_code=None if error is None else error.failure_code,
+                provider_code=None if failure is None else failure.code,
+                attempts=None if failure is None else failure.attempts,
+            )
+        )
+    return found
+
+
+def _inference_occurrences(
+    state: ContextState,
+    facts: tuple[CodeRunFact, ...],
+    *,
+    run_names: dict[str, str],
+) -> list[_Occurrence]:
+    """Inferences that failed, where no recorded Step already states it."""
+
+    stated = {fact.run_id for fact in facts if fact.step is not None and fact.failed}
+    found: list[_Occurrence] = []
+    for run in state.runs:
+        run_id = run.invocation.run_id
+        error = run.error
+        if run.phase is not RunPhase.FAILED or error is None or run_id in stated:
+            continue
+        failure = error.model_failure
+        found.append(
+            _Occurrence(
+                kind=AttentionKind.INFERENCE_ERROR,
+                severity=RuntimeDiagnosticSeverity.ERROR,
+                context_id=run.invocation.context_id,
+                run_id=run_id,
+                run_name=run_names.get(str(run_id)),
+                subject=error.developer.summary,
+                summary=error.developer.summary,
+                occurred_at=run.settled_at,
+                code_run_number=None,
+                code_run_id=None,
+                error_category=error.category.value,
+                provider_code=None if failure is None else failure.code,
+                attempts=None if failure is None else failure.attempts,
             )
         )
     return found
@@ -449,7 +481,7 @@ def _diagnostic_occurrences(
     context_id: ContextId,
     run_names: dict[str, str],
     run_phases: dict[RunId, RunPhase],
-    step_index: dict[StepId, int],
+    numbers: dict[str, int],
 ) -> list[_Occurrence]:
     return [
         _Occurrence(
@@ -461,8 +493,8 @@ def _diagnostic_occurrences(
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
-            step_seq=None if record.step_id is None else step_index.get(record.step_id),
-            step_id=record.step_id,
+            code_run_number=numbers.get(str(record.step_id)),
+            code_run_id=None if record.step_id is None else str(record.step_id),
             diagnostic_code=record.code,
             provider_code=_provider_code(record),
         )
@@ -486,8 +518,8 @@ def _unclaimed_diagnostics(
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
-            step_seq=None,
-            step_id=record.step_id,
+            code_run_number=None,
+            code_run_id=None if record.step_id is None else str(record.step_id),
             diagnostic_code=record.code,
             provider_code=_provider_code(record),
         )
@@ -504,17 +536,6 @@ def _provider_code(record: RuntimeDiagnosticRecord) -> ProviderErrorCode | None:
         return ProviderErrorCode(record.provider_code)
     except ValueError:
         return None
-
-
-def _last_terminal_clock(operations: tuple[OperationRecord, ...]) -> float | None:
-    clocks = [
-        float(operation.terminal_at)
-        for operation in operations
-        if operation.terminal_at is not None
-    ]
-    if not clocks:
-        return None
-    return max(clocks)
 
 
 __all__ = ["ContextOpenedAt", "build_attention_view"]

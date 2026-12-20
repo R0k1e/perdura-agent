@@ -6,7 +6,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from helpers.http_app import read_test_context_steps, read_test_run_step_context
+from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -87,9 +87,8 @@ report = {
     (tmp_path / "feishu-man.md").write_text(provider_rendered, encoding="utf-8")
     steps = await host.read(read_test_context_steps, context_id)
     context = await host.read(
-        read_test_run_step_context,
+        read_test_context_step_context,
         context_id,
-        steps[1].run_id,
         steps[1].step_id,
     )
     prompt = "\n".join(

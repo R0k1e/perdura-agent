@@ -52,7 +52,7 @@ it("keeps unavailable breadcrumb names human while preserving exact navigation o
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
   const target = { connectionId: "remote", contextId: "opaque-owner", runId: "opaque-run" };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkLocation target={target} focus={{ kind: "step", stepId: "opaque-step" }} label="Work" onOpenDirectory={vi.fn()} onNavigate={navigate} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkLocation target={target} focus={{ kind: "code_run", codeRunId: "opaque-code-run" }} label="Work" onOpenDirectory={vi.fn()} onNavigate={navigate} /></QueryClientProvider>));
     const crumbs = [...container.querySelectorAll<HTMLButtonElement>(".personal-location-crumb")];
     expect(crumbs.map(crumb => crumb.textContent)).toEqual(["Work", t("personal.unknownWorkSource")]);
     await act(async () => crumbs[1]?.click());

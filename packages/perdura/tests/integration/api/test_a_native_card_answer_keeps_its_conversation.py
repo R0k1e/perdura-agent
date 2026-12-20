@@ -209,7 +209,7 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
             for identity in answers:
                 for row in _deliveries(before[identity]):
                     assert row["phase"] == "consumed"
-                    assert "inference_operation_id" not in row
+                    assert "read_by_run_id" not in row
                     claim = row["claimed_by"]
                     assert isinstance(claim, dict)
                     assert claim["kind"] == "code"
@@ -312,9 +312,8 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
             )
             before = _deliveries((await _conversation(host, context))[reply])
             assert {row["phase"] for row in before} == {"consumed"}
-            assert all(row["step_id"] is None for row in before)
             if kind is None:
-                assert len({row["inference_operation_id"] for row in before}) == 1
+                assert len({row["read_by_run_id"] for row in before}) == 1
             else:
                 (row,) = before
                 assert row["run_id"] == held["run_id"]

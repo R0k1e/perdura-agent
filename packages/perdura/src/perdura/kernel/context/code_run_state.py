@@ -21,11 +21,13 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
@@ -36,6 +38,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     SubscriptionId,
+    WorkItemId,
 )
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import (
@@ -371,6 +374,71 @@ class InferenceNote(BaseModel):
     at: OccurredAt
 
 
+class CodeRunRecord(BaseModel):
+    """One CodeRun from its submission to its settlement, kept after both.
+
+    A settlement carries what its reader acts on; this record carries what a
+    person finds the CodeRun by. Code stays in the submission it names.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The CodeRun's number in its Context. Executions recorded as Steps
+    # before it keep theirs, so numbers never repeat.
+    seq: int = Field(ge=0)
+    code_run_id: CodeRunId
+    submitted_message_id: MessageId
+    submitted_at: OccurredAt
+    origin: CodeRunOrigin
+    title: str | None = Field(
+        default=None, min_length=1, max_length=CODE_RUN_TITLE_CHARS
+    )
+    # The Inference that submitted it, and the turn that did.
+    run_id: RunId | None = None
+    turn_message_id: MessageId | None = None
+    subscription_id: SubscriptionId | None = None
+    claim_id: MessageId | None = None
+    started_at: OccurredAt | None = None
+    settled_message_id: MessageId | None = None
+    settled_at: OccurredAt | None = None
+    # The WorkItems it changed, and the delegated one its Inference answers.
+    work_item_ids: tuple[WorkItemId, ...] = ()
+
+
+class InferenceTurnRecord(BaseModel):
+    """One model call of an Inference: what it cost and what it submitted."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    seq: int = Field(ge=0)
+    message_id: MessageId
+    run_id: RunId
+    inference_id: OperationId
+    turn: int = Field(ge=0)
+    requested_at: OccurredAt | None = None
+    completed_at: OccurredAt
+    model_id: str | None = None
+    finish_reason: str = Field(min_length=1)
+    # The spend of each provider call this turn made, its own call last.
+    usages: tuple[UsageMetrics | None, ...]
+    code_run_id: CodeRunId | None = None
+    # For a turn without a CodeRun, the WorkItems its Inference served.
+    work_item_ids: tuple[WorkItemId, ...] = ()
+
+    @property
+    def usage(self) -> UsageMetrics | None:
+        """The measured usage of the call that completed the turn."""
+
+        return self.usages[-1]
+
+
+def completion_usages(completion: ModelCompletion) -> tuple[UsageMetrics | None, ...]:
+    return (
+        *(attempt.usage for attempt in completion.prior_attempts),
+        completion.usage,
+    )
+
+
 class NamespaceWriter(BaseModel):
     """The CodeRun behind one claim that wrote a namespace name."""
 
@@ -424,6 +492,10 @@ class CodeRunState(BaseModel):
     notes: tuple[InferenceNote, ...] = ()
     # The namespace the latest committed CodeRun left.
     namespace_view: NamespaceView | None = None
+    # Every CodeRun submitted, in submission order.
+    records: tuple[CodeRunRecord, ...] = ()
+    # Every completed Inference turn, in completion order.
+    turns: tuple[InferenceTurnRecord, ...] = ()
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(
@@ -437,19 +509,76 @@ class CodeRunState(BaseModel):
         claim = self.running_claim(claim_id)
         return None if claim is None else self.submission(claim.code_run_id)
 
+    def record(self, code_run_id: CodeRunId) -> CodeRunRecord | None:
+        position = self._positions.get(code_run_id)
+        return None if position is None else self.records[position]
+
+    def settlement(self, code_run_id: CodeRunId) -> CodeRunSettlement | None:
+        return _SETTLEMENTS.of(
+            self, lambda: {item.claim.code_run_id: item for item in self.settled}
+        ).get(code_run_id)
+
+    def turn(self, message_id: MessageId) -> InferenceTurnRecord | None:
+        return _TURNS.of(
+            self, lambda: {item.message_id: item for item in self.turns}
+        ).get(message_id)
+
+    @property
+    def _positions(self) -> dict[CodeRunId, int]:
+        return _RECORD_POSITIONS.of(
+            self,
+            lambda: {
+                item.code_run_id: index for index, item in enumerate(self.records)
+            },
+        )
+
+    def with_record(self, record: CodeRunRecord) -> CodeRunState:
+        position = self._positions[record.code_run_id]
+        return self.model_copy(
+            update={
+                "records": (
+                    *self.records[:position],
+                    record,
+                    *self.records[position + 1 :],
+                )
+            }
+        )
+
     def unclaimed(self) -> tuple[CodeRunSubmission, ...]:
         running = {claim.code_run_id for claim in self.running}
         return tuple(item for item in self.pending if item.code_run_id not in running)
 
-    def settlement(self, code_run_id: CodeRunId) -> CodeRunSettlement | None:
-        return next(
-            (
-                item
-                for item in reversed(self.settled)
-                if item.claim.code_run_id == code_run_id
-            ),
-            None,
+    def turns_of(self, run_id: RunId) -> tuple[InferenceTurnRecord, ...]:
+        """The turns of one Inference, in the order it took them."""
+
+        return _RUN_TURNS.of(self, self._turns_by_run).get(run_id, ())
+
+    def records_of(self, run_id: RunId) -> tuple[CodeRunRecord, ...]:
+        """The CodeRuns one Inference submitted, in submission order."""
+
+        return tuple(
+            record
+            for turn in self.turns_of(run_id)
+            if turn.code_run_id is not None
+            and (record := self.record(turn.code_run_id)) is not None
         )
+
+    def _turns_by_run(self) -> dict[RunId, tuple[InferenceTurnRecord, ...]]:
+        grouped: dict[RunId, list[InferenceTurnRecord]] = {}
+        for turn in self.turns:
+            grouped.setdefault(turn.run_id, []).append(turn)
+        return {run_id: tuple(turns) for run_id, turns in grouped.items()}
 
 
 CodeRunSubmission.model_rebuild()
+
+_RECORD_POSITIONS: DerivedIndex[CodeRunState, dict[CodeRunId, int]] = DerivedIndex()
+_SETTLEMENTS: DerivedIndex[CodeRunState, dict[CodeRunId, CodeRunSettlement]] = (
+    DerivedIndex()
+)
+_TURNS: DerivedIndex[CodeRunState, dict[MessageId, InferenceTurnRecord]] = (
+    DerivedIndex()
+)
+_RUN_TURNS: DerivedIndex[CodeRunState, dict[RunId, tuple[InferenceTurnRecord, ...]]] = (
+    DerivedIndex()
+)

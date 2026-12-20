@@ -18,9 +18,9 @@ from pathlib import Path
 import pytest
 from helpers.context_completion import RunOutcome
 from helpers.http_app import (
+    read_test_context_step_context,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_context,
-    read_test_run_step_detail,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -28,6 +28,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     written_report_turn,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     read_written_json_object,
@@ -35,9 +36,6 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
-)
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
 )
 from perdura.sdk import ContextId
 
@@ -114,16 +112,16 @@ async def _step_context(
     run: RunOutcome,
     *,
     step_after: int,
-) -> DashboardStepFullContextView:
+) -> RecordedStepPrompt:
     context_id = ContextId(str(run.context_id))
     steps = await read_test_context_steps(store_root, context_id)
     assert len(steps) > step_after, steps
-    return await read_test_run_step_context(
-        store_root, context_id, steps[step_after].run_id, steps[step_after].step_id
+    return await read_test_context_step_context(
+        store_root, context_id, steps[step_after].step_id
     )
 
 
-def _info_rows(context: DashboardStepFullContextView) -> list[AgentVisibleMessage]:
+def _info_rows(context: RecordedStepPrompt) -> list[AgentVisibleMessage]:
     assert context.mailbox_items is not None
     return [
         item.message
@@ -133,7 +131,7 @@ def _info_rows(context: DashboardStepFullContextView) -> list[AgentVisibleMessag
     ]
 
 
-def _rendered_prompt(context: DashboardStepFullContextView) -> str:
+def _rendered_prompt(context: RecordedStepPrompt) -> str:
     return "\n".join(
         message.content
         for message in context.full_context
@@ -221,12 +219,11 @@ async def test_a_direct_call_shows_the_page_as_the_steps_own_output(
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     source_step = steps[0]
     detail = await host.read(
-        read_test_run_step_detail,
+        read_test_context_step_detail,
         ContextId(run.context_id),
-        source_step.run_id,
         source_step.step_id,
     )
-    assert detail.text_output is not None
-    recorded_page = detail.text_output.text
+    assert detail.stdout is not None
+    recorded_page = detail.stdout.text
     assert recorded_page
     assert recorded_page in prompt

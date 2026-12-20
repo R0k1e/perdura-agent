@@ -204,7 +204,7 @@ async def test_an_identical_walk_ends_at_the_third_step_without_progress(
     )
 
     _assert_limit_killed(result)
-    assert statuses == ("completed",) * 5
+    assert statuses == ("succeeded",) * 5
     assert _streak_starts(snapshot, result)[3] == 2
     # The Run's failure names the limit that ended it.
     failure = snapshot.runs[-1].error
@@ -228,7 +228,7 @@ async def test_the_same_output_from_different_code_is_not_a_loop(
     )
 
     assert result.output == {"done": True}
-    assert statuses == ("completed",) * 6
+    assert statuses == ("succeeded",) * 6
 
 
 @pytest.mark.anyio
@@ -244,7 +244,7 @@ async def test_a_respelled_walk_with_comments_is_still_no_progress(
     )
 
     _assert_limit_killed(result)
-    assert statuses == ("completed",) * 5
+    assert statuses == ("succeeded",) * 5
 
 
 @pytest.mark.anyio
@@ -294,7 +294,7 @@ async def test_a_real_work_change_breaks_a_local_observation_streak(
         "complete work after observing it",
     )
     assert result.output == {"done": True}
-    assert statuses == ("completed",) * 6
+    assert statuses == ("succeeded",) * 6
 
 
 # The fresh-install loop: a timestamp is taken, then the same refused line fails.
@@ -401,7 +401,7 @@ async def test_different_code_failing_each_step_is_not_ended(
     )
 
     assert result.output == {"done": True}
-    assert statuses == ("failed",) * 5 + ("completed",)
+    assert statuses == ("failed",) * 5 + ("succeeded",)
 
 
 @pytest.mark.anyio
@@ -417,7 +417,7 @@ async def test_a_failing_step_that_writes_a_file_each_time_is_not_ended(
     )
 
     assert result.output == {"done": True}
-    assert statuses == ("failed",) * 5 + ("completed",)
+    assert statuses == ("failed",) * 5 + ("succeeded",)
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

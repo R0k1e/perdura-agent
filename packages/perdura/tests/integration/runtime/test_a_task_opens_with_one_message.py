@@ -31,10 +31,8 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from perdura.abi.json import JsonObject
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -129,22 +127,20 @@ async def _execute(
     return run
 
 
-async def _first_step(
-    store_root: Path, run: RunOutcome
-) -> DashboardStepFullContextView:
+async def _first_step(store_root: Path, run: RunOutcome) -> RecordedStepPrompt:
     steps = await read_test_context_steps(store_root, ContextId(run.context_id))
     return await read_test_context_step_context(
         store_root, ContextId(run.context_id), steps[0].step_id
     )
 
 
-def _mailbox_names(context: DashboardStepFullContextView) -> list[str]:
+def _mailbox_names(context: RecordedStepPrompt) -> list[str]:
     assert context.mailbox_items is not None
     return [str(item.message.meta.name) for item in context.mailbox_items]
 
 
 def _opening_statements(
-    context: DashboardStepFullContextView,
+    context: RecordedStepPrompt,
 ) -> dict[str, JsonObject]:
     assert context.mailbox_items is not None
     items = [
@@ -243,7 +239,7 @@ async def test_a_server_whose_secret_is_unbound_is_refused_before_run_admission(
                 assert directory.status_code == 200, directory.text
                 for item in directory.json()["items"]:
                     runs = await dashboard.get(
-                        f"/ui-api/v1/contexts/{item['context_id']}/runs"
+                        f"/ui-api/v1/contexts/{item['context_id']}/inferences"
                     )
                     assert runs.status_code == 200, runs.text
                     assert runs.json()["items"] == []

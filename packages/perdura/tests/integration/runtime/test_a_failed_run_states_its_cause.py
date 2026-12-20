@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
 import pytest
+from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -103,7 +104,7 @@ async def test_a_failed_run_states_its_cause_and_is_logged_once(
                 assert summary["failure_cause"] == "agent_reported"
                 assert summary["failure"] == _REASON
                 diagnosis = await host.http.get(
-                    f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/diagnosis"
+                    f"/ui-api/v1/contexts/{context_id}/inferences/{run_id}/diagnosis"
                 )
                 assert diagnosis.status_code == 200, diagnosis.text
                 assert diagnosis.headers["content-type"] == "application/zip"
@@ -124,3 +125,28 @@ async def test_a_failed_run_states_its_cause_and_is_logged_once(
     ]
     assert first_lifetime[0][2]["origin"] == "agent_claimed"
     assert logged == first_lifetime
+
+
+async def test_a_failed_model_request_is_stated_as_the_cause_of_its_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(tmp_path, monkeypatch, (400,)):
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "Summarise the exports")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: any(
+                    run.phase is RunPhase.FAILED for run in state.runs
+                ),
+                what="the Inference to fail",
+            )
+            listed = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
+            assert listed.status_code == 200, listed.text
+            (failed,) = (
+                run for run in listed.json()["items"] if run["phase"] == "failed"
+            )
+            assert failed["failure_cause"] == "model_request_failed"
+            assert failed["model_failure"]["status"] == 400

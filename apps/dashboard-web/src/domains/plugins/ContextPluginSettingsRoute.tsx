@@ -21,6 +21,7 @@ import { ConfirmDialog } from "@/primitives/dialog/ConfirmDialog";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { usePluginCatalogQuery } from "./pluginRouteQueries";
 import { PluginConfigurationSection } from "./PluginConfigurationSection";
+import { PluginDependencySection } from "./PluginDependencySection";
 import { PluginSettingsBrowser } from "./PluginSettingsBrowser";
 import { PluginCatalogList } from "./PluginCatalogList";
 import { PluginCapabilitiesSection } from "./PluginCapabilitiesSection";
@@ -106,6 +107,7 @@ function ContextPluginSelection({ name, target, api, document, catalog, readOnly
       {readOnly || family === undefined ? null : <Select label={t("plugins.detail.versionColumn")} placeholder={t("personal.choosePluginVersion")} emptyOptionsMessage={t("plugins.catalog.empty")} value={boundVersion} disabled={busy} options={family.versions.map((version) => ({ value: version.version, label: version.version }))} onChange={(version) => { if (version !== null && version !== boundVersion) onDecide(name, "bind", version); }} />}
       {readOnly || !releasable ? null : <Button variant="secondary" size="sm" disabled={busy} onClick={() => onDecide(name, "release")}>{t("personal.inheritPlugin")}</Button>}
     </Cluster>} />
+    {readOnly || shownVersion === null ? null : <PluginDependencySection key={`${name}@${shownVersion.version}`} connectionId={target.connectionId} name={name} routeApi={api} version={shownVersion.version} />}
     {declaration?.binding == null ? null : <PluginConfigurationSection target={target} routeApi={api} connectionId={target.connectionId} name={name} version={declaration.binding.version} />}
     {shownVersion === null ? null : <PluginCapabilitiesSection connectionId={target.connectionId} name={name} routeApi={api} surfaces={shownVersion.surfaces} version={shownVersion.version} />}
   </article>;

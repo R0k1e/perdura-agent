@@ -65,8 +65,8 @@ return "done"''',
     assert run.output == "done"
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert [step.status for step in steps] == [
-        "completed",
-        "completed",
+        "succeeded",
+        "succeeded",
     ]
 
 
@@ -87,9 +87,9 @@ async def test_last_public_delete_cancels_so_a_later_return_ends_the_run(
     assert run.output == "done"
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert [step.status for step in steps] == [
-        "completed",
-        "completed",
-        "completed",
+        "succeeded",
+        "succeeded",
+        "succeeded",
     ]
 
 

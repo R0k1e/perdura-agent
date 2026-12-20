@@ -49,38 +49,6 @@ export const primitives = {
   recordedValue: {
     nullLabel: "null",
   },
-  promptComposition: {
-    charactersTemplate: "{count} characters",
-    grewTemplate: "+{count}",
-    shrankTemplate: "−{count}",
-    segmentTooltipTemplate: "{label} — {count} characters, {percent}% of the prompt",
-    segmentDrillTooltipTemplate:
-      "{label} — {count} characters, {percent}% of the prompt · open its sections",
-    drillHeadingTemplate: "{label}, by section",
-    // A retained turn states the two figures it recorded, never a total that
-    // would hide which half of the turn is filling the context.
-    turnTooltipTemplate: "Step {step} — {read} in, {wrote} out",
-    // A turn that recorded no completion says so: it is not a completion of
-    // zero characters, and the two must not read alike.
-    turnUnansweredTooltipTemplate: "Step {step} — {read} in, no completion recorded",
-    currentMailboxTooltipTemplate: "This Step's mailbox — {count} characters",
-    separatorTooltipTemplate: "Joins between the pieces — {count} characters",
-    // The routing prefix: a requested boundary, not a reported hit.
-    boundaryRoutingLabel: "routing prefix",
-    boundaryRoutingTooltipTemplate:
-      "Routing prefix — {count} characters this request keys its cache entry on, not how far a cache hit reached",
-    // The later boundary ending immediately after Code History. It never
-    // contributes to the cache key.
-    boundaryExtendedLabel: "cache range",
-    boundaryExtendedTooltipTemplate:
-      "Cache range — {count} characters requested as cacheable through Code History, not how far a cache hit reached",
-    // The boundary ending at the last retained turn, immediately before the
-    // current user message (PROMPT-TAIL-003). It never contributes to the
-    // cache key either.
-    boundaryRetainedTailLabel: "retained tail",
-    boundaryRetainedTailTooltipTemplate:
-      "Retained tail — {count} characters requested as cacheable through the last retained turn, not how far a cache hit reached",
-  },
   settingsDisplay: {
     copyValueButton: "Copy {label}",
   },

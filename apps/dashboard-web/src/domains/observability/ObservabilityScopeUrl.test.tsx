@@ -131,7 +131,7 @@ vi.mock("@/domains/observability/observabilityQueries", () => ({
   useRunObservabilityQuery: () => pendingRead,
   useObservabilityContextsQuery: () => settledContexts,
   useObservabilityContextRunsQuery: () => pendingRead,
-  useStepTranscriptQuery: () => pendingRead,
+  useCodeRunTranscriptQuery: () => pendingRead,
 }));
 
 vi.mock("@/infra/query/useInstanceProjectionChanges", () => ({

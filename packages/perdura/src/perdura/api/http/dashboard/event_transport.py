@@ -31,7 +31,7 @@ from pydantic import (
 from starlette.routing import Match
 from starlette.types import Scope
 
-from . import context_channels, plugins, projections, run_events
+from . import context_channels, plugins, projections
 
 router = APIRouter(
     prefix="/ui-api/v1", tags=["events"], responses=APPLICATION_PROBLEM_RESPONSES
@@ -48,7 +48,6 @@ def _resource_route(url: str) -> tuple[APIRoute, dict[str, str]]:
     for resource_router in (
         projections.router,
         context_channels.router,
-        run_events.router,
         plugins.router,
     ):
         for route in resource_router.routes:
@@ -89,10 +88,6 @@ async def _open_resource(
             parameters["channel_id"],
             services,
             cursor,
-        )
-    if route.endpoint is run_events.events:
-        return await run_events.events(
-            request, parameters["context_id"], parameters["run_id"], services, cursor
         )
     if route.endpoint is plugins.plugin_im_session_events:
         return await plugins.plugin_im_session_events(

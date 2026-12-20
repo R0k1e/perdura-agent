@@ -23,7 +23,10 @@ from perdura.abi.plugin.permission import PermissionRequest
 from perdura.abi.tool.availability import AgentRole
 from perdura.contracts.dashboard.descriptors import DashboardBridgeSpecView
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileLocation
-from perdura.contracts.dashboard.runs import DashboardRunSummaryView, DashboardStepRef
+from perdura.contracts.dashboard.inferences import (
+    DashboardCodeRunRef,
+    DashboardInferenceSummaryView,
+)
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
@@ -131,8 +134,8 @@ class DashboardContextDirectoryItemView(_ContextView):
     revision: int | None = Field(ge=0)
     availability: DashboardContextAvailability
     created_at: OccurredAt | None = None
-    latest_step_activity_at: OccurredAt | None = None
-    created_from_step: DashboardStepRef | None = None
+    latest_activity_at: OccurredAt | None = None
+    created_from: DashboardCodeRunRef | None = None
     unavailable_reason: str | None = None
     # Which owner cannot open (this Context or the ancestor it depends on),
     # why, what failed for an owner_failed cause, and the Plugin packages
@@ -153,7 +156,7 @@ class DashboardContextDirectoryItemView(_ContextView):
     contextual_preview: (
         DashboardContextRequestView | DashboardContextResultView | None
     ) = None
-    latest_run: DashboardRunSummaryView | None = None
+    latest_run: DashboardInferenceSummaryView | None = None
     # The earliest next fire of the Context's active Agent timer subscriptions.
     next_timer_fire_at: OccurredAt | None = None
     # The Agent is parked with nothing to await but someone speaking.
@@ -162,7 +165,7 @@ class DashboardContextDirectoryItemView(_ContextView):
     # The person paused it: nothing runs until they resume it. Absent for a
     # Context whose current state was not read.
     paused: bool | None = None
-    # The model request its live Step waits to send again, the fact the
+    # The model request its live Inference waits to send again, the fact the
     # workspace's progress states, so a listed workspace reads as waiting.
     provider_retry: DashboardProviderRetryView | None = None
     code_execution: DashboardCodeExecutionView | None = None
@@ -223,7 +226,7 @@ class DashboardContextDetailView(_ContextView):
     responsible: DashboardResponsibleBindingView | None
     application_count: int = Field(ge=0)
     created_at: OccurredAt | None = None
-    created_from_step: DashboardStepRef | None = None
+    created_from: DashboardCodeRunRef | None = None
     workspace_folder: DashboardWorkspaceFolderView | None = None
     # Perdura reclaimed this closed workspace; a person's message reopens it.
     reopens_on_message: bool = False
@@ -300,7 +303,6 @@ class DashboardContextWorkItemView(_ContextView):
     phase: DashboardContextWorkPhase
     result_ids: tuple[MessageId, ...]
     result_version: int | None = None
-    steps: tuple[DashboardStepRef, ...]
     refs: tuple[DashboardContextEvidenceRefView, ...]
 
 
@@ -350,7 +352,7 @@ class DashboardContextProgressView(_ContextView):
     plan_counts: DashboardContextPlanCountsView | None
     pending_requests: tuple[DashboardContextRequestView, ...]
     # Current status, latest settlement and phase evidence; history has its own read.
-    runs: tuple[DashboardRunSummaryView, ...]
+    runs: tuple[DashboardInferenceSummaryView, ...]
     continuation_conditions: tuple[DashboardContextContinuationView, ...]
     # The finally failed Run the person is shown, by the one attention rule.
     attention_run_id: RunId | None
@@ -404,12 +406,12 @@ class DashboardContextSummaryView(_ContextView):
     # Seconds the job had a request open to the person: from asking to the
     # answer, or to the end of the job for one still open. Overlaps count once.
     waiting_on_person_seconds: float = Field(ge=0)
-    # Wall time the Agent spent executing: each settled Step's measured inference
-    # plus execution time, and the time so far of a Step running at
+    # Wall time the Agent spent executing: each settled CodeRun's measured inference
+    # plus execution time, and the time so far of the ones running at
     # `observed_at`. Never above `elapsed_seconds`.
     active_seconds: float = Field(ge=0)
-    # Steps that have settled so far.
-    step_count: int = Field(ge=0)
+    # CodeRuns that have settled so far.
+    code_run_count: int = Field(ge=0)
     request_count: int = Field(ge=0)
     open_request_count: int = Field(ge=0)
     # Input tokens include cached ones.
@@ -493,6 +495,6 @@ class DashboardAttentionView(_ContextView):
     observed_at: OccurredAt
     pending_requests: tuple[DashboardContextRequestView, ...]
     alerts: tuple[DashboardContextAlertView, ...]
-    failed_runs: tuple[DashboardRunSummaryView, ...]
+    failed_runs: tuple[DashboardInferenceSummaryView, ...]
     submissions: tuple[DashboardContextResultView, ...]
     sources: tuple[DashboardContextDirectoryItemView, ...]

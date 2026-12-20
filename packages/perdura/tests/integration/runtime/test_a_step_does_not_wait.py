@@ -31,7 +31,7 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.contracts.dashboard.steps import DashboardRunStepDetailView
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.infra.config.host_environment import HostUvUnavailableError
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
@@ -76,7 +76,7 @@ async def _step_detail_at_index(
     store_root: Path,
     context_id: ContextId,
     step_index: int,
-) -> DashboardRunStepDetailView:
+) -> DashboardCodeRunDetailView:
     steps = await read_test_context_steps(store_root, context_id)
     step = next(step for step in steps if int(step.step_seq) == step_index)
     return await read_test_context_step_detail(store_root, context_id, step.step_id)
@@ -159,9 +159,9 @@ async def test_a_workdir_project_environment_survives_a_new_residency(
 
             death = await _step_detail_at_index(store_root, context_id, 1)
 
-            assert death.terminal_error is not None
+            assert death.error is not None
 
-            assert death.terminal_error.location == SANDBOX_DEATH_STEP_ERROR_LOCATION
+            assert death.error.location == SANDBOX_DEATH_STEP_ERROR_LOCATION
 
             project = json.loads(
                 await read_test_contextdir_file(store_root, context_id, "project.json")

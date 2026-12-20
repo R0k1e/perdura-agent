@@ -1083,6 +1083,8 @@ class SandboxProcess:
         # CodeRuns running at once, each named by its submission token.
         self._code_run_submissions: dict[str, SandboxSubmission] = {}
         self._code_run_futures: dict[str, asyncio.Future[SandboxCodeRunResult]] = {}
+        # The host calls each running CodeRun made, which its end follows.
+        self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
             launch.environment_root
@@ -3082,6 +3084,7 @@ class SandboxProcess:
         )
         self._code_run_submissions[token] = submission
         self._code_run_futures[token] = future
+        self._code_run_syscalls[token] = set()
         try:
             await self._send(
                 deadline=self._control_send_deadline(),
@@ -3104,6 +3107,7 @@ class SandboxProcess:
         finally:
             self._code_run_submissions.pop(token, None)
             self._code_run_futures.pop(token, None)
+            self._code_run_syscalls.pop(token, None)
             self._namespace_ipc_store.delete(preparation_uid)
 
     async def cancel_code(self, token: str) -> None:

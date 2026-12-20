@@ -66,14 +66,14 @@ describe("native AppShell navigation and startup", () => {
     expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: { connectionId: "remote", contextId: "first", runId: null }, contextPage: "progress", contextFocus: null });
     expect(JSON.parse(container.querySelector("output")?.getAttribute("data-conversation") ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "first", runId: null }, focus: { kind: "thread", channelId: "opaque-channel", messageId: "opaque-thread" } });
   });
-  it("hydrates an exact Step focus into the one Context detail layer", async () => {
-    const container = await mount("?center=work&connection=remote&context=owner&run=run&page=records&item=%7B%22kind%22%3A%22step%22%2C%22stepId%22%3A%22opaque-step%22%7D");
+  it("hydrates an exact CodeRun focus into the one Context detail layer", async () => {
+    const container = await mount("?center=work&connection=remote&context=owner&run=run&page=records&item=%7B%22kind%22%3A%22code_run%22%2C%22codeRunId%22%3A%22opaque-code-run%22%7D");
     const detail = container.querySelector<HTMLElement>("[data-detail]");
-    expect(JSON.parse(detail?.dataset.detail ?? "null")).toEqual({ target: { connectionId: "remote", contextId: "owner", runId: "run" }, focus: { kind: "step", stepId: "opaque-step" } });
+    expect(JSON.parse(detail?.dataset.detail ?? "null")).toEqual({ target: { connectionId: "remote", contextId: "owner", runId: "run" }, focus: { kind: "code_run", codeRunId: "opaque-code-run" } });
     expect(container.querySelectorAll("[data-shell]")).toHaveLength(1);
   });
   it("clears Context detail ownership when navigating to global Settings", async () => {
-    const container = await mount("?center=work&connection=remote&context=owner&run=run&page=records&item=%7B%22kind%22%3A%22step%22%2C%22stepId%22%3A%22opaque-step%22%7D");
+    const container = await mount("?center=work&connection=remote&context=owner&run=run&page=records&item=%7B%22kind%22%3A%22code_run%22%2C%22codeRunId%22%3A%22opaque-code-run%22%7D");
     await act(async () => container.querySelector<HTMLButtonElement>("[data-settings]")?.click());
     expect(container.querySelector("[data-detail]")).toBeNull();
     expect(readWorkspaceUrlSnapshot(window.location.search).contextTarget).toBeNull();

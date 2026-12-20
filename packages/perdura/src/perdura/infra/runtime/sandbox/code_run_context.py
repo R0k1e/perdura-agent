@@ -105,8 +105,10 @@ class CodeRunContext:
 
 
 class ContextHolder:
-    """What a running CodeRun keeps: its own ``me.context``, once read."""
+    """What a running CodeRun keeps: when it started and its own ``me.context``."""
 
+    started_at: float
+    # Read on first use.
     context: CodeRunContext | None
 
 

@@ -87,9 +87,9 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
         context_id = ContextId(run.context_id)
         steps = await read_test_context_steps(store_root, context_id)
         assert [step.status for step in steps] == [
-            "completed",
-            "completed",
-            "completed",
+            "succeeded",
+            "succeeded",
+            "succeeded",
         ]
 
         report = as_dict(run.output, description="the Step return")

@@ -17,7 +17,7 @@ from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.contracts.dashboard.attention import DashboardAttentionListResponse
 from perdura.contracts.dashboard.diagnostics import (
     DashboardContextObservabilityView,
-    DashboardRunObservabilityView,
+    DashboardInferenceObservabilityView,
     DashboardSystemDiagnosticsView,
     DashboardUsageView,
 )
@@ -129,12 +129,12 @@ async def context(
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}/observability",
-    operation_id="dashboard.run_observability",
+    "/contexts/{context_id}/inferences/{run_id}/observability",
+    operation_id="dashboard.inference_observability",
 )
 async def run(
     request: Request, context_id: str, run_id: str, services: ApplicationServicesDep
-) -> DashboardRunObservabilityView:
+) -> DashboardInferenceObservabilityView:
     return await invoke_application(
         request,
         services.diagnostics.run(
@@ -151,8 +151,8 @@ def _diagnosis_output() -> Iterator[Path]:
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}/diagnosis",
-    operation_id="dashboard.run_diagnosis",
+    "/contexts/{context_id}/inferences/{run_id}/diagnosis",
+    operation_id="dashboard.inference_diagnosis",
     response_class=FileResponse,
     responses=binary_download_documentation(
         media_type="application/zip",

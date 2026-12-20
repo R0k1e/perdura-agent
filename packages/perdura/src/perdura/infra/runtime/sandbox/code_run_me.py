@@ -13,6 +13,8 @@ import greenback
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
@@ -60,13 +62,34 @@ class CodeRunMe:
         return str(self._binding.context_id)
 
     @property
-    def context(self) -> CodeRunContext:
-        """This CodeRun's own copy of the context lists, read on first use."""
+    def endpoint_id(self) -> str:
+        return str(context_endpoint_id(self._binding.context_id))
 
+    @property
+    def instructions(self) -> str:
+        return self._binding.instructions
+
+    @staticmethod
+    def _running() -> ContextHolder:
         scope = CURRENT_SUBMISSION_SCOPE.get()
         run = None if scope is None else scope.code_run
         if not isinstance(run, ContextHolder):
-            raise RuntimeError("me.context is read inside a CodeRun")
+            raise RuntimeError("me.context and me.started_at are read inside a CodeRun")
+        return run
+
+    @property
+    def started_at(self) -> str:
+        """When the CodeRun that reads it started, in this Context's timezone."""
+
+        return render_iso_timestamp(
+            self._running().started_at, timezone_name=self.settings.user_timezone
+        )
+
+    @property
+    def context(self) -> CodeRunContext:
+        """This CodeRun's own copy of the context lists, read on first use."""
+
+        run = self._running()
         if run.context is None:
             run.context = CodeRunContext(
                 _JSON_OBJECT.validate_python(

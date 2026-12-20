@@ -46,6 +46,21 @@ class RunFailure(BaseModel):
         return fields
 
 
+class InferenceRequestFailed(ValueError):
+    """A model request that ended its Inference, with what the request recorded."""
+
+    def __init__(
+        self,
+        summary: str,
+        *,
+        agent_sentence: str,
+        model_failure: ModelRequestFailure | None,
+    ) -> None:
+        super().__init__(summary)
+        self.agent_sentence = agent_sentence
+        self.model_failure = model_failure
+
+
 @unique
 class RunFailureClaimOrigin(StrEnum):
     """Who ended this Task as failed.

@@ -16,7 +16,7 @@ const CONTEXT_PAGES: readonly ContextPage[] = ["progress", "applications", "conv
 export const HISTORY_RANGES = ["today", "week", "month", "all"] as const;
 
 const historySelectionShape = {
-  filter: z.enum(["all", "work", "plan", "steps", "events", "results", "decisions", "replies"]),
+  filter: z.enum(["all", "work", "plan", "code_runs", "events", "results", "decisions", "replies", "inferences"]),
   range: z.enum(HISTORY_RANGES),
   // Inclusive local days; a workspace's Activity reads these instead of a named range.
   dates: z.object({ from: z.string().min(1), through: z.string().min(1) }).nullable().optional(),
@@ -36,10 +36,8 @@ const contextFocusSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("memory_index") }),
   z.object({ kind: z.literal("memory"), path: z.string().min(1) }),
   z.object({ kind: z.literal("event"), eventId: z.string().min(1), activityId: z.string().nullable() }),
-  z.object({ kind: z.literal("handle"), stepId: z.string().min(1), publicPath: z.string().min(1) }),
-  z.object({ kind: z.literal("variable"), stepId: z.string().min(1), publicPath: z.string().min(1) }),
   z.object({ kind: z.literal("run") }),
-  z.object({ kind: z.literal("step"), stepId: z.string().min(1), returnTo: historySelectionSchema.optional() }),
+  z.object({ kind: z.literal("code_run"), codeRunId: z.string().min(1), returnTo: historySelectionSchema.optional() }),
   z.object({ kind: z.literal("receipt"), workItemId: z.string().min(1) }),
   z.object({ kind: z.literal("submission"), submissionId: z.string().min(1) }),
   z.object({ kind: z.literal("resource"), resourceId: z.string().min(1) }),
@@ -74,11 +72,10 @@ export function readContextPreview(raw: string | null): ContextPreview | null {
 export function hasContextDetailOverlay(target: ContextTarget | null, focus: ContextFocus | null): boolean {
   if (target === null || focus === null) return false;
   switch (focus.kind) {
-    case "step":
-    case "handle":
-    case "variable": return target.runId !== null;
     case "memory": return target.runId === null;
     case "receipt": return target.runId === null;
+    // Code of a subscription runs without an Inference.
+    case "code_run":
     case "event":
     case "submission":
     case "resource":
@@ -92,7 +89,7 @@ export function readContextFocus(raw: string | null, target: ContextTarget | nul
   try {
     const parsed = contextFocusSchema.safeParse(JSON.parse(raw));
     if (target === null) return parsed.success && parsed.data.kind === "history" && parsed.data.workItemId === null && parsed.data.eventId === null ? parsed.data : null;
-    if (!parsed.success || (parsed.data.kind === "history" && !historySelectionSchema.safeParse(parsed.data).success) || ((parsed.data.kind === "memory" || parsed.data.kind === "memory_index") && target.runId !== null) || (["run", "step", "handle", "variable"].includes(parsed.data.kind) && target.runId === null)) return null;
+    if (!parsed.success || (parsed.data.kind === "history" && !historySelectionSchema.safeParse(parsed.data).success) || ((parsed.data.kind === "memory" || parsed.data.kind === "memory_index") && target.runId !== null) || (parsed.data.kind === "run" && target.runId === null)) return null;
     return parsed.data;
   } catch { return null; }
 }

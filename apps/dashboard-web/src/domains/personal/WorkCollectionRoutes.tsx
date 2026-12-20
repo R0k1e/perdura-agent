@@ -1,10 +1,9 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useState } from "react";
 import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { AppDialog } from "@/primitives/dialog/AppDialog";
 import { CreateWorkDialog } from "./CreateWorkDialog";
-import { ContextRunNamespace } from "@/domains/workbench/ContextRunNamespace";
-import { useRunExecutionStream } from "./useRunExecutionStream";
-import { useContextSteps } from "@/domains/workbench/contextStepQueries";
+import { ContextNamespace } from "@/domains/workbench/ContextNamespace";
+import { useCodeRuns } from "@/domains/workbench/codeRunQueries";
 import { Button } from "@/primitives/Button";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
@@ -59,12 +58,11 @@ export function WorkSubmissionDialog({ target, submissionId, onNavigate, onClose
 export function WorkExecutionRoute({ target, onNavigate, onClose }: { target: ContextTarget; onNavigate: Navigate; onClose?: () => void }) {
   const { api } = useConnectionApi(target.connectionId);
   const query = useContextRunQuery(api, target);
-  const steps = useContextSteps(api, target);
-  useRunExecutionStream(api, target);
+  const codeRuns = useCodeRuns(api, target);
   const body = api === null ? <SourceUnavailable /> : <ContextQueryView connectionId={target.connectionId} query={query}>{(detail) => <WorkExecution receivedAt={query.dataUpdatedAt} detail={detail} showTitle={onClose === undefined}
-    namespace={<ExecutionNamespace connectionId={target.connectionId} step={detail.observed_namespace_step} onNavigate={onNavigate} />}
-    steps={steps.data?.pages.flatMap((page) => page.items) ?? []} stepPaging={<ExecutionStepPaging connectionId={target.connectionId} steps={steps} />}
-    onOpenStep={(stepId) => onNavigate(target, "records", { kind: "step", stepId })} />}</ContextQueryView>;
+    namespace={<ContextNamespace target={target} onNavigate={onNavigate} />}
+    codeRuns={codeRuns.data?.pages.flatMap((page) => page.items) ?? []} codeRunPaging={<ExecutionCodeRunPaging connectionId={target.connectionId} codeRuns={codeRuns} />}
+    onOpenCodeRun={(codeRunId) => onNavigate(target, "records", { kind: "code_run", codeRunId })} />}</ContextQueryView>;
   if (onClose === undefined) return body;
   return <AppDialog open peek heightTier="document" title={query.data === undefined ? t("personal.activityExecutionRecord") : interactionTitle(query.data.run.name)} onClose={onClose}
     headerActions={<Button variant="secondary" size="sm" onClick={() => onNavigate(target, "records")}>{t("personal.openRunPage")}</Button>}>
@@ -72,15 +70,11 @@ export function WorkExecutionRoute({ target, onNavigate, onClose }: { target: Co
   </AppDialog>;
 }
 
-function ExecutionNamespace({ connectionId, step, onNavigate }: { connectionId: string; step: ComponentProps<typeof ContextRunNamespace>["step"] | null; onNavigate: Navigate }) {
-  return step === null ? <p className="status-note">{t("personal.noRecordedNamespace")}</p> : <ContextRunNamespace connectionId={connectionId} step={step} onNavigate={onNavigate} />;
-}
-
-function ExecutionStepPaging({ connectionId, steps }: { connectionId: string; steps: ReturnType<typeof useContextSteps> }) {
-  if (steps.isPending) return <LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />;
-  if (steps.isError && !steps.isFetchNextPageError) return <RetryableFailure connectionId={connectionId} failure={steps.error} onRetry={() => { void steps.refetch(); }} />;
+function ExecutionCodeRunPaging({ connectionId, codeRuns }: { connectionId: string; codeRuns: ReturnType<typeof useCodeRuns> }) {
+  if (codeRuns.isPending) return <LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />;
+  if (codeRuns.isError && !codeRuns.isFetchNextPageError) return <RetryableFailure connectionId={connectionId} failure={codeRuns.error} onRetry={() => { void codeRuns.refetch(); }} />;
   return <>
-    {steps.isFetchNextPageError ? <FailureNote failure={steps.error} /> : null}
-    {steps.hasNextPage ? <Button variant="secondary" disabled={steps.isFetchingNextPage} onClick={() => { void steps.fetchNextPage(); }}>{t("personal.loadMoreSteps")}</Button> : null}
+    {codeRuns.isFetchNextPageError ? <FailureNote failure={codeRuns.error} /> : null}
+    {codeRuns.hasNextPage ? <Button variant="secondary" disabled={codeRuns.isFetchingNextPage} onClick={() => { void codeRuns.fetchNextPage(); }}>{t("personal.loadMoreCodeRuns")}</Button> : null}
   </>;
 }

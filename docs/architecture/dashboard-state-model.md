@@ -370,7 +370,7 @@ between the recorded facts. Opening a paper does not page the workspace
 Activity feed.
 
 The conversation reader observes the receiver Context's canonical progress and
-exact execution stream. A nonterminal Channel flag does not establish an
+its channel's event stream. A nonterminal Channel flag does not establish an
 executing phase or a Channel-specific execution. Execution/waiting/settlement presentation
 retains that owner. UI CodeRun references open the exact recorded CodeRun in a preview;
 direct CodeRun body links remain valid Records destinations.

@@ -206,7 +206,7 @@ await suspend()""",
             # The parked Step itself has to have completed with no error.
             steps = await read_test_context_steps(root, ContextId(workspace_id))
             assert steps and all(
-                step.status == "completed" and step.error is None for step in steps
+                step.status == "succeeded" and step.error is None for step in steps
             ), [(step.step_seq, step.status, step.error) for step in steps]
             (helper_id,) = _children(host, workspace_id)
             await _state(

@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "v7-interface"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member is phase P5b: interfaces."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "feb648c8bece2f1cc8c71544cf9903342144228a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Dashboard shows work as Inferences, CodeRuns, Operations and WorkItems: activity, execution detail and receipt pages read those objects from current snapshots and page raw records on request."
+acceptance = ["A native task with parallel CodeRuns, an approval and a failure can be followed from its request to its WorkItem result in a real browser.", "Executions recorded before this change stay readable through the same pages."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Public API, the generated SDK, the Dashboard API and the CLI observe command speak of Inference, CodeRun and Operation and carry no Step fields."
+acceptance = ["Generated clients match the backend contracts.", "No Step wording or field remains on these surfaces."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Code that opens a Workspace on a folder asks the person through a folder approval card and continues after the answer."
+acceptance = ["Approving opens the Workspace on that folder once, refusing raises a typed error in the waiting code, and a Host restart keeps the card answerable."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A person installs the optional dependencies of a Plugin from the Dashboard with one action and sees progress, success or the failure reason."
+acceptance = ["Installing a missing dependency from the Dashboard makes the Plugin usable without a terminal command.", "A failed installation names its cause and can be retried."]
+
+[change.contract.autonomy]
+allowed = ["Delete the replaced Step read models, views, fields, tests and documentation of these surfaces"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Move each surface to the existing object records, delete the replaced read path and check the result in a real browser."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003", "REQ-004"]
+action = "Extend the existing card and Plugin installation owners and drive both outcomes through the Dashboard."

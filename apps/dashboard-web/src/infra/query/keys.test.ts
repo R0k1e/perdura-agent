@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { queryKeys } from "./keys";
 
-describe("task Step Full Context query identity", () => {
-  // The read is addressed by `step_seq`, so two Steps of one Task are two entries —
-  // including a Step the Timeline has not loaded, which has no Step id to name.
-  it("keeps two Steps of one Task in distinct caches", () => {
+describe("task CodeRun Full Context query identity", () => {
+  // The read is addressed by `number`, so two CodeRuns of one Task are two entries —
+  // including a CodeRun the Timeline has not loaded, which has no CodeRun id to name.
+  it("keeps two CodeRuns of one Task in distinct caches", () => {
     expect(
-      queryKeys.taskStepFullContext("connection-1", "job-1", "task-1", 4),
+      queryKeys.taskCodeRunFullContext("connection-1", "job-1", "task-1", 4),
     ).not.toEqual(
-      queryKeys.taskStepFullContext("connection-1", "job-1", "task-1", 5),
+      queryKeys.taskCodeRunFullContext("connection-1", "job-1", "task-1", 5),
     );
   });
 

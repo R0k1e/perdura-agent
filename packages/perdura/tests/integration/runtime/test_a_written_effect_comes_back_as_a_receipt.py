@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.queued_inference import execute_python_turn
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     observed_once,
@@ -27,9 +28,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from perdura.abi.json import JsonObject
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.kernel.execution.agent_prompt_mailbox_fold import mailbox_gist_characters
 from perdura.kernel.execution.step_write_receipt import (
     RECEIPT_RENDERED_CHARACTER_CAP,
@@ -125,16 +123,14 @@ async def _observed_run(
     )
 
 
-async def _step_context(
-    report: JsonObject, step_index: int
-) -> DashboardStepFullContextView:
+async def _step_context(report: JsonObject, step_index: int) -> RecordedStepPrompt:
     contexts = report["contexts"]
     assert isinstance(contexts, dict)
-    return DashboardStepFullContextView.model_validate(contexts[str(step_index)])
+    return RecordedStepPrompt.model_validate(contexts[str(step_index)])
 
 
 def _the_one_receipt(
-    context: DashboardStepFullContextView,
+    context: RecordedStepPrompt,
 ) -> tuple[WriteReceiptProjection, JsonObject]:
     """The single receipt item in this Step's recorded mailbox, twice over.
 

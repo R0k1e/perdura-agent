@@ -20,6 +20,7 @@ vi.mock("@tanstack/react-query", () => ({
  useQuery: ({queryKey}: {queryKey: readonly unknown[]}) => ({data: queryKey.includes("plugin-configuration") ? {context_id:"child-context",run_id: state.frozen ? "frozen-run" : null,revision:7,lineage:LINEAGE,config:CONFIG} : {context_id:"child-context",run_id:state.frozen ? "frozen-run" : null,revision:7,lineage:LINEAGE,read_only:state.frozen,bindings:[{name:"shared-provider",binding:{name:"shared-provider",version:"1.0.0",content_digest:"b".repeat(64),binding_message_id:"bound"},local_binding:null,origin:LINEAGE[0],disabled:false}]},isPending:false,isError:false,error:null,refetch:vi.fn()}),
 }));
 vi.mock("./pluginRouteQueries", () => ({
+  usePluginDependencyQuery: () => ({ data: undefined }),
  pluginCatalogQueryKey: (...parts:unknown[]) => parts,
  usePluginConfigurationQuery: () => ({data:CONFIG,isPending:false,error:null,refetch:vi.fn()}),
  pluginConfigurationQueryKey: (...parts:unknown[]) => parts,

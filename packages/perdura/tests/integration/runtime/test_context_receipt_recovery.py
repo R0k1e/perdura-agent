@@ -35,7 +35,7 @@ from perdura.app.receipt_buckets import (
     Scope,
     overlap,
 )
-from perdura.app.receipt_step_facts import ReceiptStepFact
+from perdura.app.receipt_code_run_facts import ReceiptCodeRunFact
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
@@ -67,7 +67,7 @@ async def test_aged_receipts_are_equal_after_rebuilding(
         shown = await query.item_receipt(
             call, owner, before[-1][1][0].items[0].work_item_id
         )
-        assert before[-1][0].step_count == 240
+        assert before[-1][0].code_run_count == 240
         store = reads.logs[owner]
         path = store.path
         await store.close()
@@ -201,8 +201,8 @@ async def test_the_same_receipt_counts_only_activity_inside_each_day(
             period, (workspace,) = await receipts(query, (start, start + DAY))
             assert len(workspace.items) == 2
             assert (
-                sum(row.summary.step_count for row in workspace.items)
-                == period.step_count
+                sum(row.summary.code_run_count for row in workspace.items)
+                == period.code_run_count
             )
             assert sum(
                 row.summary.active_seconds for row in workspace.items
@@ -212,18 +212,22 @@ async def test_the_same_receipt_counts_only_activity_inside_each_day(
                 for row in workspace.items
                 if row.work_item_id == spanning.work_item_id
             )
-            assert row.summary.step_count == 1
+            assert row.summary.code_run_count == 1
             assert row.summary.active_seconds > 0
             assert row.summary.cost is not None and row.summary.cost > 0
             days.append(row.summary)
-        assert spanning.summary.step_count == sum(day.step_count for day in days) == 3
+        assert (
+            spanning.summary.code_run_count
+            == sum(day.code_run_count for day in days)
+            == 3
+        )
         assert spanning.summary.active_seconds == pytest.approx(
             sum(day.active_seconds for day in days), abs=1e-6
         )
         assert spanning.summary.cost == pytest.approx(
             sum(day.cost or 0 for day in days)
         )
-        assert totals.step_count == 12
+        assert totals.code_run_count == 12
 
 
 async def test_receipt_edges_clip_active_time_and_keep_event_clocks(
@@ -239,10 +243,10 @@ async def test_receipt_edges_clip_active_time_and_keep_event_clocks(
         results = [await receipts(query, window) for window in bounds]
         full, (workspace,) = await receipts(query, (start, terminal + 1))
         (row,) = workspace.items
-        assert row.summary.step_count == full.step_count == 1
+        assert row.summary.code_run_count == full.code_run_count == 1
         assert row.summary.active_seconds == pytest.approx(full.active_seconds)
         assert row.summary.cost == pytest.approx(full.cost)
-        assert [period.step_count for period, _ in results] == [0, 0, 1]
+        assert [period.code_run_count for period, _ in results] == [0, 0, 1]
         assert results[0][0].active_seconds == pytest.approx(0.75)
         assert sum(period.active_seconds for period, _ in results) == pytest.approx(
             full.active_seconds
@@ -253,7 +257,7 @@ async def test_receipt_edges_clip_active_time_and_keep_event_clocks(
         for period, (workspace,) in results:
             (part,) = workspace.items
             assert part.work_item_id == row.work_item_id
-            assert part.summary.step_count == period.step_count
+            assert part.summary.code_run_count == period.code_run_count
             assert part.summary.active_seconds == pytest.approx(period.active_seconds)
             assert part.summary.cost == pytest.approx(period.cost)
 
@@ -305,8 +309,8 @@ def _bucket_sum(
 
 
 def _with_shared_steps(
-    facts: tuple[ReceiptStepFact, ...],
-) -> tuple[ReceiptStepFact, ...]:
+    facts: tuple[ReceiptCodeRunFact, ...],
+) -> tuple[ReceiptCodeRunFact, ...]:
     """Let every fifth Step of the aged history also serve the next item."""
     items = sorted({owner for fact in facts for owner in fact.work_item_ids})
     shared = []
@@ -329,8 +333,10 @@ async def _aged_buckets(
     state = reads.states[owner]
     if not shared:
         return await reads.logs[owner].read_receipt_buckets(state.log_position)
-    facts = ReceiptStepFact.from_steps(
-        state, (step for step in state.steps if step.terminal_at is not None)
+    facts = tuple(
+        ReceiptCodeRunFact.from_step(state, step)
+        for step in state.steps
+        if step.terminal_at is not None
     )
     return ReceiptBuckets.from_rows(ReceiptBuckets().adding(_with_shared_steps(facts)))
 
@@ -352,10 +358,10 @@ async def test_every_range_reads_what_its_buckets_sum_to(
             (FIRST + DAY, FIRST + DAY),
         )
         for scope in (None, (), *((item,) for item in buckets.owner_starts)):
-            measures = ReceiptMeasures(buckets, scope, None, ())
+            measures = ReceiptMeasures(buckets, scope, (), ())
             for since, until in ranges:
                 steps, active, elapsed, cost = _bucket_sum(buckets, scope, since, until)
-                assert measures.step_count(since, until) == steps
+                assert measures.code_run_count(since, until) == steps
                 assert measures.seconds(since, until) == active
                 assert measures.elapsed(since, until) == elapsed
                 assert {
@@ -364,10 +370,10 @@ async def test_every_range_reads_what_its_buckets_sum_to(
                 } == {key: value for key, value in cost.items()}
         # Each item counts a shared Step; the Context counts it once.
         counted = sum(
-            ReceiptMeasures(buckets, (item,), None, ()).step_count(0.0, inf)
+            ReceiptMeasures(buckets, (item,), (), ()).code_run_count(0.0, inf)
             for item in buckets.owner_starts
         )
-        whole = ReceiptMeasures(buckets, None, None, ()).step_count(0.0, inf)
+        whole = ReceiptMeasures(buckets, None, (), ()).code_run_count(0.0, inf)
         assert (counted > whole) is shared
 
 
@@ -380,8 +386,10 @@ async def test_receipts_kept_step_by_step_equal_a_rebuild(
         reads = await seed(tmp_path, stack, 60, owners=(owner,))
         state = reads.states[owner]
         kept = ReceiptBuckets()
-        facts = ReceiptStepFact.from_steps(
-            state, (step for step in state.steps if step.terminal_at is not None)
+        facts = tuple(
+            ReceiptCodeRunFact.from_step(state, step)
+            for step in state.steps
+            if step.terminal_at is not None
         )
         if shared:
             facts = _with_shared_steps(facts)
@@ -394,8 +402,8 @@ async def test_receipts_kept_step_by_step_equal_a_rebuild(
         assert kept.rows == rebuilt.rows
         stored = await reads.logs[owner].read_receipt_buckets(state.log_position)
         assert stored is not None
-        assert ReceiptMeasures(rebuilt, None, None, ()).seconds(
+        assert ReceiptMeasures(rebuilt, None, (), ()).seconds(
             0.0, inf
-        ) == ReceiptMeasures(stored, None, None, ()).seconds(0.0, inf) + (
+        ) == ReceiptMeasures(stored, None, (), ()).seconds(0.0, inf) + (
             early[1] - early[0]
         )

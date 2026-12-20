@@ -100,7 +100,7 @@ async def _printed(store_root: Path, context_id: ContextId, step) -> JsonObject:
     return {
         "step_seq": int(step.step_seq),
         "stdout_file": stdout_file,
-        "display": None if detail.text_output is None else detail.text_output.text,
+        "display": None if detail.stdout is None else detail.stdout.text,
         "recorded_in_run": recorded.run_id == step.run_id,
         "executed": recorded.execution is not None,
         "body_ref_recorded": recorded.execution is not None

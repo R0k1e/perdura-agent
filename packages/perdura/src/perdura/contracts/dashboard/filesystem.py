@@ -3,7 +3,6 @@
 from enum import StrEnum
 from pathlib import Path
 
-from perdura.abi.execution.file_write_capture import CapturedFileChange
 from perdura.abi.execution.workdir import FileAccess
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.contracts.public.filesystem.root import FilesystemRoot
@@ -14,7 +13,6 @@ from perdura.primitive.identities import (
     OperationId,
     ResourceId,
     RunId,
-    StepId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -90,19 +88,6 @@ class DashboardRecordedFileTouch(BaseModel):
     touch_count: int = Field(ge=1)
     operation_ids: tuple[OperationId, ...]
     location: DashboardRecordedFileLocation | None
-
-
-class DashboardWorkspaceEvidenceView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    cursor: MessageLogCursor
-    observed_at: OccurredAt
-    touched_files: tuple[DashboardRecordedFileTouch, ...]
-    touched_file_count: int = Field(ge=0)
-    touched_files_truncated: bool
-    captured_changes: tuple[CapturedFileChange, ...]
 
 
 class DashboardFileLinkRequest(BaseModel):

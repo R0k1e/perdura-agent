@@ -27,16 +27,16 @@ from perdura.contracts.dashboard.contexts import (
     DashboardWorkspaceResultListView,
 )
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
+from perdura.contracts.dashboard.inferences import (
+    DashboardInferenceDetailView,
+    DashboardInferenceListView,
+)
 from perdura.contracts.dashboard.receipts import (
     DashboardItemReceipt,
     DashboardReceiptPeriod,
     DashboardWorkspaceReceipts,
 )
 from perdura.contracts.dashboard.result_page import DashboardResultPage
-from perdura.contracts.dashboard.runs import (
-    DashboardRunDetailView,
-    DashboardRunListView,
-)
 from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
     DashboardPersonalDelegationView,
@@ -345,10 +345,12 @@ async def dashboard_context_applications(
     )
 
 
-@router.get("/contexts/{context_id}/runs", response_model=DashboardRunListView)
+@router.get(
+    "/contexts/{context_id}/inferences", response_model=DashboardInferenceListView
+)
 async def dashboard_context_runs(
     request: Request, context_id: str, application: ApplicationServicesDep
-) -> DashboardRunListView:
+) -> DashboardInferenceListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request, application.contexts.runs(call, ContextId(context_id))
@@ -356,11 +358,12 @@ async def dashboard_context_runs(
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}", response_model=DashboardRunDetailView
+    "/contexts/{context_id}/inferences/{run_id}",
+    response_model=DashboardInferenceDetailView,
 )
 async def dashboard_context_run(
     request: Request, context_id: str, run_id: str, application: ApplicationServicesDep
-) -> DashboardRunDetailView:
+) -> DashboardInferenceDetailView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request, application.contexts.run(call, ContextId(context_id), RunId(run_id))

@@ -105,18 +105,9 @@ source, causality and recorded time, with SQLite `secure_delete` on, and the WAL
 is truncated with `TRUNCATE` after the commit. No other Message is rewritten and
 there is no general update operation.
 
-The Instance store also declares an optional auxiliary `run_projection` table
-under the same root revision. Writable opening installs it; read-only admission
-accepts its absence and validates its exact schema when present. Its separately
-identified payload format contains only disposable measured execution rows and exact
-canonical dependency manifests. Observation reads write it on the existing
-serialized connection, outside the Actor commit. Finite entry and payload-byte
-limits bound it. Replacement and eviction use secure deletion. Context
-provisioning tombstones delete matching entries in the same secure-delete
-transaction and WAL truncation, and conditional writes refuse a tombstoned
-provisioning identity. This table contributes nothing to Message history,
-receipts, sealed state, raw-history exports or Actor readiness. Payload damage
-invalidates a projection; it never repairs canonical state.
+Writable opening of an Instance store drops the disposable `run_projection`
+table an earlier version kept there. Read-only admission accepts the table and
+validates its schema when it is present. Nothing reads or writes its rows.
 
 A Context store keeps disposable Work receipt metadata and sparse UTC
 quarter-hour totals for settled Inferences and CodeRuns. Each bucket groups counts, measured

@@ -134,7 +134,10 @@ includes a Conversation replies filter.
 **One record of a job.** A Work receipt reads the evidence attributed to its
 Work item. It selects requests and answers, declared `waiting_for` objects and
 their ends, event firings, result submissions, and the settlement of the
-WorkItem. Ordinary CodeRuns between two facts fold into one count row.
+WorkItem. An open WorkItem waits on the person while a card it declares with
+`waiting_for` is unanswered, or one asked by a CodeRun that serves only that
+WorkItem: it answers the item's delegation or has changed the item. Any other
+card waits on the workspace alone. Ordinary CodeRuns between two facts fold into one count row.
 Consecutive firings of one subscription fold across the CodeRuns they
 submitted into one row stating how many times, how far apart and how long the
 work waited in all.
@@ -335,7 +338,8 @@ the origin's filters and reading position; no cross-route position ledger owns
 ordinary route entry. Two controls narrow the feed: on a workspace the shared
 calendar, globally a recorded-time range (today, seven days, thirty days, all),
 and a type (all,
-work, plan, executions, events, results, decisions, conversation replies). Changing either starts a new
+work, plan, executions, events, results, decisions, conversation replies, and on a
+workspace Inferences). Changing either starts a new
 page sequence. A sentinel below the feed requests the next older cursor page
 once when it comes into view and states when no page is left. An Inference opens its
 read-only record and a CodeRun its CodeRun page; associations with WorkItems and events are
@@ -362,7 +366,10 @@ do not settle a WorkItem; only its owner's `complete` or `cancel` does.
 History scopes use the backend activity query authority: global, exact work,
 WorkItem and event. Work dynamics projects immutable Work Messages, interaction
 facts, submissions, event occurrences and failed/cancelled/interrupted CodeRun
-settlements. Inferences and ordinary CodeRuns have a separate execution filter.
+settlements. Ordinary CodeRuns have a separate execution filter. An Inference
+whose code is listed is opened from the CodeRun's Run details; it has its own row
+only when it failed, was cancelled or ran no code. The Inferences filter lists
+every one.
 Work changes retain their recorded Message identity and optional CodeRun
 provenance; associations come from canonical Work identities, CodeRun tool
 attribution and submission references. Missing historical evidence stays
@@ -565,7 +572,7 @@ Notification popup controls require a confirmed local permission grant before se
 
 Settings uses one permanent desktop category rail and the shared compact category picker. Each category has one content heading; search retains exact field and group navigation without a second page-directory observer. Model registry editing precedes subscription import and optional usage/alert details. Instance Settings exposes native System, Usage, Attention, and Traces
 operator diagnostics. Context and execution diagnostics preserve their exact owner;
-an execution transcript delegates to the same CodeRun and Inference detail. The Recorded messages
+an execution record opens the same CodeRun and Inference detail. The Recorded messages
 reader pages canonical Message history for an explicit Context or Instance,
 including complete metadata and data, without a second event database.
 
@@ -656,8 +663,10 @@ disclosures.
 
 A delivered file has one result per delivering Context and canonical actual path.
 The Context writer snapshots each authorized path, including files outside the
-workspace. Changed bytes advance the version. Identical bytes reuse the head
-and keep its position. `await item.complete(result=..., files=[...])` commits
+workspace. Changed bytes advance the version. Identical bytes from
+the same WorkItem, or published without one, reuse the head and keep its
+position. Another WorkItem that delivers the same bytes gets the next version
+under its own title and time; the bytes are stored once. `await item.complete(result=..., files=[...])` commits
 the completion with its exact file version references, after validating
 `result` against the delegator's `returns`. The completion title defaults to
 the WorkItem's title. With no files, completion records fulfilment alone.

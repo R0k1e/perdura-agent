@@ -737,19 +737,15 @@ def _handle_exec_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
 def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     """Settle the wait of the one CodeRun this result names.
 
-    The result is applied after every execution message the sandbox sent
-    before it, so a CodeRun's last syscalls are recorded before its end.
+    The result is applied after every call this CodeRun made, so its last
+    syscalls are recorded before its end. A call of a CodeRun beside it, such
+    as one awaiting a person's answer, does not hold it.
     """
 
     token = str(msg.get("submission_token"))
 
     async def _resolve() -> None:
-        sequence = _message_sequence(msg)
-        preceding = tuple(
-            task
-            for item_sequence, task in proc._execution_sequence_tasks.items()
-            if item_sequence < sequence
-        )
+        preceding = tuple(proc._code_run_syscalls.get(token, ()))
         future = proc._code_run_futures.get(token)
         try:
             if preceding:
@@ -803,6 +799,9 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         task = asyncio.create_task(
             handle_syscall(proc, msg, submission=proc._exec_submission)
         )
+    own_calls = proc._code_run_syscalls.get(str(msg.get("step_id")))
+    if own_calls is not None:
+        own_calls.add(task)
     sequence = _message_sequence(msg)
     _track_syscall_task(
         proc,

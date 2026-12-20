@@ -177,7 +177,7 @@ async def test_a_trickling_download_times_out_at_its_declared_deadline(
         )
         context_id = ContextId(run.context_id)
         steps = await host.read(read_test_context_steps, context_id)
-        assert all(step.status == "completed" for step in steps), [
+        assert all(step.status == "succeeded" for step in steps), [
             (step.step_seq, step.status, step.error) for step in steps
         ]
         inputs = [

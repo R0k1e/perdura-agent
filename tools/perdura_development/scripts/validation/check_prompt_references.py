@@ -350,7 +350,7 @@ async def speak_to_personal(
 
 
 async def parked(client: httpx.AsyncClient, context_id: str) -> bool:
-    response = await client.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    response = await client.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     response.raise_for_status()
     runs = response.json().get("items", [])
     return bool(runs) and all(run["phase"] == "waiting" for run in runs)
@@ -359,19 +359,13 @@ async def parked(client: httpx.AsyncClient, context_id: str) -> bool:
 async def validate_lifecycle(
     client: httpx.AsyncClient, context_id: str, step: int
 ) -> bool:
-    response = await client.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    response = await client.get(
+        f"/ui-api/v1/contexts/{context_id}/code-runs", params={"limit": 100}
+    )
     response.raise_for_status()
-    document = response.json()
-    runs = document.get("items", [])
-    owners: dict[int, str] = {}
-    for run in runs:
-        run_id = run["run_id"]
-        response = await client.get(
-            f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/steps"
-        )
-        response.raise_for_status()
-        for item in response.json().get("items", []):
-            owners[item["step_seq"]] = run_id
+    owners: dict[int, str] = {
+        item["number"]: item["run_id"] for item in response.json()["items"]
+    }
     if not set(range(step + 1)) <= owners.keys():
         return False
     if (step >= 1 and owners[0] != owners[1]) or (step == 2 and owners[1] == owners[2]):

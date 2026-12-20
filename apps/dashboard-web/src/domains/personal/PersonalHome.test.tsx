@@ -60,7 +60,7 @@ it("lists a workspace waiting on a timer in the block its filter counts, with th
     workspace("Failed", { latest_run: { ...run, phase: "failed" }, failed_run_count: 1 }),
     workspace("Approval", { pending_request_count: 1 }),
   ];
-  const totals = { active_seconds: 10, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
+  const totals = { active_seconds: 10, code_run_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 20, items, home: [{
     context_id: "Timer", updated_at: 20, totals, working: false, work: null,
     triggers: [{ event_id: "timer", source_message_id: "registered", next_fire_at: 300, source: { kind: "timer", schedule: "every", seconds: 60, max_fires: 9 } }],
@@ -119,7 +119,7 @@ it("lists a workspace whose work failed as waiting for the person, counted as at
     workspace("Quiet"),
     workspace("Recurring", { latest_run: failedRun, failed_run_count: 1, next_timer_fire_at: 300 }),
   ];
-  const totals = { active_seconds: 10, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
+  const totals = { active_seconds: 10, code_run_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 40, items, home: [{
     context_id: "Recurring", updated_at: 30, totals, working: false, work: null,
     triggers: [{ event_id: "tick", source_message_id: "registered", next_fire_at: 300, source: { kind: "timer", schedule: "every", seconds: 45, max_fires: null } }],
@@ -175,7 +175,7 @@ it("reads a Chinese interval schedule naturally under Next", async () => {
     context_id: "Ticker", title: "定时器", instructions: "每 45 秒提醒", revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false,
     latest_run: { context_id: "Ticker", run_id: "tick", name: "Tick", admitted_at: 20, phase: "waiting" }, next_timer_fire_at: 300,
   }];
-  const totals = { active_seconds: 1, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
+  const totals = { active_seconds: 1, code_run_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 20, items, home: [{
     context_id: "Ticker", updated_at: 20, totals, working: false, work: null,
     triggers: [{ event_id: "tick", source_message_id: "registered", next_fire_at: 300, source: { kind: "timer", schedule: "every", seconds: 45, max_fires: null } }],

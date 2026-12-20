@@ -585,8 +585,7 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                 )
                 (delivery,) = original["run_inbox_deliveries"]
                 assert delivery["phase"] == "consumed"
-                assert delivery["inference_operation_id"] is not None
-                assert delivery["step_id"] is None
+                assert delivery["run_failed"] is False
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )

@@ -1283,7 +1283,7 @@ HANDLE_STATE_RESULT_SHAPE = ShapeDoc(
 
 
 class HandleDisclosureTier(StrEnum):
-    """Whether a step boundary falls between acquiring a Handle and calling it.
+    """Whether one code block can fall between acquiring a Handle and calling it.
 
     Decides, once per Handle type, whether every one of that type's methods
     carries its signature and description in the resident block (``RESIDENT``)

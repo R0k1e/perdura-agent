@@ -21,6 +21,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.work.models import (
     WorkItemRecord,
@@ -227,6 +228,14 @@ def _history() -> LongContext:
     return LongContext(state=state, log=fixture.log)
 
 
+def _changes(code_run: DashboardCodeRunView, work_item_id: WorkItemId) -> list[str]:
+    return [
+        change.transition.value
+        for change in code_run.work_item_transitions
+        if change.work_item_id == work_item_id
+    ]
+
+
 def _queries(fixture: LongContext) -> ContextDashboardQueries:
     reads = LongContextStepReads(fixture)
 
@@ -246,26 +255,20 @@ async def test_work_detail_orders_actual_activity_across_runs_and_items() -> Non
     second = await queries.work_item(call_context(), LONG_CONTEXT_ID, OTHER_WORK_ID)
     assert [
         (
-            activity.run_id,
-            activity.step_id,
-            activity.step_seq,
-            tuple(item.value for item in activity.transitions),
+            code_run.run_id,
+            code_run.code_run_id,
+            code_run.number,
+            _changes(code_run, WORK_ID),
         )
-        for activity in work.activity_steps
+        for code_run in work.code_runs
     ] == [
-        (RunId("run-0"), StepId("z-creator"), 0, ("created", "started")),
-        (RunId("run-1"), StepId("a-reviser"), 2, ("revised",)),
-    ]
-    assert [reference.step_id for reference in work.steps] == [
-        StepId("z-creator"),
-        StepId("a-reviser"),
+        (RunId("run-0"), "z-creator", 0, ["created", "started"]),
+        (RunId("run-1"), "a-reviser", 2, ["revised"]),
     ]
     assert [
-        (activity.step_id, tuple(item.value for item in activity.transitions))
-        for activity in second.activity_steps
-    ] == [(StepId("a-reviser"), ("created",))]
-    assert work.activity_steps[0].canonical_code is None
-    assert work.activity_steps[1].canonical_code == "report = publish(report)"
+        (code_run.code_run_id, _changes(code_run, OTHER_WORK_ID))
+        for code_run in second.code_runs
+    ] == [("a-reviser", ["created"])]
     assert await queries.work_item(call_context(), LONG_CONTEXT_ID, WORK_ID) == work
 
 
@@ -364,13 +367,9 @@ async def test_failed_unsettled_and_foreign_run_operations_do_not_claim_activity
     detail = await _queries(LongContext(state=state, log=fixture.log)).work_item(
         call_context(), LONG_CONTEXT_ID, WORK_ID
     )
-    assert [step.step_id for step in detail.steps] == [
-        StepId("z-creator"),
-        StepId("a-reviser"),
-    ]
-    assert [activity.step_id for activity in detail.activity_steps] == [
-        StepId("z-creator"),
-        StepId("a-reviser"),
+    assert [code_run.code_run_id for code_run in detail.code_runs] == [
+        "z-creator",
+        "a-reviser",
     ]
 
 

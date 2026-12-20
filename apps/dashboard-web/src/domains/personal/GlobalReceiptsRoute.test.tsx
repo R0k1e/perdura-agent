@@ -26,16 +26,16 @@ const workspaces = [{ ...workspace("first", "Research", "open"), descendant_cont
 const item = (context_id: string, goal: string, outcome: DashboardReceiptRowOutput["outcome"], created_at: number): DashboardReceiptRowOutput => ({
   context_id, work_item_id: goal, goal, outcome, phase: "active", pending_requests: [], results: [], unseen: false, unread_message_count: 0, version: 0,
   summary: { context_id, cursor: "1", observed_at: 60, originating_requests: [], created_at, outcome_at: null,
-    elapsed_seconds: 10, active_seconds: 5, waiting_on_person_seconds: 0, step_count: 1, request_count: 0, open_request_count: 0,
+    elapsed_seconds: 10, active_seconds: 5, waiting_on_person_seconds: 0, code_run_count: 1, request_count: 0, open_request_count: 0,
     input_tokens: 16, output_tokens: 5, cost_basis: "estimated", cost: 0.01 },
 });
 
-const unmeasured = (context_id: string) => ({ ...item(context_id, "", "running", 0).summary, active_seconds: 0, step_count: 0, input_tokens: 0, output_tokens: 0, cost_basis: "unknown", cost: null });
+const unmeasured = (context_id: string) => ({ ...item(context_id, "", "running", 0).summary, active_seconds: 0, code_run_count: 0, input_tokens: 0, output_tokens: 0, cost_basis: "unknown", cost: null });
 
 beforeEach(() => { Element.prototype.scrollIntoView = vi.fn(); navigate.mockClear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function render({ personal = { steps: 0, seconds: 0 } }: { personal?: { steps: number; seconds: number } } = {}) {
+async function render({ personal = { codeRuns: 0, seconds: 0 } }: { personal?: { codeRuns: number; seconds: number } } = {}) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   // The workspace directory never lists Personal; the page learns it from the Personal Context read.
@@ -48,12 +48,12 @@ async function render({ personal = { steps: 0, seconds: 0 } }: { personal?: { st
     item("archived", "Closed attempt", "not_finished", 30),
   ];
   const period = briefingWindow(briefingDate(Date.now() / 1000));
-  client.setQueryData(["contexts", "remote", "receipt-period", period], { active_seconds: 30, step_count: 2, input_tokens: 120_000, output_tokens: 2_400, cost: 0.15, cost_basis: "billed", received_count: 2, answered_count: 1, recorded_days: [] });
+  client.setQueryData(["contexts", "remote", "receipt-period", period], { active_seconds: 30, code_run_count: 2, input_tokens: 120_000, output_tokens: 2_400, cost: 0.15, cost_basis: "billed", received_count: 2, answered_count: 1, recorded_days: [] });
   for (const row of rows) {
     client.setQueryData([...queryKeys.workspaceReceipts("remote", row.context_id), { ...period, include_open: false }], { context_id: row.context_id, title: row.goal, items: [row], unattributed: unmeasured(row.context_id) });
   }
   client.setQueryData([...queryKeys.workspaceReceipts("remote", "personal"), { ...period, include_open: false }], { context_id: "personal", title: "Personal", items: [],
-    unattributed: { ...unmeasured("personal"), step_count: personal.steps, active_seconds: personal.seconds, input_tokens: 12, output_tokens: 4, cost_basis: "billed", cost: personal.steps === 0 ? null : 0.02 } });
+    unattributed: { ...unmeasured("personal"), code_run_count: personal.codeRuns, active_seconds: personal.seconds, input_tokens: 12, output_tokens: 4, cost_basis: "billed", cost: personal.codeRuns === 0 ? null : 0.02 } });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -120,7 +120,7 @@ it("links the received and answered counts to Activity on the same dates", async
 });
 
 it("lists a request Personal answered itself, which the period figures count, and opens its conversation", async () => {
-  const view = await render({ personal: { steps: 1, seconds: 4 } });
+  const view = await render({ personal: { codeRuns: 1, seconds: 4 } });
   const groups = [...view.container.querySelectorAll(".receipt-workspace-group h2")].map(node => node.textContent);
   expect(groups[0]).toBe(t("personal.personalAgent"));
   expect(view.names()).toContain(t("personal.receiptDirectory.conversation"));
@@ -132,7 +132,7 @@ it("lists a request Personal answered itself, which the period figures count, an
 });
 
 it("lists no conversation row where nothing outside Work was measured", async () => {
-  const view = await render({ personal: { steps: 0, seconds: 0 } });
+  const view = await render({ personal: { codeRuns: 0, seconds: 0 } });
   expect(view.names()).not.toContain(t("personal.receiptDirectory.conversation"));
   await view.done();
 });

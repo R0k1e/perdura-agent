@@ -25,32 +25,32 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
   }));
   const request = activity.items.find(item => item.kind === "interaction_request");
   const answer = activity.items.find(item => item.kind === "interaction_response");
-  const step = activity.items.find(item => item.kind === "step");
+  const codeRun = activity.items.find(item => item.kind === "code_run");
   const event = activity.items.find(item => item.kind === "event_fired");
   const work = activity.items.find(item => item.kind === "work_change");
-  if (!request || !answer || !step || !event || !work) throw new Error("Receipt fixture requires decision, Step, event and work activity");
+  if (!request || !answer || !codeRun || !event || !work) throw new Error("Receipt fixture requires decision, CodeRun, event and work activity");
   const items: DashboardWorkActivityPageOutput["items"] = activity.items.filter(item => item.kind === "creation");
   const next = (recorded_at: number) => ({ source_seq: items.length + 1, message_id: `receipt-activity-${items.length + 1}`, recorded_at });
-  let stepSeq = 0;
-  const addSteps = (count: number, at: number) => {
+  let number = 0;
+  const addCodeRuns = (count: number, at: number) => {
     for (let index = 0; index < count; index++) {
-      const step_id = `receipt-step-${++stepSeq}`;
-      items.push({ ...step, ...next(at + index), step_id, step_seq: stepSeq, terminal: null, detail: { ...step.detail, step_id } });
+      const code_run_id = `receipt-code-run-${++number}`;
+      items.push({ ...codeRun, ...next(at + index), code_run_id, number: number, terminal: null, detail: { ...codeRun.detail, code_run_id } });
     }
   };
   if (long) {
     const question = { ...request, ...next(created + 10), title: copy("Include freight?", "计入运费吗？"), current_handling: "answered" as const };
     items.push({ ...question, detail: { ...request.detail, message_id: question.message_id } });
-    addSteps(5, created + 20);
+    addCodeRuns(5, created + 20);
     items.push({ ...answer, ...next(created + 6743), request_message_id: question.message_id, request_title: question.title });
     for (let index = 0; index < 12; index++) {
       const at = created + 10_000 + index * 30_000;
-      addSteps(index < 11 ? 14 : 293, at);
+      addCodeRuns(index < 11 ? 14 : 293, at);
       const eventId = `receipt-event-${index}`;
       items.push({ ...event, ...next(at + 1000), event_id: eventId, detail: { ...event.detail, event_id: eventId, activity_id: eventId } });
     }
   } else {
-    addSteps(2, created + 5);
+    addCodeRuns(2, created + 5);
   }
   for (const result of results) {
     const addDelivery = () => items.push({
@@ -69,7 +69,7 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
       sent_at: created - 60,
     }] : [],
     elapsed_seconds: now - created, active_seconds: long ? 3480 : 25, waiting_on_person_seconds: long ? 6733 : 0,
-    step_count: stepSeq, request_count: long ? 1 : 0, open_request_count: 0, input_tokens: long ? 560_000 : 1200, output_tokens: long ? 48_000 : 220,
+    code_run_count: number, request_count: long ? 1 : 0, open_request_count: 0, input_tokens: long ? 560_000 : 1200, output_tokens: long ? 48_000 : 220,
     cost_basis: "estimated", cost: long ? 1.86 : 0.02,
   } satisfies DashboardContextSummaryViewOutput;
   return { title, goal, results, summary, activity: { ...activity, items, source_high_water: items.length } };

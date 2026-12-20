@@ -2,22 +2,15 @@
 
 import pytest
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
-from helpers.long_context_reads import (
-    LongContextObservabilityReads,
-    LongContextStepReads,
-    call_context,
-)
+from helpers.long_context_reads import LongContextObservabilityReads
 from perdura.abi.execution.syscall import OperationState
-from perdura.app.context_step_queries import ContextStepQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.kernel.execution.step_prompt_state import StepPromptState
 from perdura.primitive.identities import RunId
 
 
 @pytest.mark.anyio
-async def test_run_usage_and_tools_sum_exact_step_rows_independently_of_paging() -> (
-    None
-):
+async def test_an_inference_sums_its_own_recorded_usage_and_operations() -> None:
     fixture = long_context(
         runs=2,
         steps_per_run=4,
@@ -25,46 +18,19 @@ async def test_run_usage_and_tools_sum_exact_step_rows_independently_of_paging()
     )
     run_id = RunId("run-0")
     provider = ObservabilityQueryProvider(LongContextObservabilityReads(fixture))
-    series = await provider.run_series(LONG_CONTEXT_ID, run_id)
-    assert len(series.steps) == 4
-    assert (
-        tuple(step.step_id for step in series.steps)
-        == fixture.state.run(run_id).step_ids
-    )
-    for field in (
-        "input_tokens",
-        "cached_input_tokens",
-        "cache_write_input_tokens",
-        "uncached_input_tokens",
-        "output_tokens",
-    ):
-        assert getattr(series.summary.usage, field) == sum(
-            getattr(step.usage, field) for step in series.steps
-        )
-    assert series.summary.usage.input_tokens == sum(
-        1_000 + 37 * index for index in range(4)
-    )
-    assert series.summary.usage.cached_input_tokens == sum(
+    context = await provider.context_summary(LONG_CONTEXT_ID)
+    summary = next(item for item in context.inferences if item.run_id == run_id)
+    assert summary.usage.input_tokens == sum(1_000 + 37 * index for index in range(4))
+    assert summary.usage.cached_input_tokens == sum(
         800 + 11 * index for index in range(4)
     )
-    assert series.summary.usage.cache_write_input_tokens == 20
-    assert series.summary.usage.output_tokens == sum(40 + index for index in range(4))
-    assert (
-        series.summary.tools.call_count
-        == sum(step.tools.call_count for step in series.steps)
-        == 4
-    )
-    page = (
-        await ContextStepQueries(LongContextStepReads(fixture)).list_steps(
-            call_context(), LONG_CONTEXT_ID, run_id, limit=1
-        )
-    ).unwrap()
-    assert len(page.items) == 1
-    assert page.next_after is not None
-    after_page = await provider.run_series(LONG_CONTEXT_ID, run_id)
-    assert after_page.summary == series.summary
-    context = await provider.context_summary(LONG_CONTEXT_ID)
-    assert next(run for run in context.runs if run.run_id == run_id) == series.summary
+    assert summary.usage.cache_write_input_tokens == 20
+    assert summary.usage.output_tokens == sum(40 + index for index in range(4))
+    assert summary.code_run_count == 4
+    assert summary.operations.call_count == 4
+    assert sum(row.call_count for row in summary.operations.by_name) == 4
+    own = await provider.run_series(LONG_CONTEXT_ID, run_id)
+    assert own.summary == summary
 
 
 @pytest.mark.anyio
@@ -86,16 +52,14 @@ async def test_run_without_steps_spends_zero_and_has_no_compute_measurement() ->
     reads = LongContextObservabilityReads(LongContext(state=state, log={}))
     provider = ObservabilityQueryProvider(reads)
     series = await provider.run_series(LONG_CONTEXT_ID, run.invocation.run_id)
-    assert series.steps == ()
     assert series.summary.usage.input_tokens == 0
     assert series.summary.usage.cached_input_tokens == 0
     assert series.summary.usage.output_tokens == 0
-    assert series.summary.tools.call_count == 0
+    assert series.summary.operations.call_count == 0
     assert series.summary.compute_ms is None
     context = await provider.context_summary(LONG_CONTEXT_ID)
-    assert context.runs == (series.summary,)
-    assert context.step_count == 0
-    assert reads.prompts == []
+    assert context.inferences == (series.summary,)
+    assert context.code_run_count == 0
 
 
 @pytest.mark.anyio
@@ -130,16 +94,11 @@ async def test_run_compute_sums_its_own_measured_decision_and_execution_duration
     )
     series = await provider.run_series(LONG_CONTEXT_ID, RunId("run-0"))
     assert series.summary.compute_ms == 3051
-    assert (
-        sum(
-            (step.timing.inference_ms or 0) + (step.timing.execution_ms or 0)
-            for step in series.steps
-        )
-        == 3051
-    )
     context = await provider.context_summary(LONG_CONTEXT_ID)
     assert (
-        next(run for run in context.runs if run.run_id == RunId("run-0")).compute_ms
+        next(
+            run for run in context.inferences if run.run_id == RunId("run-0")
+        ).compute_ms
         == 3051
     )
 
@@ -169,5 +128,3 @@ async def test_a_measured_zero_duration_remains_zero() -> None:
         LongContextObservabilityReads(LongContext(state=state, log={}))
     ).run_series(LONG_CONTEXT_ID, run.invocation.run_id)
     assert view.summary.compute_ms == 0
-    assert view.steps[0].timing.execution_ms == 0
-    assert view.steps[0].timing.inference_ms is None

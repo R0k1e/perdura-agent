@@ -40,7 +40,7 @@ function textMessage({
   contextId?: string | null;
   runInboxDeliveries?: Array<{
     phase: "pending" | "reserved" | "consumed";
-    step_id: string | null;
+    code_run_id: string | null;
     context_id: string;
     run_id: string;
     run_failed: boolean;
@@ -184,49 +184,49 @@ describe("channelChatViewModel", () => {
     } finally { setLocale(previousLocale); }
   });
 
-  it("uses persisted step provenance and the authoritative step work-item join", () => {
+  it("uses persisted codeRun provenance and the authoritative codeRun work-item join", () => {
     const base = textMessage();
     const message = {
       ...base,
       meta: {
         ...base.meta,
-        origin: { kind: "step" as const, context_id: "source", run_id: "run-7", step_id: "step-7" },
+        origin: { kind: "code_run" as const, context_id: "source", run_id: "run-7", code_run_id: "code-run-7" },
       },
     };
     const event = toChannelChatEvent(message, {
       apiRootUrl: "http://localhost:8000",
       target: { connectionId: "connection-1", contextId: "owner", runId: null },
-      workItemIdsByStepId: new Map([[JSON.stringify(["source", "run-7", "step-7"]), ["work-1", "work-2"]]]),
+      workItemIdsByCodeRunId: new Map([[JSON.stringify(["source", "run-7", "code-run-7"]), ["work-1", "work-2"]]]),
     });
 
-    expect(event.originatingStep).toEqual({ kind: "step" as const, context_id: "source", run_id: "run-7", step_id: "step-7" });
+    expect(event.originatingCodeRun).toEqual({ kind: "code_run" as const, context_id: "source", run_id: "run-7", code_run_id: "code-run-7" });
     expect(event.workItemIds).toEqual(["work-1", "work-2"]);
   });
 
-  it("keeps per-Run receiving Step deliveries separate from originating Step", () => {
+  it("keeps per-Inference deliveries separate from originating CodeRun", () => {
     const base = textMessage({
       endpointId: "im:dashboard:default:task-1",
       endpointKind: "im",
       isUser: true,
       runInboxDeliveries: [
-        { phase: "pending", step_id: null, context_id: "owner", run_id: "run-1", run_failed: false },
-        { phase: "reserved", step_id: "step-8", context_id: "owner", run_id: "run-2", run_failed: true },
+        { phase: "pending", code_run_id: null, context_id: "owner", run_id: "run-1", run_failed: false },
+        { phase: "reserved", code_run_id: "code-run-8", context_id: "owner", run_id: "run-2", run_failed: true },
       ],
     });
     const message = {
       ...base,
       meta: {
         ...base.meta,
-        origin: { kind: "step" as const, context_id: "source", run_id: "run-source", step_id: "step-authored" },
+        origin: { kind: "code_run" as const, context_id: "source", run_id: "run-source", code_run_id: "code-run-authored" },
       },
     };
 
     const event = toEvent(message);
 
-    expect(event.originatingStep).toEqual({ kind: "step" as const, context_id: "source", run_id: "run-source", step_id: "step-authored" });
+    expect(event.originatingCodeRun).toEqual({ kind: "code_run" as const, context_id: "source", run_id: "run-source", code_run_id: "code-run-authored" });
     expect(event.runInboxDeliveries).toEqual([
-      { phase: "pending", stepId: null, contextId: "owner", runId: "run-1", runFailed: false },
-      { phase: "reserved", stepId: "step-8", contextId: "owner", runId: "run-2", runFailed: true },
+      { phase: "pending", contextId: "owner", runId: "run-1", runFailed: false },
+      { phase: "reserved", contextId: "owner", runId: "run-2", runFailed: true },
     ]);
   });
 

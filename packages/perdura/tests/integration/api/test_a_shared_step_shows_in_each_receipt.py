@@ -75,20 +75,20 @@ async def test_a_shared_step_counts_in_each_receipt_and_once_in_statistics(
 
             # The second item's receipt shows the Step it was created and
             # delivered in, and the first item's receipt includes it too.
-            assert shared["step_count"] == 1
+            assert shared["code_run_count"] == 1
             assert shared["active_seconds"] > 0
             assert shared["input_tokens"] > 0
             assert shared["output_tokens"] > 0
             assert shared["elapsed_seconds"] > 0
             assert (shared["cost"], shared["cost_basis"]) != (0, "billed")
-            assert served_all["step_count"] == len(scopes)
+            assert served_all["code_run_count"] == len(scopes)
             assert served_all["input_tokens"] > shared["input_tokens"]
             assert served_all["active_seconds"] > shared["active_seconds"]
 
             # Workspace and global statistics count the shared Step once.
             totals = directory["totals"]
-            assert totals["step_count"] == len(scopes)
-            assert shared["step_count"] + served_all["step_count"] > len(scopes)
+            assert totals["code_run_count"] == len(scopes)
+            assert shared["code_run_count"] + served_all["code_run_count"] > len(scopes)
             assert totals["input_tokens"] >= served_all["input_tokens"]
             assert totals["input_tokens"] < (
                 served_all["input_tokens"] + shared["input_tokens"]
@@ -98,7 +98,7 @@ async def test_a_shared_step_counts_in_each_receipt_and_once_in_statistics(
                 f"/ui-api/v1/contexts/{context_id}/summary"
             )
             assert context_summary.status_code == 200, context_summary.text
-            assert context_summary.json()["step_count"] == len(scopes)
+            assert context_summary.json()["code_run_count"] == len(scopes)
             assert context_summary.json()["input_tokens"] == totals["input_tokens"]
 
             since = totals["created_at"]
@@ -113,14 +113,14 @@ async def test_a_shared_step_counts_in_each_receipt_and_once_in_statistics(
                 ],
             )
             assert period.status_code == 200, period.text
-            assert period.json()["step_count"] == len(scopes)
+            assert period.json()["code_run_count"] == len(scopes)
 
             detail = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/receipts/{summary}"
             )
             assert detail.status_code == 200, detail.text
             figures = (
-                "step_count",
+                "code_run_count",
                 "active_seconds",
                 "elapsed_seconds",
                 "input_tokens",

@@ -1,7 +1,7 @@
 import { useState, type MouseEvent } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { dashboardReceiptsPeriod } from "@/generated/ui/client";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
 import { useWorkspaceStore } from "@/app/workspaceStore";
@@ -58,7 +58,7 @@ export function GlobalReceiptsRoute() {
   // never lists Personal. Its own work is listed first, under its own name; it has no children.
   const workspaces = directory.data?.items ?? [];
   // A failed job is listed in a period only when it stopped inside it, so an earlier period can still be empty.
-  const failedInPeriod = (run: DashboardRunSummaryViewOutput | null | undefined) => {
+  const failedInPeriod = (run: DashboardInferenceSummaryViewOutput | null | undefined) => {
     const at = run == null ? null : run.settled_at ?? run.admitted_at;
     return at != null && (dates === null || (at >= window.since && at < window.until)) ? run : null;
   };
@@ -112,7 +112,7 @@ export function GlobalReceiptsRoute() {
       {period.isPending ? <LoadingIndicator label={t("app.router.pendingLabel")} /> : null}
       {overview === undefined ? null : <WorkFigures layout="period" totals={[
         { key: "time", label: t("personal.receipt.total.activeTime"), value: formatSpanTotal(overview.active_seconds) },
-        { key: "steps", label: t("personal.receipt.total.steps"), value: countFormat.format(overview.step_count) },
+        { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: countFormat.format(overview.code_run_count) },
         { key: "cost", label: t("personal.receipt.total.cost"), ...summaryCost(overview) },
         { key: "received", label: t("personal.receiptPeriod.received"), value: countFormat.format(overview.received_count), link: activityLink("replies") },
         { key: "answered", label: t("personal.receiptPeriod.answered"), value: countFormat.format(overview.answered_count), link: activityLink("decisions") },

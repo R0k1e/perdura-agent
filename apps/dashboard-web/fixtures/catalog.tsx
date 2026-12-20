@@ -111,7 +111,7 @@ function ReceiptPeriodExample() {
   return <PageHeader title={t("personal.views.receipts")} actions={<BriefingCalendar value={dates} today={today} onChange={setDates} />}>
     <WorkFigures totals={[
       { key: "time", label: t("personal.receipt.total.activeTime"), value: "12 分 20 秒" },
-      { key: "steps", label: t("personal.receipt.total.steps"), value: "4" },
+      { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: "4" },
       { key: "cost", label: t("personal.receipt.total.cost"), value: "$0.08" },
     ]} />
   </PageHeader>;

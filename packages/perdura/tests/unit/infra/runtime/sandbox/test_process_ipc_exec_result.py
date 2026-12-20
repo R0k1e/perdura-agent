@@ -25,7 +25,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
     SyscallResult,
 )
-from perdura.app.step_failure_view import dashboard_step_error
+from perdura.app.step_code_runs import step_error
 from perdura.infra.runtime.execution.sandbox_step_adapter import (
     SandboxContinueOutcome,
     SandboxFailedOutcome,
@@ -65,6 +65,7 @@ class _Process:
         self._closing = False
         self._syscall_tasks: set[asyncio.Task[None]] = set()
         self._execution_sequence_tasks: dict[int, asyncio.Task[None]] = {}
+        self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
         self._pending_exec = asyncio.get_running_loop().create_future()
         self._on_syscall = None
         self._pending_operation_ids: set[str] = set()
@@ -117,6 +118,7 @@ async def test_exec_result_waits_for_each_earlier_execution_message(
     process._closing = False
     process._syscall_tasks = set()
     process._execution_sequence_tasks = {}
+    process._code_run_syscalls = {}
     process._pending_exec = asyncio.get_running_loop().create_future()
     monkeypatch.setattr(process_ipc, "handle_syscall", blocked_syscall)
     monkeypatch.setattr(process_ipc, "deserialize_result", result)
@@ -152,6 +154,7 @@ async def test_exec_result_settles_when_an_earlier_execution_task_raises(
     process._closing = False
     process._syscall_tasks = set()
     process._execution_sequence_tasks = {}
+    process._code_run_syscalls = {}
     process._pending_exec = asyncio.get_running_loop().create_future()
     monkeypatch.setattr(process_ipc, "handle_syscall", failed_syscall)
     monkeypatch.setattr(
@@ -215,6 +218,7 @@ async def test_exec_result_wait_for_preceding_task_is_bounded_by_step_deadline(
     process._closing = False
     process._syscall_tasks = set()
     process._execution_sequence_tasks = {}
+    process._code_run_syscalls = {}
     process._pending_exec = asyncio.get_running_loop().create_future()
     monkeypatch.setattr(process_ipc, "handle_syscall", stalled_syscall)
     monkeypatch.setattr(process_ipc, "deserialize_result", _unused_result)
@@ -281,6 +285,7 @@ async def test_reply_send_failure_reaches_exec_result_settlement(
     process._closing = False
     process._syscall_tasks = set()
     process._execution_sequence_tasks = {}
+    process._code_run_syscalls = {}
     process._pending_exec = asyncio.get_running_loop().create_future()
     process._on_syscall = Handler()
     process._pending_operation_ids = set()
@@ -356,6 +361,7 @@ async def test_an_uncertain_reply_leaves_exec_result_settlement_available(
     process._closing = False
     process._syscall_tasks = set()
     process._execution_sequence_tasks = {}
+    process._code_run_syscalls = {}
     process._pending_exec = asyncio.get_running_loop().create_future()
     process._on_syscall = Handler()
     process._pending_operation_ids = set()
@@ -1296,9 +1302,7 @@ async def test_a_mark_without_a_sentence_is_neither_expected_nor_stated() -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_typed_failure_code_crosses_to_the_step_error_and_its_dashboard_view() -> (
-    None
-):
+async def test_a_typed_failure_code_crosses_to_the_error_the_dashboard_serves() -> None:
     typed = await deserialize_result(
         _Process(),
         {
@@ -1322,7 +1326,7 @@ async def test_a_typed_failure_code_crosses_to_the_step_error_and_its_dashboard_
 
     assert isinstance(typed, SandboxFailedOutcome)
     assert isinstance(untyped, SandboxFailedOutcome)
-    view = dashboard_step_error(typed.step_error)
+    view = step_error(typed.step_error)
     assert view is not None
     assert view.category == "execution_failed"
     assert view.failure_code == "browser_session_crashed"

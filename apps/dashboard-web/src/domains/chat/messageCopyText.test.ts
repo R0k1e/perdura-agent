@@ -26,7 +26,7 @@ function event(
     senderSourceLabel: null,
     sentAt: 1,
     sentAtLabel: "time",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],

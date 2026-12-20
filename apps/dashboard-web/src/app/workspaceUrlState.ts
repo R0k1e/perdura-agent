@@ -41,7 +41,7 @@ export function normalizeWorkspaceSnapshot(snapshot: WorkspaceUrlSnapshot): Work
     return { ...snapshot, preview: snapshot.preview ?? null, searchOpen, receiptDates: null, contextTarget: target, contextPage: "progress", contextFocus: focus, searchQuery: searchOpen ? snapshot.searchQuery : "", settingsSection: null, pluginTarget: null };
   }
   const target = snapshot.center === "work" ? snapshot.contextTarget : null;
-  const focus = snapshot.center === "history" && snapshot.contextFocus?.kind === "history" && snapshot.contextFocus.workItemId === null && snapshot.contextFocus.eventId === null ? snapshot.contextFocus : target === null || ((snapshot.contextFocus?.kind === "memory" || snapshot.contextFocus?.kind === "memory_index") && target.runId !== null) || (snapshot.contextFocus !== null && ["run", "step", "handle", "variable"].includes(snapshot.contextFocus.kind) && target.runId === null) ? null : snapshot.contextFocus;
+  const focus = snapshot.center === "history" && snapshot.contextFocus?.kind === "history" && snapshot.contextFocus.workItemId === null && snapshot.contextFocus.eventId === null ? snapshot.contextFocus : target === null || ((snapshot.contextFocus?.kind === "memory" || snapshot.contextFocus?.kind === "memory_index") && target.runId !== null) || (snapshot.contextFocus?.kind === "run" && target.runId === null) ? null : snapshot.contextFocus;
   return {
     ...snapshot,
     preview: snapshot.preview ?? null,

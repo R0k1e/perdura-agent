@@ -266,7 +266,7 @@ async def tool_call_outcomes(
     """Project durable (tool name, status) pairs recorded by one Context."""
     steps = await read_test_context_steps(store_root, ContextId(result.context_id))
     return frozenset(
-        (tool.name, tool.status) for step in steps for tool in step.tool_calls
+        (tool.name, tool.outcome) for step in steps for tool in step.tool_calls
     )
 
 

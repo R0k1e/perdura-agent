@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers.config_service import build_test_bootstrap_config
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -45,7 +46,11 @@ def _write_trace(span_path: Path, *, root_name: str = "step") -> None:
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer("perdura")
-    identity = {"perdura.context_id": CONTEXT_ID, "perdura.run_id": RUN_ID}
+    identity = {
+        "perdura.context_id": CONTEXT_ID,
+        "perdura.run_id": RUN_ID,
+        "perdura.step_id": "recorded-step",
+    }
     with tracer.start_as_current_span(root_name, attributes=identity):
         with tracer.start_as_current_span("llm.complete", attributes=identity):
             pass
@@ -115,6 +120,25 @@ async def test_instance_reopens_and_reads_traces_left_by_a_previous_run(
         store = SpanFileReader(resolve_span_file_path(tmp_path))
         replayed = await store.list_recent_traces()
         assert [summary.root_name for summary in replayed] == ["step"]
+
+
+@pytest.mark.anyio
+async def test_the_dashboard_lists_a_recorded_step_trace_as_a_code_run(
+    tmp_path: Path,
+) -> None:
+    async with open_lane_host(tmp_path) as host:
+        _write_trace(resolve_span_file_path(tmp_path))
+        listed = await host.http.get(
+            f"/ui-api/v1/diagnostics/traces?context_id={CONTEXT_ID}"
+        )
+        assert listed.status_code == 200, listed.text
+        (trace,) = listed.json()
+        assert trace["root_name"] == "code_run"
+        read = await host.http.get(f"/ui-api/v1/diagnostics/traces/{trace['trace_id']}")
+        assert read.status_code == 200, read.text
+        root, call = read.json()
+        assert (root["name"], call["name"]) == ("code_run", "llm.complete")
+        assert root["attributes"]["perdura.code_run_id"] == "recorded-step"
 
 
 @pytest.mark.anyio

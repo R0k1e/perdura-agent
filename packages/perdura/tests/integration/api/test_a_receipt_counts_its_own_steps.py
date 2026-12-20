@@ -38,7 +38,7 @@ _TURNS = (
     ),
 )
 
-_FIGURES = ("step_count", "active_seconds", "input_tokens", "output_tokens")
+_FIGURES = ("code_run_count", "active_seconds", "input_tokens", "output_tokens")
 
 
 async def test_a_receipt_counts_every_step_its_item_served(
@@ -77,7 +77,7 @@ async def test_a_receipt_counts_every_step_its_item_served(
 
             # The item served every Step, so its three figures are the
             # workspace's: the same Steps, their time and their requests.
-            assert receipt["step_count"] == len(state.steps)
+            assert receipt["code_run_count"] == len(state.steps)
             assert receipt["input_tokens"] == totals["input_tokens"] > 0
             assert receipt["output_tokens"] == totals["output_tokens"] > 0
             assert receipt["active_seconds"] == pytest.approx(totals["active_seconds"])

@@ -8,6 +8,8 @@ from typing import Protocol
 
 from anyio import to_thread
 from anyio.lowlevel import checkpoint
+from perdura.abi.execution.run_owned_operations import WorkOperation
+from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
@@ -18,6 +20,12 @@ from perdura.abi.plugin.events import (
     TimerEventSource,
 )
 from perdura.app.application_boundary import BoundaryCallContext
+from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import (
+    code_run_facts,
+    code_run_operations,
+    find_code_run,
+)
 from perdura.app.context_activity_cursor import (
     ActivityCursor,
     ActivityCursorPhase,
@@ -30,22 +38,21 @@ from perdura.app.context_activity_projection import (
     project_activity_fact,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.app.step_projection import operation_work_item_transitions
 from perdura.contracts.dashboard.activity import (
     DashboardActivityPosition,
     DashboardActivitySource,
     DashboardGlobalActivityCursor,
     DashboardGlobalActivityPage,
     DashboardWorkActivityCategory,
+    DashboardWorkActivityCodeRunOutcome,
     DashboardWorkActivityCreationEvidence,
     DashboardWorkActivityEventFired,
     DashboardWorkActivityEventSourceRejected,
     DashboardWorkActivityFilter,
+    DashboardWorkActivityInferenceReturned,
     DashboardWorkActivityItem,
     DashboardWorkActivityKind,
     DashboardWorkActivityPage,
-    DashboardWorkActivityRunReturned,
-    DashboardWorkActivityStepOutcome,
     DashboardWorkActivityTrigger,
     DashboardWorkActivityWorkChange,
     validate_activity_time_bounds,
@@ -54,6 +61,15 @@ from perdura.kernel.communication.interaction_commands import approval_still_app
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_definitions import (
+    CODE_RUN_SUBMITTED,
+    INFERENCE_ENDED,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+)
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -68,8 +84,12 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
     WORK_COMPLETED,
+    WORK_CREATED,
+    WORK_STARTED,
+    WORK_UPDATED,
 )
 from perdura.kernel.context.work.models import WorkCompleted
+from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.context.work.publications import (
     RESULT_VERSION_PUBLISHED,
     PublishedResult,
@@ -84,10 +104,6 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import run_displays
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
 from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.syscall.messages import (
-    SYSCALL_SUCCEEDED,
-    SyscallSucceeded,
-)
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -96,7 +112,6 @@ from perdura.primitive.identities import (
     OperationId,
     ResourceId,
     RunId,
-    StepId,
     WorkItemId,
 )
 
@@ -631,6 +646,24 @@ class ContextActivityQueries:
             raise RuntimeError("Stored Context opening fact is invalid") from error
 
 
+type _WorkChanges = dict[WorkItemId, list[tuple[CodeRunFact, OperationRecord]]]
+
+_WORK_CHANGE_NAMES = {
+    WorkOperation.CREATE.value: WORK_CREATED,
+    WorkOperation.START.value: WORK_STARTED,
+    WorkOperation.UPDATE.value: WORK_UPDATED,
+    WorkOperation.COMPLETE.value: WORK_COMPLETED,
+    WorkOperation.CANCEL.value: WORK_CANCELLED,
+}
+_EVENT_TRIGGERS = {
+    EventSourceKind.TIMER: DashboardWorkActivityTrigger.SCHEDULE,
+    EventSourceKind.FILE: DashboardWorkActivityTrigger.FILE,
+    EventSourceKind.WEBHOOK: DashboardWorkActivityTrigger.WEBHOOK,
+    EventSourceKind.WORK_ITEM: DashboardWorkActivityTrigger.WORK_ITEM,
+    EventSourceKind.MESSAGE: DashboardWorkActivityTrigger.MESSAGE,
+}
+
+
 @dataclass(frozen=True)
 class _ReturnedFacts:
     names: dict[RunId, str]
@@ -638,16 +671,32 @@ class _ReturnedFacts:
     versions: Mapping[RunId, Sequence[PublishedResult]]
 
 
+def _index_work_changes(state: ContextState) -> _WorkChanges:
+    changes: _WorkChanges = {}
+    for fact in code_run_facts(state):
+        if fact.claim_id is None:
+            continue
+        for operation in state.operations.of_code_run(fact.claim_id):
+            if (identity := operation_work_item_id(operation)) is not None:
+                changes.setdefault(identity, []).append((fact, operation))
+    return changes
+
+
 def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
     work: dict[RunId, list[WorkItemRecord]] = {}
+    items = state.work.items_by_id()
+    related: dict[RunId, dict[WorkItemId, None]] = {}
     for item in state.work.items:
-        related = {
-            step.run_id
-            for step_id in item.activity_step_ids
-            if (step := state.find_step(step_id)) is not None
-        }
-        for run_id in related:
-            work.setdefault(run_id, []).append(item)
+        for step_id in item.activity_step_ids:
+            if (step := state.find_step(step_id)) is not None:
+                related.setdefault(step.run_id, {})[item.work_item_id] = None
+    for record in state.code_runs.records:
+        if record.run_id is not None and record.claim_id is not None:
+            for operation in state.operations.of_code_run(record.claim_id):
+                if (identity := operation_work_item_id(operation)) is not None:
+                    related.setdefault(record.run_id, {})[identity] = None
+    for run_id, identities in related.items():
+        work[run_id] = [items[identity] for identity in identities if identity in items]
     versions: dict[RunId, list[PublishedResult]] = {}
     for version in state.results.versions:
         if version.run_id is not None:
@@ -674,6 +723,7 @@ class _ScopedFacts:
     ) = None
 
     returned: _ReturnedFacts | None = field(default=None, init=False)
+    work_changes: _WorkChanges | None = field(default=None, init=False)
     work_results: dict[WorkItemId, dict[RunId, list[tuple[LogPosition, MessageId]]]] = (
         field(default_factory=dict, init=False)
     )
@@ -698,8 +748,32 @@ class _ScopedFacts:
         except ValueError:
             return None
 
-    def step_seq(self, step_id: StepId) -> int:
-        return int(self.state.step(step_id).seq)
+    def code_run(self, code_run_id: str) -> CodeRunFact | None:
+        return find_code_run(self.state, code_run_id)
+
+    def work_change_source(
+        self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
+    ) -> CodeRunFact | None:
+        """The CodeRun whose Operation was changing a WorkItem at one instant."""
+
+        if self.work_changes is None:
+            self.work_changes = _index_work_changes(self.state)
+        return next(
+            (
+                fact
+                for fact, operation in self.work_changes.get(work_item_id, ())
+                if _WORK_CHANGE_NAMES.get(operation.request.name) == name
+                and operation.terminal_at is not None
+                and operation.requested_at <= recorded_at <= operation.terminal_at
+            ),
+            None,
+        )
+
+    def waits_for_code(self, run_id: RunId, recorded_at: OccurredAt) -> bool:
+        return any(
+            record.settled_at is None or record.settled_at > recorded_at
+            for record in self.state.code_runs.records_of(run_id)
+        )
 
     def event_source(
         self, event_id: SubscriptionId
@@ -749,23 +823,7 @@ class _ScopedFacts:
         if self.returned is None:
             self.returned = await to_thread.run_sync(_index_returned_facts, self.state)
         returned = self.returned
-        origin = self._original_invocation(run_id)
-        trigger = DashboardWorkActivityTrigger.WORK_ITEM
-        if origin.communication_origin is not None:
-            trigger = DashboardWorkActivityTrigger.MESSAGE
-        elif origin.wake_message_id is not None:
-            wake = await self.message(self.context_id, origin.wake_message_id)
-            if wake is not None and isinstance(wake[2].data, MessagePosted):
-                trigger = DashboardWorkActivityTrigger.MESSAGE
-            elif wake is not None and isinstance(wake[2].data, EventFired):
-                trigger = {
-                    EventSourceKind.TIMER: DashboardWorkActivityTrigger.SCHEDULE,
-                    EventSourceKind.FILE: DashboardWorkActivityTrigger.FILE,
-                    EventSourceKind.WEBHOOK: DashboardWorkActivityTrigger.WEBHOOK,
-                    EventSourceKind.WORK_ITEM: DashboardWorkActivityTrigger.WORK_ITEM,
-                    EventSourceKind.MESSAGE: DashboardWorkActivityTrigger.MESSAGE,
-                }[wake[2].data.source.kind]
-
+        trigger = await self._trigger(self._original_invocation(run_id))
         result_ids: set[MessageId] = set()
         for result in returned.versions.get(run_id, ()):
             published = await self.message(self.context_id, result.ref.version_id)
@@ -785,6 +843,45 @@ class _ScopedFacts:
             bool(result_ids or changed_items),
             len(result_ids),
         )
+
+    async def _trigger(self, origin: RunInvocation) -> DashboardWorkActivityTrigger:
+        """What first asked for an Inference, through the CodeRuns that woke it."""
+
+        seen: set[RunId] = set()
+        while origin.run_id not in seen:
+            seen.add(origin.run_id)
+            if origin.communication_origin is not None:
+                return DashboardWorkActivityTrigger.MESSAGE
+            if origin.wake_message_id is None:
+                break
+            wake = await self.message(self.context_id, origin.wake_message_id)
+            payload = None if wake is None else wake[2].data
+            if isinstance(payload, MessagePosted):
+                return DashboardWorkActivityTrigger.MESSAGE
+            if isinstance(payload, EventFired):
+                return _EVENT_TRIGGERS[payload.source.kind]
+            if not isinstance(payload, CodeRunSettlement | CodeRunStillRunning):
+                break
+            fact = self.code_run(
+                str(
+                    payload.claim.code_run_id
+                    if isinstance(payload, CodeRunSettlement)
+                    else payload.code_run_id
+                )
+            )
+            if fact is None:
+                break
+            if fact.subscription_id is not None:
+                source = self.event_source(fact.subscription_id)
+                return (
+                    DashboardWorkActivityTrigger.WORK_ITEM
+                    if source is None
+                    else _EVENT_TRIGGERS[source[0]]
+                )
+            if fact.run_id is None:
+                break
+            origin = self._original_invocation(fact.run_id)
+        return DashboardWorkActivityTrigger.WORK_ITEM
 
     def _original_invocation(self, run_id: RunId) -> RunInvocation:
         path = []
@@ -819,46 +916,24 @@ class _ScopedFacts:
         return completions
 
     async def work_item_ids(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
-        high_water: LogPosition,
+        self, fact: CodeRunFact, high_water: LogPosition
     ) -> tuple[WorkItemId, ...]:
-        if context_id != self.context_id:
-            raise RuntimeError("Work association requested another Context")
-        step = self.state.step(step_id)
-        if (step.context_id, step.run_id) != (context_id, run_id):
-            raise RuntimeError("Work association requested another execution tuple")
-        identities = []
-        for operation in self.state.operations.originated_by_step(step_id):
-            if operation.run_id != run_id:
-                continue
-            transitions = operation_work_item_transitions(self.state, operation)
-            if not transitions:
+        """The WorkItems a CodeRun served, and those it changed by high water."""
+
+        identities = [] if fact.step is not None else list(fact.work_item_ids)
+        for operation in code_run_operations(self.state, fact):
+            identity = operation_work_item_id(operation)
+            if identity is None or identity in identities:
                 continue
             terminal_id = operation.terminal_message_id
             if terminal_id is None:
                 raise RuntimeError("Successful Work operation has no terminal fact")
-            positioned = await self.message(context_id, terminal_id)
+            positioned = await self.message(self.context_id, terminal_id)
             if positioned is None:
                 raise RuntimeError("Successful Work operation terminal fact is missing")
-            position, schema, message = positioned
-            if position > high_water:
-                continue
-            payload = message.data
-            if (
-                position < 1
-                or schema != 1
-                or message.meta.id != terminal_id
-                or message.meta.name != SYSCALL_SUCCEEDED
-                or not isinstance(payload, SyscallSucceeded)
-                or payload.operation_id != operation.operation_id
-                or payload.result != operation.succeeded_result
-            ):
-                raise RuntimeError("Work association violates its exact success fact")
-            identities.extend(transition.work_item_id for transition in transitions)
-        return tuple(dict.fromkeys(identities))
+            if positioned[0] <= high_water:
+                identities.append(identity)
+        return tuple(identities)
 
 
 def _within(recorded_at: float, since: float | None, until: float | None) -> bool:
@@ -889,19 +964,23 @@ def _validate_query(
 def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, ...]:
     events = (EVENT_FIRED, EVENT_SOURCE_CONDITION_FAILED)
     work = activity_work_message_names()
+    settled = (STEP_EXIT_RECORDED, CODE_RUN_SETTLED, INFERENCE_ENDED)
+    started = (STEP_STARTED, CODE_RUN_SUBMITTED)
     match filter:
         case DashboardWorkActivityFilter.BRIEFING:
             return (
                 WORK_COMPLETED,
                 RESULT_VERSION_PUBLISHED,
                 WORK_CANCELLED,
-                STEP_EXIT_RECORDED,
+                *settled,
                 MESSAGE_POSTED,
             )
-        case DashboardWorkActivityFilter.REPLIES:
-            return (STEP_EXIT_RECORDED,)
-        case DashboardWorkActivityFilter.STEPS:
-            return (STEP_STARTED,)
+        case (
+            DashboardWorkActivityFilter.REPLIES | DashboardWorkActivityFilter.INFERENCES
+        ):
+            return (STEP_EXIT_RECORDED, INFERENCE_ENDED)
+        case DashboardWorkActivityFilter.CODE_RUNS:
+            return started
         case DashboardWorkActivityFilter.EVENTS:
             return events
         case DashboardWorkActivityFilter.PLAN:
@@ -916,7 +995,7 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
                 RESULT_VERSION_PUBLISHED,
                 *events,
                 MESSAGE_POSTED,
-                STEP_EXIT_RECORDED,
+                *settled,
             )
         case DashboardWorkActivityFilter.ALL:
             return (
@@ -924,15 +1003,15 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
                 RESULT_VERSION_PUBLISHED,
                 *events,
                 MESSAGE_POSTED,
-                STEP_STARTED,
-                STEP_EXIT_RECORDED,
+                *started,
+                *settled,
             )
     raise ValueError("Unsupported activity filter")
 
 
 def _is_message_reply(item: DashboardWorkActivityItem) -> bool:
     return (
-        isinstance(item, DashboardWorkActivityRunReturned)
+        isinstance(item, DashboardWorkActivityInferenceReturned)
         and item.trigger is DashboardWorkActivityTrigger.MESSAGE
         and not item.produced
     )
@@ -946,6 +1025,11 @@ def _matches(
 ) -> bool:
     if filter is DashboardWorkActivityFilter.REPLIES and not _is_message_reply(item):
         return False
+    if (
+        filter is DashboardWorkActivityFilter.INFERENCES
+        and item.kind is not DashboardWorkActivityKind.INFERENCE_RETURNED
+    ):
+        return False
     if filter is DashboardWorkActivityFilter.BRIEFING and not (
         item.kind
         in {
@@ -954,22 +1038,19 @@ def _matches(
             DashboardWorkActivityKind.INTERACTION_RESPONSE,
         }
         or (
-            isinstance(item, DashboardWorkActivityRunReturned)
+            isinstance(item, DashboardWorkActivityInferenceReturned)
             and not _is_message_reply(item)
         )
         or (
             isinstance(item, DashboardWorkActivityWorkChange)
             and item.message_name in {WORK_COMPLETED, WORK_CANCELLED}
         )
-        or (
-            isinstance(item, DashboardWorkActivityStepOutcome)
-            and item.terminal.kind.value in {"failed", "error", "cancelled"}
-        )
+        or isinstance(item, DashboardWorkActivityCodeRunOutcome)
     ):
         return False
     if (
         filter is DashboardWorkActivityFilter.WORK
-        and item.kind is DashboardWorkActivityKind.STEP
+        and item.kind is DashboardWorkActivityKind.CODE_RUN
     ):
         return False
     if filter is DashboardWorkActivityFilter.PLAN and item.kind not in {
@@ -988,8 +1069,8 @@ def _matches(
     ):
         return False
     if (
-        filter is DashboardWorkActivityFilter.STEPS
-        and item.kind is not DashboardWorkActivityKind.STEP
+        filter is DashboardWorkActivityFilter.CODE_RUNS
+        and item.kind is not DashboardWorkActivityKind.CODE_RUN
     ):
         return False
     if filter is DashboardWorkActivityFilter.EVENTS and item.kind not in (

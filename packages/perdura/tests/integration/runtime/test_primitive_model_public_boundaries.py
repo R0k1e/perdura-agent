@@ -197,7 +197,7 @@ async def test_public_primitive_boundaries(
                 store_root, primitives.context_id, primitive_steps[0].step_id
             )
             primitive_operations = {
-                (tool.name, tool.status)
+                (tool.name, tool.outcome)
                 for step in primitive_steps
                 for tool in step.tool_calls
             }

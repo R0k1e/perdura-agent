@@ -39,7 +39,7 @@ async def read_context_scoped_settings_endpoint(
 
 
 @router.get(
-    "/{context_id}/runs/{run_id}/settings",
+    "/{context_id}/inferences/{run_id}/settings",
     response_model=DashboardScopedSettingsDocumentView,
 )
 async def read_run_scoped_settings_endpoint(
@@ -148,7 +148,7 @@ async def patch_context_resource_grants_endpoint(
 
 
 @router.get(
-    "/{context_id}/runs/{run_id}/permissions",
+    "/{context_id}/inferences/{run_id}/permissions",
     response_model=DashboardContextPermissionsView,
 )
 async def read_run_permissions_endpoint(

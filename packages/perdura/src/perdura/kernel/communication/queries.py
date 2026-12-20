@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections.abc import Callable
 from itertools import islice
 
 from perdura.abi.notice.message import require_closed_frozen_model_instance
@@ -480,13 +481,13 @@ def denied_permission_request(
     context_id: ContextId,
     goal_epoch: int,
     requirement: PermissionRequirement,
-    ended_at: OccurredAt | None,
+    stands: Callable[[PostedCommunicationMessage], bool],
     subscription_id: SubscriptionId | None = None,
 ) -> PostedCommunicationMessage | None:
     """An explicit refusal for exactly this object and level in the current work.
 
-    ``ended_at`` is the record's ``refusals_ended_at``: a refusal of a request
-    posted up to then no longer answers a new one.
+    ``stands`` tells whether a refused card still answers for its work; one
+    that does not leaves the same thing to be asked again.
 
     ``subscription_id`` selects the cards that subscription raised; without
     it, only the cards a Run raised.
@@ -500,7 +501,6 @@ def denied_permission_request(
             or content.subscription_id != subscription_id
             or not isinstance(content.request, ApprovalRequest)
             or content.request.goal_epoch != goal_epoch
-            or (ended_at is not None and posted.occurred_at <= ended_at)
         ):
             continue
         if not any(
@@ -514,6 +514,47 @@ def denied_permission_request(
             and isinstance(answer.content, InteractionResponseContent)
             and isinstance(answer.content.response, ApprovalResponse)
             and answer.content.response.decision is ApprovalDecision.DENY
+            and stands(posted)
         ):
             return posted
     return None
+
+
+def context_approval_cards(
+    state: CommunicationState,
+    *,
+    context_id: ContextId,
+    goal_epoch: int,
+    requirement: PermissionRequirement,
+) -> tuple[PostedCommunicationMessage, ...]:
+    """The approvals this Context's code asked for exactly this object, newest first."""
+
+    return tuple(
+        posted
+        for posted in reversed(state.messages)
+        if isinstance(posted.content, InteractionRequestContent)
+        and posted.content.context_id == context_id
+        and posted.content.run_id is None
+        and posted.content.subscription_id is None
+        and isinstance(posted.content.request, ApprovalRequest)
+        and posted.content.request.goal_epoch == goal_epoch
+        and any(
+            requirement in permission.requirements
+            for permission in posted.content.request.permissions
+        )
+    )
+
+
+def approval_answer(
+    state: CommunicationState, request_message_id: MessageId
+) -> ApprovalResponse | None:
+    """What the person answered on one approval card; None while it is open."""
+
+    answer = interaction_response_for(state, request_message_id)
+    if (
+        answer is None
+        or not isinstance(answer.content, InteractionResponseContent)
+        or not isinstance(answer.content.response, ApprovalResponse)
+    ):
+        return None
+    return answer.content.response

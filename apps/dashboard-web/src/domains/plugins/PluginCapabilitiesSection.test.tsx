@@ -652,7 +652,7 @@ describe("PluginCapabilitiesSection", () => {
     expect(dataPlane).toContain("Run working directory");
     expect(dataPlane).toContain("Read from files");
     // A provider source has no file to name; it is computed when the host asks.
-    expect(dataPlane).toContain("Computed each Step");
+    expect(dataPlane).toContain("Computed for each model call");
 
     await act(async () => root.unmount());
   });

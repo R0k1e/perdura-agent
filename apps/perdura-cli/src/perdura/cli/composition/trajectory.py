@@ -113,7 +113,7 @@ from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.operation.file_paths import (
-    step_recorded_file_operations,
+    recorded_file_operations,
 )
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -731,8 +731,8 @@ async def _load_context_current_state(
 def _recorded_files(state: ContextState) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
     for step in state.steps:
-        for operation, path, direction in step_recorded_file_operations(
-            state, step.step_id
+        for operation, path, direction in recorded_file_operations(
+            state.operations.submitted_by_step(step.step_id)
         ):
             if direction is not None:
                 events.append(_file_event(operation, path, direction))

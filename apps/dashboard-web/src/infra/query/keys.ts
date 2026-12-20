@@ -42,7 +42,9 @@ export const queryKeys = {
   contextConversation: (connectionId: string, contextId: string, channelId: string | null) => [...contextScopeKey(connectionId, contextId), "conversation", channelId] as const,
   contextRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "runs"] as const,
   contextRun: (connectionId: string, contextId: string, runId: string) => [...contextScopeKey(connectionId, contextId), "run", runId] as const,
-  contextStep: (connectionId: string, contextId: string, runId: string, stepId: string) => [...contextScopeKey(connectionId, contextId), "run", runId, "step", stepId] as const,
+  contextCodeRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "code-runs"] as const,
+  contextCodeRun: (connectionId: string, contextId: string, codeRunId: string) => [...contextScopeKey(connectionId, contextId), "code-run", codeRunId] as const,
+  contextNamespace: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "namespace"] as const,
   jobsRoot: ["jobs"] as const,
   tasksRoot: ["tasks"] as const,
   productUpdateRoot: ["product-update"] as const,
@@ -101,8 +103,8 @@ export const queryKeys = {
   // without tracking which jobs are loaded.
   jobLedgersForConnection: (connectionId: string) =>
     ["jobs", "ledger", connectionId] as const,
-  // What each Task of one Job held at that Task's newest recorded Step. Its own
-  // key rather than a field on the ledger: these figures change when a Step
+  // What each Task of one Job held at that Task's newest recorded CodeRun. Its own
+  // key rather than a field on the ledger: these figures change when a CodeRun
   // settles and on no other event, which is precisely the event the ledger is
   // not invalidated by.
   jobTaskNamespaces: (connectionId: string, jobId: string) =>
@@ -182,7 +184,7 @@ export const queryKeys = {
   namedMounts: (connectionId: string, jobId: string) =>
     ["jobs", "named-mounts", connectionId, jobId] as const,
   // The Job's one memory store, read live at Job scope rather than from a
-  // Task's own recorded Step context.
+  // Task's own recorded CodeRun context.
   jobMemory: (connectionId: string, jobId: string) =>
     ["jobs", "memory", connectionId, jobId] as const,
   // The instance store every Job reads, read live at instance scope.
@@ -205,39 +207,39 @@ export const queryKeys = {
     root: string,
     path: string,
   ) => ["tasks", "file", connectionId, jobId, taskId, root, path] as const,
-  taskStepDetail: (connectionId: string, jobId: string, taskId: string, stepIdx: number) =>
-    ["tasks", "step-detail", connectionId, jobId, taskId, stepIdx] as const,
-  // Every single-Step read of one Task, as one prefix. A Step settling changes
-  // that Step's own view and names no index the invalidator could address, so
-  // the fact has to be spendable against the whole Task's Steps at once.
-  taskStepScope: (connectionId: string, jobId: string, taskId: string) =>
-    ["tasks", "step", connectionId, jobId, taskId] as const,
-  // The single-Step read, addressed by `step_seq` for the same reason
-  // `taskStepDetail` is: a caller that only has a Step id (a citation the
-  // paginated Timeline has not loaded) resolves it through `taskSteps` first.
-  taskStep: (connectionId: string, jobId: string, taskId: string, stepIdx: number) =>
-    ["tasks", "step", connectionId, jobId, taskId, stepIdx] as const,
-  // The complete, unpaginated Step list for one Task — the one read addressed
-  // by Step id rather than index, so a caller holding only a citation's id can
+  taskCodeRunDetail: (connectionId: string, jobId: string, taskId: string, codeRunNumber: number) =>
+    ["tasks", "code-run-detail", connectionId, jobId, taskId, codeRunNumber] as const,
+  // Every single-CodeRun read of one Task, as one prefix. A CodeRun settling changes
+  // that CodeRun's own view and names no index the invalidator could address, so
+  // the fact has to be spendable against the whole Task's CodeRuns at once.
+  taskCodeRunScope: (connectionId: string, jobId: string, taskId: string) =>
+    ["tasks", "code_run", connectionId, jobId, taskId] as const,
+  // The single-CodeRun read, addressed by `number` for the same reason
+  // `taskCodeRunDetail` is: a caller that only has a CodeRun id (a citation the
+  // paginated Timeline has not loaded) resolves it through `taskCodeRuns` first.
+  taskCodeRun: (connectionId: string, jobId: string, taskId: string, codeRunNumber: number) =>
+    ["tasks", "code_run", connectionId, jobId, taskId, codeRunNumber] as const,
+  // The complete, unpaginated CodeRun list for one Task — the one read addressed
+  // by CodeRun id rather than index, so a caller holding only a citation's id can
   // resolve it without paging the windowed Timeline forward.
-  taskSteps: (connectionId: string, jobId: string, taskId: string) =>
-    ["tasks", "steps", connectionId, jobId, taskId] as const,
-  // The read is addressed by `step_seq`, so the entry it caches is too. A Step id
-  // identifies the same Step but addresses nothing, and keying on it would give one
-  // Step two entries the moment a caller can name a Step the Timeline has not loaded.
-  taskStepFullContext: (
+  taskCodeRuns: (connectionId: string, jobId: string, taskId: string) =>
+    ["tasks", "code_runs", connectionId, jobId, taskId] as const,
+  // The read is addressed by `number`, so the entry it caches is too. A CodeRun id
+  // identifies the same CodeRun but addresses nothing, and keying on it would give one
+  // CodeRun two entries the moment a caller can name a CodeRun the Timeline has not loaded.
+  taskCodeRunFullContext: (
     connectionId: string,
     jobId: string,
     taskId: string,
-    stepIdx: number,
+    codeRunNumber: number,
   ) =>
     [
       "tasks",
-      "step-full-context",
+      "code-run-full-context",
       connectionId,
       jobId,
       taskId,
-      stepIdx,
+      codeRunNumber,
     ] as const,
   dashboardsRoot: ["dashboards"] as const,
   dashboardsForConnection: (connectionId: string) =>
@@ -285,11 +287,11 @@ export const queryKeys = {
     ["observability", connectionId, "task", jobId] as const,
   observabilityRun: (connectionId: string, jobId: string, taskId: string) =>
     ["observability", connectionId, "task", jobId, taskId] as const,
-  observabilityStepTranscript: (
+  observabilityCodeRunTranscript: (
     connectionId: string,
     jobId: string,
     taskId: string,
-    stepIdx: number,
+    codeRunNumber: number,
   ) =>
     [
       "observability",
@@ -298,7 +300,7 @@ export const queryKeys = {
       jobId,
       taskId,
       "transcript",
-      stepIdx,
+      codeRunNumber,
     ] as const,
   // The one recorded Message a Job's `pending_request_task_id` names, read for
   // the opening surface's plain-language "wants" line. Its own key rather than

@@ -17,6 +17,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.recorded_step import RecordedStep
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
@@ -165,7 +166,7 @@ async def _converse(
     received: list[str | None],
     *,
     refuse_secret: bool,
-) -> tuple[list[dict[str, object]], int]:
+) -> tuple[list[RecordedStep], int]:
     store_root = tmp_path / "instance"
     async with running_mcp_fixture(_server(), received) as url:
         async with scripted_inference(store_root, monkeypatch, (turn, _FINISH)):
@@ -205,7 +206,7 @@ async def test_the_contexts_own_secret_connects_and_calls_without_an_approval(
     )
 
     # The Agent's own code held the call's assertions.
-    assert steps[0]["error"] is None, steps[0]
+    assert steps[0].error is None, steps[0]
     assert received
     assert set(received) == {_BOUND_HEADER}
     assert cards == 0
@@ -221,6 +222,6 @@ async def test_a_stored_none_on_the_contexts_own_secret_does_not_refuse(
         tmp_path, monkeypatch, _CONNECT_AND_CALL, received, refuse_secret=True
     )
 
-    assert steps[0]["error"] is None, steps[0]
+    assert steps[0].error is None, steps[0]
     assert set(received) == {_BOUND_HEADER}
     assert cards == 0

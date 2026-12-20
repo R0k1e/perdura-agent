@@ -78,7 +78,7 @@ async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
         assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == "done", "the return carries its constant"
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-        assert [step.status for step in steps] == ["completed"], (
+        assert [step.status for step in steps] == ["succeeded"], (
             "the one Step that returned completed"
         )
 

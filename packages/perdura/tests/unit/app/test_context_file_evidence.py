@@ -18,7 +18,8 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_file_evidence import project_workspace_evidence
+from perdura.app.code_run_facts import code_run_facts
+from perdura.app.code_run_files import code_run_files_view
 from perdura.contracts.dashboard.filesystem import DashboardFileTouchDirection
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -129,8 +130,6 @@ def test_workspace_evidence_uses_frozen_roots_and_capture_without_reading_files(
 ) -> None:
     state, roots = _recorded_workspace(tmp_path)
     run = state.runs[0]
-    owner = state.record.context_id
-    run_id, step_id = run.invocation.run_id, state.steps[0].step_id
     operation = state.operations.operations[0]
 
     def refuse_io(*args: object, **kwargs: object) -> None:
@@ -138,29 +137,19 @@ def test_workspace_evidence_uses_frozen_roots_and_capture_without_reading_files(
 
     monkeypatch.setattr(Path, "read_bytes", refuse_io)
     monkeypatch.setattr(Path, "stat", refuse_io)
-    evidence = project_workspace_evidence(
-        state, run_id, step_id, run.configuration, roots, observed_at=OccurredAt(3)
+    evidence = code_run_files_view(
+        state, code_run_facts(state)[0], run.configuration, roots
     )
-    assert (evidence.context_id, evidence.run_id, evidence.step_id) == (
-        owner,
-        run_id,
-        step_id,
+    assert (evidence.context_id, evidence.code_run_id) == (
+        state.record.context_id,
+        str(state.steps[0].step_id),
     )
     assert evidence.touched_files[0].operation_ids == (operation.operation_id,)
     assert evidence.touched_files[0].location is not None
     assert evidence.touched_files[0].location.relative_path == "report.txt"
-    assert evidence.captured_changes[0].diff is not None
-    assert evidence.captured_changes[0].diff.old_text == "old"
-    assert evidence.captured_changes[0].diff.new_text == "new"
-    with pytest.raises(LookupError):
-        project_workspace_evidence(
-            state,
-            run_id,
-            StepId("another"),
-            run.configuration,
-            roots,
-            observed_at=OccurredAt(3),
-        )
+    assert evidence.changes[0].diff is not None
+    assert evidence.changes[0].diff.old_text == "old"
+    assert evidence.changes[0].diff.new_text == "new"
 
 
 def test_workspace_evidence_bounds_rows_without_shortening_recorded_paths(
@@ -187,13 +176,8 @@ def test_workspace_evidence_bounds_rows_without_shortening_recorded_paths(
         update={"operations": OperationState(operations=operations)}
     )
     run = state.runs[0]
-    evidence = project_workspace_evidence(
-        state,
-        run.invocation.run_id,
-        state.steps[0].step_id,
-        run.configuration,
-        roots,
-        observed_at=OccurredAt(3),
+    evidence = code_run_files_view(
+        state, code_run_facts(state)[0], run.configuration, roots
     )
     assert evidence.touched_file_count == 21
     assert len(evidence.touched_files) == 20
@@ -230,13 +214,8 @@ def test_workspace_evidence_classifies_every_captured_write_without_filesystem_i
     monkeypatch.setattr(Path, "stat", refuse_io)
     monkeypatch.setattr(Path, "read_bytes", refuse_io)
     run = state.runs[0]
-    view = project_workspace_evidence(
-        state,
-        run.invocation.run_id,
-        state.steps[0].step_id,
-        run.configuration,
-        roots,
-        observed_at=OccurredAt(3),
+    view = code_run_files_view(
+        state, code_run_facts(state)[0], run.configuration, roots
     )
     assert len(view.touched_files) == len(names)
     for index, row in enumerate(view.touched_files):

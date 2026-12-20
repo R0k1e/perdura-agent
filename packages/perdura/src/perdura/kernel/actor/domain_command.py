@@ -147,10 +147,6 @@ class StateCommitPlanner[StateT: BaseModel](Protocol):
     ) -> ActorStateCommitPlan: ...
 
 
-class StateCommitObserver(Protocol):
-    def __call__(self, plan: ActorStateCommitPlan) -> None: ...
-
-
 class ReducedMessageProjector(Protocol):
     def __call__(
         self,
@@ -270,7 +266,6 @@ async def _process_domain_command[StateT: BaseModel](
     state_commit_planner: StateCommitPlanner[StateT],
     reduced_message_projector: ReducedMessageProjector | None = None,
     install_state: StateInstaller[StateT],
-    committed_state: StateCommitObserver | None = None,
     prepare_state_for_new_command: Callable[[], Awaitable[StateT]] | None = None,
 ) -> DomainCommandResult:
     """Validate, pre-reduce, append, and install without owning state."""
@@ -400,8 +395,6 @@ async def _process_domain_command[StateT: BaseModel](
             f"planned_position={resulting_position} "
             f"committed_position={receipt.last_position}"
         )
-    if committed_state is not None:
-        committed_state(state_plan)
     install_state(installed_state)
     install_committed_definition_publications(
         receipt=receipt,

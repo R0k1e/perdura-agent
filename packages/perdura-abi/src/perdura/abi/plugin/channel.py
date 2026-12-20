@@ -200,13 +200,22 @@ class ChannelMessageReplyParentView(BaseModel, frozen=True):
     preview: str = Field(min_length=1, max_length=512)
 
 
+class ChannelMessageOriginView(BaseModel, frozen=True):
+    """The execution that posted a Message."""
+
+    context_id: ContextId
+    # The Inference that submitted the CodeRun; absent for subscription code.
+    run_id: RunId | None
+    code_run_id: str
+
+
 class ChannelMessageMeta(BaseModel, frozen=True):
     name: str
     sender_endpoint_id: str
     sender_name: str
     sender_is_user: bool
     sender_identity: ChannelSenderIdentity
-    origin: CommunicationSource | None
+    origin: ChannelMessageOriginView | None
     reply_parent: ChannelMessageReplyParentView | None = None
     reply_summary: ChannelMessageReplySummaryView | None = None
 
@@ -227,20 +236,18 @@ class AddressableChannelMessageMeta(BaseModel, frozen=True, extra="forbid"):
 
 
 class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
-    """One Run's delivery of a Message, and what took the Message in.
+    """One Inference's delivery of a Message, and what took the Message in.
 
-    A consumed delivery names exactly one receiver: the Run's own Step, the
-    inference that took the Message, or the claim of awaiting code, a
-    subscription or the router. The inference may belong to another Run: a
-    Message delivered to a Run that ended without reading it is read by a
-    later one.
+    A consumed delivery names exactly one receiver: the Inference that read
+    the Message, or the claim of awaiting code, a subscription or the router.
     """
 
     context_id: ContextId
     run_id: RunId
     phase: RunInboxDeliveryPhase
-    step_id: StepId | None
-    inference_operation_id: OperationId | None = Field(
+    # The Inference that read the Message, which may be a later one than the
+    # Inference it was delivered to.
+    read_by_run_id: RunId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     claimed_by: InputClaim | None = Field(
@@ -251,22 +258,11 @@ class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
     run_failed: bool
 
     @model_validator(mode="after")
-    def _validate_receiving_execution(self) -> Self:
-        receivers = sum(
-            receiver is not None
-            for receiver in (self.step_id, self.inference_operation_id, self.claimed_by)
-        )
-        match self.phase:
-            case RunInboxDeliveryPhase.PENDING:
-                valid = receivers == 0
-            case RunInboxDeliveryPhase.RESERVED:
-                valid = self.step_id is not None and receivers == 1
-            case RunInboxDeliveryPhase.CONSUMED:
-                valid = receivers == 1
-        if not valid:
-            raise ValueError(
-                "Inbox delivery requires the receiving execution for its phase"
-            )
+    def _validate_receiver(self) -> Self:
+        receivers = (self.read_by_run_id, self.claimed_by).count(None)
+        consumed = self.phase is RunInboxDeliveryPhase.CONSUMED
+        if receivers != (1 if consumed else 2):
+            raise ValueError("Only a consumed delivery names its one receiver")
         return self
 
 
@@ -562,6 +558,7 @@ __all__ = (
     "ChannelMessageData",
     "ChannelMessageDataKind",
     "ChannelMessageMeta",
+    "ChannelMessageOriginView",
     "ChannelMessageReplyParentView",
     "ChannelMessageReplySummaryView",
     "ChannelMessageView",

@@ -557,7 +557,7 @@ class DashboardPluginMessageGuideView(BaseModel):
     """One guide contribution, stated as a rule rather than as an identifier.
 
     The prose a guide produces is computed per Message against live state and is
-    Step instance data; it is never projected here. `injection_rule` is the
+    execution data; it is never projected here. `injection_rule` is the
     author's static statement of the trigger and of what the guide adds.
     """
 
@@ -631,7 +631,7 @@ class DashboardPluginDataPlaneContributionView(BaseModel):
     kind vocabulary is open — a contribution may name a section kind the
     runtime does not own — and this projection only displays what was
     declared. `paths` is empty for a provider source, whose content exists
-    only once the host invokes it for a Step.
+    only once the host invokes it for an Inference.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -651,7 +651,7 @@ class DashboardPluginDataPlaneView(BaseModel):
 class DashboardPluginMemoryView(BaseModel):
     """One memory runtime, stated as a rule rather than as a provider name.
 
-    Recalled text belongs to the Step that recalled it and is never projected
+    Recalled text belongs to the Inference that recalled it and is never projected
     here. `injection_rule` is the author's static statement of where the
     contribution reaches the Agent and when it is computed.
     """
@@ -672,6 +672,34 @@ class DashboardPluginMcpServerView(BaseModel):
     transport: McpTransport
     url: str | None = None
     description: str = ""
+
+
+class PluginDependencyState(StrEnum):
+    """Whether the running Host can use a Plugin's Python dependencies."""
+
+    READY = "ready"
+    MISSING = "missing"
+    INSTALLING = "installing"
+    RESTARTING = "restarting"
+    FAILED = "failed"
+
+
+class PluginDependencyInstallStage(StrEnum):
+    """What a running installation is doing."""
+
+    PACKAGES = "packages"
+    PROVISIONING = "provisioning"
+
+
+class DashboardPluginDependencyView(BaseModel):
+    """One Plugin's declared Python dependencies and their installation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: PluginDependencyState
+    requirements: tuple[str, ...] = ()
+    stage: PluginDependencyInstallStage | None = None
+    failure: str | None = None
 
 
 class DashboardPluginDetailView(BaseModel):
@@ -978,6 +1006,7 @@ __all__ = [
     "DashboardPluginDataPlaneContributionView",
     "DashboardPluginDataPlanePathView",
     "DashboardPluginDataPlaneView",
+    "DashboardPluginDependencyView",
     "DashboardPluginDetailView",
     "DashboardPluginFileEntryView",
     "DashboardPluginHookView",
@@ -1007,6 +1036,8 @@ __all__ = [
     "PluginCatalogVersionView",
     "PluginCatalogView",
     "PluginDeactivatedView",
+    "PluginDependencyInstallStage",
+    "PluginDependencyState",
     "PluginExternalCandidateId",
     "PluginExternalCandidateKind",
     "PluginExternalCandidateReason",

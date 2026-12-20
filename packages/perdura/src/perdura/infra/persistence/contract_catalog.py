@@ -280,7 +280,6 @@ _MESSAGE_LOG_WRITER_PATTERNS = (
 )
 _MESSAGE_LOG_CONTRACT_PATTERNS = (
     *_MESSAGE_LOG_WRITER_PATTERNS,
-    "packages/perdura/src/perdura/infra/diagnostics/persisted_run_projection.py",
     "packages/perdura-abi/src/perdura/abi/context.py",
     "packages/perdura-abi/src/perdura/abi/context_reference.py",
     "packages/perdura-abi/src/perdura/abi/context_resources.py",
@@ -532,8 +531,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 ),
             ),
             compatibility_test_patterns=(
-                "packages/perdura/tests/unit/host/persistence/test_run_projection_storage.py",
-                "packages/perdura/tests/unit/infra/diagnostics/test_persisted_run_projection.py",
                 "packages/perdura/tests/integration/api/test_dashboard_observability_analysis.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_current_store_admission.py",

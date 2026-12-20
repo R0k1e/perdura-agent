@@ -32,6 +32,7 @@ import { builtinDisplayName } from "./PluginCatalogList";
 import { PluginBindingMatrix } from "./PluginBindingMatrix";
 import { PluginConfigurationSection } from "./PluginConfigurationSection";
 import { PluginCapabilitiesSection } from "./PluginCapabilitiesSection";
+import { PluginDependencySection } from "./PluginDependencySection";
 import { hint } from "@/primitives/tooltip";
 
 export function PluginDetailPane({
@@ -136,6 +137,13 @@ export function PluginDetailPane({
   return (
     <article className="plugin-detail-pane" aria-labelledby="plugin-detail-heading">
       <PluginDetailHeader name={family.name} onBack={onBack} version={selectedPackage} state={<Text as="p" role="prose" tone="loud" className="plugin-effective-state">{describeRuntimeFact(effective)}</Text>} />
+      <PluginDependencySection
+        connectionId={connectionId}
+        key={`${family.name}@${selectedPackage.version}`}
+        name={family.name}
+        routeApi={routeApi}
+        version={selectedPackage.version}
+      />
       <PluginConfigurationSection
         connectionId={connectionId}
         name={family.name}

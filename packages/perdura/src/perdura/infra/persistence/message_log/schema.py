@@ -27,7 +27,6 @@ from .history_check import (
     rows_checked_through_on,
 )
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
-from .projection import PROJECTION_TABLE, PROJECTION_TABLE_SQL
 from .receipt_work import (
     RECEIPT_BUCKET_TABLE,
     RECEIPT_BUCKET_TABLE_SQL,
@@ -168,9 +167,7 @@ async def initialize_store(
         await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
         await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
         await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
-        if plan.scope is MessageScope.INSTANCE:
-            await connection.execute(PROJECTION_TABLE_SQL)
-        else:
+        if plan.scope is MessageScope.CONTEXT:
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
@@ -240,11 +237,7 @@ async def initialize_auxiliary_storage(
                 )
             )
             if scope_row[0] == MessageScope.INSTANCE.value:
-                await connection.execute(
-                    PROJECTION_TABLE_SQL.replace(
-                        "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
-                    )
-                )
+                await connection.execute("DROP TABLE IF EXISTS run_projection")
             else:
                 async with connection.execute(
                     "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
@@ -441,7 +434,20 @@ def _validate_store_on_connection(
             ),
         )
     auxiliary_tables = {
-        PROJECTION_TABLE: (PROJECTION_TABLE_SQL, MessageScope.INSTANCE),
+        # Derived rows an earlier release kept; opening the store drops them.
+        "run_projection": (
+            """
+            CREATE TABLE run_projection (
+                context_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                provisioning_message_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                PRIMARY KEY (context_id, run_id)
+            )
+            """,
+            MessageScope.INSTANCE,
+        ),
         RECEIPT_WORK_TABLE: (RECEIPT_WORK_TABLE_SQL, MessageScope.CONTEXT),
         RECEIPT_BUCKET_TABLE: (RECEIPT_BUCKET_TABLE_SQL, MessageScope.CONTEXT),
         HISTORY_CHECK_TABLE: (HISTORY_CHECK_TABLE_SQL, None),

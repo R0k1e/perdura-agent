@@ -186,7 +186,6 @@ async def test_native_recorded_run_retains_exact_step_and_attempt_after_sqlite_r
                 state=recovered,
                 execution=context_family((recovered,), context_id),
                 inference=inference,
-                step_contexts=(),
             )
             (step,) = recorded.steps()
             assert (

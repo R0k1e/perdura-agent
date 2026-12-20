@@ -235,7 +235,7 @@ async def _named_context(host: LaneHost) -> JsonObject:
     assert created.status_code == 200, created.text
     owner = created.json()["context_id"]
     await _wait_for_opening_run(host, owner)
-    runs = await host.http.get(f"/ui-api/v1/contexts/{owner}/runs")
+    runs = await host.http.get(f"/ui-api/v1/contexts/{owner}/inferences")
     retried = await host.http.post("/ui-api/v1/contexts", json=body, headers=headers)
     conflict = await host.http.post(
         "/ui-api/v1/contexts", json={"name": "Another work"}, headers=headers
@@ -252,7 +252,7 @@ async def _named_context(host: LaneHost) -> JsonObject:
     )
     assert without_instructions.status_code == 200, without_instructions.text
     without_instructions_runs = await host.http.get(
-        f"/ui-api/v1/contexts/{without_instructions.json()['context_id']}/runs"
+        f"/ui-api/v1/contexts/{without_instructions.json()['context_id']}/inferences"
     )
     return {
         "personal_context_id": personal["context_id"],
@@ -275,7 +275,7 @@ async def _automatic_title(host: LaneHost, index: int, instructions: str) -> Jso
     assert response.status_code == 200, response.text
     owner = response.json()["context_id"]
     await _wait_for_opening_run(host, owner)
-    runs = await host.http.get(f"/ui-api/v1/contexts/{owner}/runs")
+    runs = await host.http.get(f"/ui-api/v1/contexts/{owner}/inferences")
     return {"created": _response(response), "runs": _response(runs)}
 
 
@@ -470,7 +470,7 @@ async def test_dashboard_create_retry_preserves_instructions_and_manual_title_af
             context = created.json()
             path = f"/ui-api/v1/contexts/{context['context_id']}"
             await _wait_for_opening_run(host, context["context_id"])
-            started = await host.http.get(f"{path}/runs")
+            started = await host.http.get(f"{path}/inferences")
             assert started.status_code == 200, started.text
             assert len(started.json()["items"]) >= 1
             retried = await host.http.post(

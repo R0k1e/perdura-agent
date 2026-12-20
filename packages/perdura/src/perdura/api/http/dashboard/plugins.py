@@ -31,6 +31,7 @@ from perdura.contracts.dashboard.plugins import (
     DashboardIMTestResultView,
     DashboardPluginCatalogView,
     DashboardPluginConfigView,
+    DashboardPluginDependencyView,
     DashboardPluginDetailView,
     DashboardPluginOptionsCatalogView,
     DashboardPluginPortListView,
@@ -353,6 +354,43 @@ async def get_plugin_ports(
     context = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request, services.plugins.dashboard_ports(context, name)
+    )
+
+
+@router.get(
+    "/{name}/{version}/dependencies", response_model=DashboardPluginDependencyView
+)
+async def get_plugin_dependencies(
+    name: str,
+    version: str,
+    request: Request,
+    services: ApplicationServicesDep,
+) -> DashboardPluginDependencyView:
+    context = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        services.plugins.dashboard_plugin_dependencies(
+            context, services.runtime, name, version
+        ),
+    )
+
+
+@router.post(
+    "/{name}/{version}/dependencies/install",
+    response_model=DashboardPluginDependencyView,
+)
+async def install_plugin_dependencies(
+    name: str,
+    version: str,
+    request: Request,
+    services: ApplicationServicesDep,
+    context: DashboardMutationContextDep,
+) -> DashboardPluginDependencyView:
+    return await invoke_application(
+        request,
+        services.plugins.dashboard_install_dependencies(
+            context, services.runtime, name, version
+        ),
     )
 
 

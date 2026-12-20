@@ -56,7 +56,7 @@ function messageEvent(ordinal: number): ChannelChatEventViewModel {
     senderName: "Agent",
     sentAt: 1_000 + ordinal,
     sentAtLabel: "Now",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],

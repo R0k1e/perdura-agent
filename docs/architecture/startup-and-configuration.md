@@ -142,8 +142,8 @@ roots. [Plugin system](plugin-system.md) owns declaration admission and runtime
 factory scope.
 
 Host browser readiness still precedes catalog publication. The Playwright
-package, installed on demand into the Instance (`perdura plugin-deps install
-tool-browser`), discovers its Chromium path; a Host without the package starts,
+package, installed on demand into the Instance from the Plugin's page or with
+`perdura plugin-deps install tool-browser`, discovers its Chromium path; a Host without the package starts,
 withdraws the browser module and logs that command. Only successful launch results
 may be reused within the process, after rechecking the executable, interpreter,
 package, platform and launch environment identities. Changes, missing files

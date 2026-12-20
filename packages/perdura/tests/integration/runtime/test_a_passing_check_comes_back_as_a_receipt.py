@@ -15,15 +15,13 @@ from pathlib import Path
 import pytest
 from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.queued_inference import execute_python_turn
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     observed_once,
     scripted_agent_host,
 )
 from perdura.abi.json import JsonObject
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
 from perdura.kernel.execution.step_report import STEP_REPORT
 
@@ -106,15 +104,13 @@ async def _observed_run(
     )
 
 
-async def _step_context(
-    report: JsonObject, step_index: int
-) -> DashboardStepFullContextView:
+async def _step_context(report: JsonObject, step_index: int) -> RecordedStepPrompt:
     contexts = report["contexts"]
     assert isinstance(contexts, dict)
-    return DashboardStepFullContextView.model_validate(contexts[str(step_index)])
+    return RecordedStepPrompt.model_validate(contexts[str(step_index)])
 
 
-def _the_one_receipt(context: DashboardStepFullContextView) -> JsonObject:
+def _the_one_receipt(context: RecordedStepPrompt) -> JsonObject:
     """The single check receipt in this Step's recorded mailbox."""
 
     assert context.mailbox_items is not None

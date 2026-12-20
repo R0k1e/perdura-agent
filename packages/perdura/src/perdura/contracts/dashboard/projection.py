@@ -3,16 +3,16 @@
 from enum import StrEnum
 
 from perdura.contracts.messaging.cursor import MessageLogCursor
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, RunId
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class DashboardQueryFamily(StrEnum):
     CONTEXTS = "contexts"
     CONTEXT_DETAIL = "context_detail"
-    RUNS = "runs"
-    RUN_DETAIL = "run_detail"
-    STEPS = "steps"
+    INFERENCES = "inferences"
+    INFERENCE_DETAIL = "inference_detail"
+    CODE_RUNS = "code_runs"
     CONVERSATION = "conversation"
     ATTENTION = "attention"
     RESULTS = "results"
@@ -42,7 +42,6 @@ class DashboardProjectionEvent(BaseModel):
         ),
     )
     run_id: RunId | None = None
-    step_id: StepId | None = None
     families: tuple[DashboardQueryFamily, ...] = Field(
         description="The query families this event can change."
     )

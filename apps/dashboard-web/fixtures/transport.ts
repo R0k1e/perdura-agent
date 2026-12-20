@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { apiErrorFromResponse } from "@/infra/platform/apiError";
 import type { ApiClient } from "@/infra/platform/apiClient";
-import { DashboardContextRequestView, DashboardContextSummaryView, DashboardContextStepPage, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
-import { DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardRunStepPage, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption } from "@/generated/ui/schemas";
+import { DashboardContextRequestView, DashboardContextSummaryView, DashboardCodeRunDetailView, DashboardCodeRunFilesView, DashboardCodeRunPage, DashboardCodeRunPromptView, DashboardCodeRunView, DashboardInferenceDetailView, DashboardNamespaceView, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
+import { DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption } from "@/generated/ui/schemas";
 import { DEMO_BACKEND_SECTIONS } from "@/domains/settings/__tests__/backendSectionFixtures";
 import supplierReport from "./resources/supplier-comparison.html?raw";
 import investmentTool from "./resources/investment-bot.html?raw";
@@ -35,13 +35,13 @@ let activity = valid("workspace.json activity", DashboardWorkActivityPage, fixtu
 const overviewReview = fixtureMode === "overview-review";
 const reviewPlan = details.slice(0, 2).map((item) => ({ ...item, context_id: "personal", phase: "completed" as const }));
 if (overviewReview) {
-  const template = activity.items.find(item => item.kind === "step");
-  if (template === undefined) throw new Error("Overview review requires a recorded Step");
+  const template = activity.items.find(item => item.kind === "code_run");
+  if (template === undefined) throw new Error("Overview review requires a recorded CodeRun");
   activity.items.unshift(...[1, 2].map(index => ({
-    ...template, kind: "run_returned" as const, context_id: "personal", message_id: `personal-return-${index}`,
-    run_id: `personal-run-${index}`, recorded_at: now - index, run_title: `核对资料 ${index}`,
+    ...template, kind: "inference_returned" as const, context_id: "personal", message_id: `personal-return-${index}`,
+    run_id: `personal-run-${index}`, recorded_at: now - index, inference_title: `核对资料 ${index}`,
     trigger: "message" as const, produced: false, result_count: 0,
-    detail: { ...template.detail, context_id: "personal", run_id: `personal-run-${index}` },
+    detail: { kind: "inference" as const, observation: template.detail.observation, context_id: "personal", run_id: `personal-run-${index}` },
   })));
 }
 if (fixtureMode === "long-cancellation") {
@@ -66,7 +66,7 @@ if (fixtureMode === "activity-volume") {
   if (template === undefined || sourceItem === undefined) throw new Error("High-volume fixture requires an owned completion example");
   activity.items.push(...Array.from({ length: 1250 }, (_, index) => {
     const messageId = `volume-${index}`, workItemId = `volume-work-${index}`;
-    const item = valid(`volume plan ${index}`, DashboardContextWorkItemDetailView, { ...sourceItem, work_item_id: workItemId, steps: [], activity_steps: [], result_ids: [] });
+    const item = valid(`volume plan ${index}`, DashboardContextWorkItemDetailView, { ...sourceItem, work_item_id: workItemId, code_runs: [], result_ids: [] });
     details.push(item);
     return valid(`volume completion ${index}`, DashboardWorkActivityWorkChange, {
       ...template, message_id: messageId, source_seq: 100 + index, recorded_at: now - index,
@@ -130,10 +130,19 @@ if (overviewReview) {
     settled_at: now - index, failure: null,
   })));
 }
-const reviewStep = { context_id: "supplier", run_id: "supplier-run-1", step_id: "step-3" };
-const reviewStepSummary = { ...reviewStep, step_seq: 3, admitted_at: now - 790, settled_at: now - 784, status: "completed", agent_summary: "核对报价并记录待确认的交付条件", input_tokens: 56300, output_tokens: 111 };
+const reviewCodeRun = { context_id: "supplier", run_id: "supplier-run-1", code_run_id: "code-run-3" };
 const reviewCode = "await me.mailbox[2][0].reply('已核对三家供应商的含税价格和交付时间。剩余的问题是送货范围、最小订单量以及退货条件，确认后就能确定采购建议。')\nawait suspend()";
-const failedSteps = new Map([["reports-run", [{ context_id: "reports", run_id: "reports-run", step_id: "reports-step-1", step_seq: 0, admitted_at: now - 790, settled_at: now - 400, status: "failed" as const, agent_summary: "汇总本月数据并生成报告" }]]]);
+const codeRunDefaults = { origin: "inference", started_at: null, settled_at: null } as const;
+/** Every CodeRun of one Context, from the recorded activity and the fixture's failed workspace. */
+function contextCodeRuns(id: string) {
+  const recorded = activity.items.flatMap(item => item.kind === "code_run" && item.context_id === id ? [{
+    ...codeRunDefaults, context_id: id, run_id: item.run_id, code_run_id: item.code_run_id, number: item.number, title: item.title ?? null,
+    submitted_at: item.recorded_at, started_at: item.recorded_at, settled_at: item.terminal?.recorded_at ?? null, status: item.terminal?.status ?? "running",
+    ...(fixtureMode === "owner-review" && item.code_run_id === reviewCodeRun.code_run_id ? { status: "succeeded", settled_at: now - 784, title: "核对报价并记录待确认的交付条件", usage: { model_id: "fixture-model", input_tokens: 56300, output_tokens: 111 } } : {}),
+  }] : []);
+  const failed = id === "reports" ? [{ ...codeRunDefaults, context_id: id, run_id: "reports-run", code_run_id: "reports-code-run-1", number: 0, title: "汇总本月数据并生成报告", submitted_at: now - 790, started_at: now - 780, settled_at: now - 400, status: "failed", error: "The report service did not answer." }] : [];
+  return [...recorded, ...failed].map(item => valid("CodeRun", DashboardCodeRunView, item)).sort((left, right) => left.number - right.number);
+}
 // A workspace app the Apps center lists and its workspace's Applications page renders; its page is inline, so the frame makes no network request.
 // The frame appends a revision query to its address; the trailing comment opener keeps that text out of the rendered page.
 const viewed = new Map<string, number>();
@@ -277,8 +286,8 @@ if (fixtureMode === "first-run") {
 }
 // An Agent that writes its files' absolute Host paths and Markdown into its message; the Host places the paths it owns.
 const FIXTURE_WORKSPACE_ROOT = "/private/tmp/perdura/instance4/contexts/supplier/workspace";
-function withOrigin(message: ReturnType<typeof row>, origin: { context_id: string; run_id: string; step_id: string }) { return { ...message, meta: { ...message.meta, origin } }; }
-if (fixtureMode === "message-paths") messages.supplier.push(withOrigin(row("paths", `## 对比完成\n\n[comparison.md](reports/comparison.md) **Path:** ${FIXTURE_WORKSPACE_ROOT}/reports/comparison.md\n\n- 报价表 \`${FIXTURE_WORKSPACE_ROOT}/supplier-quotes.csv\`\n- 外部文件 /srv/archive/notes.txt`), { context_id: "supplier", run_id: "supplier-run-1", step_id: "step-3" }));
+function withOrigin(message: ReturnType<typeof row>, origin: { context_id: string; run_id: string; code_run_id: string }) { return { ...message, meta: { ...message.meta, origin } }; }
+if (fixtureMode === "message-paths") messages.supplier.push(withOrigin(row("paths", `## 对比完成\n\n[comparison.md](reports/comparison.md) **Path:** ${FIXTURE_WORKSPACE_ROOT}/reports/comparison.md\n\n- 报价表 \`${FIXTURE_WORKSPACE_ROOT}/supplier-quotes.csv\`\n- 外部文件 /srv/archive/notes.txt`), { context_id: "supplier", run_id: "supplier-run-1", code_run_id: "code-run-3" }));
 const unreadReplies = new Set(firstRun ? [] : ["personal", "archive", ...(fixtureMode === "message-paths" || fixtureMode === "unread-landing") ? ["supplier"] : []]);
 const seenThrough = new Map<string, string>();
 Object.defineProperty(window, "fixtureSeenThrough", { get: () => Object.fromEntries(seenThrough) });
@@ -353,7 +362,7 @@ function progress(id: string) { return valid("DashboardContextProgressView", Das
 }] : [], attention_run_id: failedRun(id)?.run_id ?? null, plan_counts: id === "supplier" ? { completed: details.filter(item => item.phase === "completed").length, total: details.length } : overviewReview && id === "personal" ? { completed: reviewPlan.length, total: reviewPlan.length } : null }); }
 // A directory row carries the Context's listing facts, not its detail-only fields; a reclaimed workspace has no active work.
 function directory() { return contexts.map(item => fixtureMode === "unavailable-workspace" && item.context_id === "supplier" ? { context_id: item.context_id, title: item.title, instructions: null, layer: item.layer, parent_context_id: item.parent_context_id, lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "Context current state is unavailable", unavailable_context_id: item.context_id, ...Object.fromEntries(Object.entries(typedOwner).map(([key, value]) => [`unavailable_${key}`, value])) } : availableDirectoryItem(item)); }
-function availableDirectoryItem({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, reopens_on_message }: (typeof contexts)[number]) { return ({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, availability: "available", ...directoryUnread(context_id), pending_request_count: pending(context_id).length, active_work_item_count: context_id === "supplier" ? 18 : layer === "personal" || reopens_on_message ? 0 : 1, result_head_count: results.filter(result => result.context_id === context_id).length, failed_run_count: failedRun(context_id) === undefined ? 0 : 1, latest_step_activity_at: now - 60, latest_run: lifecycle === "open" ? runs.find(run => run.context_id === context_id) ?? null : null }); }
+function availableDirectoryItem({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, reopens_on_message }: (typeof contexts)[number]) { return ({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, availability: "available", ...directoryUnread(context_id), pending_request_count: pending(context_id).length, active_work_item_count: context_id === "supplier" ? 18 : layer === "personal" || reopens_on_message ? 0 : 1, result_head_count: results.filter(result => result.context_id === context_id).length, failed_run_count: failedRun(context_id) === undefined ? 0 : 1, latest_activity_at: now - 60, latest_run: lifecycle === "open" ? runs.find(run => run.context_id === context_id) ?? null : null }); }
 function directoryUnread(id: string) {
   const replies = unreadMessages(id);
   return replies.length === 0 ? {} : {
@@ -374,9 +383,9 @@ function receiptPeriod(params: URLSearchParams) {
   const facts = emptyReceipts ? [] : activity.items.filter(item => inside(item.recorded_at));
   const replies = contexts.flatMap(context => agentReplies(context.context_id)).filter(reply => inside(reply.created_at));
   const times = [...facts.map(fact => fact.recorded_at), ...replies.map(reply => reply.created_at), ...results.filter(result => inside(result.committed_at)).map(result => result.committed_at)];
-  const steps = facts.filter(fact => fact.kind === "step").length;
+  const codeRuns = facts.filter(fact => fact.kind === "code_run").length;
   return valid("receipt period", DashboardReceiptPeriod, {
-    step_count: steps, active_seconds: steps * 20, input_tokens: steps * 32_000, output_tokens: steps * 410, cost_basis: headerReview ? "subscription" : "estimated", cost: steps * (headerReview ? 0.02575 : 0.02),
+    code_run_count: codeRuns, active_seconds: codeRuns * 20, input_tokens: codeRuns * 32_000, output_tokens: codeRuns * 410, cost_basis: headerReview ? "subscription" : "estimated", cost: codeRuns * (headerReview ? 0.02575 : 0.02),
     received_count: replies.length, answered_count: facts.filter(fact => fact.kind === "interaction_response").length,
     recorded_days: (days ?? []).filter((day, index) => times.some(at => at >= day && at < ((days ?? [])[index + 1] ?? until))),
   });
@@ -386,7 +395,7 @@ function receiptRows(id: string, contextInstructions: string) {
   const emptySummary = {
     context_id: id, cursor: "1", observed_at: now,
     created_at: null, outcome_at: null, elapsed_seconds: 0,
-    waiting_on_person_seconds: 0, active_seconds: 0, step_count: 0,
+    waiting_on_person_seconds: 0, active_seconds: 0, code_run_count: 0,
     request_count: 0, open_request_count: 0, input_tokens: 0, output_tokens: 0,
     cost_basis: "billed", cost: 0,
   };
@@ -402,7 +411,7 @@ function receiptRows(id: string, contextInstructions: string) {
   const uncountedTitle = "Confirm invoice totals";
   const countedTitle = "Reconcile delivery charges";
   if (headerReview && id === "supplier") {
-    byId.set("no-counted-step", { goal: uncountedTitle, phase: "completed" });
+    byId.set("no-counted-code-run", { goal: uncountedTitle, phase: "completed" });
     byId.set("counted-zero-cost", { goal: countedTitle, phase: "completed" });
   }
   const run = runs.find(item => item.context_id === id);
@@ -414,17 +423,17 @@ function receiptRows(id: string, contextInstructions: string) {
     const submitted = owned.filter(result => result.work_item_id === work_item_id).map(resultWithSeen);
     const facts = activity.items.filter(item => item.context_id === id && "work_item_ids" in item && item.work_item_ids.includes(work_item_id));
     const delivered = phase === "completed";
-    const sampleAt = work_item_id === "no-counted-step" ? now - 2 : work_item_id === "counted-zero-cost" ? now - 1 : null;
+    const sampleAt = work_item_id === "no-counted-code-run" ? now - 2 : work_item_id === "counted-zero-cost" ? now - 1 : null;
     const at = sampleAt ?? (Math.max(0, ...submitted.map(result => result.committed_at), ...facts.map(item => item.recorded_at)) || (run?.admitted_at ?? now));
-    const sampleSummary = headerReview && work_item_id === "no-counted-step" ? { elapsed_seconds: 0, active_seconds: 0, step_count: 0 }
-      : headerReview && work_item_id === "counted-zero-cost" ? { elapsed_seconds: 20, active_seconds: 12, step_count: 1 } : undefined;
+    const sampleSummary = headerReview && work_item_id === "no-counted-code-run" ? { elapsed_seconds: 0, active_seconds: 0, code_run_count: 0 }
+      : headerReview && work_item_id === "counted-zero-cost" ? { elapsed_seconds: 20, active_seconds: 12, code_run_count: 1 } : undefined;
     const decisions = phase === "active" ? requests : [];
     const unread = work_item_id === "supplier-plan-10" ? unreadMessages(id) : [];
     return valid("receipt row", DashboardReceiptRow, {
       context_id: id, work_item_id, goal, phase, updated_at: at,
       summary: example?.summary ?? { ...emptySummary, created_at: Math.min(at, run?.admitted_at ?? at),
         outcome_at: delivered ? at : null,
-        elapsed_seconds: Math.max(0, at - (run?.admitted_at ?? at)), step_count: facts.filter(item => item.kind === "step").length, ...sampleSummary },
+        elapsed_seconds: Math.max(0, at - (run?.admitted_at ?? at)), code_run_count: facts.filter(item => item.kind === "code_run").length, ...sampleSummary },
       outcome: decisions.length > 0 ? "needs_you" : delivered ? "delivered" : phase === "active" && run?.phase !== "failed" ? "running" : "not_finished",
       latest_run: phase === "active" ? run : null, results: submitted, pending_requests: decisions,
       unread_message_count: unread.length, latest_unread_excerpt: unread.at(-1)?.data.text,
@@ -434,18 +443,18 @@ function receiptRows(id: string, contextInstructions: string) {
   });
   const totals = example?.summary ?? { ...emptySummary,
     elapsed_seconds: items.reduce((sum, item) => sum + (item.summary.elapsed_seconds ?? 0), 0),
-    step_count: items.reduce((sum, item) => sum + item.summary.step_count, 0),
-    input_tokens: items.reduce((sum, item) => sum + item.summary.step_count * 32_000, 0),
-    output_tokens: items.reduce((sum, item) => sum + item.summary.step_count * 410, 0),
+    code_run_count: items.reduce((sum, item) => sum + item.summary.code_run_count, 0),
+    input_tokens: items.reduce((sum, item) => sum + item.summary.code_run_count * 32_000, 0),
+    output_tokens: items.reduce((sum, item) => sum + item.summary.code_run_count * 410, 0),
   };
   return { items, totals, unattributed: emptySummary };
 }
 
-/** Personal answers requests itself: its Steps belong to no Work item. */
+/** Personal answers requests itself: its CodeRuns belong to no Work item. */
 function personalReceiptRows(id: string) {
-  const steps = emptyReceipts ? 0 : activity.items.filter(item => item.context_id === id && item.kind === "step").length;
+  const codeRuns = emptyReceipts ? 0 : activity.items.filter(item => item.context_id === id && item.kind === "code_run").length;
   const { totals } = receiptRows(id, "");
-  const unattributed = { ...totals, active_seconds: steps * 20, step_count: steps, cost_basis: steps === 0 ? "unknown" : "estimated", cost: steps === 0 ? null : steps * 0.02 };
+  const unattributed = { ...totals, active_seconds: codeRuns * 20, code_run_count: codeRuns, cost_basis: codeRuns === 0 ? "unknown" : "estimated", cost: codeRuns === 0 ? null : codeRuns * 0.02 };
   return { items: [], totals: unattributed, unattributed };
 }
 
@@ -603,7 +612,7 @@ export const fixtureApi: ApiClient = {
         activity: id === receipt?.summary.context_id ? receipt.activity.items : activity.items.filter(fact =>
           fact.context_id === id && ("work_item_ids" in fact && fact.work_item_ids.includes(item.work_item_id)
             || fact.kind === "result_submission" && fact.work_item_id === item.work_item_id)),
-        step_counts: {}, stopped_run: null, cancellation_note: null, compatibility: true,
+        code_run_counts: {}, stopped_run: null, cancellation_note: null, compatibility: true,
       });
     }
   }
@@ -619,7 +628,7 @@ export const fixtureApi: ApiClient = {
         const trigger = manyWorkspaces && index >= 4 && index < 10;
         return [{
           context_id: item.context_id, updated_at: now - index * 60, working,
-          totals: { active_seconds: totals.active_seconds, cost: totals.cost, cost_basis: totals.cost_basis, step_count: totals.step_count, input_tokens: totals.input_tokens, output_tokens: totals.output_tokens, received_count: 0, answered_count: 0 },
+          totals: { active_seconds: totals.active_seconds, cost: totals.cost, cost_basis: totals.cost_basis, code_run_count: totals.code_run_count, input_tokens: totals.input_tokens, output_tokens: totals.output_tokens, received_count: 0, answered_count: 0 },
           work: working ? { context_id: item.context_id, work_item_id: item.context_id + "-work", goal,
             activity: manyWorkspaces ? [((result) => ({
               kind: "result_submission" as const, category: "results" as const, context_id: item.context_id, message_id: item.context_id + "-draft", source_seq: 2, recorded_at: result.committed_at,
@@ -656,36 +665,28 @@ export const fixtureApi: ApiClient = {
     data = { context_id: id, control_revision: revision + 1, status: "working" };
   }
   else if (/:(pause|resume|cancel)$/.test(path)) { control.set(id, path.endsWith(":pause") ? "paused" : "working");data = { context_id: id, control_revision: 2, status: control.get(id) }; }
-  else if (path.includes("/steps/")) {
-    const stepId = path.match(/steps\/([^/]+)/)?.[1] ?? "step-3", step = activity.items.find(item => item.kind === "step" && item.step_id === stepId), runId = path.match(/runs\/([^/]+)/)?.[1] ?? "supplier-run-1", failedStep = failedSteps.get(runId)?.find(item => item.step_id === stepId);
-    const seq = step?.kind === "step" ? step.step_seq : 3;
-    if (path.endsWith("/detail")) data = failedStep === undefined
-      ? { status: "completed", canonical_code: fixtureMode === "owner-review" ? reviewCode : "# Compare the recorded supplier quotes\nprint('Comparison complete')", agent_summary: step?.kind === "step" ? step.intent_summary : null, text_output: { text: "处理已完成", total_characters: 5, omitted_characters: 0 } }
-      : { status: failedStep.status, canonical_code: "# Summarise this month's figures into the report\nreport = summarise(load_month('2026-10'))", agent_summary: failedStep.agent_summary, text_output: { text: "模型请求失败，报告未生成。", total_characters: 13, omitted_characters: 0 } };
-    else if (path.endsWith("/full-context")) data = { context_id: id, run_id: runId, step_id: stepId, step_seq: seq, availability: "unavailable", unavailable_reason: "agent_prompt_snapshot_not_recorded", data_plane_sections: null, full_context: [], memory_root: null, model_id: null, operation_id: null, operation_outcome: null, operation_phase: null, parser_version: null, ...(fixtureMode === "owner-review" ? { state_form: "changes" } : {}) };
-    else if (path.endsWith("/evidence")) data = { context_id: id, run_id: runId, step_id: stepId, cursor: "1", observed_at: now, captured_changes: [], touched_file_count: 0, touched_files: [], touched_files_truncated: false };
-    else data = failedStep ?? { context_id: id, run_id: runId, step_id: stepId, step_seq: seq, admitted_at: step?.recorded_at ?? now, settled_at: now, status: "completed", agent_summary: step?.kind === "step" ? step.intent_summary : null };
-  }
-  else if (path.endsWith("/steps")) {
-    const runId = path.match(/runs\/([^/]+)\/steps$/)?.[1];
-    const steps = activity.items.flatMap(item => item.kind === "step" && item.context_id === id ? [{
-      context_id: id, run_id: item.run_id, step_id: item.step_id, step_seq: item.step_seq,
-      admitted_at: item.recorded_at, settled_at: item.terminal?.recorded_at ?? null,
-      status: item.terminal?.kind ?? "completed", agent_summary: item.intent_summary,
-    }] : []).concat([...failedSteps.values()].flat().filter(step => step.context_id === id))
-      .sort((left, right) => left.step_seq - right.step_seq);
-    if (runId === undefined) {
-      const after = Number(url.searchParams.get("after_seq") ?? -1), limit = Number(url.searchParams.get("limit") ?? 100);
-      const remaining = steps.filter(step => step.step_seq > after);
-      const items = remaining.slice(0, limit);
-      data = valid("workspace Steps", DashboardContextStepPage, {
-        context_id: id, items, next_after_seq: remaining.length > items.length ? items.at(-1)?.step_seq : null, total: steps.length,
+  else if (path.includes("/code-runs/")) {
+    const codeRunId = path.match(/code-runs\/([^/]+)/)?.[1] ?? "", codeRun = contextCodeRuns(id).find(item => item.code_run_id === codeRunId);
+    if (codeRun === undefined) return new Response(null, { status: 404 });
+    if (path.endsWith("/prompt")) data = valid("CodeRun prompt", DashboardCodeRunPromptView, { context_id: id, code_run_id: codeRunId, messages: null });
+    else if (path.endsWith("/files")) data = valid("CodeRun files", DashboardCodeRunFilesView, { context_id: id, code_run_id: codeRunId, changes: [], touched_file_count: 0, touched_files: [], touched_files_truncated: false });
+    else {
+      const failed = codeRun.status === "failed";
+      data = valid("CodeRun detail", DashboardCodeRunDetailView, {
+        code_run: codeRun, cursor: "1", observed_at: now,
+        code: failed ? "# Summarise this month's figures into the report\nreport = summarise(load_month('2026-10'))" : fixtureMode === "owner-review" ? reviewCode : "# Compare the recorded supplier quotes\nprint('Comparison complete')",
+        stdout: { text: failed ? "模型请求失败，报告未生成。" : "处理已完成" },
+        error: failed ? { summary: "The report service did not answer.", executed_line_count: 1 } : null,
       });
-    } else {
-      const items = fixtureMode === "owner-review" && runId === reviewStep.run_id ? [reviewStepSummary] : steps.filter(step => step.run_id === runId);
-      data = valid("Run Steps", DashboardRunStepPage, { context_id: id, run_id: runId, items, next_after: null });
     }
   }
+  else if (path.endsWith("/code-runs")) {
+    const runId = url.searchParams.get("run_id"), after = Number(url.searchParams.get("after") ?? -1), limit = Number(url.searchParams.get("limit") ?? 100);
+    const codeRuns = contextCodeRuns(id).filter(codeRun => runId === null || codeRun.run_id === runId);
+    const remaining = codeRuns.filter(codeRun => codeRun.number > after), items = remaining.slice(0, limit);
+    data = valid("CodeRuns", DashboardCodeRunPage, { context_id: id, run_id: runId, items, total: codeRuns.length, next_after: remaining.length > items.length ? items.at(-1)?.number ?? null : null });
+  }
+  else if (path.endsWith("/namespace")) data = valid("namespace", DashboardNamespaceView, { context_id: id, cursor: "1", observed_at: now, left_by: id === "supplier" ? reviewCodeRun : null, ...(id === "supplier" ? { total_bytes: 74, variables: [{ name: "quotes", type_label: "list", excerpt: "[...3 items]", estimated_bytes: 74, written_by: reviewCodeRun, written_by_title: "核对报价" }] } : {}) });
   else if (path.endsWith("/files/links")) data = (body as { destinations: string[] }).destinations.map(destination => destination.startsWith(FIXTURE_WORKSPACE_ROOT + "/") ? { destination, root: "workspace", path: destination.slice(FIXTURE_WORKSPACE_ROOT.length + 1) } : destination.startsWith("/") ? { destination, root: null, path: destination } : { destination, root: "workspace", path: destination });
   else if (path.endsWith("/files/roots")) data = { context_id: id, run_id: null, cursor: "1", observed_at: now, roots: [{ root: "workspace", access: "read_write" }] };
   else if (path.endsWith("/memory")) data = { context_id: id, memory_root: null, available: false, section: null };
@@ -716,19 +717,20 @@ export const fixtureApi: ApiClient = {
   else if (path.endsWith("/messages")) data = { messages: [...messages[id]].reverse(), has_more: false, next_cursor: null, stream_cursor: "1" };
   else if (path.endsWith("/channels/messages/respond") && init?.method === "POST") { const response = responseBody.parse(body);answered.add(response.reply_to_message_id);messages[id] = messages[id].map(message => { const record = z.object({ message_id: z.string(), data: z.record(z.string(), z.unknown()) }).passthrough().parse(message);return record.message_id === response.reply_to_message_id ? { ...record, data: { ...record.data, lifecycle: { state: "answered", delivery_id: "fixture", provider_message_id: "fixture" } } } : message; });messages[id].push({ ...row("response-" + messages[id].length, "", true), data: { kind: "interaction_response", response: response.response }, meta: { ...row("", "", true).meta, name: "interaction.response", reply_parent: { message_id: response.reply_to_message_id, preview: requests[Number(response.reply_to_message_id.split("-").at(-1))]?.title ?? "请求", sender_identity: row("", "").meta.sender_identity } } });data = { context_id: id, run_id: "supplier-run-1", status: "ok", message_id: "response-" + (messages[id].length - 1) }; }
   else if (path.endsWith("/read")) return new Response(null, { status: 204 });
-  else if (path === "/ui-api/v1/contexts/reports/runs/reports-run/diagnosis" && fixtureMode === "internal-failure") {
+  else if (path === "/ui-api/v1/contexts/reports/inferences/reports-run/diagnosis" && fixtureMode === "internal-failure") {
     return new Response("Fixture diagnosis", { headers: { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="reports-run.zip"' } });
   }
-  else if (/\/runs\/[^/]+$/.test(path)) {
+  else if (/\/inferences\/[^/]+$/.test(path)) {
     const run = runs.find(run => run.context_id === id);
-    const review = fixtureMode === "owner-review" && run?.run_id === reviewStep.run_id;
-    data = { context_id: id, run_id: run?.run_id ?? "supplier-run-1",
+    const review = fixtureMode === "owner-review" && run?.run_id === reviewCodeRun.run_id;
+    const codeRuns = contextCodeRuns(id).filter(codeRun => codeRun.run_id === run?.run_id);
+    data = valid("Inference", DashboardInferenceDetailView, { context_id: id, run_id: run?.run_id ?? "supplier-run-1",
       run: review ? { ...run, phase: "waiting", settled_at: now - 784, trigger_excerpt: "送货范围和退货条件确认了吗？" } : run,
-      cursor: "1", observed_at: now, observed_namespace_step: review ? reviewStep : null, step_count: review ? 1 : 0, steps: review ? [reviewStep] : [],
+      cursor: "1", observed_at: now, turn_count: codeRuns.length, code_run_count: codeRuns.length, failed_code_run_count: codeRuns.filter(codeRun => codeRun.status === "failed").length, active_code_run_count: codeRuns.filter(codeRun => codeRun.status === "running").length,
       naming_usage: review ? { model_id: "fixture-model", input_tokens: 65, output_tokens: 52 } : null,
-      configuration: { lineage: [], permission_scopes: [], plugins: [], secrets: [], setting_origins: [], settings: ExecutionSettings.parse({}) } };
+      configuration: { lineage: [], permission_scopes: [], plugins: [], secrets: [], setting_origins: [], settings: ExecutionSettings.parse({}) } });
   }
-  else if (path.endsWith("/runs")) data = { context_id: id, cursor: "1", observed_at: now, items: runs.filter(run => run.context_id === id), next_cursor: null };
+  else if (path.endsWith("/inferences")) data = { context_id: id, cursor: "1", observed_at: now, items: runs.filter(run => run.context_id === id), next_cursor: null };
   else if (path.includes("/work-items/")) data = details.find(item => item.work_item_id === path.split("/").at(-1));
   else if (path.endsWith("/workspace-results")) data = valid("DashboardWorkspaceResultListView", DashboardWorkspaceResultListView, { workspace_context_id: id, observed_at: now, sources: [{ context_id: id, cursor: "1" }], items: results.filter(result => result.context_id === id).map(resultWithSeen) });
 
@@ -780,7 +782,7 @@ export const fixtureApi: ApiClient = {
       (!firstRun && (global || item.context_id === id)) &&
       (query.since == null || item.recorded_at >= query.since) &&
       (query.until == null || item.recorded_at < query.until) &&
-      (query.filter === "all" || query.filter === "work" || query.filter === "replies" && item.kind === "run_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "run_returned" || item.kind === "step_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled"].includes(item.message_name)) || query.filter === "steps" && ["step", "step_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
+      (query.filter === "all" || query.filter === "work" || query.filter === "inferences" && item.kind === "inference_returned" || query.filter === "replies" && item.kind === "inference_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "inference_returned" || item.kind === "code_run_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled"].includes(item.message_name)) || query.filter === "code_runs" && ["code_run", "code_run_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
     ).sort((left, right) => right.recorded_at - left.recorded_at);
     const cursor = query.cursor;
     const offset = global && cursor !== null && cursor !== undefined && typeof cursor !== "string"
@@ -790,9 +792,9 @@ export const fixtureApi: ApiClient = {
     const last = pageItems.at(-1);
     const sources = firstRun ? [] : [...new Set(["supplier", ...items.map(item => item.context_id)])].filter(contextId => workspaceOwners === null || workspaceOwners.has(contextId)).map(context_id => ({ context_id, high_water: Math.max(activity.source_high_water, ...items.filter(item => item.context_id === context_id).map(item => item.source_seq)) }));
     const next = global && offset + limit < items.length && last !== undefined
-      ? { before: { context_id: last.context_id, recorded_at: last.recorded_at, source_seq: last.source_seq }, filter: query.filter, projection_version: 3, workspace_id: workspaceId, since: query.since, until: query.until, sources } : null;
+      ? { before: { context_id: last.context_id, recorded_at: last.recorded_at, source_seq: last.source_seq }, filter: query.filter, projection_version: 4, workspace_id: workspaceId, since: query.since, until: query.until, sources } : null;
     data = global
-      ? { filter: query.filter, items: pageItems, next_cursor: next, ordering: "recorded_time_desc", projection_version: 3, sources }
+      ? { filter: query.filter, items: pageItems, next_cursor: next, ordering: "recorded_time_desc", projection_version: 4, sources }
       : { ...activity, context_id: id, creation_evidence: !includesCreation ? "not_applicable" : creationUnavailable ? "unavailable" : "available", source_high_water: id === "supplier" || overviewReview ? activity.source_high_water : workspaceCreation.length, filter: query.filter, items: pageItems, next_cursor: offset + limit < items.length ? `fixture-page-${offset + limit}` : null };
   }
   else if (path.endsWith("/plugins/catalog")) data = valid("DashboardPluginCatalogView", DashboardPluginCatalogView, { packages: [], bindings: { instance: [] } });
@@ -803,7 +805,7 @@ export const fixtureApi: ApiClient = {
   else if (path.endsWith("/permissions") && context) {
     const document = permissionDocuments.get(id);
     if (document === undefined) throw new Error("Missing synthetic permission document");
-    const runId = path.match(/\/runs\/([^/]+)\/permissions$/)?.[1] ?? null;
+    const runId = path.match(/\/inferences\/([^/]+)\/permissions$/)?.[1] ?? null;
     if (init?.method !== "PATCH" && fixtureMode === "permissions-conflict-reload-failure" && conflictDelivered && !reloadFailureDelivered) {
       reloadFailureDelivered = true;
       throw await apiErrorFromResponse(Response.json({ detail: { code: "unavailable", message: "Synthetic permission reload is unavailable once.", request_id: "fixture-permissions-reload" } }, { status: 503 }));

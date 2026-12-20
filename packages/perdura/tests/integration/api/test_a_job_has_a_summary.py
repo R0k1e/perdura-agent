@@ -239,7 +239,7 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             assert running["outcome_at"] is None
             assert running["request_count"] == 1
             assert running["open_request_count"] == 1
-            assert running["step_count"] >= 1
+            assert running["code_run_count"] >= 1
             assert running["input_tokens"] > 0
             assert running["output_tokens"] > 0
             assert running["elapsed_seconds"] > 0
@@ -300,7 +300,7 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             finished = await _summary(host, context_id)
             assert finished["request_count"] == 1
             assert finished["open_request_count"] == 0
-            assert finished["step_count"] > running["step_count"]
+            assert finished["code_run_count"] > running["code_run_count"]
             assert finished["input_tokens"] > running["input_tokens"]
             assert finished["waiting_on_person_seconds"] > 0
             assert finished["active_seconds"] > running["active_seconds"]
@@ -333,7 +333,7 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             )
             assert period.status_code == 200, period.text
             figures = period.json()
-            assert figures["step_count"] >= finished["step_count"]
+            assert figures["code_run_count"] >= finished["code_run_count"]
             assert figures["active_seconds"] > 0
             assert figures["answered_count"] == 1
             assert figures["recorded_days"] == [from_time]
@@ -341,7 +341,7 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             # Nothing measured in the window: its cost is unknown, not zero.
             assert (
                 empty["active_seconds"],
-                empty["step_count"],
+                empty["code_run_count"],
                 empty["cost"],
                 empty["cost_basis"],
                 empty["answered_count"],
@@ -552,9 +552,9 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
                 "delivered",
                 "delivered",
             ]
-            assert directory["unattributed"]["step_count"] >= 1
+            assert directory["unattributed"]["code_run_count"] >= 1
             for field in (
-                "step_count",
+                "code_run_count",
                 "input_tokens",
                 "output_tokens",
                 "elapsed_seconds",
@@ -570,7 +570,7 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
                     )
                 ) == pytest.approx(directory["totals"][field])
             summary = await _summary(host, context_id)
-            assert directory["totals"]["step_count"] == summary["step_count"]
+            assert directory["totals"]["code_run_count"] == summary["code_run_count"]
             assert directory["totals"]["cost"] == pytest.approx(summary["cost"])
             assert directory["totals"]["cost_basis"] == summary["cost_basis"]
             for row in (first, second):

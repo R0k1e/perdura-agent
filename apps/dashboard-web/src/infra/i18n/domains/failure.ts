@@ -20,7 +20,7 @@ const kind = {
 } as const satisfies Record<RemoteProblemKindOutput, string>;
 
 // Why a model request failed, one sentence per provider code, for a person
-// reading a failed Step or job. The provider's own words are shown beside it.
+// reading a failed code run or job. The provider's own words are shown beside it.
 const modelRequest = {
   authentication_failed: "The model provider did not accept this model's credential. Check its API key or login in Settings.",
   timeout: "The model provider took too long to answer.",
@@ -35,14 +35,14 @@ const modelRequest = {
 } as const satisfies Record<ProviderErrorCodeOutput, string>;
 
 export const failure = {
-  agentNote: "Note from Perdura: {note}",
-  step: {
-    inputValidation: "The step received invalid input.",
+  codeRun: {
+    inputValidation: "The code was given invalid input.",
     policyDenied: "Permission was denied.",
-    executionFailed: "The step's code raised an error.",
-    browserCrashed: "The browser crashed, so the step could not continue.",
+    executionFailed: "The code raised an error.",
+    raised: "The code raised {type}.",
+    browserCrashed: "The browser crashed, so the code could not continue.",
     sandboxFailed: "The execution environment failed.",
-    resourceExhausted: "The step reached a resource limit.",
+    resourceExhausted: "The code reached a resource limit.",
     unknown: "The failure cause was not recorded.",
   },
 

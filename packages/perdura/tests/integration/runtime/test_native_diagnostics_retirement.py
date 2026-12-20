@@ -107,7 +107,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                 )
                 assert settled.output == {"retired": True}
                 evidence = await host.http.get(
-                    f"/ui-api/v1/contexts/{settled.context_id}/runs"
+                    f"/ui-api/v1/contexts/{settled.context_id}/inferences"
                 )
                 assert evidence.status_code == 200, evidence.text
                 (execution,) = evidence.json()["items"]
@@ -230,7 +230,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         )
         assert old_result.output == {"retired": True}
         retained_run = await reopened.http.get(
-            f"/ui-api/v1/contexts/{settled.context_id}/runs/{execution_id}/observability"
+            f"/ui-api/v1/contexts/{settled.context_id}/inferences/{execution_id}/observability"
         )
         assert retained_run.status_code == 200, retained_run.text
         diagnostics = await reopened.http.get("/ui-api/v1/diagnostics/usage")

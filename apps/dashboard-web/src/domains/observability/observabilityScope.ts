@@ -1,8 +1,5 @@
 /**
- * What the reader is looking at inside the observability surface. The focused
- * Step is part of the scope, not of a panel: activating an attention group has
- * to land on the Step that failed, and that is one movement rather than a
- * selection plus a scroll.
+ * What the reader is looking at inside the observability surface.
  *
  * This is component state, and deliberately not addressable. The surface renders
  * in the workspace's own document and shares its query string, whose sole writer
@@ -17,13 +14,10 @@
 export type ObservabilityScope = {
   readonly contextId: string | null;
   readonly runId: string | null;
-  readonly stepIdx: number | null;
-  readonly stepId?: string | null;
 };
 
 /** Where the surface opens: the backend as a whole, no Context named yet. */
 export const EMPTY_SCOPE: ObservabilityScope = {
   contextId: null,
   runId: null,
-  stepIdx: null,
 };

@@ -33,6 +33,7 @@ from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.bootstrap import application_host
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.diagnostics.bundle import (
     DiagnosticManifest,
@@ -48,9 +49,6 @@ from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.models import (
-    StepTerminalKind,
-)
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId, RunId
@@ -310,7 +308,6 @@ async def _no_death_observation(
                 {
                     "status": step.status,
                     "error": step.error,
-                    "attempt": step.attempt,
                 }
                 for step in steps
             ],
@@ -356,11 +353,10 @@ async def test_an_agent_raised_system_exit_is_an_ordinary_step_failure(
     assert isinstance(steps, list)
     exited = steps[0]
     assert isinstance(exited, dict)
-    assert exited["status"] == StepTerminalKind.FAILED.value, exited
+    assert exited["status"] == DashboardCodeRunStatus.FAILED.value, exited
     error = exited["error"]
     assert isinstance(error, str)
     assert "SystemExit" in error, error
-    assert {step["attempt"] for step in steps} == {1}, steps
     assert observation["core_dump_written"] is False
 
 
@@ -375,8 +371,8 @@ async def test_ordinary_step_outcomes_leave_no_core_dump(
     assert isinstance(steps, list)
     # The ordinary failure fails its own Step; the Step after it succeeds.
     assert [step["status"] for step in steps[2:]] == [
-        StepTerminalKind.FAILED.value,
-        StepTerminalKind.COMPLETED.value,
+        DashboardCodeRunStatus.FAILED.value,
+        DashboardCodeRunStatus.SUCCEEDED.value,
     ], steps
     assert observation["output"] is True
     assert observation["core_dump_written"] is False

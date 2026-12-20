@@ -2,12 +2,11 @@
 
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from anyio import to_thread
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.observability import (
     AttentionGroupView,
     RuntimeStatsView,
@@ -26,7 +25,6 @@ from perdura.app.context_actor_access import (
     ready_context_entry,
     require_context_store_owner,
 )
-from perdura.app.recorded_prompt_reader import recorded_prompt_snapshot
 from perdura.infra.diagnostics.attention import build_attention_view
 from perdura.infra.diagnostics.inference_usage import build_usage_view
 from perdura.infra.diagnostics.message_log_access import (
@@ -37,13 +35,7 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.change_coverage import (
-    ContextChangeCoverage,
-    ContextChangeCursor,
-    ContextReadSnapshot,
-)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.message_log import MessageLogError
 from perdura.primitive.identities import ContextId, RunId
@@ -59,7 +51,6 @@ class RecordedObservabilityReads:
     # The running Host run, when one holds the Instance; Host-level
     # diagnostics another Host run recorded are not this one's to handle.
     host_runtime_id: str | None
-    coverage: ContextChangeCoverage = field(default_factory=ContextChangeCoverage)
 
     def context_ids(self) -> tuple[ContextId, ...]:
         return tuple(
@@ -80,18 +71,6 @@ class RecordedObservabilityReads:
         except (OSError, sqlite3.Error, MessageLogError, ValueError) as error:
             raise ContextRuntimeUnavailableError(context_id) from error
         return state
-
-    async def read_snapshot(
-        self, context_id: ContextId, after: ContextChangeCursor | None
-    ) -> ContextReadSnapshot:
-        return self.coverage.capture(await self.snapshot(context_id), after)
-
-    async def recorded_prompt(
-        self, *, context_id: ContextId, operation: OperationRecord, state: ContextState
-    ) -> AgentPromptSnapshot | None:
-        return await recorded_prompt_snapshot(
-            self, context_id, operation, captured_state=state
-        )
 
     def model_identity(self, model_id: str) -> tuple[str, str]:
         model = next(
@@ -121,7 +100,6 @@ class RecordedObservabilityReads:
             self,
             self.model_identity,
             resolve_price=project_configured_model_prices(self.instance.settings).get,
-            unstable_prefix_limit=20,
             context_id=context_id,
             run_id=run_id,
         )
@@ -158,20 +136,6 @@ class RecordedObservabilityReads:
             ()
             if self.span_reader is None
             else tuple(await self.span_reader.get_trace_spans(trace_id))
-        )
-
-    async def run_spans(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[SpanRecord, ...]:
-        return (
-            ()
-            if self.span_reader is None
-            else tuple(
-                await self.span_reader.list_run_spans(
-                    context_id=context_id,
-                    run_id=run_id,
-                )
-            )
         )
 
     async def diagnostics(

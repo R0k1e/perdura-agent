@@ -26,7 +26,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from helpers.builtin_plugins import builtin_implementations, builtin_plugin_module
 from helpers.context_completion import wait_for_context_completion
-from helpers.http_app import read_test_context_steps, read_test_run_step_context
+from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.mcp_sessions import invoke_prepared_mcp
 from helpers.plugin_acquisition_context import (
@@ -34,6 +34,7 @@ from helpers.plugin_acquisition_context import (
 )
 from helpers.queued_inference import SCRIPTED_MODEL_ID, execute_python_turn
 from helpers.queued_inference import reserve_local_port as _reserve_local_port
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.runtime_context import runtime_context
 from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
@@ -67,9 +68,6 @@ from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import project_local_handle_state
 from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     EagerMcpConfigShapeError,
     activate_eager_mcp_servers,
@@ -566,7 +564,7 @@ async def _first_step_context(
     eager: bool,
     key: str,
     permissions: PermissionRulesDraft | None = None,
-) -> DashboardStepFullContextView:
+) -> RecordedStepPrompt:
     """The first Step of one Run; an eager Run also activates the example Skill."""
 
     store_root = tmp_path / "instance"
@@ -614,14 +612,14 @@ async def _first_step_context(
         assert context_execution_status(run.state) is ContextExecutionStatus.IDLE
         steps = await read_test_context_steps(store_root, run.context_id)
         assert steps
-        context = await read_test_run_step_context(
-            store_root, run.context_id, steps[0].run_id, steps[0].step_id
+        context = await read_test_context_step_context(
+            store_root, run.context_id, steps[0].step_id
         )
         return context
 
 
 def _opening_items(
-    context: DashboardStepFullContextView,
+    context: RecordedStepPrompt,
 ) -> list[list[JsonObject]]:
     """Each opening item of the Step, as the statements it holds."""
 

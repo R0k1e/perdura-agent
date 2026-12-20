@@ -13,7 +13,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from perdura.contracts.dashboard.steps import DashboardStepFullContextView
+from helpers.recorded_step import RecordedStepPrompt
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
     WORKDIR_CONTRIBUTOR_ID,
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.contract_family("runtime.mailbox")
 
 
 def _opening_statements(
-    context: DashboardStepFullContextView,
+    context: RecordedStepPrompt,
 ) -> dict[str, RunOpeningBriefStatement]:
     assert context.mailbox_items is not None
     return {

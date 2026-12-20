@@ -37,6 +37,7 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.raster_fixtures import solid_png
+from helpers.recorded_step import MailboxItem, RecordedStep, RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     json_field,
@@ -47,12 +48,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.file_shown import FILE_SHOWN
-from perdura.contracts.dashboard.steps import (
-    DashboardMailboxItemView,
-    DashboardPromptRole,
-    DashboardRunStepView,
-    DashboardStepFullContextView,
-)
+from perdura.kernel.execution.agent_prompt import AgentProviderRole
 from perdura.primitive.identities import ContextId
 
 # One show() crossing: text, workdir image, json, explicit json mime, and raw
@@ -119,7 +115,7 @@ def _non_assistant_text(step_context) -> str:
     return "\n".join(
         _turn_text(message.content)
         for message in step_context.full_context
-        if message.role is not DashboardPromptRole.ASSISTANT
+        if message.role is not AgentProviderRole.ASSISTANT
     )
 
 
@@ -408,7 +404,7 @@ with open(note, "w", encoding="utf-8") as stream:
 
 
 def _shown_rows(
-    mailbox: tuple[DashboardMailboxItemView, ...],
+    mailbox: tuple[MailboxItem, ...],
     *,
     suffix: str,
 ) -> list[JsonObject]:
@@ -425,7 +421,7 @@ def _shown_rows(
 
 
 def _shown_paths(
-    mailbox: tuple[DashboardMailboxItemView, ...],
+    mailbox: tuple[MailboxItem, ...],
     *,
     suffix: str,
 ) -> list[str]:
@@ -437,8 +433,8 @@ def _shown_paths(
 
 
 def _shown_facts_for_show_call(
-    step: DashboardRunStepView,
-    mailbox: tuple[DashboardMailboxItemView, ...],
+    step: RecordedStep,
+    mailbox: tuple[MailboxItem, ...],
 ) -> list[JsonObject]:
     """FILE_SHOWN payloads committed by this step's one show call.
 
@@ -632,17 +628,17 @@ async def _observed(
     return json_field(observed, scenario, context="file lifecycle scenarios")
 
 
-def _steps_by_index(facet: JsonObject) -> dict[int, DashboardRunStepView]:
+def _steps_by_index(facet: JsonObject) -> dict[int, RecordedStep]:
     steps = [
-        DashboardRunStepView.model_validate(step)
+        RecordedStep.model_validate(step)
         for step in as_list(facet["steps"], description="recorded steps")
     ]
     return {step.step_seq: step for step in steps}
 
 
-def _step_context(facet: JsonObject, index: int) -> DashboardStepFullContextView:
+def _step_context(facet: JsonObject, index: int) -> RecordedStepPrompt:
     contexts = json_field(facet, "contexts", context="recorded prompts")
-    return DashboardStepFullContextView.model_validate(contexts[str(index)])
+    return RecordedStepPrompt.model_validate(contexts[str(index)])
 
 
 @pytest.mark.xdist_group("file-lifecycle")
@@ -654,9 +650,9 @@ async def test_truncated_show_pages_continue_exactly_and_still_ground_a_write(
 
     steps_by_index = _steps_by_index(observed)
     assert [steps_by_index[index].status for index in sorted(steps_by_index)] == [
-        "completed",
-        "completed",
-        "completed",
+        "succeeded",
+        "succeeded",
+        "succeeded",
     ]
     first_text = _non_assistant_text(_step_context(observed, 1))
     assert first_text.count("offset 0-4 of 13") == 2

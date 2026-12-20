@@ -52,6 +52,10 @@ from perdura.app.plugin.catalog import (
     ResolvedCatalogPackage,
 )
 from perdura.app.plugin.configuration import InstancePluginConfigCommands
+from perdura.app.plugin.dependency_installation import (
+    PluginDependencyInstallation,
+    UnavailablePluginDependencyInstallation,
+)
 from perdura.app.plugin.external import (
     ExternalPluginCatalogPort,
     ExternalPluginCatalogSnapshot,
@@ -76,6 +80,7 @@ from perdura.contracts.dashboard.plugins import (
     DashboardIMTestResultView,
     DashboardPluginCatalogView,
     DashboardPluginConfigView,
+    DashboardPluginDependencyView,
     DashboardPluginDetailView,
     DashboardPluginOptionsCatalogView,
     DashboardPluginPackageExport,
@@ -123,6 +128,7 @@ class PluginUseCases:
         asset_grants: PluginAssetGrantAuthority,
         dependency_validator: PluginDependencyValidator,
         external_catalog: ExternalPluginCatalogPort | None = None,
+        dependency_installation: PluginDependencyInstallation | None = None,
     ) -> None:
         self._registry = registry
         self._config = config
@@ -133,6 +139,9 @@ class PluginUseCases:
         self._asset_grants = asset_grants
         self._dependency_validator = dependency_validator
         self._external_catalog = external_catalog or UnavailableExternalPluginCatalog()
+        self._dependency_installation = (
+            dependency_installation or UnavailablePluginDependencyInstallation()
+        )
         self._instance_config = InstancePluginConfigCommands(registry, settings)
 
     async def authenticate_bridge_asset(
@@ -356,6 +365,38 @@ class PluginUseCases:
 
         async def operation() -> DashboardPluginDetailView:
             return self.plugin_detail(name, version, runtime=runtime)
+
+        return await boundary_result(operation)
+
+    async def dashboard_plugin_dependencies(
+        self,
+        context: BoundaryCallContext,
+        runtime: PluginCatalogRuntime,
+        name: str,
+        version: str,
+    ) -> Result[DashboardPluginDependencyView, BoundaryError]:
+        del context
+
+        async def operation() -> DashboardPluginDependencyView:
+            return self._dependency_installation.view(
+                dashboard.exact_package(self, name, version, runtime=runtime).manifest
+            )
+
+        return await boundary_result(operation)
+
+    async def dashboard_install_dependencies(
+        self,
+        context: MutationCallContext,
+        runtime: PluginCatalogRuntime,
+        name: str,
+        version: str,
+    ) -> Result[DashboardPluginDependencyView, BoundaryError]:
+        del context
+
+        async def operation() -> DashboardPluginDependencyView:
+            return self._dependency_installation.start(
+                dashboard.exact_package(self, name, version, runtime=runtime).manifest
+            )
 
         return await boundary_result(operation)
 

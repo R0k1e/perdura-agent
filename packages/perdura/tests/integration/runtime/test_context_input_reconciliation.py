@@ -59,7 +59,9 @@ async def test_resuming_an_idle_context_does_not_invent_work(
         async with open_lane_host(root) as restarted:
             observed = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             assert observed.json()["status"] == "idle"
-            records = await restarted.http.get(f"/ui-api/v1/contexts/{owner}/runs")
+            records = await restarted.http.get(
+                f"/ui-api/v1/contexts/{owner}/inferences"
+            )
             assert records.json()["items"] == []
             assert inference.request_count == 0
 
@@ -167,7 +169,9 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
         async with open_lane_host(root) as restarted:
             state = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             assert state.json()["status"] == "idle"
-            records = await restarted.http.get(f"/ui-api/v1/contexts/{owner}/runs")
+            records = await restarted.http.get(
+                f"/ui-api/v1/contexts/{owner}/inferences"
+            )
             assert len(records.json()["items"]) == 1
             assert inference.request_count == 1
 
@@ -249,14 +253,11 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("recorded_step", [True, False], ids=["step", "applications"])
-async def test_recorded_step_inspection_survives_a_concurrent_context_control(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_step: bool
+async def test_an_inspection_survives_a_concurrent_context_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = tmp_path / "recorded-step-read"
-    turn = execute_python_turn(
-        "End this execution before inspecting its Step.", "return"
-    )
+    root = tmp_path / "inspection"
+    turn = execute_python_turn("End this execution before the inspection.", "return")
     async with scripted_inference(root, monkeypatch, (turn,)):
         async with open_lane_host(root) as host:
             owner = await personal_context_id(host)
@@ -264,7 +265,6 @@ async def test_recorded_step_inspection_survives_a_concurrent_context_control(
             snapshot = await host_server_state(
                 host.app
             ).services.runtime.context_snapshot(ContextId(owner))
-            (step,) = snapshot.steps
             entered, release = anyio.Event(), anyio.Event()
             original = ContextRuntimeQueries.configuration_for
             held = False
@@ -275,11 +275,7 @@ async def test_recorded_step_inspection_survives_a_concurrent_context_control(
                 run_id: RunId | None = None,
             ) -> ResolvedContext:
                 nonlocal held
-                if (
-                    state.record.context_id == owner
-                    and run_id == (step.run_id if recorded_step else None)
-                    and not held
-                ):
+                if state.record.context_id == owner and run_id is None and not held:
                     held = True
                     entered.set()
                     await release.wait()
@@ -292,11 +288,7 @@ async def test_recorded_step_inspection_survives_a_concurrent_context_control(
 
             async def inspect() -> None:
                 responses.append(
-                    await host.http.get(
-                        f"/ui-api/v1/contexts/{owner}/runs/{step.run_id}/steps/{step.step_id}/full-context"
-                        if recorded_step
-                        else f"/ui-api/v1/contexts/{owner}/applications"
-                    )
+                    await host.http.get(f"/ui-api/v1/contexts/{owner}/applications")
                 )
 
             async with anyio.create_task_group() as group:
@@ -315,5 +307,3 @@ async def test_recorded_step_inspection_survives_a_concurrent_context_control(
 
             (response,) = responses
             assert response.status_code == 200, response.text
-            if recorded_step:
-                assert response.json()["step_id"] == str(step.step_id)

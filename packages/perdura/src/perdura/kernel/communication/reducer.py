@@ -455,6 +455,7 @@ def _reduce_message_posted(
         origin=payload.origin,
         addressing=payload.addressing,
         alert=payload.alert,
+        code_run_id=payload.code_run_id,
     )
     return state.model_copy(update={"messages": (*state.messages, posted)})
 

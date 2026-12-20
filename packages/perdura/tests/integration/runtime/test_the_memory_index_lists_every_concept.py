@@ -14,22 +14,20 @@ from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_run_step_context,
+    read_test_context_step_context,
     read_test_run_steps,
 )
 from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.recorded_step import RecordedStepPrompt
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
-from perdura.contracts.dashboard.steps import (
-    DashboardStateSegmentForm,
-    DashboardStepFullContextView,
-)
 from perdura.infra.persistence.context.layout import context_memory_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
+from perdura.primitive.identities import ContextId, StepId
 from perdura.sdk import (
     ChannelId,
     Client,
@@ -217,8 +215,8 @@ async def _observation(
             assert len(query_steps) == 1
             recall_step_ids = []
             for step in query_steps:
-                recorded = await read_test_run_step_context(
-                    store_root, context_id, query_run_id, step.step_id
+                recorded = await read_test_context_step_context(
+                    store_root, context_id, step.step_id
                 )
                 if any(
                     str(item.message.meta.message_id) == query_message_id
@@ -248,19 +246,18 @@ def _json_object(value: object, *, context: str) -> JsonObject:
 
 async def _context(
     report: JsonObject, run_id: str, step_index: int
-) -> DashboardStepFullContextView:
+) -> RecordedStepPrompt:
     step_ids = report["parent_step_ids"]
     assert isinstance(step_ids, list)
     step_id = StepId(str(step_ids[step_index]))
-    return await read_test_run_step_context(
+    return await read_test_context_step_context(
         Path(str(report["store_root"])),
         ContextId(str(report["context_id"])),
-        RunId(run_id),
         step_id,
     )
 
 
-def _memory_index_of(context: DashboardStepFullContextView) -> str:
+def _memory_index_of(context: RecordedStepPrompt) -> str:
     assert context.data_plane_sections is not None
     (section,) = (
         section
@@ -294,10 +291,9 @@ async def test_written_concepts_are_indexed_and_recalled_with_their_markers(
         parent_run_id = str(report["parent_run_id"])
         full = await _context(report, parent_run_id, _INDEX_STEP)
         changes = await _context(report, parent_run_id, _CHANGES_STEP)
-        recall = await read_test_run_step_context(
+        recall = await read_test_context_step_context(
             Path(str(report["store_root"])),
             ContextId(str(report["context_id"])),
-            RunId(str(report["query_run_id"])),
             StepId(str(report["recall_step_id"])),
         )
 
@@ -320,8 +316,8 @@ async def test_written_concepts_are_indexed_and_recalled_with_their_markers(
             "the section shows the index body without frontmatter"
         )
 
-        assert full.state_form is DashboardStateSegmentForm.CHANGES
-        assert changes.state_form is DashboardStateSegmentForm.CHANGES
+        assert full.state_form is StateSegmentForm.CHANGES
+        assert changes.state_form is StateSegmentForm.CHANGES
         assert changes.data_plane_sections is not None
         assert all(
             section.kind is not AgentDataPlaneSectionKind.MEMORY_INDEX

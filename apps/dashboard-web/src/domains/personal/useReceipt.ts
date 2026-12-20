@@ -40,9 +40,9 @@ export function useReceipt(api: ApiClient | null, target: ReceiptTarget | null) 
   const stopCause = data?.stopped_run?.phase === "failed" ? failureCause(data.stopped_run) : null;
   const receipt = data === undefined ? undefined : buildReceipt({
     workspace: data.workspace_title,
-    goal: data.item.goal,
+    workItem: data.item.goal,
     summary: data.item.summary,
-    record: jobRecord(data.activity, () => data.stopped_run?.run_id ?? null, data.step_counts),
+    record: jobRecord(data.activity, () => data.stopped_run?.run_id ?? null, data.code_run_counts),
     stopCause,
     results: data.item.results,
     outcome: {

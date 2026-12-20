@@ -18,6 +18,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
@@ -132,8 +133,10 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             (receipt,) = (
                 message
                 for message in personal.communication.messages
-                if str(message.reply_to) == request and message.attachments
+                if str(message.reply_to) == request and message.code_run_id is None
             )
+            assert isinstance(receipt.content, TextMessageContent)
+            assert receipt.content.text == "built"
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
             assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
             assert len(personal.runs) == len(before.runs) + 1
