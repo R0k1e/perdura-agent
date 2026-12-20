@@ -223,6 +223,22 @@ cancelled before any provider entry. A dead socket, a superseded instructions
 revision and a closed Context cannot resume either. Startup does not invent an
 inference or a CodeRun in order to ask.
 
+Every check asks one rule whether the origin of an Operation is live
+(`validate_live_operation_permission_origin`). The Context must be open and not
+paused, its goal epoch unchanged, and the Operation requested or executing. A
+Step then proves itself with its Run. A CodeRun proves itself with its running
+claim, the current instructions revision and no requested cancellation. An
+origin that proves neither is refused; it never falls back to the authority of
+its Context. A card that a CodeRun's call raises names the CodeRun and no Run,
+and is admitted only with that live Operation. Two calls of code that ask for
+the same authority share one card, and code never waits on the card of a Run.
+
+A native channel send, card and history read check the external account and the
+person through the same requirements as a Step
+(`channel_target_requirements`). A message from code to a Channel with an
+external member commits only with a delivery target bound to the checked
+account.
+
 `web.request` prepares the actual endpoint and declared HTTP access level; its
 redirects and concrete transport connections re-enter endpoint object admission.
 A request carrying secret references follows a cross-origin redirect with its
