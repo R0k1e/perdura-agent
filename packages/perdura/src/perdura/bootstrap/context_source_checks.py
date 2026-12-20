@@ -3,12 +3,14 @@
 import sys
 from dataclasses import dataclass
 from importlib import import_module
+from mimetypes import guess_type
 from pathlib import Path
 from types import ModuleType
 
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.source_version import SourceRead, SourceVersion
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
+from perdura.abi.plugin.resource import MediaType
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
@@ -16,6 +18,10 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
 )
 from perdura.infra.runtime.context_live_permissions import RunLivePermissionFactory
+from perdura.infra.runtime.context_submission_files import (
+    PreparedPublicationFile,
+    submitted_location,
+)
 from perdura.infra.runtime.execution.context_network_admission import (
     ContextNetworkAdmission,
 )
@@ -26,6 +32,9 @@ from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
 from perdura.infra.runtime.host_file_read import authorized_host_file
+from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    require_published_storage,
+)
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
@@ -33,7 +42,6 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.infra.runtime.source_reconciliation import (
     PAGE_CHECK_SECONDS,
-    ReadFile,
     ReadPage,
     SourceUnavailable,
     changed_sources,
@@ -167,10 +175,67 @@ async def host_file_authority_held(
     )
 
 
-async def _host_readers(
+@dataclass(frozen=True)
+class HostContextFiles:
+    """One Context's files and network, as the Host reaches them without its process."""
+
+    policy: CurrentFilePolicy
+    projection: ContextFilesystemProjection
+    compiled: CompiledRunSandboxProfile
+    constructor_roots: tuple[Path, ...]
+    network: TaskEgressAuthority
+    user_timezone: str | None
+
+    def read_source(self, path: str) -> bytes:
+        """A file the Context read before, for a comparison of its version."""
+
+        with authorized_host_file(
+            path,
+            purpose="source-version",
+            replaced="The file is no longer the source it was named by",
+            policy=self.policy,
+            projection=self.projection,
+            compiled=self.compiled,
+            constructor_roots=self.constructor_roots,
+            revision=self.policy,
+        ) as (target, route):
+            return target.read_bytes(route, limit=sys.maxsize)
+
+    def read(self, path: str, policy: CurrentFilePolicy) -> PreparedPublicationFile:
+        """Freeze the bytes of one file the Context may publish under ``policy``."""
+
+        if policy.context_id != self.projection.context_id:
+            raise PermissionError("Publication file policy belongs to another Context")
+        profile = self.compiled.profile
+        requested = str(self.projection.workdir / Path(path))
+        require_published_storage(profile, path, (requested,), is_write=False)
+        with authorized_host_file(
+            requested,
+            purpose="publication",
+            replaced="The file is no longer the one its path named",
+            policy=policy,
+            projection=self.projection,
+            compiled=self.compiled,
+            constructor_roots=self.constructor_roots,
+            revision=policy,
+            ownership=self.compiled.ownership,
+            approved_earlier=False,
+        ) as (target, route):
+            actual_path = target.actual_path(route)
+            require_published_storage(profile, path, (actual_path,), is_write=False)
+            return PreparedPublicationFile(
+                canonical_path=actual_path,
+                name=Path(path).name,
+                content=target.read_bytes(route, limit=sys.maxsize),
+                media_type=MediaType(guess_type(path)[0] or "application/octet-stream"),
+                location=submitted_location(target.identity, self.projection),
+            )
+
+
+async def host_context_files(
     runtime: ContextPythonRuntimeFactory, context_id: ContextId
-) -> tuple[ReadFile, ReadPage]:
-    """Read this Context's files and pages from the Host, without its process."""
+) -> HostContextFiles:
+    """Open this Context's files and network from the Host, without its process."""
 
     async with runtime.coordinator.hold():
         authority = await host_file_authority_held(
@@ -187,21 +252,14 @@ async def _host_readers(
                 policy=policy, filesystem=filesystem, storage_profile=compiled.profile
             ),
         )
-
-    def read_file(path: str) -> bytes:
-        with authorized_host_file(
-            path,
-            purpose="source-version",
-            replaced="The file is no longer the source it was named by",
-            policy=policy,
-            projection=filesystem,
-            compiled=compiled,
-            constructor_roots=authority.constructor_roots,
-            revision=policy,
-        ) as (target, route):
-            return target.read_bytes(route, limit=sys.maxsize)
-
-    return read_file, page_reader(runtime, context_id, network)
+    return HostContextFiles(
+        policy,
+        filesystem,
+        compiled,
+        authority.constructor_roots,
+        network,
+        authority.configuration.settings.user_timezone,
+    )
 
 
 async def changed_context_sources(
@@ -214,14 +272,19 @@ async def changed_context_sources(
         for entry in maintained_entries(state.context_sections)
     ):
         return ()
-    read_file, read_page = await _host_readers(runtime, state.record.context_id)
-    return await changed_sources(state, read_file, read_page)
+    owner = state.record.context_id
+    files = await host_context_files(runtime, owner)
+    return await changed_sources(
+        state, files.read_source, page_reader(runtime, owner, files.network)
+    )
 
 
 __all__ = [
+    "HostContextFiles",
     "HostFileAuthority",
     "changed_context_sources",
     "context_task_network",
+    "host_context_files",
     "host_file_authority_held",
     "page_reader",
 ]

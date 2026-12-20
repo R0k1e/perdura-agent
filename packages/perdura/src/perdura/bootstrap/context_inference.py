@@ -16,9 +16,9 @@ from perdura.app.code_run_submission import (
 from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
-    RegistryCodeInference,
     RegistryStepLlm,
     inference_request_failed,
 )
@@ -27,6 +27,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
+    continued_inference,
     inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
@@ -158,7 +159,7 @@ class GatherInferenceFacts(Protocol):
         self,
         state: ContextState,
         run: RunRecord,
-        origin: ContextInferenceOrigin,
+        input_message_id: MessageId,
         *,
         anchor: MessageId | None,
         maintenance: bool,
@@ -231,8 +232,11 @@ class ContextCodeInferenceExecutor:
         )
         goal_revision = state.code_runs.goal_revision.value
         maintenance = is_idle_maintenance(run.invocation)
+        continued = continued_inference(state, origin.input_message_id)
         if maintenance:
             anchor = None
+        elif continued is not None:
+            anchor = continued.conversation_reply_to
         elif state.original_invocation(run).communication_origin is not None:
             # Only the owner's Dashboard and a parent handoff anchor the code
             # this inference submits; any other message is an input like the rest.
@@ -270,7 +274,15 @@ class ContextCodeInferenceExecutor:
             budget_chars=_budget_chars(configured, model_id),
             changed_sources=await self.changed_sources(state) if maintenance else (),
             facts=await self.facts(
-                state, run, origin, anchor=anchor, maintenance=maintenance, now=now
+                state,
+                run,
+                # A continued inference still works on the input it began with.
+                origin.input_message_id
+                if continued is None
+                else continued.input_message_id,
+                anchor=anchor,
+                maintenance=maintenance,
+                now=now,
             ),
         )
         if rendered.omitted and state.context_sections.wants_budget_request():
@@ -301,6 +313,9 @@ class ContextCodeInferenceExecutor:
             conversation_anchor=anchor,
             inference_origin=origin,
             maintenance=maintenance,
+            budget_chars=_budget_chars(configured, model_id),
+            progress_limit=self.execution.max_steps_without_progress,
+            continues=continued is not None,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

@@ -168,7 +168,7 @@ def unanswered_cards(
         if isinstance(message.content, InteractionRequestContent)
         and message.content.context_id == state.record.context_id
         and message.message_id not in answered
-        and approval_still_applies(state, message.content)
+        and approval_still_applies(state, message.content, message.message_id)
     )
 
 

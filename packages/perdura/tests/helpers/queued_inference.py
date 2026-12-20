@@ -354,7 +354,7 @@ def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -
 
 
 def _chat_output_limit_reply(
-    turn: OutputLimitTurn, *, request_count: int, streamed: bool
+    turn: OutputLimitTurn, *, request_count: int, streamed: bool, tool: str
 ) -> tuple[bytes, str]:
     calls = (
         []
@@ -364,7 +364,7 @@ def _chat_output_limit_reply(
                 "index": 0,
                 "id": f"call-{request_count}",
                 "type": "function",
-                "function": {"name": "execute_python", "arguments": turn.arguments},
+                "function": {"name": tool, "arguments": turn.arguments},
             }
         ]
     )
@@ -639,11 +639,18 @@ def _text_completion(text: str, *, streamed: bool) -> tuple[bytes, str]:
 
 
 def _is_naming_request(payload: object) -> bool:
-    """A request that offers no tool and is not the setup inference check."""
+    """A request that offers no tool, carries no tool result and is not the setup
+    inference check."""
 
     if _requested_python_tool(payload) or not isinstance(payload, dict):
         return False
     messages = payload.get("messages")
+    if isinstance(messages, list) and any(
+        isinstance(message, dict) and message.get("role") == "tool"
+        for message in messages
+    ):
+        # An inference whose code tool was closed still carries its results.
+        return False
     first = messages[0] if isinstance(messages, list) and messages else None
     return not (
         isinstance(first, dict)
@@ -911,6 +918,8 @@ class QueuedInferenceServer:
                             content,
                             request_count=outer.request_count,
                             streamed=not self.path.startswith(f"{UNSTREAMED_ROUTE}/"),
+                            tool=_requested_python_tool(request_payload)
+                            or "execute_python",
                         )
                     self.send_response(200)
                     self.send_header("Content-Type", content_type)

@@ -11,7 +11,9 @@ from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
+    AppPortOperationOrigin,
     CodeRunOperationOrigin,
+    OperationOrigin,
     OperationPhase,
     SyscallName,
     SyscallResult,
@@ -52,7 +54,17 @@ from perdura.kernel.syscall.commands import (
     decide_record_request,
     record_handle_request,
 )
-from perdura.primitive.identities import CommandId, MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    PluginContentDigest,
+    PluginName,
+    PluginVersion,
+    RequestId,
+)
 
 
 @dataclass
@@ -230,6 +242,104 @@ async def test_native_download_registration_checks_the_recorded_source_phase(
             )
         ),
     )
+
+
+def _validate_handle(origin: OperationOrigin) -> None:
+    validate_native_source(
+        SyscallName("subagent.run"),
+        None,
+        None,
+        OperationId("handle"),
+        handle_source_operation_id=OperationId("call"),
+        context_id=ContextId("context"),
+        run_id=None,
+        origin=origin,
+    )
+
+
+def test_code_may_start_any_handle_and_an_app_port_none() -> None:
+    _validate_handle(CodeRunOperationOrigin(claim_message_id=MessageId("claim")))
+    with pytest.raises(ValueError, match="distinct invoking execution"):
+        _validate_handle(
+            AppPortOperationOrigin(
+                context_id=ContextId("context"),
+                declaring_context_id=ContextId("context"),
+                name=PluginName("app"),
+                version=PluginVersion("1.0.0"),
+                content_digest=PluginContentDigest("0" * 64),
+                activation_message_id=MessageId("activation"),
+                port_name="port",
+                call_id=RequestId("request"),
+            )
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("change", "active"),
+    [
+        pytest.param({}, True, id="executing"),
+        pytest.param(
+            {"phase": OperationPhase.REQUEST_COMMITTED}, False, id="not-started"
+        ),
+        pytest.param(
+            {
+                "origin": CodeRunOperationOrigin(
+                    claim_message_id=MessageId("another-claim")
+                )
+            },
+            False,
+            id="another-claim",
+        ),
+        pytest.param(
+            {"operation_id": OperationId("another-call")}, False, id="missing"
+        ),
+    ],
+)
+async def test_a_handle_without_a_transfer_needs_its_executing_source(
+    tmp_path: Path, change: dict[str, object], active: bool
+) -> None:
+    boundary, _, grant, handle_id, _ = await web_transfer_fixture(tmp_path)
+    state = boundary.state
+    claim_id = MessageId("code-handle")
+    source = state.operations.require(grant.admission.source_operation_id).model_copy(
+        update={
+            "run_id": None,
+            "origin": CodeRunOperationOrigin(claim_message_id=claim_id),
+        }
+    )
+    command = record_handle_request(
+        source,
+        HandleOperationSubmission(
+            operation_id=handle_id,
+            identity=WebDownloadIdentity(
+                download_id="download", url="https://download.test/file"
+            ),
+            operation="subagent.run",
+            timeout_seconds=None,
+        ),
+        admission=None,
+        requested_at=OccurredAt(10),
+    )
+    candidate = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={
+                    "running": (
+                        CodeRunClaim(
+                            code_run_id=CodeRunId("handle"),
+                            context_id=state.record.context_id,
+                            claim_id=claim_id,
+                        ),
+                    )
+                }
+            ),
+            "operations": NativeOperationState(
+                operations=(source.model_copy(update=change),)
+            ),
+        }
+    )
+    assert syscall_origin_is_active(command, candidate) is active
 
 
 @pytest.mark.anyio

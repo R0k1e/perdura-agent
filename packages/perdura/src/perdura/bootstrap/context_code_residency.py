@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, Never
+from typing import TYPE_CHECKING, NamedTuple, Never, Protocol
 
 from anyio import CancelScope, Lock, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
@@ -23,6 +23,7 @@ from perdura.abi.execution.context_operations import (
     ContextTargetRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.effect_deadline import current_effect_barrier
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
     EventRegisterRequest,
@@ -34,8 +35,10 @@ from perdura.abi.execution.run_owned_operations import (
     EventOperation,
     InteractionOperation,
 )
+from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationAuthorization,
     OperationOrigin,
     OperationPhase,
     RecordedSyscallFailure,
@@ -56,7 +59,7 @@ from perdura.abi.plugin.channel import (
     ChannelOperation,
     ChannelSendIntent,
 )
-from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     REGISTER_EVENT_SUBSCRIPTION,
@@ -84,8 +87,8 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
-    ChannelPermissionObject,
     ContextPermissionObject,
+    PermissionCancelledError,
     PermissionDeniedError,
     PermissionLevel,
     PermissionRequirement,
@@ -123,16 +126,26 @@ from perdura.app.context_delegation import (
     terminal_result,
 )
 from perdura.app.context_maintenance import request_maintenance
+from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
     interaction_request_lifecycle,
 )
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
+from perdura.app.prepared_communication_targets import (
+    ContextChannelTargetAuthority,
+    channel_endpoints,
+    channel_owner_context,
+    channel_target_requirements,
+)
+from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_source_checks import (
     changed_context_sources,
     context_task_network,
+    host_context_files,
     page_reader,
 )
 from perdura.infra.persistence.context.layout import (
@@ -153,10 +166,18 @@ from perdura.infra.runtime.context_execution import (
     ExecuteCodeRun,
     SettleCodeRunCallback,
 )
-from perdura.infra.runtime.context_submission_files import ManagedPublicationFileSource
+from perdura.infra.runtime.context_submission_files import (
+    ManagedPublicationFileSource,
+    PreparedPublicationFile,
+)
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_download import CodeRunDownload
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.execution.pre_effect_authorization import (
+    AuthorizationVerdict,
+    approval_verdict,
+    resume_allowed,
+)
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
 )
@@ -183,6 +204,13 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     missing_permission,
     requested_requirements,
 )
+from perdura.infra.runtime.execution.run_owned_operation_executor import (
+    RunOwnedOperationExecutor,
+)
+from perdura.infra.runtime.execution.run_owned_operation_factory import (
+    CodeRunIMAdmission,
+    CodeRunOperations,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -197,10 +225,16 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.infra.runtime.source_reconciliation import SourceBasis, SourceRefused
 from perdura.infra.telemetry.otel import get_tracer
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
+    DirectDeliveryTarget,
     PostCommunicationMessage,
+)
+from perdura.kernel.communication.messages import (
+    ImDeliveryTarget,
+    PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
@@ -246,7 +280,9 @@ from perdura.kernel.context.events.registration import (
     subscription_row,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.operation_source import calling_code, calls_left_by_code
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
@@ -311,12 +347,19 @@ from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
 )
+from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    code_call_security,
+    code_run_security,
+    with_run_security,
+)
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
     ContextId,
+    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -474,7 +517,6 @@ _COMPARED_AT_COMMIT = _CARD_OPERATIONS | {
     START_WORK,
     UPDATE_WORK,
     COMPLETE_WORK,
-    ChannelOperation.SEND,
     EventOperation.REGISTER,
     EventOperation.CANCEL,
     EventOperation.RESUME,
@@ -490,6 +532,13 @@ class CodeDownloadCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     operation_id: OperationId = Field(min_length=1)
     download_id: str = Field(min_length=1)
+
+
+def _authorization(
+    state: ContextState, operation_id: OperationId
+) -> OperationAuthorization | None:
+    operation = state.current_operations.get(operation_id)
+    return None if operation is None else operation.authorization
 
 
 def _require_live_code_run_operation(
@@ -606,18 +655,62 @@ async def workspace_readings(
     return tuple(readings)
 
 
+class _ChannelRequirements(NamedTuple):
+    requirements: tuple[PermissionRequirement, ...]
+    ownership: tuple[PermissionRequirement, ...]
+    targets: tuple[DirectDeliveryTarget, ...]
+    members: tuple[EndpointId, ...]
+
+
+class PublicationFiles(Protocol):
+    """The files this Context may send, as its process or the Host sees them."""
+
+    @property
+    def projection(self) -> ContextFilesystemProjection: ...
+
+    def read(self, path: str, policy: CurrentFilePolicy) -> PreparedPublicationFile: ...
+
+
+class CodeCallOperations(Protocol):
+    """The Host operations of one recorded call this Context's code made."""
+
+    async def __call__(
+        self, operation_id: OperationId, origin: CodeRunOperationOrigin
+    ) -> RunOwnedOperationExecutor: ...
+
+
+_SEND_REASON = "Send to every exact Channel counterpart before reading outgoing files"
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
     context_id: ContextId
-    publications: ManagedPublicationFileSource
+    publications: PublicationFiles
     conversations: ContextConversationDispatcher
     downloads: "WebDownloadDriver"
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
+    security: RunSecurityOverrides
+    operations: CodeCallOperations
+    # The resident process of running code; a call that outlived its code has none.
+    process: SandboxProcess | None
     # What the call being executed rests on, None when it named nothing.
     basis: SourceBasis | None = None
+
+    def crosses_effect_barrier(self, name: str) -> bool:
+        """A message waits for its approval before it starts to be sent."""
+
+        return name == ChannelOperation.SEND.value
+
+    async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
+        """This Context's current policy under the flags of the code running here."""
+
+        return with_run_security(
+            await self.runtime.configurations.runtime_file_policy(state),
+            self.security,
+        )
 
     async def execute(
         self,
@@ -632,14 +725,16 @@ class ContextCodeEffects:
         del step_id, step_index
         try:
             effects = (
-                await self._resting_on(request, origin) if request.based_on else self
+                await self._resting_on(request, operation_id)
+                if request.based_on
+                else self
             )
             return await effects._perform(request, operation_id, origin, deadline)
         except SourceRefused as refusal:
             return RecordedSyscallFailure(error=refusal.error)
 
     async def _resting_on(
-        self, request: SyscallRequest, origin: OperationOrigin
+        self, request: SyscallRequest, operation_id: OperationId
     ) -> "ContextCodeEffects":
         """These effects bound to the sources a call names.
 
@@ -649,22 +744,24 @@ class ContextCodeEffects:
         """
 
         state = await self.runtime.contexts.snapshot(self.context_id)
-        claim = (
-            state.code_runs.running_claim(origin.claim_message_id)
-            if isinstance(origin, CodeRunOperationOrigin)
-            else None
-        )
+        operation = state.operations.get(operation_id)
+        claim = None if operation is None else calling_code(state, operation)
         if claim is None:
             raise PermissionError("based_on requires its current CodeRun")
-        basis = SourceBasis.of(state, request.based_on, claim)
-        await basis.require_pages(
-            page_reader(self.runtime, self.context_id, self.network)
-        )
-        effects = replace(self, basis=basis)
+        effects = replace(self, basis=SourceBasis.of(state, request.based_on, claim))
+        await effects._confirm_pages()
         if request.name not in _COMPARED_AT_COMMIT:
             async with self.runtime.coordinator.hold():
                 await effects._confirm_sources_held()
         return effects
+
+    async def _confirm_pages(self) -> None:
+        """Refuse a call when a page it rests on changed. Asks the pages."""
+
+        if self.basis is not None:
+            await self.basis.require_pages(
+                page_reader(self.runtime, self.context_id, self.network)
+            )
 
     async def _confirm_sources_held(self) -> None:
         """Refuse the effect about to commit when a source it rests on changed."""
@@ -674,7 +771,7 @@ class ContextCodeEffects:
         runtime = self.runtime
         runtime.coordinator.require_held()
         state = await runtime.contexts.current(self.context_id)
-        policy = await runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         await self.basis.require_held(
             state, lambda path: self.publications.read(path, policy).content
         )
@@ -743,7 +840,10 @@ class ContextCodeEffects:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("A message requires its current CodeRun")
                 intent = ChannelSendIntent.model_validate(request.arguments)
-                value = await self._send_channel(intent, origin, operation_id, deadline)
+                value = await self._send_channel(intent, origin, operation_id)
+            except PermissionCancelledError:
+                # Its recorder settles a call cancelled before it started.
+                raise
             except (PermissionDeniedError, ValidationError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -1043,7 +1143,6 @@ class ContextCodeEffects:
         intent: ChannelSendIntent,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
-        deadline: LocalDeadline,
     ) -> JsonObject:
         """Post one message from this Context on a Channel it belongs to.
 
@@ -1053,62 +1152,75 @@ class ContextCodeEffects:
 
         text = str(intent.text)
         runtime = self.runtime
-        sender = context_endpoint_id(self.context_id)
+        channel_id = intent.channel_id
         command_id = CommandId(
             derive_intent_digest("native-code.channel-send", str(operation_id))
         )
         message_id = derive_message_id(command_id, 0)
+        barrier = current_effect_barrier()
+        if barrier is None:
+            raise RuntimeError("A message from code requires its effect barrier")
         async with runtime.coordinator.hold():
-            await runtime.configurations.require_context_access_held(self.context_id)
-            state = await runtime.contexts.current(self.context_id)
-            claim = state.code_runs.running_claim(origin.claim_message_id)
-            if claim is None:
-                raise PermissionError("A message requires its current CodeRun")
-            communication = state.communication
-            channel_id = intent.channel_id
-            self._require_member(state, channel_id)
-            reply_to = (
-                MessageId(intent.reply_to_message_id)
-                if intent.reply_to_message_id
-                else None
+            state, _ = await self._channel_send_held(intent, operation_id)
+            checked = await self._channel_requirements_held(
+                state, channel_id, PermissionLevel.READ_WRITE
             )
-            if reply_to is not None:
-                original = message_by_id(communication, reply_to)
-                if original is None or original.channel_id != channel_id:
-                    raise PermissionError(
-                        "A reply must answer a message of the same Channel"
-                    )
-            if message_by_id(communication, message_id) is None:
-                await self._require_channel_held(
-                    state, channel_id, PermissionLevel.READ_WRITE
-                )
-                occurred_at = runtime.clock()
-                attach = self._attacher(intent.files, self.context_id)
-                attachments = (
-                    () if attach is None else await attach(command_id, occurred_at)
-                )
-                await runtime.contexts.submit(
-                    self.context_id,
-                    Command(
-                        command_id=command_id,
-                        name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
-                            channel_id=channel_id,
-                            sender_endpoint_id=sender,
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text=text
-                            ),
-                            attachments=attachments,
-                            message_id=message_id,
-                            occurred_at=occurred_at,
-                            reply_to=reply_to,
-                            origin=None,
-                            alert=intent.alert,
-                            code_run_id=str(claim.code_run_id),
+        operations = await self.operations(operation_id, origin)
+        # A missing approval is waited for here, before a file is read.
+        asked = _authorization(state, operation_id)
+        await operations.require_permissions(
+            checked.requirements, ownership=checked.ownership, reason=_SEND_REASON
+        )
+        state = await runtime.contexts.current(self.context_id)
+        if _authorization(state, operation_id) != asked:
+            # The wait may have been long, so its pages are asked again.
+            await self._confirm_pages()
+        occurred_at = runtime.clock()
+        attach = self._attacher(intent.files, self.context_id)
+        async with runtime.coordinator.hold():
+            attachments = (
+                () if attach is None else await attach(command_id, occurred_at)
+            )
+        await operations.admit_prepared_effect(
+            checked.requirements,
+            ownership=checked.ownership,
+            reason=_SEND_REASON,
+            claim=barrier,
+        )
+        async with runtime.coordinator.hold():
+            state, code_run_id = await self._channel_send_held(intent, operation_id)
+            targets, members = await self._require_channel_held(
+                state, channel_id, PermissionLevel.READ_WRITE
+            )
+            await self._confirm_sources_held()
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(
+                    command_id=command_id,
+                    name=POST_MESSAGE,
+                    data=PostCommunicationMessage(
+                        channel_id=channel_id,
+                        sender_endpoint_id=context_endpoint_id(self.context_id),
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT, text=text
                         ),
+                        attachments=attachments,
+                        message_id=message_id,
+                        occurred_at=occurred_at,
+                        reply_to=(
+                            MessageId(intent.reply_to_message_id)
+                            if intent.reply_to_message_id
+                            else None
+                        ),
+                        origin=None,
+                        alert=intent.alert,
+                        code_run_id=code_run_id,
+                        delivery_targets=targets,
+                        expected_members=members,
                     ),
-                    deadline=deadline,
-                )
+                ),
+                deadline=runtime.deadline(),
+            )
         return {
             "channel_id": str(channel_id),
             "message_id": str(message_id),
@@ -1116,30 +1228,95 @@ class ContextCodeEffects:
             "reply_to_message_id": intent.reply_to_message_id,
         }
 
+    async def _channel_send_held(
+        self, intent: ChannelSendIntent, operation_id: OperationId
+    ) -> tuple[ContextState, str]:
+        """The Context and the CodeRun whose call may speak on this Channel."""
+
+        runtime = self.runtime
+        await runtime.configurations.require_context_access_held(self.context_id)
+        state = await runtime.contexts.current(self.context_id)
+        operation = state.current_operations.get(operation_id)
+        claim = None if operation is None else calling_code(state, operation)
+        if claim is None:
+            raise PermissionError("A message requires its current CodeRun")
+        self._require_member(state, intent.channel_id)
+        if intent.reply_to_message_id:
+            original = message_by_id(
+                state.communication, MessageId(intent.reply_to_message_id)
+            )
+            if original is None or original.channel_id != intent.channel_id:
+                raise PermissionError(
+                    "A reply must answer a message of the same Channel"
+                )
+        return state, str(claim.code_run_id)
+
     def _require_member(self, state: ContextState, channel_id: ChannelId) -> None:
         if not state.communication.is_member(
             channel_id, context_endpoint_id(self.context_id)
         ):
             raise PermissionError("This Agent is not a member of the Channel")
 
+    async def _channel_requirements_held(
+        self, state: ContextState, channel_id: ChannelId, level: PermissionLevel
+    ) -> _ChannelRequirements:
+        """What the Channel and every account and peer behind it require."""
+
+        runtime = self.runtime
+        configuration = await runtime.configurations.configuration_for_held(state)
+        return _ChannelRequirements(
+            *await channel_target_requirements(
+                ContextChannelTargetAuthority(
+                    state,
+                    configuration,
+                    runtime.configurations.runtime_for(configuration).registry,
+                    runtime.secret_backend,
+                    await runtime.im_operations(self.context_id),
+                    LOCAL_INSTANCE_ID,
+                ),
+                channel_owner=channel_owner_context(state, channel_id),
+                channel_id=channel_id,
+                sender_endpoint_id=context_endpoint_id(self.context_id),
+                endpoints=channel_endpoints(state, channel_id),
+                level=level,
+            )
+        )
+
     async def _require_channel_held(
         self, state: ContextState, channel_id: ChannelId, level: PermissionLevel
-    ) -> None:
-        policy = await self.runtime.configurations.runtime_file_policy(state)
-        channel = PermissionRequirement(
-            object=ChannelPermissionObject(
-                instance_id=policy.instance_id,
-                context_id=self.context_id,
-                channel_id=channel_id,
-            ),
-            level=level,
-        )
-        decision = policy.resolve((channel,), ownership=(channel,))
+    ) -> tuple[tuple[DirectDeliveryTarget, ...], tuple[EndpointId, ...]]:
+        """Check the Channel and every account and peer behind it.
+
+        Returns the checked delivery targets and the Channel's members, which a
+        post states so its commit and each delivery hold to what was checked.
+        """
+
+        policy = await self._file_policy(state)
+        checked = await self._channel_requirements_held(state, channel_id, level)
+        decision = policy.resolve(checked.requirements, ownership=checked.ownership)
         if not decision.permits_effect:
             raise PermissionDeniedError(
                 tuple(dict.fromkeys((*decision.denied, *decision.missing))),
                 refusal=decision.refusal,
             )
+        if level is PermissionLevel.READ_WRITE:
+            # Delivery refuses a withdrawn account, so the call says it here
+            # instead of reporting a message that would never leave.
+            accounts = tuple(
+                PermissionRequirement(
+                    object=binding.account, level=PermissionLevel.READ_WRITE
+                )
+                for target in checked.targets
+                if isinstance(target.provider_target, ImDeliveryTarget)
+                and isinstance(
+                    binding := target.provider_target.binding,
+                    PreparedAccountDeliveryBinding,
+                )
+            )
+            withdrawn = policy.resolve(accounts, ownership=accounts)
+            if withdrawn.denied:
+                raise PermissionDeniedError(withdrawn.denied, refusal=withdrawn.refusal)
+        return checked.targets, checked.members
 
     async def _read_channel(
         self,
@@ -1182,7 +1359,7 @@ class ContextCodeEffects:
                 self.context_id, origin, operation_id, operation
             )
             await self._confirm_sources_held()
-            policy = await self.runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             answer = await self.creation.create_from_code_held(
                 state,
                 options,
@@ -1217,7 +1394,7 @@ class ContextCodeEffects:
                 await self._confirm_sources_held()
                 return ()
             state = await runtime.contexts.current(self.context_id)
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             prepared = {}
             source = runtime.authorities.resources(self.context_id)
             for path in dict.fromkeys(files):
@@ -1294,11 +1471,14 @@ class ContextCodeEffects:
         operation_id: OperationId,
     ) -> JsonValue:
         runtime = self.runtime
+        process = self.process
+        if process is None:
+            raise PermissionError("A download starts from running code")
         projection = self.publications.projection
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
             configuration = await runtime.configurations.configuration_for_held(state)
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             registry = runtime.configurations.runtime_for(configuration).registry
             visible = registry.build_context_tool_docs_snapshot(
                 configuration
@@ -1331,7 +1511,7 @@ class ContextCodeEffects:
             operation_id,
             origin,
             projection,
-            self.publications.process,
+            process,
             runtime.contexts,
             runtime.configurations,
             runtime.coordinator,
@@ -1340,6 +1520,7 @@ class ContextCodeEffects:
             runtime.secret_backend,
             runtime.clock,
             runtime.deadline,
+            self.security,
         )
         resolved = await owner.resolve_secret_inputs(
             arguments, registry.resolve_tool_secret_inputs("web.download")
@@ -1404,7 +1585,7 @@ class ContextCodeEffects:
                 "Download Handle belongs to another execution authority"
             )
 
-        policy = await runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         requirements = (
             PermissionRequirement(
                 object=ContextPermissionObject(
@@ -1613,7 +1794,7 @@ class ContextCodeEffects:
         open_cards = [posted.message_id for posted in pending if posted is not None]
         if pending and len(open_cards) == len(pending):
             return open_cards[0]
-        policy = await self.runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         decision = honor_denied_answers(state, policy.resolve(requirements))
         card = approval_card(
             missing_permission(asked.permissions, decision),
@@ -1652,7 +1833,21 @@ class ContextCodeEffects:
             raise PermissionError("A card needs a person in the Channel")
         if message_by_id(communication, message_id) is not None:
             return message_id
-        await self._require_channel_held(state, channel_id, PermissionLevel.READ_WRITE)
+        targets, members = await self._require_channel_held(
+            state, channel_id, PermissionLevel.READ_WRITE
+        )
+        if not isinstance(card, ApprovalRequest):
+            operations = await runtime.im_operations(self.context_id)
+            for target in targets:
+                provider = target.provider_target
+                if (
+                    isinstance(provider, ImDeliveryTarget)
+                    and provider.provider != DASHBOARD_PLATFORM
+                ):
+                    operations.require_interaction_supported(
+                        endpoint_id=target.endpoint_id,
+                        interaction=render_interaction_request(card),
+                    )
         await self._confirm_sources_held()
         await runtime.contexts.submit(
             self.context_id,
@@ -1674,6 +1869,8 @@ class ContextCodeEffects:
                     reply_to=None,
                     origin=None,
                     code_run_id=code_run_id,
+                    delivery_targets=targets,
+                    expected_members=members,
                 ),
             ),
             deadline=deadline,
@@ -1952,7 +2149,7 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Agent history is unavailable to this caller and target"
                 )
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             requirement = PermissionRequirement(
                 object=ContextPermissionObject(
                     instance_id=policy.instance_id, context_id=request.context_id
@@ -2083,7 +2280,7 @@ class ContextCodeEffects:
     async def _require_subscription_access_held(
         self, state: ContextState, level: PermissionLevel
     ) -> None:
-        policy = await self.runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         requirement = PermissionRequirement(
             object=ContextPermissionObject(
                 instance_id=policy.instance_id, context_id=self.context_id
@@ -2251,7 +2448,7 @@ class ContextCodeEffects:
                 or state.operations.require(operation_id).origin != origin
             ):
                 raise PermissionError("WorkItem writes require a live CodeRun claim")
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             write = PermissionRequirement(
                 object=ContextPermissionObject(
                     instance_id=policy.instance_id, context_id=self.context_id
@@ -2473,9 +2670,7 @@ class ContextCodeEffects:
                         raise PermissionError(
                             "WorkItem waiting requires a live CodeRun claim"
                         )
-                    source_policy = await runtime.configurations.runtime_file_policy(
-                        source
-                    )
+                    source_policy = await self._file_policy(source)
                     try:
                         target = (
                             source
@@ -2675,6 +2870,7 @@ class ContextCodeRuntimeFactory:
     conversations: ContextConversationDispatcher
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
+    downloads: CodeRunDownloads
 
     async def workspace_routes(
         self, personal_id: ContextId
@@ -2685,6 +2881,113 @@ class ContextCodeRuntimeFactory:
         """The sources behind this Context's entries that changed since."""
 
         return await changed_context_sources(self.runtime, state)
+
+    async def continue_calls(self, context_id: ContextId) -> None:
+        """Finish the calls a person decided on after their code had ended.
+
+        Each call goes on once under the flags of the request whose code made
+        it, and meets every check of its effect again. No process is started:
+        the Host reads what the call names.
+        """
+
+        runtime = self.runtime
+        state = await runtime.contexts.snapshot(context_id)
+        waiting = tuple(
+            operation
+            for operation in calls_left_by_code(state)
+            if approval_verdict(state, operation) is not AuthorizationVerdict.PENDING
+            or not resume_allowed(state, operation)
+        )
+        if not waiting:
+            return
+        files = await host_context_files(runtime, context_id)
+        values = FilesystemPythonValueRepository(
+            context_store_root(runtime.instance_root, context_id)
+        )
+        registry = runtime.configurations.runtime_for(
+            runtime.configurations.resident_configuration(context_id)
+        ).registry
+        downloads = await self.downloads.open_context(context_id)
+        for operation in waiting:
+            security = code_call_security(state, operation)
+            await self._dispatcher(
+                ContextCodeEffects(
+                    runtime,
+                    context_id,
+                    files,
+                    self.conversations,
+                    downloads,
+                    files.network,
+                    self.capabilities,
+                    self.creation,
+                    security,
+                    self._call_operations(
+                        context_id,
+                        security,
+                        files.projection,
+                        files.compiled.profile,
+                        files.user_timezone,
+                    ),
+                    None,
+                ),
+                registry,
+                values,
+            ).continue_pre_effect_authorization(operation.operation_id)
+
+    def _dispatcher(
+        self,
+        effects: ContextCodeEffects,
+        registry: PluginRegistry,
+        values: FilesystemPythonValueRepository,
+    ) -> RecordedSandboxSyscallDispatcher:
+        """The recorded calls of this Context's code, whether or not it still runs."""
+
+        runtime = self.runtime
+        return RecordedSandboxSyscallDispatcher(
+            approval_grants=runtime.approval_grants,
+            context_id=effects.context_id,
+            run_id=None,
+            access=runtime.contexts,
+            executor=effects,
+            argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
+            visible_tool_owner=lambda tool_name: (
+                registry.resolve_visible_tool_result_owner(tool_name)
+            ),
+            result_authority=registry.resolve_callable_result_authority,
+            hook_registry=RuntimeHookRegistry(),
+            clock=runtime.clock,
+            origin_resolver=step_operation_origin,
+            value_repository=values,
+        )
+
+    def _call_operations(
+        self,
+        owner: ContextId,
+        security: RunSecurityOverrides,
+        filesystem: ContextFilesystemProjection,
+        profile: SandboxProfile,
+        user_timezone: str | None,
+    ) -> CodeCallOperations:
+        runtime = self.runtime
+
+        async def call_operations(
+            operation_id: OperationId, origin: CodeRunOperationOrigin
+        ) -> RunOwnedOperationExecutor:
+            return CodeRunOperations(
+                factory=runtime.operations(
+                    im=await runtime.im_operations(owner),
+                    im_admission=CodeRunIMAdmission(),
+                    activation=None,
+                ),
+                context_id=owner,
+                security=security,
+                instance_root=runtime.instance_root,
+                filesystem=filesystem,
+                sandbox_profile=profile,
+                user_timezone=user_timezone,
+            )(operation_id, origin)
+
+        return call_operations
 
     @asynccontextmanager
     async def __call__(
@@ -2699,7 +3002,10 @@ class ContextCodeRuntimeFactory:
         media = context_media_inputs_root(root, owner)
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(owner)
-            policy = await runtime.configurations.runtime_file_policy(state)
+            security = code_run_security(state, first_submission)
+            policy = with_run_security(
+                await runtime.configurations.runtime_file_policy(state), security
+            )
             if policy != file_policy:
                 raise PermissionError(
                     "Context file authority changed before CodeRun startup"
@@ -2803,11 +3109,7 @@ class ContextCodeRuntimeFactory:
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))
         process.bind_python_value_repository(values)
-        # The driver is first needed when opening an executable residency.
-        download_type: type[WebDownloadDriver] = import_module(
-            "perdura.plugins.builtin.web.driver"
-        ).WebDownloadDriver
-        downloads = download_type()
+        downloads = await self.downloads.open_context(owner)
         network = context_task_network(
             runtime,
             policy=file_policy,
@@ -2815,13 +3117,10 @@ class ContextCodeRuntimeFactory:
             boundary=boundary,
             dotenv=dotenv,
         )
+
         process.set_syscall_handler(
-            RecordedSandboxSyscallDispatcher(
-                approval_grants=runtime.approval_grants,
-                context_id=owner,
-                run_id=None,
-                access=runtime.contexts,
-                executor=ContextCodeEffects(
+            self._dispatcher(
+                ContextCodeEffects(
                     runtime,
                     owner,
                     ManagedPublicationFileSource(process, filesystem),
@@ -2830,16 +3129,18 @@ class ContextCodeRuntimeFactory:
                     network,
                     self.capabilities,
                     self.creation,
+                    security,
+                    self._call_operations(
+                        owner,
+                        security,
+                        filesystem,
+                        compiled.profile,
+                        configuration.settings.user_timezone,
+                    ),
+                    process,
                 ),
-                argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
-                visible_tool_owner=lambda tool_name: registry.resolve_visible_tool_result_owner(
-                    tool_name
-                ),
-                result_authority=registry.resolve_callable_result_authority,
-                hook_registry=RuntimeHookRegistry(),
-                clock=runtime.clock,
-                origin_resolver=step_operation_origin,
-                value_repository=values,
+                registry,
+                values,
             )
         )
         try:
@@ -2899,7 +3200,4 @@ class ContextCodeRuntimeFactory:
             )
         finally:
             with CancelScope(shield=True):
-                try:
-                    await downloads.shutdown()
-                finally:
-                    await process.aclose()
+                await process.aclose()

@@ -55,10 +55,13 @@ class InferenceRequestFailed(ValueError):
         *,
         agent_sentence: str,
         model_failure: ModelRequestFailure | None,
+        limit: RunLimit | None = None,
     ) -> None:
         super().__init__(summary)
         self.agent_sentence = agent_sentence
         self.model_failure = model_failure
+        # The declared limit that ended it, when one did.
+        self.limit = limit
 
 
 class RunPluginsUnavailable(RuntimeError):

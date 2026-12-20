@@ -56,6 +56,7 @@ from perdura.contracts.messaging.cursor import (
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
+    InferenceRequestRecorded,
 )
 from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
@@ -345,8 +346,12 @@ def _turn_view(
 
 def _turn_text(positioned: PositionedMessage) -> str | None:
     payload = positioned[2].data
-    if not isinstance(payload, (CodeRunSubmitted, InferenceEnded)):
-        raise TypeError("An Inference turn names its recorded model reply")
+    if not isinstance(
+        payload, (CodeRunSubmitted, InferenceEnded, InferenceRequestRecorded)
+    ):
+        raise TypeError("An Inference turn names its recorded model request")
+    if payload.provider_completion is None:
+        return None
     completion = ModelCompletion.model_validate(payload.provider_completion)
     return completion.content.strip() or None
 

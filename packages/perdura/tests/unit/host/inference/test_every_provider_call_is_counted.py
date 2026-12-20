@@ -40,6 +40,11 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCode,
     UsageMetrics,
 )
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    ProviderStop,
+    bind_provider_stop,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.config.experiment import RetryConfig
 from perdura.infra.runtime.execution.step_decision_provider import (
@@ -104,8 +109,14 @@ def _completion() -> ModelCompletion:
 
 
 class _ScriptedProvider:
-    def __init__(self, results: list[Result[ModelCompletion, ProviderError]]) -> None:
+    def __init__(
+        self,
+        results: list[Result[ModelCompletion, ProviderError]],
+        *,
+        stops_at_the_end: ProviderStop | None = None,
+    ) -> None:
         self._results = results
+        self._stops_at_the_end = stops_at_the_end
 
     async def complete(
         self,
@@ -123,6 +134,8 @@ class _ScriptedProvider:
         del messages, deadline, stream_idle_timeout_seconds, model_name
         del temperature, request_kwargs
         del context_id, run_id, step_id
+        if len(self._results) == 1 and self._stops_at_the_end is not None:
+            self._stops_at_the_end.set()
         return self._results.pop(0)
 
 
@@ -411,3 +424,21 @@ async def test_a_step_that_selected_no_model_made_no_provider_call() -> None:
     assert isinstance(result, Failure)
     assert not result.failure().provider_called
     assert result.failure().usage is None
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_request_keeps_the_calls_it_made() -> None:
+    stop = ProviderStop()
+
+    service = RetryWrappedLLMService(
+        _ScriptedProvider(
+            [Failure(_transport_failure()), Failure(_transport_failure())],
+            stops_at_the_end=stop,
+        ),
+        RetryConfig(max_attempts=3, wait_min=0.0, wait_max=0.0),
+    )
+
+    with bind_provider_stop(stop), pytest.raises(ProviderRequestStopped) as stopped:
+        await service.complete((), deadline=create_local_deadline(60.0))
+
+    assert stopped.value.calls == (_RETRIED_TRANSPORT, _RETRIED_TRANSPORT)

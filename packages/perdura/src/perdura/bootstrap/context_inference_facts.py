@@ -55,7 +55,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.memory.message_recall import recall_text_memory
@@ -142,7 +141,7 @@ class ContextInferenceFacts:
         self,
         state: ContextState,
         run: RunRecord,
-        origin: ContextInferenceOrigin,
+        input_message_id: MessageId,
         *,
         anchor: MessageId | None,
         maintenance: bool,
@@ -168,7 +167,11 @@ class ContextInferenceFacts:
         )
         policy = authority.policy
         plane = await self._plane(state, run, authority, references, tool_docs)
-        messages = () if maintenance else tuple(_input_messages(state, origin, anchor))
+        messages = (
+            ()
+            if maintenance
+            else tuple(_input_messages(state, input_message_id, anchor))
+        )
         return InferenceFacts(
             capabilities=code_run_capabilities(
                 registry, tool_docs, module_order=_MODULE_ORDER
@@ -190,7 +193,7 @@ class ContextInferenceFacts:
             recalled=()
             if maintenance
             else await self._recalled(
-                run, _input_text(state, origin, messages), now=now
+                run, _input_text(state, input_message_id, messages), now=now
             ),
             media=tuple(self._images(state, authority, messages)),
         )
@@ -299,7 +302,7 @@ class ContextInferenceFacts:
 
 
 def _input_messages(
-    state: ContextState, origin: ContextInferenceOrigin, anchor: MessageId | None
+    state: ContextState, input_message_id: MessageId, anchor: MessageId | None
 ) -> Iterator[PostedCommunicationMessage]:
     """The message this inference answers, and the one it took as input.
 
@@ -307,7 +310,7 @@ def _input_messages(
     message stays the subject until the conversation ends.
     """
 
-    for message_id in dict.fromkeys((anchor, origin.input_message_id)):
+    for message_id in dict.fromkeys((anchor, input_message_id)):
         if message_id is None:
             continue
         message = message_by_id(state.communication, message_id)
@@ -317,7 +320,7 @@ def _input_messages(
 
 def _input_text(
     state: ContextState,
-    origin: ContextInferenceOrigin,
+    input_message_id: MessageId,
     messages: tuple[PostedCommunicationMessage, ...],
 ) -> str:
     """What the input says, in its author's words."""
@@ -329,11 +332,11 @@ def _input_text(
     ]
     if said:
         return said[0]
-    if state.is_opening_input(origin.input_message_id):
+    if state.is_opening_input(input_message_id):
         return state.record.instructions
-    if not state.inbox.has_frame(origin.input_message_id):
+    if not state.inbox.has_frame(input_message_id):
         return ""
-    payload = state.inbox.frame(origin.input_message_id).payload
+    payload = state.inbox.frame(input_message_id).payload
     if not isinstance(payload, dict):
         return ""
     for key in ("text", "content"):

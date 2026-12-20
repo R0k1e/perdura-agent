@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
 import signal
 import subprocess as _subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import psutil
 from anyio.to_thread import run_sync
@@ -39,6 +43,7 @@ from perdura.abi.tool.results import (
     ShellResult,
     ShellStream,
 )
+from perdura.infra.process.descriptor_tokens import descriptor_token
 from perdura.infra.process.managed_process import (
     ManagedProcess,
     ManagedProcessKind,
@@ -75,6 +80,11 @@ _SHELL_INIT = (
     "trap ':' USR1\n"
 )
 
+# macOS only: bash is started with the number of its fork gate as its one
+# argument. The gate moves to 96 before 98 and 99 are taken, because the number
+# the process broker gave it can be any of them.
+_FORK_GATE_INIT = '[ "$1" = 96 ] || eval "exec 96<&$1 $1<&-"\nshift\n'
+
 # What a framing line says after the invocation's own token.
 _STARTED_AS_PROCESS_GROUP = " start job"
 _STARTED_IN_SESSION_SHELL = " start fg"
@@ -101,6 +111,34 @@ _CONTROL_WAIT_SECONDS = 10.0
 _CLOSE_BUDGET_SECONDS = 10.0
 _TERM_GRACE_SECONDS = 1
 _REAP_SECONDS = 4.0
+
+
+@contextmanager
+def _fork_gate() -> Iterator[tuple[int, ...]]:
+    """The pipe on which a macOS session lets each command it forked begin.
+
+    Bash calls `setpgid` for a job in the parent and in the child. macOS can
+    refuse the child's call while the parent's is under way, and the parent's
+    call is then lost if the child has replaced itself by the time it lands: the
+    command stays in the session's own group, where nothing that ends a command
+    by its group reaches it. A command that begins only after the parent's call
+    has returned cannot lose it. Linux makes the two calls one after the other
+    under one lock, so its sessions have no gate.
+
+    One descriptor is both ends of the pipe. Its name is gone before bash runs.
+    """
+
+    if sys.platform != "darwin":
+        yield ()
+        return
+    with tempfile.TemporaryDirectory(prefix="perdura-fork-gate-") as directory:
+        path = Path(directory) / "gate"
+        os.mkfifo(path, 0o600)
+        descriptor = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        yield (descriptor,)
+    finally:
+        os.close(descriptor)
 
 
 @dataclass
@@ -311,9 +349,17 @@ class PersistentShell:
         cwd_descriptor = None if filesystem is None else filesystem.cwd_descriptor
         # Every start, including a restart, gives bwrap its own unread copy of
         # the seccomp program.
-        with native_seccomp_launch(self._namespaces.wrap(argv)) as (
-            launch_argv,
-            seccomp_descriptors,
+        with (
+            _fork_gate() as gate_descriptors,
+            native_seccomp_launch(
+                self._namespaces.wrap(
+                    (
+                        *argv,
+                        *(("-s", "--") if gate_descriptors else ()),
+                        *(descriptor_token(gate) for gate in gate_descriptors),
+                    )
+                )
+            ) as (launch_argv, seccomp_descriptors),
         ):
             managed = await ManagedProcess.spawn(
                 launch_argv,
@@ -326,7 +372,11 @@ class PersistentShell:
                 stderr=asyncio.subprocess.PIPE,
                 new_session=True,
                 registry=process_registry,
-                pass_fds=(*self._namespaces.pass_fds, *seccomp_descriptors),
+                pass_fds=(
+                    *self._namespaces.pass_fds,
+                    *seccomp_descriptors,
+                    *gate_descriptors,
+                ),
             )
         stdin = managed.stdin
         stdout = managed.stdout
@@ -336,7 +386,8 @@ class PersistentShell:
             raise RuntimeError("subprocess stdio unavailable after start")
         self._managed = managed
         self._running = True
-        stdin.write(_SHELL_INIT.encode())
+        init = f"{_FORK_GATE_INIT}{_SHELL_INIT}" if gate_descriptors else _SHELL_INIT
+        stdin.write(init.encode())
         await stdin.drain()
         self._splitters = {
             ShellStream.STDOUT: LineSplitter(),
@@ -657,10 +708,13 @@ class PersistentShell:
         # With no stdin_text, the command gets an explicit empty stdin: this
         # bash reads its invocations from its own stdin, and a command that
         # read that stream would take the end request meant for its reader.
+        feed_stdin = (
+            None if stdin_text is None else f"printf '%s\\n' {shlex.quote(stdin_text)}"
+        )
         command_line = (
             f"{env_prefixed} < /dev/null"
-            if stdin_text is None
-            else f"printf '%s\\n' {shlex.quote(stdin_text)} | {env_prefixed}"
+            if feed_stdin is None
+            else f"{feed_stdin} | {env_prefixed}"
         )
         # An external command runs as its own background job and so as its own
         # process group, which is what lets its deadline or a cancel kill that
@@ -685,6 +739,25 @@ class PersistentShell:
                 f"if kill -0 -- -$__perdura_j; then command sleep {_TERM_GRACE_SECONDS}; fi"
             )
         )
+        # On macOS the forked child waits at the fork gate for this invocation's
+        # own token, which this bash writes once its fork has returned. A lone
+        # command waits while its stdin is being named, so it is still all its
+        # subshell holds and bash still replaces that subshell with it: it stays
+        # the leader of its group, and a session's `set -x` shows only it.
+        if sys.platform == "darwin":
+            go = f"{sentinel} go"
+            wait_to_begin = (
+                f"{{ until [ \"${{__perdura_go-}}\" = '{go}' ]; do "
+                "IFS= read -r __perdura_go || break; done; } <&96 >/dev/null 2>&1"
+            )
+            gated_command = (
+                f'{env_prefixed} < /dev/null"$({wait_to_begin})" 96<&-'
+                if feed_stdin is None
+                else f"{wait_to_begin}; {feed_stdin} 96<&- | {env_prefixed} 96<&-"
+            )
+            open_gate = f"printf '%s\\n' '{go}' >&96\n"
+        else:
+            gated_command, open_gate = command_line, ""
         # The whole invocation is one group command, so bash has read all of
         # it before it runs any of it and its stdin holds nothing of it while
         # the command runs. The reader then waits on that stdin for one line,
@@ -713,12 +786,13 @@ class PersistentShell:
             f"printf '\\n{sentinel}{_STARTED_AS_PROCESS_GROUP}\\n' >&98; "
             f"printf '\\n{sentinel}{_STARTED}\\n' >&99\n"
             "set -m\n"
-            f"( {command_line} ) 2>&97 97>&- 98>&- 99>&- &\n"
+            f"( {gated_command} ) 2>&97 97>&- 98>&- 99>&- &\n"
             "__perdura_j=$!\n"
+            f"{open_gate}"
             "__perdura_e=\n"
             f"trap '__perdura_e=1; {stop_job}; kill -KILL -- -$__perdura_j' USR1\n"
             "( IFS= read -r __perdura_l <&9 && kill -USR1 $$ ) "
-            "9<&0 97>&- 98>&- 99>&- >/dev/null 2>&1 &\n"
+            "9<&0 96>&- 97>&- 98>&- 99>&- >/dev/null 2>&1 &\n"
             "__perdura_h=$!\n"
             "set +m\n"
             # SIGTERM or SIGHUP on this bash (a Host shutdown) must not orphan

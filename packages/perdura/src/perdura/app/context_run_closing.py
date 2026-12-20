@@ -10,8 +10,15 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.agent_failure import CallOutcome, call_outcome_sentence
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import (
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -25,6 +32,7 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.operation_source import calls_left_by_code
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
     CancellationMode,
@@ -40,6 +48,11 @@ from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_me
 from perdura.kernel.run.commands import CancelRun
 from perdura.kernel.run.definitions import CANCEL_RUN
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_CANCELLED,
+    RecordSyscallCancelled,
+)
+from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -143,10 +156,45 @@ class ContextRunClosing:
                         not in SETTLED_RUN_PHASES
                     ):
                         raise
+            await self._cancel_waiting_calls_held(context_id)
             await self.close_open_descendants_held(
                 context_id, closing_revision=state.record.revision
             )
         await self._execution.start(context_id)
+
+    async def _cancel_waiting_calls_held(self, context_id: ContextId) -> None:
+        """End the calls that still wait for an approval after their code ended."""
+
+        for operation in calls_left_by_code(await self._contexts.current(context_id)):
+            command_id = derive_syscall_command_id(
+                operation.operation_id, "context-closed"
+            )
+            await self._commands.submit_held(
+                context_id,
+                Command(
+                    command_id=command_id,
+                    name=RECORD_SYSCALL_CANCELLED,
+                    data=RecordSyscallCancelled(
+                        operation_id=operation.operation_id,
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=self._clock(),
+                        error=SyscallError(
+                            category=SyscallErrorCategory.POLICY,
+                            code=SyscallErrorCode("context_closed_before_approval"),
+                            developer=DeveloperDiagnostic(
+                                summary="The Context closed before this call was approved"
+                            ),
+                            agent_sentence=call_outcome_sentence(
+                                str(operation.request.name),
+                                CallOutcome.NOT_STARTED,
+                                "its Context closed before a decision",
+                            ),
+                            details={"operation_id": str(operation.operation_id)},
+                        ),
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
 
     async def repair_closed_ancestors(
         self, read_lifecycle: Callable[[ContextId], Awaitable[ContextLifecycle]]

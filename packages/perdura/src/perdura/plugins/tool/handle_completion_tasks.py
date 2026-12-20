@@ -179,6 +179,14 @@ class HandleCompletionTasks:
             if not owned:
                 self._work_by_context.pop(context_id, None)
 
+    def owns(self, operation_id: OperationId, *, context_id: ContextId) -> bool:
+        """Whether this Operation's work, or the commit of its end, still runs here."""
+
+        return (
+            operation_id in self._work_by_context.get(context_id, {})
+            or (context_id, operation_id) in self._by_operation
+        )
+
     def schedule(
         self,
         operation_id: OperationId,

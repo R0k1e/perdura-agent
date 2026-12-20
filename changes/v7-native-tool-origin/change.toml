@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-native-tool-origin"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member lets the existing tool execution chain serve a CodeRun."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "880bfdba773020a06dff0fc7d8596a7cd690155e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Code that sends, posts a card or reads history on an external messaging Channel passes the same account and peer permission checks as a Step, and its delivery is bound to the checked account."
+acceptance = ["After the account permission is withdrawn, a send from code is refused and nothing is delivered."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The existing Operation executor accepts a CodeRun as the origin of a call with no authorization check lost, and Step behaviour is unchanged."
+acceptance = ["Each authorization check on the Step chain has a stated CodeRun evidence, and an origin that cannot prove it is refused.", "Records written before this change stay readable."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An Operation that is still running keeps its own outcome when the code that started it fails, is cancelled or stops waiting."
+acceptance = ["A download started by code that then fails still delivers its result.", "Cancelling code that waits settles the CodeRun without replacing its process."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing Operation executor, approval and Handle owners, and delete any CodeRun-only copy they replace"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the existing Channel requirement resolver for native sends, cards and reads, and prove the refusal at delivery."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Replace Run and Step ownership in the executor with the Operation origin, reproducing each inferred defect before changing it."
