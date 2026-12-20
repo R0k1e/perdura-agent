@@ -14,6 +14,7 @@ from perdura.kernel.context.metadata_commands import (
     ContextMetadataChanged,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.execution.invocation_boundary import (
     InvocationBoundary,
     InvocationTrigger,
@@ -35,7 +36,7 @@ def invocation_boundary(
         return None
     model = run.effective_model_id
     previous_model = (
-        None if previous is None else state.run(previous.run_id).effective_model_id
+        None if previous is None else _known_model(state.run(previous.run_id))
     )
     changed = (
         model is not None and previous_model is not None and model != previous_model
@@ -46,6 +47,16 @@ def invocation_boundary(
         previous_model=previous_model if changed else None,
         revised_instructions=_revised_instructions(state, run),
     )
+
+
+def _known_model(run: RunRecord) -> str | None:
+    """The model a Run ran on, None when the only record of it is lost."""
+
+    if run.driver.model_id is None and (
+        isinstance(run.configuration, UnreadRunConfiguration) and run.configuration.lost
+    ):
+        return None
+    return run.effective_model_id
 
 
 def _revised_instructions(state: ContextState, run: RunRecord) -> str | None:

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 import httpx
 import pytest
+from helpers.codex_marketplace import codex_marketplace_transport
 from helpers.conversation_runs import (
     permitted_workspace_context,
     personal_context_id,
@@ -26,9 +27,12 @@ from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationPhase,
 )
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.permission_presentation import permission_request_body
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
@@ -113,6 +117,7 @@ _CASES = {
     },
     "outside files": {
         "open for reading": "open(OUTSIDE + '/kept.txt').read() == 'outside'",
+        "open for writing": "opened = open(OUTSIDE + '/new.txt', 'w')\nopened.write('written')\nopened.truncate(7)\nopened.close()\nopen(OUTSIDE + '/new.txt').read() == 'written'",
     },
     "instance setting": {
         "instance.settings.write": "(await instance.settings.write('temperature', 0.5))['value'] == 0.5",
@@ -131,14 +136,32 @@ _CASES = {
         "events.source.timer.after": "timer = await events.subscribe(events.source.timer.after(3600))\n(await timer.unsubscribe()) is not None",
         "workspace.plugins.search": "isinstance(await workspace.plugins.search(source='codex'), dict)",
     },
+    "install remote": {
+        "workspace.plugins.search": "found = await workspace.plugins.search(source='codex')\nready = [row for row in found['candidates'] if row['status'] == 'checked_at_import']\nlen(ready) == 1",
+        "workspace.plugins.install_remote": "(await workspace.plugins.install_remote(ready[0]['candidate_id']))['name'] == 'sample-tool'",
+    },
+    "check out": {
+        "workspace.plugins.dev.checkout": "isinstance(await workspace.plugins.dev.checkout('weather-board', '1.0.0'), dict)",
+    },
+    "configure a plugin": {
+        "workspace.plugins.configure": "isinstance(await workspace.plugins.configure('tool-web', params={'providers': ['tavily']}), dict)",
+    },
+    "search offline": {
+        "web.search": "found = await web.search('rates')\nbool(found['results'])",
+    },
     "web asks": {
         "web.request": "page = await web.request('GET', URL)\npage['status_code'] == 200",
     },
 }
-# The operations that ask a person first, in the order they ask.
+# The operations that ask a person first, in the order they ask. A configured
+# search is the Host's own provider call, as for a Step: it asks nothing.
 _ASKS: dict[str, list[str]] = {
     "web": ["shell.external"],
     "web asks": ["web.request_start"],
+    # The opening asks; what code then does through that file does not.
+    "outside files": ["file.python_io"],
+    "configure a plugin": ["workspace.plugins.configure"],
+    "install remote": ["plugin_search", "plugin_install_remote"],
     "plugins": ["plugin_install", "workspace.plugins.enable"],
     "disable a plugin": [
         "plugin_install",
@@ -212,20 +235,36 @@ async def _allow_once(host: LaneHost, context: str, card: MessageId) -> None:
     assert answered.status_code == 200, answered.text
 
 
+def _card_body(state: ContextState, card: MessageId) -> str:
+    content = state.communication.posted_message(card).content
+    assert isinstance(content, InteractionRequestContent)
+    assert isinstance(content.request, ApprovalRequest)
+    return permission_request_body(content.request.permissions)
+
+
 _IN_A_WORKSPACE = {
     "plugins",
     "disable a plugin",
     "enable a plugin",
     "workspace tools",
+    "install remote",
+    "check out",
 }
+# What a card of a group says, beside what it asks.
+_SAID = {"outside files": "Allow once covers this file until it is closed."}
 
 
 def _answer_searches(monkeypatch: pytest.MonkeyPatch) -> None:
     real_send = httpx.AsyncClient.send
+    marketplace = codex_marketplace_transport()
 
     async def send(
         client: httpx.AsyncClient, request: httpx.Request, **kwargs: object
     ) -> httpx.Response:
+        if request.url.host in {"raw.githubusercontent.com", "codeload.github.com"}:
+            served = await marketplace.handle_async_request(request)
+            served.request = request
+            return served
         if request.url.host != "api.tavily.com":
             return await real_send(client, request, **kwargs)
         row = {"url": "https://example.test/rates", "content": "The rate is 7."}
@@ -294,6 +333,11 @@ async def _select_a_search_backend(host: LaneHost, context: str, root: Path) -> 
     )
 
 
+async def _search_without_the_network(host: LaneHost, context: str, root: Path) -> None:
+    await _select_a_search_backend(host, context, root)
+    await _close_the_network(host, context, root)
+
+
 async def _admit_a_package(host: LaneHost, context: str, root: Path) -> None:
     del context
     source = root / "package" / "weather-board"
@@ -335,8 +379,10 @@ async def _admit_a_package(host: LaneHost, context: str, root: Path) -> None:
 _PREPARED: dict[str, Callable[[LaneHost, str, Path], Awaitable[None]]] = {
     "web asks": _close_the_network,
     "search": _select_a_search_backend,
+    "search offline": _search_without_the_network,
     "instance secret": _bind_a_secret,
     "instance plugin": _admit_a_package,
+    "check out": _admit_a_package,
 }
 
 
@@ -396,6 +442,10 @@ async def test_code_uses_every_open_tool(
     assert not failed, "\n".join(map(str, (*failed, *why)))
     assert results.keys() == _CASES[group].keys()
     assert list(asked.values()) == _ASKS.get(group, [])
+    if group in _SAID:
+        assert all(_SAID[group] in _card_body(state, card) for card in asked), [
+            _card_body(state, card) for card in asked
+        ]
     assert [
         path
         for path in tmp_path.rglob("*")

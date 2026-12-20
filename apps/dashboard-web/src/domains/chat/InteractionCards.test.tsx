@@ -323,6 +323,50 @@ describe("InteractionCard", () => {
     }
   });
 
+  it.each([Locale.EN, Locale.ZH_CN])("states what Allow once covers for a file code opens in %s", async (locale) => {
+    setLocale(locale);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const file = "/Users/someone/notes/log.txt";
+    try {
+      await act(async () => {
+        root.render(
+          <InteractionCard
+            context={interactionContext}
+            event={buildEvent({
+              interactionRequest: { goal_epoch: 0,
+                intent: "approval",
+                permissions: [{
+                  requirements: [{ object: { kind: "filesystem", instance_id: "instance", namespace: "host", owner_context_id: null, path: file, extent: "exact" }, level: "read_write" }],
+                  reason: "writing outside the writable roots",
+                  boundaries: ["write-outside"],
+                  action: { kind: "file", path: file },
+                }],
+                title: "Write a file outside the writable folders",
+                allow_always: true, allow_task: true, scope_options: [], always_allow: [{ kind: "write-outside", target: file, extent: "exact" }], blocks: [], waits_for_decision: true,
+                allow_comment: true,
+                comment_placeholder: "",
+                approve_label: "Allow once",
+                always_label: "Always allow",
+                deny_label: "Deny",
+              },
+            })}
+            footer={<small>time</small>}
+          />,
+        );
+      });
+
+      expect(container.querySelector(".approval-object")?.textContent).toBe("~/notes/log.txt");
+      expect(container.querySelector(".approval-facts")?.textContent).toBe(
+        t("chat.interactionCards.sandbox.access.read_write") + t("chat.interactionCards.sandbox.onceCoversFile"),
+      );
+    } finally {
+      await act(async () => root.unmount());
+      setLocale(Locale.EN);
+    }
+  });
+
   it.each([Locale.EN, Locale.ZH_CN])("names the scheduled command and the path it was refused in %s", async (locale) => {
     setLocale(locale);
     const container = document.createElement("div");

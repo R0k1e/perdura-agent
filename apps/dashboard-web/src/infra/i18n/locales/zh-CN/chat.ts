@@ -86,6 +86,7 @@ export const zhCNChat = {
       "taskCoversScript": "本任务内允许只覆盖这个目录里完全相同的命令和脚本。",
       "networkOff": "网络已关闭",
       "onceCoversWatch": "允许一次即覆盖这次监视，直到它被取消或本次任务结束",
+      "onceCoversFile": "允许一次即覆盖这个文件，直到它被关闭",
       "scheduledCommand": "定时命令“{name}”运行 {command}",
       "onceCoversScheduledCommand": "允许一次即覆盖这个定时命令，直到它被取消或本次任务结束",
       "access": { "read": "读取", "read_write": "写入" },

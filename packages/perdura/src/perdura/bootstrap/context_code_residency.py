@@ -1769,3 +1769,4 @@ class ContextCodeRuntimeFactory:
         finally:
             with CancelScope(shield=True):
                 await process.aclose()
+                await selected.driver_registry.release_process(owner)

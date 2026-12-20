@@ -74,6 +74,7 @@ from perdura.kernel.context.message_migrations import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
@@ -2388,6 +2389,8 @@ class SQLiteMessageLog:
 
         Retained Messages never change, so a store that was checked under the
         same definitions is checked again only after the position it recorded.
+        The configuration a Run fact names is not read: it is checked by what
+        reads it, so one that an ended Run lost does not keep the log closed.
         """
 
         digest = definitions_digest(self._definitions.snapshot())
@@ -2403,7 +2406,6 @@ class SQLiteMessageLog:
             "FROM message_log WHERE seq > ? ORDER BY seq",
             (int(after),),
         )
-        configuration_cache: dict[str, tuple[ResolvedContext, int]] = {}
         step_cache: dict[MessageId, RetainedStepCapture] = {}
         try:
             async for raw_row in cursor:
@@ -2413,7 +2415,7 @@ class SQLiteMessageLog:
                 ):
                     await self._decode_message(
                         row,
-                        configuration_cache=configuration_cache,
+                        configuration_cache=None,
                         step_cache=step_cache,
                     )
                     if len(step_cache) > 256:
@@ -2467,9 +2469,11 @@ class SQLiteMessageLog:
         row: StoredRow,
         *,
         definitions: MessageDefinitionRegistry | None = None,
-        configuration_cache: dict[str, tuple[ResolvedContext, int]],
+        configuration_cache: dict[str, tuple[ResolvedContext, int]] | None,
         step_cache: dict[MessageId, RetainedStepCapture],
     ) -> Message:
+        """One retained Message; without a cache its configuration stays unread."""
+
         decode = partial(
             decode_stored_message,
             row,
@@ -2502,6 +2506,12 @@ class SQLiteMessageLog:
             return await anyio.to_thread.run_sync(decode)
         if row.name not in RUN_CONFIGURATION_MESSAGE_NAMES:
             return decode()
+        if configuration_cache is None:
+            return decode(
+                run_configuration=lambda reference: UnreadRunConfiguration.named(
+                    reference.sha256, reference.size
+                )
+            )
         return await run_on_connection_thread(
             self._connection,
             lambda connection: decode(

@@ -104,6 +104,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -1103,7 +1104,7 @@ async def _binding_references(
                 )
             )
         for run in state.runs:
-            if run.settled_at is not None:
+            if run.phase in SETTLED_RUN_PHASES:
                 continue
             if any(
                 plugin.name == name
