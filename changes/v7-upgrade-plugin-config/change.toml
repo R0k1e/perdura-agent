@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-upgrade-plugin-config"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member keeps Plugin configuration and the work that uses it when a release changes a builtin Plugin."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "579b09f24decd9a7f6864376293b28b241af7bae" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Instance keeps the configuration, accounts and stored secrets of each builtin Plugin when a release changes that Plugin's content, and its Host starts."
+acceptance = ["An Instance with a configured messaging account starts after a builtin file changed, and the account works without being configured again.", "A configuration the new release cannot accept leaves the Host running and is shown with its cause."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A third-party Plugin keeps its exact digest pin and the existing review when its content changes."
+acceptance = ["Changed third-party content does not inherit a configuration without the existing admission."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing Plugin binding and configuration owners"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce the failed Host start with a configured account and one changed builtin file, then carry the binding at its existing owner."

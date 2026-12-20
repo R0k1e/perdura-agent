@@ -321,6 +321,7 @@ def _binding_projection(
     activation: PluginActivationRecord | None,
     target: PluginActivationTarget | None,
     configured: bool,
+    config_refusal: str | None,
     catalog: tuple[ResolvedCatalogPackage, ...],
 ) -> PluginBindingView:
     package = _in_catalog(catalog, binding.name, binding.version)
@@ -333,8 +334,11 @@ def _binding_projection(
         content_digest=binding.content_digest,
         load_state=load_state,
         load_diagnostic=load_diagnostic,
+        config_refusal=config_refusal,
         config_state=(
-            PluginConfigState.NOT_REQUIRED
+            PluginConfigState.REQUIRED
+            if config_refusal is not None
+            else PluginConfigState.NOT_REQUIRED
             if not package.manifest.config.required
             else PluginConfigState.READY
             if configured

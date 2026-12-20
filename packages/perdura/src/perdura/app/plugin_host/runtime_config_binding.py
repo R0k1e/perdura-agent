@@ -119,6 +119,32 @@ class InstanceIMAdapterConfig:
             context="InstanceIMAdapterConfig.restored_config",
         )
 
+    def missing_configuration(self, profile: GatewayProfile) -> str | None:
+        """Why this account has no configuration to connect with, or None.
+
+        An account outlives its configuration when a person removes the
+        connection, and when a release does not accept the saved values.
+        """
+
+        plugins = self.runtime.state.plugins
+        name = PluginName(profile.platform)
+        refused = plugins.refused_configuration(name)
+        if refused is not None:
+            return (
+                "This version does not accept the saved configuration of "
+                f"{profile.platform}; configure it again: {refused.refusal}"
+            )
+        committed = plugins.config_for(name)
+        if committed is not None and any(
+            item.name == profile.connection_name
+            for item in IMPluginConfig.model_validate(committed.values).profiles
+        ):
+            return None
+        return (
+            f"The {profile.platform} account {profile.connection_name} is not "
+            "configured; configure it again"
+        )
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool:
         return self._selected_profile(profile, caller="is_profile_enabled").enabled
 
@@ -209,6 +235,12 @@ class ContextIMAdapterConfig:
             platform=profile.platform,
             context="ContextIMAdapterConfig.restored_config",
         )
+
+    def missing_configuration(self, profile: GatewayProfile) -> str | None:
+        """None: a Context account is connected from its resolved configuration."""
+
+        del profile
+        return None
 
     def is_profile_enabled(self, profile: GatewayProfile) -> bool:
         return self._selected_profile(profile).enabled

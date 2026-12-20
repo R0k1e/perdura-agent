@@ -294,7 +294,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="29e10ef37f96b3042df3172eb91f46312ea4c93185601cbfd1ba5417315b325e"
     ),
     ActorStatePartition.INSTANCE_PLUGIN_CONFIGURATION: PersistedStructure(
-        digest="ede65d55dbe5e7ce20f0d3eb1e547134f4ee28faaae18b7c78cc14dc64b32a23"
+        digest="6f02658a2ac1afe3efdd217b7e29c9815cf95b7f3ce01b75c2d3489b7e32504b"
     ),
     ActorStatePartition.INSTANCE_PLUGIN_PACKAGE: PersistedStructure(
         digest="1e229149d02483e1c18ff0f5283261d88734113c4e2b7afe452383bf7593e9e9"
@@ -366,7 +366,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="ebea9e46ad9feb1e2c475652f752698bac3885cbed2cb561a3cff715ed55575a"
     ),
     MessageName("context.builtin_plugins_upgraded"): PersistedStructure(
-        digest="4b83877bf576083daa2117ef38897ae5b7908fc5c162be9ccbce8624d09d0779"
+        digest="7281cf19ce41d876432351e60a648c08a3b3a263ec0385d49eee2bcf3778b1b5"
     ),
     MessageName("context.changed"): PersistedStructure(
         digest="030fc953bdd40d1a9a7eea3226cca3013407b2d3dbea641128a8241530438123"
@@ -537,7 +537,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="6027a98258f9a6e1d7225bf76638b88cfab077ee579d7dff22aaa410bef97855"
     ),
     MessageName("instance.plugin_bound"): PersistedStructure(
-        digest="f780acb6a865451f1e1f16d50cd9ffc6e7abfb5f3a477e270e25b59bef35dd09"
+        digest="3470ca90cb4aeddef4c5e74665a48f1c530ad09c7650dbc7fe00598439187818"
     ),
     MessageName("instance.plugin_configured"): PersistedStructure(
         digest="7a2ee2421e4661fedd5605ffcafc7770cc24ce6257464781db79e410cc2d359f"
