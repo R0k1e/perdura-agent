@@ -41,6 +41,7 @@ from perdura.abi.execution.run_owned_operations import (
 )
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorization,
@@ -57,6 +58,9 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
+from perdura.abi.execution.work_operations import (
+    WorkCancelRequest as DelegatedCancelRequest,
+)
 from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
@@ -710,6 +714,9 @@ _SEND_REASON = "Send to every exact Channel counterpart before reading outgoing 
 _SHARED_OPERATIONS = frozenset(
     {
         *(operation.value for operation in InteractionOperation),
+        *_WORK_ITEM_MUTATIONS,
+        EventOperation.REGISTER.value,
+        *(operation.value for operation in _SUBSCRIPTION_CONTROLS),
         ChannelOperation.SEND.value,
         ChannelOperation.MESSAGES.value,
         ChannelOperation.THREAD.value,
@@ -746,6 +753,11 @@ class _CallSources:
     effects: "ContextCodeEffects"
     operation_id: OperationId
     asked: OperationAuthorization | None
+
+    @property
+    def versions(self) -> tuple[SourceRead, ...]:
+        basis = self.effects.basis
+        return () if basis is None else basis.versions
 
     async def confirm_pages(self) -> None:
         effects = self.effects
@@ -836,6 +848,21 @@ class ContextCodeEffects:
             )
         return outcome
 
+    async def _cancel_delegated(
+        self, request: DelegatedCancelRequest, operation_id: OperationId
+    ) -> JsonObject:
+        if request.context_id is None:
+            raise PermissionError("A delegated WorkItem names its owner")
+        item = await self.conversations.request_cancel_from_code(
+            self.context_id,
+            request.context_id,
+            request.work_item_id,
+            operation_id=operation_id,
+            reason=request.note,
+            occurred_at=self.runtime.clock(),
+        )
+        return {**_work_item_value(item), "active_subscriptions": []}
+
     async def _through_drivers(
         self,
         request: SyscallRequest,
@@ -869,6 +896,7 @@ class ContextCodeEffects:
             services=replace(
                 operations.services,
                 submission_files=_CodeSubmissionFiles(self.publications, policy),
+                cancel_delegated=self._cancel_delegated,
             ),
         )
         context = await code_run_kernel_context(

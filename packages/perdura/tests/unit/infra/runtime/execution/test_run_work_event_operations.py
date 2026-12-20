@@ -10,11 +10,13 @@ from helpers.context_plugin_services import _call, _harness, _Runtime
 from helpers.declared_waker_fixtures import project_context_batch
 from helpers.file_watch_authority import file_watch_authority
 from helpers.long_context_history import long_context
+from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.event_operations import (
     WebhookRegisterRequest,
     WebhookRemoveRequest,
 )
 from perdura.abi.execution.run_owned_operations import EventOperation, WorkOperation
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
@@ -122,6 +124,9 @@ class Context:
         default_factory=lambda: OperationId("native-call")
     )
     user_timezone: str = "UTC"
+    # A Step's call: no code, so no claim and no source it names.
+    code_claim_id: MessageId | None = None
+    source_versions: tuple[SourceRead, ...] = ()
 
     @property
     def context_id(self):
@@ -134,6 +139,14 @@ class Context:
     @property
     def step_id(self):
         return self.state.runs[-1].step_ids[-1]
+
+    @property
+    def origin_run_id(self):
+        return self.run_id
+
+    @property
+    def origin_step_id(self):
+        return self.step_id
 
     def snapshot(self):
         return self.state
@@ -383,6 +396,25 @@ async def test_terminal_cancel_commits_nothing():
         WorkOperation.CANCEL, {"work_item_id": str(item.work_item_id)}
     )
     assert result["phase"] == "completed"
+    assert context.commands == []
+
+
+@pytest.mark.parametrize(
+    ("operation", "fields"),
+    [
+        (WorkOperation.UPDATE, {"waiting_for": "some-card"}),
+        (WorkOperation.UPDATE, {"progress": "half way"}),
+        (WorkOperation.COMPLETE, {"result": {"value": 1}}),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_step_cannot_state_what_only_code_states(operation, fields):
+    context = fixture()
+    item = context.state.work.items[0]
+    with pytest.raises(OperationRefused, match="only by code"):
+        await RunWorkOperations(context).execute(
+            operation, {"work_item_id": str(item.work_item_id), **fields}
+        )
     assert context.commands == []
 
 
@@ -719,6 +751,9 @@ class WebhookNativeContext:
         default_factory=lambda: OperationId("webhook-adapter")
     )
     user_timezone: str = "UTC"
+    # A Step's call: no code, so no claim and no source it names.
+    code_claim_id: MessageId | None = None
+    source_versions: tuple[SourceRead, ...] = ()
 
     @property
     def context_id(self):
@@ -739,6 +774,14 @@ class WebhookNativeContext:
     @property
     def commands(self):
         return self.runtime.commands
+
+    @property
+    def origin_run_id(self):
+        return self.run_id
+
+    @property
+    def origin_step_id(self):
+        return self.step_id
 
     def snapshot(self):
         return self.state

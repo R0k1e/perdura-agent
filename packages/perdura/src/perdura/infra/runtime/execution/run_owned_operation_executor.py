@@ -50,6 +50,7 @@ from perdura.abi.execution.search_admission import (
     SearchAdmission,
     SearchImplementationPin,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorizationState,
@@ -75,7 +76,11 @@ from perdura.abi.execution.web_transfer_admission import (
     WebTransferKind,
     WebTransferOperationPort,
 )
-from perdura.abi.execution.work_operations import WorkRequest
+from perdura.abi.execution.work_operations import (
+    WorkCancelRequest,
+    WorkCreateRequest,
+    WorkRequest,
+)
 from perdura.abi.json import (
     JsonObject,
     JsonValue,
@@ -405,6 +410,9 @@ class SubmissionFileReader(Protocol):
 class CallSources(Protocol):
     """The source versions one call rests on."""
 
+    @property
+    def versions(self) -> tuple[SourceRead, ...]: ...
+
     async def confirm_pages(self) -> None:
         """Ask the pages again when the call waited for an approval."""
         ...
@@ -434,6 +442,9 @@ class RunOperationServices:
     deliveries_per_minute: int
     sandbox_profile: SandboxProfile
     configurations: ContextRuntimeQueries | None = None
+    cancel_delegated: (
+        Callable[[WorkCancelRequest, OperationId], Awaitable[JsonObject]] | None
+    ) = None
     remember_always_allow: (
         Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]] | None
     ) = None
@@ -547,13 +558,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return self.caller
 
     @property
-    def _code_claim_id(self) -> MessageId | None:
+    def code_claim_id(self) -> MessageId | None:
         origin = self.operation_origin
         return (
             origin.claim_message_id
             if isinstance(origin, CodeRunOperationOrigin)
             else None
         )
+
+    @property
+    def source_versions(self) -> tuple[SourceRead, ...]:
+        return () if self.sources is None else self.sources.versions
 
     def _goal_epoch(self, state: ContextState) -> int:
         """The goal this call was admitted under."""
@@ -1302,6 +1317,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     async def work_result_files(
         self, files: tuple[str, ...], command_id: CommandId
     ) -> tuple[PublicationFile, ...]:
+        if files and self.sources is not None:
+            # Registering the files is already an effect.
+            await self.sources.confirm_held()
         if self.coordinator.held_by_current_task():
             staged = await self._stage_workdir_files_held(files)
         else:
@@ -1337,7 +1355,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         await self._validate_source()
         return tuple(
             [
-                await self.services.submission_files.read_held(self.caller, path)
+                await self.services.submission_files.read_held(
+                    self.operation_caller, path
+                )
                 for path in files
             ]
         )
@@ -2621,6 +2641,20 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             )
 
+    def _prepare_delegated_cancel(self, request: WorkRequest) -> PreparedEffectPort:
+        """Ask the owner of a WorkItem this Agent delegated to stop it."""
+
+        cancel = self.services.cancel_delegated
+        if cancel is None or not isinstance(request, WorkCancelRequest):
+            raise PermissionError("Work Handle receiver belongs to another Context")
+
+        async def execute(
+            target: WorkCancelRequest, _execution: StepKernelCtx
+        ) -> JsonValue:
+            return await cancel(target, self.operation_id)
+
+        return PreparedEffect(provider_input=request, _execute=execute, requirements=())
+
     async def prepare_work(
         self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
@@ -2630,6 +2664,18 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         async with self.coordinator.hold():
             await self.validate(operation.value, arguments)
+            if (
+                self.origin_run_id is None
+                and operation is WorkOperation.CANCEL
+                and request.context_id not in {None, self.context_id}
+            ):
+                return self._prepare_delegated_cancel(request)
+            if self.origin_run_id is None and isinstance(request, WorkCreateRequest):
+                for ref in request.initial_refs:
+                    if await self.contexts.get_message(self.context_id, ref) is None:
+                        raise PermissionError(
+                            "WorkItem citation does not belong to this Context"
+                        )
             prepared = await RunWorkOperations(self).prepare(operation, request, ctx)
 
         async def execute(
@@ -2968,7 +3014,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 context_id=self.context_id,
                 run_id=self.origin_run_id,
                 step_id=self.origin_step_id,
-                code_run_claim_id=self._code_claim_id,
+                code_run_claim_id=self.code_claim_id,
                 goal_epoch=self._goal_epoch(state),
                 directory=directory,
                 endpoint=endpoint,
@@ -3029,7 +3075,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             admission.context_id != self.context_id
             or admission.run_id != self.origin_run_id
             or admission.step_id != self.origin_step_id
-            or admission.code_run_claim_id != self._code_claim_id
+            or admission.code_run_claim_id != self.code_claim_id
             or admission.source_operation_id != self.operation_id
             or admission.goal_epoch != self._goal_epoch(state)
             or source.request.name
