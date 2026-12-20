@@ -17,6 +17,7 @@ from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -28,6 +29,7 @@ from perdura.kernel.operation.handle_ready import (
     restates_a_settlement,
 )
 from perdura.kernel.run.final_failure import steps_ended
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, RunId
 
 _REOPENS_ENDED_STEPS = frozenset({MESSAGE_POSTED, CONTEXT_METADATA_CHANGED})
@@ -57,6 +59,9 @@ def context_input_wakes(
         return False
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
+    if claimed is not None and name in CALL_END_MESSAGE_NAMES:
+        # Only a call nobody awaited any more became an input of its own.
+        return input_wakes(InboxInputKind.UNAWAITED_RESULT)
     if (
         (claimed is None or name in SOURCE_FAILURE_MESSAGE_NAMES)
         and name not in _REOPENS_ENDED_STEPS

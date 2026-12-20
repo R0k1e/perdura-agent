@@ -181,6 +181,11 @@ SETTLEMENT_OUTCOME_BY_MESSAGE: Mapping[MessageName, OperationOutcome] = {
     SYSCALL_CANCELLED: OperationOutcome.CANCELLED,
 }
 
+# Every Message that ends a recorded call.
+CALL_END_MESSAGE_NAMES: frozenset[MessageName] = frozenset(
+    (SYSCALL_SUCCEEDED, *SETTLEMENT_OUTCOME_BY_MESSAGE)
+)
+
 if frozenset(SETTLEMENT_OUTCOME_BY_MESSAGE.values()) | {
     OperationOutcome.SUCCEEDED
 } != frozenset(OperationOutcome):
@@ -440,6 +445,7 @@ def _payload[PayloadT: BaseModel](
 
 
 __all__ = [
+    "CALL_END_MESSAGE_NAMES",
     "SYSCALL_AUTHORIZATION_NOTED",
     "SYSCALL_CANCELLED",
     "SYSCALL_EXECUTION_STARTED",

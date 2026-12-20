@@ -1,4 +1,4 @@
-"""Bind live filesystem ownership and the sole permission resolver to one Run."""
+"""Bind live filesystem ownership and the sole permission resolver to one origin."""
 
 from dataclasses import dataclass
 
@@ -18,7 +18,10 @@ from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.runtime_projection import explicit_run_security
+from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    explicit_run_security,
+)
 from perdura.primitive.identities import ContextId
 
 
@@ -81,6 +84,49 @@ class RunLivePermissions:
 
 
 @dataclass(frozen=True)
+class CodeRunLivePermissions:
+    """The Context's current permissions, for a call its running code makes.
+
+    Code freezes no configuration: the roots come from the Context as it is
+    now, under the flags of the request that submitted the code.
+    """
+
+    context_id: ContextId
+    security: RunSecurityOverrides
+    contexts: ContextSnapshotPort
+    configurations: ContextRuntimeQueries
+    live_permissions: ContextLivePermissions
+    filesystems: CurrentRunFilesystem
+    coordinator: ContextAdmissionCoordinator
+
+    async def resolve(
+        self,
+        requirements: tuple[PermissionRequirement, ...],
+        *,
+        ownership: tuple[PermissionRequirement, ...] = (),
+        refusal_aliases: FilesystemRefusalAliases = (),
+    ) -> ObjectPermissionDecision:
+        if not self.coordinator.held_by_current_task():
+            async with self.coordinator.hold():
+                return await self.resolve(
+                    requirements, ownership=ownership, refusal_aliases=refusal_aliases
+                )
+        state = await self.contexts.snapshot(self.context_id)
+        projection = self.filesystems.context_projection_held(
+            await self.configurations.configuration_for_held(state)
+        )
+        return await self.live_permissions.resolve(
+            requirements,
+            ownership=ownership,
+            refusal_aliases=refusal_aliases,
+            agent_root=projection.shared_root,
+            workspace_root=projection.workdir,
+            personal_root=projection.user_root,
+            **self.security,
+        )
+
+
+@dataclass(frozen=True)
 class RunLivePermissionFactory:
     contexts: ContextSnapshotPort
     configurations: ContextRuntimeQueries
@@ -98,6 +144,22 @@ class RunLivePermissionFactory:
         )
         return ContextOwnedPermissions(
             ContextLivePermissions(context_id, source), self.coordinator
+        )
+
+    def for_code_run(
+        self, context_id: ContextId, security: RunSecurityOverrides
+    ) -> CodeRunLivePermissions:
+        source = HeldPermissionLineage(
+            self.contexts, self.configurations, self.coordinator
+        )
+        return CodeRunLivePermissions(
+            context_id,
+            security,
+            self.contexts,
+            self.configurations,
+            ContextLivePermissions(context_id, source),
+            self.filesystems,
+            self.coordinator,
         )
 
     def for_run(self, activation: RunActivation) -> RunLivePermissions:

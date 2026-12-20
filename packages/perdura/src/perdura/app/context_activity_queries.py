@@ -815,7 +815,7 @@ class _ScopedFacts:
             posted is None
             or not isinstance(posted.content, InteractionRequestContent)
             or posted.content.context_id != self.state.record.context_id
-            or approval_still_applies(self.state, posted.content)
+            or approval_still_applies(self.state, posted.content, message_id)
         )
 
     async def returned_run(

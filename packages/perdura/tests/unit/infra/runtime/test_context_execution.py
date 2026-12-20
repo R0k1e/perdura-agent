@@ -103,11 +103,15 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
+    SETTLE_CODE_RUN,
     SUBMIT_CODE_RUN,
     ClaimCodeRun,
+    RecordCodeRunTransition,
+    SettleCodeRun,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_GOAL_CHANGED,
     CODE_RUN_SETTLED,
     CodeDecisionRequest,
     CodeRunClaim,
@@ -252,6 +256,7 @@ from perdura.kernel.syscall.commands import (
 )
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     ContextId,
     LogPosition,
     MessageId,
@@ -3099,6 +3104,87 @@ async def test_code_judgment_is_a_durable_context_input(
             item.message_id != frame.meta.id
             for item in pending_context_event_origins(admitted, definitions)
         )
+
+
+@pytest.mark.parametrize(
+    ("ended", "detail", "cause"),
+    [
+        (CodeRunOutcome.SUCCEEDED, "", CODE_RUN_GOAL_CHANGED),
+        (CodeRunOutcome.FAILED, "The call was refused", CODE_RUN_GOAL_CHANGED),
+        (CodeRunOutcome.CANCELLED, "", CODE_RUN_GOAL_CHANGED),
+        (CodeRunOutcome.CANCELLED, CODE_RUN_GOAL_CHANGED, CODE_RUN_GOAL_CHANGED),
+        (CodeRunOutcome.CANCELLED, "Stopped by a person", "Stopped by a person"),
+    ],
+    ids=["finished", "refused", "stopped", "cancelled", "cancelled-before"],
+)
+async def test_code_that_settles_after_a_goal_revision_names_the_revision(
+    tmp_path: Path, ended: CodeRunOutcome, detail: str, cause: str
+) -> None:
+    """The code may end by its refused call or by the Host's cancellation."""
+
+    now = OccurredAt(time())
+    claim = CodeRunClaim(
+        code_run_id=CodeRunId("superseded"),
+        claim_id=MessageId("claim-superseded"),
+        context_id=_OWNER,
+    )
+
+    def transition(name: CommandName, data: RecordCodeRunTransition) -> Command:
+        return Command(command_id=CommandId(str(name)), name=name, data=data)
+
+    async with _context(tmp_path) as contexts:
+        state = await contexts.current(_OWNER)
+        for command in (
+            transition(
+                SUBMIT_CODE_RUN,
+                SubmitCodeRun(
+                    message_id=MessageId("submit-superseded"),
+                    occurred_at=now,
+                    source=_SOURCE,
+                    submission=CodeRunSubmission(
+                        code_run_id=claim.code_run_id,
+                        context_id=_OWNER,
+                        canonical_code="42",
+                        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                    ),
+                ),
+            ),
+            transition(
+                CLAIM_CODE_RUN,
+                ClaimCodeRun(
+                    message_id=claim.claim_id,
+                    occurred_at=now,
+                    source=_SOURCE,
+                    claim=claim,
+                ),
+            ),
+            Command(
+                command_id=CommandId("revise-running-code-goal"),
+                name=CHANGE_CONTEXT_METADATA,
+                data=ChangeContextMetadata(
+                    context_id=_OWNER,
+                    expected_revision=state.record.revision,
+                    instructions="A different goal",
+                    message_id=MessageId("running-code-goal-revised"),
+                    occurred_at=now,
+                    source=_SOURCE,
+                ),
+            ),
+            transition(
+                SETTLE_CODE_RUN,
+                SettleCodeRun(
+                    message_id=MessageId("settle-superseded"),
+                    occurred_at=now,
+                    source=_SOURCE,
+                    settlement=CodeRunSettlement(
+                        claim=claim, outcome=ended, detail=detail
+                    ),
+                ),
+            ),
+        ):
+            await contexts.submit(_OWNER, command, deadline=create_local_deadline(2))
+        (settled,) = (await contexts.current(_OWNER)).code_runs.settled
+    assert (settled.outcome, settled.detail) == (CodeRunOutcome.CANCELLED, cause)
 
 
 async def test_an_event_whose_process_cannot_start_still_tells_the_model_its_code(

@@ -29,7 +29,7 @@ from perdura.kernel.syscall.messages import (
     requested_step_prompt,
 )
 from perdura.kernel.syscall.step_decision_command import RecordStepDecisionRequest
-from perdura.primitive.identities import ContextId, PluginName, RunId
+from perdura.primitive.identities import ContextId, OperationId, PluginName, RunId
 from pydantic import BaseModel
 
 
@@ -47,12 +47,14 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     if isinstance(data, SyscallRequested) and isinstance(
         data.origin, CodeRunOperationOrigin
     ):
-        if not _code_run_transfer_source_is_live(
-            context, data.context_id, data.origin, data.host_admission
+        if not _code_run_handle_source_is_live(
+            context,
+            data.context_id,
+            data.origin,
+            data.host_admission,
+            data.host_handle_source_operation_id,
         ):
-            raise ValueError(
-                "CodeRun download does not match its live source operation"
-            )
+            raise ValueError("CodeRun Handle does not match its live source operation")
     operations = reduce_syscall_message(context.operations, message)
     history_blobs = context.history_blobs
     if (
@@ -86,20 +88,30 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     )
 
 
-def _code_run_transfer_source_is_live(
+def _code_run_handle_source_is_live(
     state: ContextState,
     context_id: ContextId,
     origin: CodeRunOperationOrigin,
     admission: object,
+    handle_source_operation_id: OperationId | None,
 ) -> bool:
-    if not isinstance(admission, WebTransferAdmission):
-        return True
-    source = state.operations.get(admission.source_operation_id)
-    return (
+    """The call that starts a Handle is this CodeRun's own and is executing."""
+
+    if handle_source_operation_id is None:
+        return not isinstance(admission, WebTransferAdmission)
+    source = state.operations.get(handle_source_operation_id)
+    if not (
         isinstance(source, NativeOperationRecord)
         and source.context_id == context_id
         and source.origin == origin
         and source.phase is OperationPhase.EXECUTING
+        and source.host_handle_source_operation_id is None
+    ):
+        return False
+    if not isinstance(admission, WebTransferAdmission):
+        return True
+    return (
+        admission.source_operation_id == handle_source_operation_id
         and source.request.name == "web.download"
         and source.host_admission is None
         and admission.goal_epoch == state.record.permission_goal_epoch
@@ -140,8 +152,12 @@ def syscall_origin_is_active(
             and claim.context_id == command.context_id
             and claim.claim_id == origin.claim_message_id
             and claim.goal_revision == context.code_runs.goal_revision.value
-            and _code_run_transfer_source_is_live(
-                context, command.context_id, origin, command.host_admission
+            and _code_run_handle_source_is_live(
+                context,
+                command.context_id,
+                origin,
+                command.host_admission,
+                command.host_handle_source_operation_id,
             )
         )
     if isinstance(origin, CodeOperationOrigin):

@@ -20,7 +20,10 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.prepared_communication_targets import channel_target_requirements
+from perdura.app.prepared_communication_targets import (
+    StepChannelTargetAuthority,
+    channel_target_requirements,
+)
 from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
     decide_post_message,
@@ -84,7 +87,7 @@ async def test_a_referenced_channel_uses_its_actual_bound_account_and_every_reci
         im_operations=BoundAccounts(),
     )
     requirements, ownership, targets, members = await channel_target_requirements(
-        context,
+        StepChannelTargetAuthority(context),
         channel_owner=ContextId("parent"),
         channel_id=ChannelId("referenced-channel"),
         sender_endpoint_id=EndpointId("context:caller"),

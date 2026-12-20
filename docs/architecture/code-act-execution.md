@@ -83,6 +83,23 @@ delivered with `item.complete(...)`, and messages are sent by code.
 | A person or Agent cancels a CodeRun | `CancelledError` is raised in its tasks, so cleanup can run. Only past the grace period is it treated as a resource breach |
 | A resource breach (memory, or an event loop blocked past cancellation) | The whole process is killed. Every running CodeRun of the Agent settles `interrupted` with the reason, and the namespace returns to the latest commit |
 
+An Operation that already executes does not belong to the code that started it.
+A download keeps running when that code fails, is cancelled or stops waiting,
+and while the idle process is reclaimed; the Host that runs it records its
+outcome, and later code can await it. Only a Host restart ends it. A wait
+inside a Host call, for a WorkItem or for an approval, ends as soon as its code
+is cancelled, so the process stays. The end of a wait for an approval does not
+end the call: however its code ended, the call and its card stay open across
+Host restarts, a later approval carries it out once, and the model reads its
+outcome as an Inbox input.
+
+A CodeRun that settles after its Context's instructions changed is cancelled,
+and its settlement names that change as the cause, whether its next call was
+refused or the Host cancelled it first.
+
+A CodeRun runs under the security flags of the Run whose inference submitted
+it. Code that no inference submitted has no such flags.
+
 A killed coroutine cannot report where it stopped, so the Runtime records it.
 A monitor thread in the process periodically records the line each CodeRun's
 coroutine is suspended at and what it awaits (a suspended coroutine's stack is
