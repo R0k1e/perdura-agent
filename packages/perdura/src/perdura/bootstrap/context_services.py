@@ -105,9 +105,7 @@ from perdura.infra.runtime.execution.data_plane_resolution import (
     register_host_data_plane_declarations,
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
-from perdura.infra.runtime.execution.run_sandbox_profile import (
-    ContextRunSandboxProfileResolver,
-)
+from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.execution.task_environment_cache import protected_storage
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.local_file_opener import SystemLocalFileOpener
@@ -498,7 +496,7 @@ def compose_context_execution_services(
     export_reads: ContextExportReads,
     registry: PluginRegistry,
     memory_runtimes: MemoryRuntimes,
-    sandbox_profile: ContextRunSandboxProfileResolver,
+    sandbox_profile: RunSandboxProfileResolver,
     bootstrap: FinalBootstrapConfig,
     dashboard_url: str,
     approval_grants: HostApprovalGrants,

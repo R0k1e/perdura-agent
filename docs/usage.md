@@ -324,7 +324,9 @@ Ask an Agent to connect a messaging app or a mailbox and it starts the setup
 for you. For an app signed in by QR code, it shows you the code; scan it and
 confirm, and the account is ready once you have. For a mailbox, it asks for the
 address and server details. You complete each step yourself; a setup that is
-not completed in time ends and says why. The Agent can then reply in the
+not completed in time ends and says why. If Perdura restarts while a setup
+waits for you, the setup ends: as connected when the account was made in the
+meantime, otherwise with a note to set it up again. The Agent can then reply in the
 conversation you choose and read or send mail through the account, within the
 messaging approvals described under Permissions.
 

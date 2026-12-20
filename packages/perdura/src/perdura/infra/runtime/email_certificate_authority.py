@@ -21,9 +21,7 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
-from perdura.infra.runtime.execution.run_sandbox_profile import (
-    ContextRunSandboxProfileResolver,
-)
+from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.host_file_read import authorized_host_file
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.run.runtime_projection import run_rebind_authority
@@ -36,7 +34,7 @@ class EmailCertificateAuthority:
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem
     directories: ContextDirectories
-    profile: ContextRunSandboxProfileResolver
+    profile: RunSandboxProfileResolver
 
     @asynccontextmanager
     async def prepare(

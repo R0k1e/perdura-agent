@@ -54,9 +54,7 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.email_certificate_authority import EmailCertificateAuthority
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
-from perdura.infra.runtime.execution.run_sandbox_profile import (
-    ContextRunSandboxProfileResolver,
-)
+from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
@@ -130,7 +128,7 @@ def compose_context_execution_authorities(
     secret_backend: SecretOperationPort,
     dashboard_url: str,
     memory: MemoryRuntimes,
-    profile: ContextRunSandboxProfileResolver,
+    profile: RunSandboxProfileResolver,
     residency: ResidencyConfig,
     folders: WorkspaceFolderPolicy,
     clock: Callable[[], OccurredAt],

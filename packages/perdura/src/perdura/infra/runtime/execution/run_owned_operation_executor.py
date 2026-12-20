@@ -3490,6 +3490,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             )
 
+    async def im_setup_outlives_release(self) -> bool:
+        state = await self.contexts.snapshot(self.context_id)
+        return (
+            self.origin_run_id is None
+            and state.record.lifecycle is ContextLifecycle.OPEN
+        )
+
     async def settle_im_setup_lifecycle(
         self,
         operation_id: OperationId,

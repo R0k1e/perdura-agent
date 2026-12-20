@@ -275,8 +275,48 @@ class IMSetupDriver:
 
     async def shutdown(self) -> None:
         for session_id in tuple(self._sessions):
-            await self._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+            await self._release_session(session_id)
         await self._completions.shutdown()
+
+    async def _release_session(self, session_id: str) -> None:
+        """Let go of one session as its Host or Context stops.
+
+        A setup code started stays open while its Context does: its records
+        wait for the next start of the Context, which ends them. Every other
+        session is cancelled.
+        """
+
+        session = self._sessions.get(session_id)
+        if session is None:
+            return
+        try:
+            outlives = await session.lifecycle_operations.im_setup_outlives_release()
+        except Exception as error:
+            # The Context is already going; its stop settles what is left.
+            logger.warning(
+                "IM setup release could not read its Context; session_id={} "
+                "exception_type={}",
+                session_id,
+                type(error).__name__,
+            )
+            outlives = False
+        if not outlives:
+            await self._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+            return
+        watcher = session.watcher
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+            await asyncio.wait({watcher})
+        try:
+            await session.operations.cancel_setup_session_and_wait(session_id)
+        except Exception as error:
+            logger.warning(
+                "Failed to stop IM setup provider worker; session_id={} "
+                "exception_type={}",
+                session_id,
+                type(error).__name__,
+            )
+        self._forget(session)
 
     # ── Kernel operations ────────────────────────────────────────────────────
 
@@ -1190,7 +1230,7 @@ def _session_closer(
     session_id: str,
 ) -> Callable[[], Awaitable[None]]:
     async def close() -> None:
-        await driver._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+        await driver._release_session(session_id)
 
     return close
 
