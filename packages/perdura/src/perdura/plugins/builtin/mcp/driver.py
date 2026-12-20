@@ -44,7 +44,6 @@ from perdura.abi.execution.agent_failure import (
 )
 from perdura.abi.execution.context import StepKernelCtx, originating_run
 from perdura.abi.execution.context_operations import (
-    ContextCaller,
     ContextHostOperation,
     ContextRegisterMcpServerRequest,
     require_context_operations,
@@ -1620,11 +1619,6 @@ class MCPDriver(ResourceDriver):
         return await native.context_operations.prepare(
             ContextHostOperation.REGISTER_MCP_SERVER,
             ContextRegisterMcpServerRequest.model_validate(arguments),
-            caller=ContextCaller(
-                context_id=native.context_id,
-                run_id=native.run_id,
-                operation_id=native.operation_id,
-            ),
             ctx=ctx,
         )
 

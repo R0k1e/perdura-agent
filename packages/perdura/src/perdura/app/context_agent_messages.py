@@ -8,7 +8,7 @@ from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextHostOperation,
     ContextSendRequest,
-    require_context_operations,
+    context_caller,
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
@@ -205,12 +205,7 @@ class ContextAgentMessages:
     async def _execute_prepared_send(
         self, prepared: PreparedContextSend, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared Context send belongs to another caller")
         return await self.send(

@@ -95,6 +95,7 @@ from perdura.kernel.context.execution_input import (
     pending_context_wake_deliveries,
     prove_read_readiness,
 )
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
@@ -707,7 +708,7 @@ class ContextConversationDispatcher:
                 raise ContextAccessDenied(
                     "delegate requires its current CodeRun operation"
                 )
-            claim = state.code_runs.running_claim(origin.claim_message_id)
+            claim = calling_code(state, operation)
             if claim is None:
                 raise ContextAccessDenied("delegate requires a current CodeRun claim")
             try:
@@ -744,12 +745,6 @@ class ContextConversationDispatcher:
         occurred_at: OccurredAt,
         attach: Attach | None,
     ) -> WorkItemRecord:
-        queue = state.code_runs
-        if (
-            queue.running_claim(claim.claim_id) != claim
-            or claim.goal_revision != queue.goal_revision.value
-        ):
-            raise ContextAccessDenied("delegate requires a current CodeRun claim")
         return await self._delegations.delegate_held(
             state,
             request,
@@ -814,15 +809,10 @@ class ContextConversationDispatcher:
         self._coordinator.require_held()
         await self._configurations.require_context_access_held(context_id)
         state = await self._contexts.current(context_id)
-        claim = (
-            state.code_runs.running_claim(origin.claim_message_id)
-            if isinstance(origin, CodeRunOperationOrigin)
-            else None
-        )
         operation = state.current_operations.get(operation_id)
         if (
-            claim is None
-            or operation is None
+            operation is None
+            or calling_code(state, operation) is None
             or operation.origin != origin
             or operation.phase is not OperationPhase.EXECUTING
             or operation.request.name != name

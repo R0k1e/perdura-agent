@@ -557,9 +557,7 @@ async def _operator_store(runtime, operator, target, key, value, *, name="api"):
 
 
 async def _prepare(host, ctx, caller, request):
-    prepared = await host.prepare(
-        ContextHostOperation.STORE_SECRET, request, caller=caller, ctx=ctx
-    )
+    prepared = await host.prepare(ContextHostOperation.STORE_SECRET, request, ctx=ctx)
     assert isinstance(prepared, PreparedEffect)
     assert isinstance(prepared.provider_input, PreparedContextSecretStore)
     return prepared

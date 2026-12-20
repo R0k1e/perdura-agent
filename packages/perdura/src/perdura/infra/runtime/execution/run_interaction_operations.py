@@ -29,6 +29,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.interaction import Interaction
 from perdura.abi.plugin.interaction_protocol import (
+    ApprovalDecision,
     ApprovalRequest,
     ConfirmationRequest,
     ConfirmationResponse,
@@ -101,6 +102,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.policy import plan_provider_deliveries
 from perdura.kernel.communication.queries import (
+    approval_answer,
     channel_dashboard_reader_endpoint,
     context_operator_channel,
     denied_permission_request,
@@ -628,6 +630,39 @@ class RunInteractionOperations:
             )
         )
 
+    def _admit_own_answers(
+        self, decision: ObjectPermissionDecision
+    ) -> ObjectPermissionDecision:
+        """Admit what a person approved on this call's own cards.
+
+        An object a person answers each time leaves no rule: its approval
+        admits the one call of code that asked, and no other.
+        """
+
+        state = self.context.snapshot()
+        approved = {
+            requirement
+            for message_id in self._own_cards(state) or ()
+            if (answer := approval_answer(state.communication, message_id)) is not None
+            and answer.decision is not ApprovalDecision.DENY
+            and isinstance(
+                card := state.communication.posted_message(message_id).content,
+                InteractionRequestContent,
+            )
+            and card.answered_each_time
+            and isinstance(card.request, ApprovalRequest)
+            for requirement in requested_requirements(card.request.permissions)
+        }
+        if approved.isdisjoint(decision.missing):
+            return decision
+        return decision.model_copy(
+            update={
+                "missing": tuple(
+                    item for item in decision.missing if item not in approved
+                )
+            }
+        )
+
     def _honor_denied_answers(
         self, decision: ObjectPermissionDecision
     ) -> ObjectPermissionDecision:
@@ -784,8 +819,10 @@ class RunInteractionOperations:
         display: RequestDisplay | None = None,
     ) -> None:
         decision = self._honor_denied_answers(
-            await self.live_permissions.resolve(
-                requirements, ownership=ownership, refusal_aliases=refusal_aliases
+            self._admit_own_answers(
+                await self.live_permissions.resolve(
+                    requirements, ownership=ownership, refusal_aliases=refusal_aliases
+                )
             )
         )
         if decision.structural:

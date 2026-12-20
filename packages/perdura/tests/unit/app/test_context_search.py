@@ -585,7 +585,6 @@ async def test_unknown_plane_is_refused_before_reading_history():
                     "limit": 10,
                 },
             ),
-            caller=CALLER,
             ctx=MagicMock(),
         )
     assert reads.mock_calls == []

@@ -28,7 +28,7 @@ from perdura.abi.execution.context_operations import (
     ContextStoreSecretRequest,
     ContextTargetRequest,
     DeliveredFile,
-    require_context_operations,
+    context_caller,
     require_context_request,
     validate_context_request,
 )
@@ -238,19 +238,10 @@ class ContextHostOperations:
         operation: ContextHostOperation,
         request: ContextRequest,
         *,
-        caller: ContextCaller,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         validate_context_request(operation, request)
-        native = require_context_operations(ctx)
-        if caller != ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        ):
-            raise PermissionError(
-                "Context preparation requires the exact admitted caller"
-            )
+        caller = context_caller(ctx)
         target_id = (
             request.context_id
             if isinstance(request, ContextTargetRequest)
@@ -526,12 +517,7 @@ class ContextHostOperations:
         prepared: PreparedContextCreation,
         ctx: StepKernelCtx,
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared Context creation belongs to another caller")
         return (
@@ -543,12 +529,7 @@ class ContextHostOperations:
     async def _execute_instance_change(
         self, prepared: PreparedInstanceChange, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared instance change belongs to another caller")
         async with self._coordinator.hold():
@@ -560,12 +541,7 @@ class ContextHostOperations:
     async def _execute_deletion(
         self, prepared: PreparedWorkspaceDeletion, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared deletion belongs to another caller")
         return await self._workspaces.delete(caller, prepared.target)
@@ -588,12 +564,7 @@ class ContextHostOperations:
     async def _execute_mcp_registration(
         self, prepared: PreparedContextMcpRegistration, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared MCP registration belongs to another caller")
         return await self._plugins.register_mcp_server(
@@ -603,12 +574,7 @@ class ContextHostOperations:
     async def _execute_list(
         self, prepared: PreparedContextList, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared Context listing belongs to another caller")
         return await self._reads.list(
@@ -624,12 +590,7 @@ class ContextHostOperations:
         request: ContextRequest,
         ctx: StepKernelCtx,
     ) -> JsonValue:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared_caller:
             raise PermissionError(
                 "Prepared Context operation belongs to another caller"

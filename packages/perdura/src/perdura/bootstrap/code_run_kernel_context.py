@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
+from perdura.abi.execution.context_operations import ContextOperationPort
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.network import NetworkEgressPort
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -80,6 +81,7 @@ async def code_run_kernel_context(
     *,
     request: SyscallRequest,
     operations: RunOwnedOperationExecutor,
+    contexts: ContextOperationPort,
     configuration: ResolvedContext,
     policy: CurrentFilePolicy,
     security: RequestFlags,
@@ -187,7 +189,7 @@ async def code_run_kernel_context(
         runtime_config_resolver=runtime_config,
         memory_runtime_resolver=_NoMemory(),
         run_owned_operations=operations,
-        context_operations=runtime.authorities.operations,
+        context_operations=contexts,
         live_permissions=operations.services.live_permissions,
         gateway_sessions=await runtime.scoped_im.effective_sessions(
             context_id=context_id, run_id=None

@@ -99,6 +99,7 @@ _RETIRED_CREATION_KEYS = frozenset(
         "return_contract_transfer",
         "arguments_ref",
         "return_contract_ref",
+        "folder_approval_id",
     }
 )
 
@@ -129,8 +130,6 @@ class ContextCreateOptions(ContextRequest):
     # directory, and a configured model id for the workspace.
     folder: str | None = Field(default=None, min_length=1)
     model_id: str | None = Field(default=None, min_length=1)
-    # The answered card a CodeRun asked for this folder.
-    folder_approval_id: MessageId | None = Field(default=None, min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -141,8 +140,6 @@ class ContextCreateOptions(ContextRequest):
     def valid_invocation(self) -> Self:
         if self.instructions and not self.instructions.strip():
             raise ValueError("Context instructions require non-whitespace text")
-        if self.folder_approval_id is not None and self.folder is None:
-            raise ValueError("A folder approval belongs to its folder")
         return self
 
 
@@ -151,14 +148,6 @@ class ContextCreateReceipt(BaseModel):
 
     context_id: ContextId
     operation_id: OperationId
-
-
-class ContextFolderApprovalPending(BaseModel):
-    """Nothing opened: the person has yet to answer this card about the folder."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    folder_approval_id: MessageId
 
 
 class ContextTargetRequest(ContextRequest):
@@ -397,7 +386,6 @@ class ContextOperationPort(Protocol):
         operation: ContextHostOperation,
         request: ContextRequest,
         *,
-        caller: ContextCaller,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         """Prepare exact typed input and Host-derived authorization targets."""
@@ -420,7 +408,7 @@ class ContextOperationContext(Protocol):
     def context_id(self) -> ContextId: ...
 
     @property
-    def run_id(self) -> RunId: ...
+    def run_id(self) -> RunId | None: ...
 
     @property
     def operation_id(self) -> OperationId: ...
@@ -435,3 +423,16 @@ def require_context_operations(context: object) -> ContextOperationContext:
             "Context operations require native Context and Run authority"
         )
     return context
+
+
+def context_caller(context: object) -> ContextCaller:
+    """The Run and call an operation of a Step acts for; code has no Run."""
+
+    native = require_context_operations(context)
+    if native.run_id is None:
+        raise PermissionError("This Context operation belongs to a Step of a Run")
+    return ContextCaller(
+        context_id=native.context_id,
+        run_id=native.run_id,
+        operation_id=native.operation_id,
+    )
