@@ -499,7 +499,9 @@ async def test_old_steps_and_native_work_are_both_exported(
         "Four.",
     )
     async with scripted_inference(root, monkeypatch, script) as inference:
-        inference.naming_answers.append(NamingAnswer("Addition"))
+        inference.naming_answers.extend(
+            (NamingAnswer("Addition"), NamingAnswer("More addition"))
+        )
         monkeypatch.delenv(_NATIVE, raising=False)
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
@@ -513,6 +515,12 @@ async def test_old_steps_and_native_work_are_both_exported(
         monkeypatch.setenv(_NATIVE, "1")
         async with open_lane_host(root) as host:
             await converse(host, context_id, "Add one more")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: len(state.run_names) == 2,
+                what="the native Run to be named",
+            )
             shown = await _dashboard_tokens(host, context_id)
         received = len(inference.received_payloads)
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
@@ -523,10 +531,17 @@ async def test_old_steps_and_native_work_are_both_exported(
     assert step["generated_code"] == "return 3"
     assert code_run["code"] == "total = 4\ntotal"
     assert len(_rows(files, "completions.jsonl")) == 1
-    assert len(_rows(files, "inferences.jsonl")) == 2
+    inferences = _rows(files, "inferences.jsonl")
+    assert len(inferences) == 2
+    # Each naming request says which Inference it named; Steps have none.
+    assert [
+        prompt["names_inference_id"]
+        for prompt in _prompts(files).values()
+        if prompt["purpose"] == "naming"
+    ] == [None, inferences[0]["inference_id"]]
     usage = _object(files, "canonical/usage.json")
-    # The request that named the first Run was spent on this work too.
+    # The requests that named both Runs were spent on this work too.
     assert received == 3
-    assert usage["request_count"] == received + 1
+    assert usage["request_count"] == received + 2
     assert usage["step_count"] == usage["code_run_count"] == 1
     assert (usage["input_tokens"], usage["output_tokens"]) == shown

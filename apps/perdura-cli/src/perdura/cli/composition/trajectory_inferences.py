@@ -30,6 +30,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.inference_prompt_record import (
     INFERENCE_PROMPT_RECORDED,
+    InferencePromptPurpose,
     InferencePromptRecorded,
 )
 from perdura.kernel.context.state import ContextState
@@ -81,17 +82,20 @@ async def read_native_messages(
     return NativeMessages(
         by_id={identity: positioned[2] for identity, positioned in found.items()},
         context_full=tuple(full),
-        prompts=tuple(await _prompt_rows(log)),
+        prompts=tuple(await _prompt_rows(log, state)),
     )
 
 
-async def _prompt_rows(log: SQLiteMessageLog) -> list[Row]:
+async def _prompt_rows(log: SQLiteMessageLog, state: ContextState) -> list[Row]:
     """One line per recorded prompt; a turn's line extends the turn before it.
 
     The conversation of one inference only grows, so a line that names an
-    earlier one holds only the messages it adds to it.
+    earlier one holds only the messages it adds to it. A naming request belongs
+    to no inference, so its line names the one it asked a name for; work
+    recorded as Steps has none.
     """
 
+    inferences = {turn.run_id: turn.inference_id for turn in state.code_runs.turns}
     rows: list[Row] = []
     earlier: tuple[MessageId, OperationId, list[JsonValue]] | None = None
     after = LogPosition(0)
@@ -117,10 +121,16 @@ async def _prompt_rows(log: SQLiteMessageLog) -> list[Row]:
                 and sent[: len(earlier[2])] == earlier[2]
                 else None
             )
+            named = (
+                inferences.get(fact.run_id)
+                if fact.purpose is InferencePromptPurpose.NAMING
+                else None
+            )
             rows.append(
                 {
                     "message_id": str(message.meta.id),
-                    **fact.model_dump(mode="json", exclude={"messages"}),
+                    **fact.model_dump(mode="json", exclude={"messages", "run_id"}),
+                    "names_inference_id": None if named is None else str(named),
                     "extends_message_id": None
                     if extended is None
                     else str(extended[0]),

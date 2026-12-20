@@ -349,7 +349,9 @@ the Step an Operation belongs to.
 
 A prompt is there for every sending: a turn a restart sent again has one for
 each, and its line in `inferences.jsonl` names the one that was answered. A
-naming request has a prompt and no line in `inferences.jsonl`. Prompts are the
+naming request has a prompt and no line in `inferences.jsonl`; its
+`names_inference_id` is the Inference it asked a name for, and is null for work
+recorded as Steps. Prompts are the
 masked records the Context keeps, with media by path and digest. A request
 made before Perdura recorded prompts has a null `prompt_message_id`, and
 `known_missing` then says so.
