@@ -452,7 +452,9 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
 
     @property
-    def run_id(self) -> RunId: ...
+    def run_id(self) -> RunId | None:
+        """The Run whose Step made the call; None for a call of a CodeRun."""
+        ...
 
     @property
     def context_id(self) -> ContextId: ...
@@ -586,7 +588,7 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def operation_origin(self) -> OperationOrigin: ...
 
     @property
-    def step_id(self) -> StepId: ...
+    def step_id(self) -> StepId | None: ...
 
     @property
     def effective_sandbox_profile(self) -> SandboxProfile: ...
@@ -596,6 +598,14 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
 
     @property
     def pending_signals(self) -> Set[AgentSignal]: ...
+
+
+def originating_run(ctx: StepKernelCtx) -> RunId:
+    """The Run of a call whose provider keeps its work with that Run."""
+
+    if ctx.run_id is None:
+        raise PermissionError("This operation requires an originating Run")
+    return ctx.run_id
 
 
 __all__ = [
@@ -609,4 +619,5 @@ __all__ = [
     "FilesystemSourcePort",
     "FilesystemTargetPort",
     "StepKernelCtx",
+    "originating_run",
 ]

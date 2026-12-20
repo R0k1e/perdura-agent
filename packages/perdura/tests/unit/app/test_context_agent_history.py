@@ -132,7 +132,6 @@ def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
             prepared = await host.prepare(
                 operation,
                 parse_context_request(operation, arguments),
-                caller=caller,
                 ctx=context,
             )
             try:

@@ -131,6 +131,8 @@ async def test_me_get_returns_the_handle_an_id_names_and_refuses_a_code_run_id(
                 "type(message).__name__, message.message_id == sent.message_id, refused)",
             ),
             "Both ids resolved.",
+            # The Runtime reminds the idle Agent of the item it left open.
+            "It stays open.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:
@@ -220,6 +222,8 @@ async def test_a_work_item_shows_the_question_it_waits_for_until_it_is_answered(
             ),
             "I asked for approval.",
             "The approval arrived.",
+            # The Runtime reminds the idle Agent of the item it left open.
+            "It stays open.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:

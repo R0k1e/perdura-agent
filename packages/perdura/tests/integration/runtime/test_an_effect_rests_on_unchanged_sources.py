@@ -345,9 +345,9 @@ async def test_a_changed_instruction_stops_what_rested_on_it(
             "The instructions changed.",
             code_tool_turn("Finish.", complete),
             "Stopped.",
-            # The Runtime reminds an idle Agent of the item it left open.
-            "It waits.",
-            "It still waits.",
+            # The Runtime reminds the Agent of the open item each time it goes
+            # idle: after the judgement, the change and the second message.
+            *(["It waits."] * 3),
         ),
     ):
         async with open_lane_host(tmp_path) as host:
@@ -397,18 +397,20 @@ async def test_a_replaced_template_stops_the_delivery_built_from_it(
                 "Path('letter.txt').write_text(f'Dear reader: {total}')",
             ),
             "Written.",
-            code_tool_turn("Deliver.", deliver),
-            "Stopped.",
+            # One answer after each delivery, and one for each time the Runtime
+            # reminds the idle Agent of the open item before the next message.
+            *(["Noted."] * 4),
+        ),
+    ) as inference:
+        inference.answer_when("Deliver it", code_tool_turn("Deliver.", deliver))
+        inference.answer_when(
+            "Use the new template",
             code_tool_turn(
                 "Write it again and deliver.",
                 "Path('letter.txt').write_text(f'Dear reader: {bill.read_text()}')\n"
                 + deliver,
             ),
-            "Delivered.",
-            # The Runtime may remind the Agent of the item it left open first.
-            "It is delivered.",
-        ),
-    ):
+        )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Write the letter")

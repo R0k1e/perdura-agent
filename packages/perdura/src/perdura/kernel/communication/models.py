@@ -6,6 +6,7 @@ from enum import StrEnum, unique
 from typing import Annotated, Literal, NewType, Self
 
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     EndpointMessageSource,
     MessageAuthority,
@@ -379,6 +380,10 @@ class PostedCommunicationMessage(BaseModel):
     alert: bool = False
     # The CodeRun that posted it; absent for every other author.
     code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What a parent's narrower work lets the child do for it.
+    request_flags: RequestFlags | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

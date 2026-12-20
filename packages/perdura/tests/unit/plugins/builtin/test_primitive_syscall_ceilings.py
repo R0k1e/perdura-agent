@@ -3,6 +3,7 @@
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from threading import Event
 from unittest.mock import Mock
 
@@ -214,17 +215,16 @@ async def _secret_syscall_boundary(
             self.effect.close()
 
     class ObservingPort:
-        async def prepare(self, operation, request, *, caller, ctx):
+        async def prepare(self, operation, request, *, ctx):
             before_refusal = await opened.contexts.snapshot(context_id)
             with pytest.raises(PermissionError):
                 await host.prepare(
                     operation,
                     request,
-                    caller=caller.model_copy(update={"run_id": RunId("foreign")}),
-                    ctx=ctx,
+                    ctx=replace(ctx, run_id=RunId("foreign")),
                 )
             assert await opened.contexts.snapshot(context_id) == before_refusal
-            effect = await host.prepare(operation, request, caller=caller, ctx=ctx)
+            effect = await host.prepare(operation, request, ctx=ctx)
             return ObservedEffect(effect)
 
     async def unused(*args, **kwargs):

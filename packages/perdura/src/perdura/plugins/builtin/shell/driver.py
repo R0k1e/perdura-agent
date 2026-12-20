@@ -55,6 +55,7 @@ from perdura.abi.execution.context import (
     FilesystemDirectoryPort,
     FilesystemTargetPort,
     StepKernelCtx,
+    originating_run,
 )
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -2583,7 +2584,7 @@ class ShellDriver(ResourceDriver):
         request = PreparedShellSession.model_validate(arguments)
         if request.connect_id.startswith("event-"):
             raise PermissionError("A subscription receiver belongs to its firing")
-        owner = StepShellLaunchOwner(ctx.run_id)
+        owner = StepShellLaunchOwner(originating_run(ctx))
         prepared = await self.prepare_persistent_session(request, ctx, owner)
 
         async def execute(
@@ -3483,7 +3484,7 @@ class ShellDriver(ResourceDriver):
                             else cwd,
                             cwd=cwd,
                             context_id=ctx.context_id,
-                            run_id=ctx.run_id,
+                            run_id=originating_run(ctx),
                             process_boundary=ctx.process_boundary,
                             sandbox_profile=plan.profile,
                             filesystem_plan=plan,
@@ -3843,7 +3844,7 @@ class ShellDriver(ResourceDriver):
         self,
         future: asyncio.Future[ShellResult],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: ShellInvocationIdentity,

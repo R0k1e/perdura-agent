@@ -634,7 +634,7 @@ class LocalContextExecutionAccess:
         )
 
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment:
         state = await self.preparation_state(caller)
         positioned = await self._contexts.get_message(caller.context_id, version_id)

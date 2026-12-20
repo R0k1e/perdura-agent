@@ -14,9 +14,12 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
-from helpers.queued_inference import scripted_inference
+from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.run_operation_services import IsolatedRuntimeMaterializer
-from helpers.stored_configurations import admit_later_runs_under_another_configuration
+from helpers.stored_configurations import (
+    admit_later_runs_under_another_configuration,
+    damage_run_configuration,
+)
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -253,3 +256,34 @@ async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_runs(
                 ContextId(context_id)
             )
             assert isinstance(state.run(ended).configuration, UnreadRunConfiguration)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("native", ["1", "0"], ids=["code", "steps"])
+async def test_a_context_answers_after_the_configuration_of_its_latest_run_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str
+) -> None:
+    """The next prompt compares its model with that of the Run before it."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", native)
+    root = tmp_path / "instance"
+    answer = "Noted." if native == "1" else execute_python_turn("Noted.", "return")
+    answers = [answer] * 4
+    async with scripted_inference(root, monkeypatch, answers):
+        async with open_lane_host(root) as host:
+            context_id = await personal_context_id(host)
+            lost = RunId(await converse(host, context_id, "First"))
+            latest = (
+                host_server_state(host.app)
+                .services.runtime.resident_state(ContextId(context_id))
+                .runs[-1]
+            )
+            assert latest.invocation.run_id == lost
+            await admit_later_runs_under_another_configuration(host)
+        damage_run_configuration(root, latest)
+        async with open_lane_host(root) as host:
+            later = RunId(await converse(host, context_id, "Second"))
+            state = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context_id)
+            )
+            assert state.run(later).phase is RunPhase.SUCCEEDED

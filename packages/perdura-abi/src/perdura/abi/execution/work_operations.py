@@ -33,11 +33,16 @@ class WorkItemRequest(WorkRequest):
 class WorkUpdateRequest(WorkItemRequest):
     goal: str | None = None
     done_when: tuple[str, ...] | None = None
+    # Only code declares a wait or a progress line.
+    waiting_for: str | None = Field(default=None, min_length=1)
+    progress: str | None = Field(default=None, max_length=400)
 
 
 class WorkCompleteRequest(WorkItemRequest):
     files: tuple[str, ...] = ()
     title: str | None = None
+    # Only code returns a value: {"value": ...}.
+    result: JsonObject | None = None
 
 
 class WorkCancelRequest(WorkItemRequest):

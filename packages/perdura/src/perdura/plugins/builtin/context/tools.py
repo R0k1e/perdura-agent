@@ -5,14 +5,11 @@ import os
 from perdura.abi.execution.context_operations import (
     ContextCreateOptions,
     ContextCreateReceipt,
-    ContextFolderApprovalPending,
     ContextHostOperation,
 )
-from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.availability import PERSONAL_ONLY, WORKERS_ONLY
 from perdura.abi.tool.definition import Tool, tool_contract
@@ -29,9 +26,6 @@ from perdura.abi.tool.specification import (
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
-_CREATED: TypeAdapter[ContextCreateReceipt | ContextFolderApprovalPending] = (
-    TypeAdapter(ContextCreateReceipt | ContextFolderApprovalPending)
-)
 
 
 class _AgentCreation(Tool):
@@ -51,36 +45,17 @@ class _AgentCreation(Tool):
         request = ContextCreateOptions(
             instructions=instructions, folder=folder, model_id=model
         )
-        receipt = await self._submit(operation, request)
-        while isinstance(receipt, ContextFolderApprovalPending):
+        receipt = ContextCreateReceipt.model_validate(
             await self._ctx.sys_call(
-                InteractionOperation.GET.value,
-                {
-                    "request_message_id": str(receipt.folder_approval_id),
-                    "interaction_intent": InteractionIntent.APPROVAL.value,
-                },
+                operation.value,
+                _JSON.validate_python(request.model_dump(mode="json")),
             )
-            receipt = await self._submit(
-                operation,
-                request.model_copy(
-                    update={"folder_approval_id": receipt.folder_approval_id}
-                ),
-            )
+        )
         return AgentHandle(
             context_id=receipt.context_id,
             operation_id=receipt.operation_id,
             instructions=instructions,
             parent_context_id=self._ctx.context_id,
-        )
-
-    async def _submit(
-        self, operation: ContextHostOperation, request: ContextCreateOptions
-    ) -> ContextCreateReceipt | ContextFolderApprovalPending:
-        return _CREATED.validate_python(
-            await self._ctx.sys_call(
-                operation.value,
-                _JSON.validate_python(request.model_dump(mode="json")),
-            )
         )
 
 
@@ -114,9 +89,7 @@ class WorkspaceOpenTool(_AgentCreation):
         availability=PERSONAL_ONLY,
         execution=CallableExecutionSpec(
             kind=CallableExecutionKind.KERNEL_CALL,
-            kernel_ops=frozenset(
-                {ContextHostOperation.OPEN.value, InteractionOperation.GET.value}
-            ),
+            kernel_ops=frozenset({ContextHostOperation.OPEN.value}),
         ),
         description="Give a continuing or coordinated project its own workspace: a reminder, recurring brief, watch, or project whose state and progress must continue beyond the exchange. One thing is one workspace; output format does not decide ownership. instructions state what the workspace answers for and what it is for; the workspace decides how to reach it. The workspace owns its directory, conversation, namespace, WorkItems, subscriptions and results. Keep the returned AgentHandle for state, messages and history. Each result it delivers reaches your Mailbox, and starts a turn when yours has ended. folder is an existing Host folder for the workspace to work in: its directory and cwd, with its memory in the folder's .perdura/memory. The person approves the folder on a card before the workspace opens; a refused or denied folder opens nothing. model is a configured model id for the workspace; an unknown id is refused with the available ones.",
         signature="await workspace.open(instructions: str, *, folder: str | os.PathLike[str] | None = None, model: str | None = None) -> AgentHandle",

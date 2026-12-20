@@ -24,7 +24,7 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.primitive.identities import ContextId, OperationId
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
@@ -35,8 +35,6 @@ class PreparedSkillCall(BaseModel):
     operation: SkillOperation
     arguments: JsonObject
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
     operation_id: OperationId
 
 
@@ -87,8 +85,6 @@ class SkillExecutionProvider:
             operation=operation,
             arguments=_JSON_OBJECT.validate_python(arguments),
             context_id=context.context_id,
-            run_id=context.run_id,
-            step_id=context.step_id,
             operation_id=context.operation_id,
         )
         return PreparedEffect(
@@ -103,13 +99,9 @@ class SkillExecutionProvider:
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
             command.operation_id,
         ) != (
             context.context_id,
-            context.run_id,
-            context.step_id,
             context.operation_id,
         ):
             raise PermissionError("Prepared Skill call belongs to another source")

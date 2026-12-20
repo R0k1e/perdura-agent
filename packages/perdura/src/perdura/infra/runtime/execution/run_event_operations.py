@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Protocol
 
 import anyio
 from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
@@ -29,12 +31,14 @@ from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
     RESUME_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
+    EventFunctionAction,
     EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FileEventSource,
     FilesystemWatchSource,
+    MessageEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
     RuntimeEventSourceSpec,
@@ -44,6 +48,7 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
     WebhookEndpointNotRegistered,
     WebhookEventSource,
+    WorkItemEventSource,
     registered_subscription_id,
 )
 from perdura.abi.plugin.host_egress import http_destination
@@ -132,6 +137,7 @@ from perdura.kernel.messaging.idempotency import (
     stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
+from perdura.kernel.run.runtime_projection import submitting_request
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -262,13 +268,29 @@ class RunEventOperations:
         if isinstance(request, EventRegisterRequest):
             source = request.source
             refuse_personal_source(self.context.snapshot().record.layer, source)
-            if request.action is not None:
+            from_code = self.context.code_claim_id is not None
+            if request.action is not None and from_code:
+                _require_action_code(request.action)
+            elif request.action is not None:
                 raise OperationRefused(
                     "A subscription action runs as a CodeRun, which a Step "
                     "cannot submit, so nothing was subscribed. Subscribe with "
                     "action=None to be woken at each firing.",
                     details={"action": request.action.name},
                 )
+            if from_code and isinstance(source, FileEventSource | WebhookEventSource):
+                raise OperationRefused(
+                    "Code here subscribes to timer, WorkItem and message sources; a "
+                    "file or webhook source is not watched for it, so nothing was "
+                    "subscribed.",
+                    details={"source": source.kind.value},
+                )
+            if from_code and isinstance(source, WorkItemEventSource):
+                item = self.context.snapshot().work.get(source.work_item_id)
+                if item is None or item.phase.is_terminal:
+                    raise ValueError(
+                        "The WorkItem event requires a live local WorkItem"
+                    )
             if isinstance(source, FileEventSource):
                 prepared_file = await self.file_sources.prepare(source, ctx)
                 requirements.extend(prepared_file.requirements)
@@ -297,6 +319,9 @@ class RunEventOperations:
             elif not isinstance(
                 source,
                 (TimerAtSource, TimerEverySource, TimerCronSource, FileEventSource),
+            ) and not (
+                from_code
+                and isinstance(source, WorkItemEventSource | MessageEventSource)
             ):
                 raise ValueError("Unsupported prepared Event source")
             arguments = validate_json_object_projection(
@@ -485,11 +510,23 @@ class RunEventOperations:
             ):
                 first_event_timer_due(source_spec, occurred_at)
             is_timer = source_spec.kind is EventSourceKind.TIMER
+            registered_by, goal_revision = self.context.origin_run_id, None
+            claim_id = self.context.code_claim_id
+            if claim_id is not None:
+                state = self.context.snapshot()
+                submission = state.code_runs.running_submission(claim_id)
+                claim = state.code_runs.running_claim(claim_id)
+                if submission is None or claim is None:
+                    raise PermissionError(
+                        "Event registration requires a live CodeRun claim"
+                    )
+                registered_by = submitting_request(state, submission)
+                goal_revision = claim.goal_revision
             data: object = RegisterEventSubscription(
                 subscription=EventSubscription(
                     subscription_id=subscription_id,
                     owner_context_id=self.context.context_id,
-                    registered_by_run_id=self.context.run_id,
+                    registered_by_run_id=registered_by,
                     source=source_spec,
                     filesystem_source=filesystem_source,
                     action=request.action,
@@ -501,6 +538,7 @@ class RunEventOperations:
                 schedule_message_id=(
                     derive_message_id(command_id, 1) if is_timer else None
                 ),
+                code_goal_revision=goal_revision,
                 occurred_at=occurred_at,
             )
             name = REGISTER_EVENT_SUBSCRIPTION
@@ -569,6 +607,24 @@ class RunEventOperations:
             for record in self.context.snapshot().events.subscriptions
             if record.subscription.owner_context_id == self.context.context_id
         ]
+
+
+def _require_action_code(action: EventFunctionAction) -> None:
+    """Refuse an action whose code is not the definition of its async function."""
+
+    parsed = parse_agent_code(action.code)
+    if (
+        parsed.error is not None
+        or parsed.tree is None
+        or not any(
+            isinstance(node, ast.AsyncFunctionDef) and node.name == action.name
+            for node in parsed.tree.body
+        )
+    ):
+        raise ValueError(
+            parsed.error
+            or "An event action must be the definition of its async function"
+        )
 
 
 def _watch_display(prepared: PreparedFileWatch | None) -> SubscriptionAction | None:

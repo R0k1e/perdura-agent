@@ -2950,10 +2950,14 @@ class NativeFilesystemViews:
                             del self._source_owners[key]
 
     def lookup(
-        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId
+        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
     ) -> HeldFilesystemView:
         with self._lock:
-            execution = self._views.get((instance_id, context_id, run_id))
+            execution = (
+                None
+                if run_id is None
+                else self._views.get((instance_id, context_id, run_id))
+            )
             if execution is None:
                 raise NativeFilesystemViewUnavailable(
                     "Execution has no acquired native filesystem view"

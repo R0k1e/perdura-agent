@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
     ObjectPermissionDecision,
@@ -19,7 +20,6 @@ from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.runtime_projection import (
-    RunSecurityOverrides,
     explicit_run_security,
 )
 from perdura.primitive.identities import ContextId
@@ -79,7 +79,7 @@ class RunLivePermissions:
             agent_root=projection.shared_root,
             workspace_root=projection.workdir,
             personal_root=projection.user_root,
-            **explicit_run_security(self.run.configuration),
+            flags=explicit_run_security(self.run.configuration),
         )
 
 
@@ -92,7 +92,7 @@ class CodeRunLivePermissions:
     """
 
     context_id: ContextId
-    security: RunSecurityOverrides
+    security: RequestFlags
     contexts: ContextSnapshotPort
     configurations: ContextRuntimeQueries
     live_permissions: ContextLivePermissions
@@ -122,7 +122,7 @@ class CodeRunLivePermissions:
             agent_root=projection.shared_root,
             workspace_root=projection.workdir,
             personal_root=projection.user_root,
-            **self.security,
+            flags=self.security,
         )
 
 
@@ -147,7 +147,7 @@ class RunLivePermissionFactory:
         )
 
     def for_code_run(
-        self, context_id: ContextId, security: RunSecurityOverrides
+        self, context_id: ContextId, security: RequestFlags
     ) -> CodeRunLivePermissions:
         source = HeldPermissionLineage(
             self.contexts, self.configurations, self.coordinator

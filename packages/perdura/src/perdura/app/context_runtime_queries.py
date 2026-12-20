@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import HostSecurity
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
@@ -16,10 +17,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.context.admission import (
-    resolve_run_configuration,
-    run_carrying_flags,
-)
+from perdura.kernel.context.admission import resolve_run_configuration
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
@@ -27,13 +25,18 @@ from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefused,
     require_open_lineage,
 )
+from perdura.kernel.context.request_flags import configurations_read_for_flags
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.kernel.context.unread_configuration import (
+    StoredRunConfigurationInvalid,
+    UnreadRunConfiguration,
+    configuration_digest,
+)
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
@@ -408,22 +411,20 @@ class ContextRuntimeQueries:
         state: ContextState,
         *,
         recovery_of: RunId | None = None,
-        wake_message_id: MessageId | None = None,
+        input_message_id: MessageId | None = None,
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
-        carried = run_carrying_flags(
-            state, recovery_of=recovery_of, wake_message_id=wake_message_id
-        )
-        if carried is not None:
-            run = await self.run_with_configuration(state.run(carried))
-            state = state.with_read_configuration(run.configuration)
+        for run_id in configurations_read_for_flags(
+            state, input_message_id, recovery_of=recovery_of
+        ):
+            state = await self.with_flags_of(state, run_id)
         configuration = resolve_run_configuration(
             state,
             lineage,
             defaults=self._default_settings(),
             recovery_of=recovery_of,
-            wake_message_id=wake_message_id,
+            input_message_id=input_message_id,
         )
         await self._materializer.ensure(configuration)
         return configuration
@@ -501,6 +502,27 @@ class ContextRuntimeQueries:
         ):
             return run
         return await self._read_run(run.invocation.context_id, run.invocation.run_id)
+
+    async def with_flags_of(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        """The state with what states the flags of one Run, also an ended one.
+
+        Only a Run admitted before Runs recorded their flags needs a read. When
+        its configuration is lost the state says so, and `run_flags` answers.
+        """
+
+        if run_id is None or state.run(run_id).request_flags is not None:
+            return state
+        run = state.run(run_id)
+        try:
+            read = await self.run_with_configuration(run)
+        except StoredRunConfigurationInvalid:
+            logger.exception("A Run lost its flags; run_id={}", run_id)
+            return state.with_lost_configuration(
+                configuration_digest(run.configuration)
+            )
+        return state.with_read_configuration(read.configuration)
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():

@@ -42,6 +42,7 @@ from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_FILENAME_PREFIX,
     CODE_RUN_POSITIONS_FILE,
     CODE_RUN_RESULT,
     CODE_RUN_STACKS_FILE,
@@ -58,6 +59,7 @@ from perdura.infra.runtime.sandbox.exec_flow import (
     sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
+from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
@@ -92,7 +94,7 @@ _PACKAGE_ROOT = str(Path(__file__).resolve().parents[3])
 def code_run_filename(token: str) -> str:
     """The filename a CodeRun's code compiles under, unique to that CodeRun."""
 
-    return f"<coderun:{token}>"
+    return f"{CODE_RUN_FILENAME_PREFIX}{token}>"
 
 
 class _TailBuffer(io.TextIOBase):
@@ -348,6 +350,8 @@ def start_code_run(
     scope = SubmissionScope()
     scope.code_run = run
     scope.current_step_id = StepId(token)
+    if (file_limit := msg.get("file_limit")) is not None:
+        scope.file_limit = code_run_file_check(ctx.patch, file_limit)
     scope.current_step_index = StepSeq(0)
     scope._step_operation_ordinal = FIRST_SANDBOX_OPERATION_ORDINAL - 1
     raw_trace = msg.get("trace_context")

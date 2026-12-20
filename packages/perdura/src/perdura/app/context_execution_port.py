@@ -8,6 +8,7 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
@@ -61,7 +62,7 @@ class ContextExecutionAccess(Protocol):
     async def snapshot(self, caller: ContextCaller) -> ContextState: ...
     async def preparation_state(self, caller: ContextCaller) -> ContextState: ...
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment: ...
     async def target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess

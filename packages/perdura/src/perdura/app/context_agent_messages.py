@@ -8,7 +8,7 @@ from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextHostOperation,
     ContextSendRequest,
-    require_context_operations,
+    context_caller,
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
@@ -42,9 +42,11 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
+from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.run.runtime_projection import run_flags
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -68,7 +70,7 @@ class ReferencedChannelTarget(BaseModel):
 
 class ContextChannelSender(Protocol):
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment: ...
 
     def workspace_sender(
@@ -122,7 +124,7 @@ class ContextAgentMessages:
         self._clock = clock
 
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment:
         return await self._access.result_attachment(caller, version_id)
 
@@ -204,12 +206,7 @@ class ContextAgentMessages:
     async def _execute_prepared_send(
         self, prepared: PreparedContextSend, ctx: StepKernelCtx
     ) -> JsonObject:
-        native = require_context_operations(ctx)
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
+        caller = context_caller(ctx)
         if caller != prepared.caller:
             raise PermissionError("Prepared Context send belongs to another caller")
         return await self.send(
@@ -506,6 +503,7 @@ class ContextAgentMessages:
                         run_id=caller.run_id,
                         step_id=step_id,
                     ),
+                    request_flags=run_flags(source.run(caller.run_id)),
                 ),
             ),
         )

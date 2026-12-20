@@ -8,7 +8,11 @@ selection, so the model reads about a call exactly when its code can make it.
 import re
 
 from perdura.abi.execution.context_operations import ContextHostOperation
-from perdura.abi.execution.run_owned_operations import EventOperation
+from perdura.abi.execution.run_owned_operations import (
+    EventOperation,
+    InteractionOperation,
+    OperationOperation,
+)
 from perdura.abi.notice.agent_context import (
     AgentCapability,
     AgentCapabilityMember,
@@ -59,6 +63,15 @@ CODE_RUN_OPERATIONS = frozenset(
     }
 )
 """The recorded operations of Handle methods a CodeRun's Host carries out."""
+
+CODE_RUN_INTERNAL_OPERATIONS = frozenset(
+    {
+        *(operation.value for operation in InteractionOperation),
+        ContextHostOperation.CAPABILITIES.value,
+        OperationOperation.RESULT_READ.value,
+    }
+)
+"""Those behind ``me`` and behind a Handle, which no catalog entry names."""
 
 # Handle types code receives from ``me`` instead of from a Tool.
 _RECEIVERS = ("ChannelHandle", "CommunicationMessageHandle", "AgentHandle")
@@ -253,6 +266,7 @@ def code_run_capabilities(
 
 
 __all__ = [
+    "CODE_RUN_INTERNAL_OPERATIONS",
     "CODE_RUN_OPERATIONS",
     "code_run_capabilities",
     "code_run_tool_docs",

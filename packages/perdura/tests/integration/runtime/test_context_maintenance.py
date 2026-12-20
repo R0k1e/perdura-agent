@@ -121,6 +121,9 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
+# What the Agent says to the reminder of an item it left open.
+_STILL_OPEN = "The item stays open."
+
 # Committed progress from the live Python process: one recorded WorkItem creation,
 # then a wait that only a cancellation or a restart ends.
 _PROGRESS_THEN_WAIT = (
@@ -1884,6 +1887,8 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             "The job is running.",
             "I can reply while the job is running.",
             "The earlier job was interrupted.",
+            # The Runtime reminds the idle Agent of the item it left open.
+            _STILL_OPEN,
         ),
     ) as inference:
         async with open_lane_host(tmp_path) as host:
@@ -1933,7 +1938,8 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             assert any(
                 str(progress.terminal_message_id) in str(message.get("content"))
                 and "work.create" in str(message.get("content"))
-                for message in inference.received_payloads[-1]["messages"]
+                # The three requests before it went to the first Host.
+                for message in inference.received_payloads[3]["messages"]
             )
             assert not recovered.code_runs.running
             assert not recovered.steps
@@ -1975,10 +1981,16 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 _PROGRESS_THEN_WAIT,
             ),
             "The job was cancelled.",
+            # The Runtime reminds the Agent of the open item each time it goes
+            # idle, before or after the next message.
+            *([_STILL_OPEN] * 2),
+        ),
+    ) as inference:
+        for turn in (
             execute_python_turn("Calculate the new result.", "6 * 7"),
             "The new result is 42.",
-        ),
-    ):
+        ):
+            inference.answer_when("Multiply 6 by 7", turn)
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await post_directed_message(host, context, "Start a long task")
@@ -2133,13 +2145,19 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                         "Wait for the review.", _operator_work_wait_program(context)
                     ),
                     "The review is complete.",
-                    execute_python_turn(
-                        "Attempt a wait using foreign ownership.",
-                        _operator_work_wait_program("a" * 64),
-                    ),
-                    "The foreign wait was denied.",
+                    # The Runtime reminds the Agent of the reopened item each
+                    # time it goes idle, before or after the next message.
+                    *([_STILL_OPEN] * 2),
                 )
             )
+            for turn in (
+                execute_python_turn(
+                    "Attempt a wait using foreign ownership.",
+                    _operator_work_wait_program("a" * 64),
+                ),
+                "The foreign wait was denied.",
+            ):
+                inference.answer_when("Check the foreign wait", turn)
             await post_directed_message(host, context, "Wait for the review")
             waiting = await wait_for_context_state(
                 server,
@@ -2600,6 +2618,12 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "await work.create('Unrelated purchase', done_when='Purchase checked.')",
             ),
             "I recorded the separate purchase.",
+            # The Runtime reminds the Agent of the purchase each time it goes
+            # idle, before or after the next message.
+            *([_STILL_OPEN] * 2),
+        ),
+    ) as inference:
+        for turn in (
             execute_python_turn(
                 "Read the work item's original execution.",
                 "page = await me.history(limit=1, work_item_id=item.work_item_id)\n"
@@ -2613,8 +2637,8 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "page['items'][0]['status']",
             ),
             "I found the recorded check.",
-        ),
-    ):
+        ):
+            inference.answer_when("Find the original check for invoice 42", turn)
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await post_directed_message(host, context, "Check invoice 42")
@@ -2976,6 +3000,8 @@ async def test_changed_authority_cancels_an_active_code_run(
             # revised goal its reply is refused and its Run fails.
             "The first check stopped.",
             *(("I will use the revised goal.",) if change_goal else ()),
+            # The Runtime reminds the idle Agent of the item it left open.
+            _STILL_OPEN,
         ),
     ):
         async with open_lane_host(tmp_path) as host:

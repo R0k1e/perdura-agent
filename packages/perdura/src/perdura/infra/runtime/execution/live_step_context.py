@@ -85,7 +85,6 @@ from perdura.infra.runtime.filesystem_grant import (
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
-    NativeFilesystemViews,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -131,6 +130,34 @@ class RunOwnedOperationBuilder(Protocol):
     ) -> RunOwnedOperationPort: ...
 
 
+class CallFilesystemView(Protocol):
+    """The files one execution holds, as a call prepares its targets."""
+
+    @property
+    def ownership(self) -> tuple[PermissionRequirement, ...]: ...
+
+    @property
+    def host_resources(self) -> HostFilesystemResources: ...
+
+    def prepare_target(
+        self,
+        path: str,
+        extent: FilesystemObjectExtent,
+        *,
+        follow_final_symlink: bool = True,
+    ) -> FilesystemTargetPort: ...
+
+    def prepare_creation(self, path: str) -> FilesystemCreationPort: ...
+
+
+class FilesystemViewLookup(Protocol):
+    """Where a call finds the files its execution holds."""
+
+    def lookup(
+        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
+    ) -> CallFilesystemView: ...
+
+
 @dataclass(frozen=True)
 class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission):
     """One request-scoped context without Agent, session, or persistence authority."""
@@ -138,15 +165,15 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     context_id: ContextId
     context_lineage: tuple[ContextId, ...]
     workspace_context_id: ContextId | None
-    run_id: RunId
-    step_id: StepId
+    run_id: RunId | None
+    step_id: StepId | None
     operation_id: OperationId
     operation_origin: OperationOrigin
     request: SyscallRequest
     workdir: Path | None
     private_root: Path
     filesystem_projection: ContextFilesystemProjection
-    filesystem_views: NativeFilesystemViews
+    filesystem_views: FilesystemViewLookup
     file_policy_resolver: CurrentFilePolicyResolver
     execution_profile_resolver: Callable[[CurrentFilePolicy], ExecutionFilesystemPlan]
     runtime_root: Path
@@ -446,7 +473,7 @@ class LiveStepKernelContextFactory:
     workdir: Path | None
     private_root: Path
     filesystem_projection: ContextFilesystemProjection
-    filesystem_views: NativeFilesystemViews
+    filesystem_views: FilesystemViewLookup
     file_policy_resolver: CurrentFilePolicyResolver
     execution_profile_resolver: Callable[[CurrentFilePolicy], ExecutionFilesystemPlan]
     runtime_root: Path

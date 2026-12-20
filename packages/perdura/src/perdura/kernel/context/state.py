@@ -256,6 +256,27 @@ class ContextState(BaseModel):
             }
         )
 
+    def with_lost_configuration(self, digest: str) -> ContextState:
+        """The same state, its Runs that name this configuration knowing it is lost."""
+
+        return self.model_copy(
+            update={
+                "runs": tuple(
+                    run.model_copy(
+                        update={
+                            "configuration": UnreadRunConfiguration.named(
+                                digest, run.configuration.size, lost=True
+                            )
+                        }
+                    )
+                    if isinstance(run.configuration, UnreadRunConfiguration)
+                    and run.configuration.sha256 == digest
+                    else run
+                    for run in self.runs
+                )
+            }
+        )
+
     def with_run_configurations(
         self, configurations: Mapping[RunId, ResolvedContext]
     ) -> ContextState:

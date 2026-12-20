@@ -145,13 +145,23 @@ def syscall_origin_is_active(
         )
     if isinstance(origin, CodeRunOperationOrigin):
         claim = context.code_runs.running_claim(origin.claim_message_id)
-        return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
-            and claim is not None
+        is_running = (
+            claim is not None
             and claim.context_id == command.context_id
             and claim.claim_id == origin.claim_message_id
             and claim.goal_revision == context.code_runs.goal_revision.value
+        )
+        # A call approved after its code ended still executes. Its transfer
+        # rests on that executing call, which the check below requires.
+        starts_a_transfer = (
+            isinstance(command, RecordSyscallRequest)
+            and command.host_handle_source_operation_id is not None
+            and isinstance(command.host_admission, WebTransferAdmission)
+        )
+        return (
+            isinstance(command, RecordSyscallRequest)
+            and command.run_id is None
+            and (is_running or starts_a_transfer)
             and _code_run_handle_source_is_live(
                 context,
                 command.context_id,

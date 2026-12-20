@@ -309,7 +309,8 @@ class InferenceTotals:
     every provider call that Task's settled inference requests actually made,
     including calls that failed or were retried, and ``step_count`` is that
     Task's settled Steps of every outcome. ``context_inference_totals`` fills the
-    same bag for every recorded inference and settled Step in the Job.
+    same bag for everything the Job asked a provider: each Step's request, each
+    turn of an Inference and each Run naming.
     """
 
     usage: UsageMetrics
@@ -321,6 +322,8 @@ class InferenceTotals:
 def _inference_totals(
     records: tuple[InferenceUsageRecord, ...],
     steps: tuple[StepProjection, ...],
+    # What each provider call made outside a Step measured, or None.
+    other_calls: tuple[UsageMetrics | None, ...] = (),
 ) -> InferenceTotals:
     deviations: dict[str, int] = {}
     for record in records:
@@ -343,8 +346,14 @@ def _inference_totals(
             deviations[cause] = deviations.get(cause, 0) + 1
     return InferenceTotals(
         deviation_counts=deviations,
-        usage=total_usage(tuple(record.usage for record in records)),
-        request_count=sum(record.provider_calls for record in records),
+        usage=total_usage(
+            (
+                *(record.usage for record in records),
+                *(usage for usage in other_calls if usage is not None),
+            )
+        ),
+        request_count=sum(record.provider_calls for record in records)
+        + len(other_calls),
         step_count=sum(1 for step in steps if step.terminal is not None),
     )
 
@@ -365,10 +374,17 @@ def context_inference_totals(
     state: ContextState,
     context_id: ContextId,
 ) -> InferenceTotals:
-    """Read the Job's usage, provider calls, and settled Steps."""
+    """Read the Job's usage, provider calls, and settled Steps.
+
+    It counts the calls ``job_spend`` counts, so both state the same tokens.
+    """
     return _inference_totals(
         tuple(iter_inference_usage(state, context_id)),
         state.steps,
+        (
+            *(usage for turn in state.code_runs.turns for usage in turn.usages),
+            *(entry.record.usage for entry in state.run_names),
+        ),
     )
 
 

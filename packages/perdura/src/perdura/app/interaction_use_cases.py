@@ -66,6 +66,7 @@ from perdura.kernel.communication.interaction_commands import (
     InteractionSecretBinding,
     ResolveInteraction,
     approval_answer_is_current,
+    code_waits_on_card,
 )
 from perdura.kernel.communication.messages import ImDeliveryTarget
 from perdura.kernel.communication.models import (
@@ -517,6 +518,10 @@ class InteractionUseCases:
                 sandbox_entries
                 and isinstance(content.request, ApprovalRequest)
                 and isinstance(reply.response, ApprovalResponse)
+                and not (
+                    reply.response.decision is ApprovalDecision.APPROVE
+                    and code_waits_on_card(state, reply.reply_to_message_id)
+                )
             ):
                 record_answer_grants(
                     self._approval_grants,

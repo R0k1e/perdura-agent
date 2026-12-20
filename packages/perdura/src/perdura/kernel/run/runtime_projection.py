@@ -1,16 +1,23 @@
 """Pure native Run residency and start-time activation projections."""
 
-from typing import TypedDict
+from collections.abc import Iterable
 
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationRecord
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.kernel.context.code_run_state import CodeRunSubmission
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunLimit,
+    CodeRunRecord,
+    CodeRunSubmission,
+)
+from perdura.kernel.context.file_permissions import SANDBOX_ORDER, CurrentFilePolicy
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.execution.directives import RunActivation, RunRebindAuthority
 from perdura.kernel.execution.media_retention import referenced_media_digests
 from perdura.kernel.run.generation_recovery import (
@@ -18,75 +25,264 @@ from perdura.kernel.run.generation_recovery import (
     retained_generation_references,
 )
 from perdura.kernel.run.models import RunRecord
+from perdura.primitive.identities import RunId, SubscriptionId
+
+# ``never`` refuses what ``on-request`` may ask for.
+_APPROVAL_ORDER = (ApprovalPolicy.NEVER, ApprovalPolicy.ON_REQUEST)
 
 
-class RunSecurityOverrides(TypedDict, total=False):
-    sandbox: SandboxMode
-    approval: ApprovalPolicy
-
-
-def explicit_run_security(configuration: ResolvedContext) -> RunSecurityOverrides:
+def explicit_run_security(configuration: ResolvedContext) -> RequestFlags:
     """Only authenticated Run flags override the current Instance policy."""
-    controls: RunSecurityOverrides = {}
-    if (
-        configuration.setting_origin_for("sandbox").scope is OwnerScopeKind.CONTEXT
-        and configuration.settings.sandbox is not None
-    ):
-        controls["sandbox"] = configuration.settings.sandbox
-    if (
-        configuration.setting_origin_for("approval").scope is OwnerScopeKind.CONTEXT
-        and configuration.settings.approval is not None
-    ):
-        controls["approval"] = configuration.settings.approval
-    return controls
+
+    settings = configuration.settings
+    return RequestFlags(
+        sandbox=settings.sandbox
+        if configuration.setting_origin_for("sandbox").scope is OwnerScopeKind.CONTEXT
+        else None,
+        approval=settings.approval
+        if configuration.setting_origin_for("approval").scope is OwnerScopeKind.CONTEXT
+        else None,
+    )
+
+
+def run_flags(run: RunRecord) -> RequestFlags:
+    """The flags a Run was admitted under.
+
+    The narrowest when their only record is lost: work that goes on from the
+    Run never gets more than its request had.
+    """
+
+    if run.request_flags is not None:
+        return run.request_flags
+    if isinstance(run.configuration, UnreadRunConfiguration) and run.configuration.lost:
+        return RequestFlags(sandbox=SANDBOX_ORDER[0], approval=_APPROVAL_ORDER[0])
+    return explicit_run_security(run.configuration)
+
+
+def narrowest_flags(
+    candidates: Iterable[RequestFlags], *, instance: RequestFlags
+) -> RequestFlags:
+    """Each field as its narrowest candidate has it.
+
+    A candidate that leaves a field to the Instance counts with the Instance's
+    current value, and the field stays unstated when such a one is narrowest.
+    """
+
+    flags = tuple(candidates)
+    sandboxes = [item.sandbox or instance.sandbox for item in flags]
+    approvals = [item.approval or instance.approval for item in flags]
+    sandbox = min(filter(None, sandboxes), key=SANDBOX_ORDER.index, default=None)
+    approval = min(filter(None, approvals), key=_APPROVAL_ORDER.index, default=None)
+    return RequestFlags(
+        sandbox=None
+        if any(
+            item.sandbox is None and value is sandbox
+            for item, value in zip(flags, sandboxes, strict=True)
+        )
+        else sandbox,
+        approval=None
+        if any(
+            item.approval is None and value is approval
+            for item, value in zip(flags, approvals, strict=True)
+        )
+        else approval,
+    )
+
+
+def requesting_run(
+    state: ContextState,
+    run_id: RunId | None,
+    subscription_id: SubscriptionId | None,
+) -> RunId | None:
+    """The Run whose request code works for: its submitter, or its subscriber."""
+
+    if run_id is not None or subscription_id is None:
+        return run_id
+    return next(
+        (
+            item.subscription.registered_by_run_id
+            for item in state.events.subscriptions
+            if item.subscription.subscription_id == subscription_id
+        ),
+        None,
+    )
+
+
+def submitting_request(
+    state: ContextState, submission: CodeRunSubmission
+) -> RunId | None:
+    """The Run whose request submitted code works for."""
+
+    origin = submission.inference_origin
+    return requesting_run(
+        state, None if origin is None else origin.run_id, submission.subscription_id
+    )
 
 
 def code_run_security(
     state: ContextState, submission: CodeRunSubmission
-) -> RunSecurityOverrides:
-    """The flags of the request whose Inference submitted this code.
+) -> RequestFlags:
+    """The flags this code runs under: its request's, or those it was limited to."""
 
-    Code no request started, as a subscription's, has none.
-    """
+    record = state.code_runs.record(submission.code_run_id)
+    if record is not None and record.limit is not None:
+        return record.limit.flags
+    run_id = submitting_request(state, submission)
+    if run_id is None:
+        return RequestFlags()
+    return run_flags(state.run(run_id))
 
-    origin = submission.inference_origin
-    if origin is None:
-        return {}
-    return explicit_run_security(state.run(origin.run_id).configuration)
+
+def submitted_now_security(
+    state: ContextState, run: RunRecord, *, instance: RequestFlags
+) -> RequestFlags:
+    """The flags code this Run submits now would run under."""
+
+    flags = run_flags(run)
+    limit = limit_beside_running_code(state, flags, instance=instance)
+    return flags if limit is None else limit.flags
 
 
-def code_call_run(state: ContextState, operation: OperationRecord) -> RunRecord | None:
-    """The Run whose code made this call, also after that code ended."""
+def code_call_security(state: ContextState, operation: OperationRecord) -> RequestFlags:
+    """The flags a call of code was made under, also after that code ended."""
 
+    record = _calling_record(state, _code_origin(operation))
+    if record.limit is not None:
+        return record.limit.flags
+    run_id = calling_request(state, operation)
+    if run_id is None:
+        return RequestFlags()
+    return run_flags(state.run(run_id))
+
+
+def calling_request(state: ContextState, operation: OperationRecord) -> RunId | None:
+    """The Run whose request a call of code works for, also after it ended."""
+
+    record = _calling_record(state, _code_origin(operation))
+    return requesting_run(state, record.run_id, record.subscription_id)
+
+
+def _code_origin(operation: OperationRecord) -> CodeRunOperationOrigin:
     origin = operation.origin
     if not isinstance(origin, CodeRunOperationOrigin):
         raise ValueError("Only a call of code has the flags of its CodeRun")
-    record = next(
+    return origin
+
+
+def narrower_sandbox(
+    left: RequestFlags, right: RequestFlags, *, instance: RequestFlags
+) -> bool:
+    """Whether the left flags allow a smaller sandbox than the right ones now."""
+
+    first, second = (item.sandbox or instance.sandbox for item in (left, right))
+    return (
+        first is not None
+        and second is not None
+        and SANDBOX_ORDER.index(first) < SANDBOX_ORDER.index(second)
+    )
+
+
+def flags_for_a_child(
+    flags: RequestFlags, *, instance: RequestFlags
+) -> RequestFlags | None:
+    """What work under these flags lets a child Agent do, None when all it may.
+
+    A child has its parent's permissions, so only a narrower flag is stated.
+    """
+
+    narrowed = narrowest_flags((flags, RequestFlags()), instance=instance)
+    return narrowed if narrowed.stated else None
+
+
+def limit_beside_running_code(
+    state: ContextState, flags: RequestFlags, *, instance: RequestFlags
+) -> CodeRunLimit | None:
+    """What narrower code that runs now takes from code submitted beside it.
+
+    One process runs all of a Context's code, so code with wider flags starts
+    at once under the narrower ones instead of waiting for that code to end.
+    """
+
+    limit: CodeRunLimit | None = None
+    for claim in state.code_runs.running:
+        held = _running_flags(state, claim)
+        approval = flags.approval or instance.approval
+        other_approval = held.approval or instance.approval
+        update: dict[str, SandboxMode | ApprovalPolicy] = {}
+        if narrower_sandbox(held, flags, instance=instance) and (
+            sandbox := held.sandbox or instance.sandbox
+        ):
+            update["sandbox"] = sandbox
+        if (
+            approval is not None
+            and other_approval is not None
+            and _APPROVAL_ORDER.index(other_approval) < _APPROVAL_ORDER.index(approval)
+        ):
+            update["approval"] = other_approval
+        if update:
+            flags = flags.model_copy(update=update)
+            limit = CodeRunLimit(flags=flags, beside=claim.code_run_id)
+    return limit
+
+
+def _running_flags(state: ContextState, claim: CodeRunClaim) -> RequestFlags:
+    submission = state.code_runs.submission(claim.code_run_id)
+    return (
+        RequestFlags() if submission is None else code_run_security(state, submission)
+    )
+
+
+def _calling_record(
+    state: ContextState, origin: CodeRunOperationOrigin
+) -> CodeRunRecord:
+    return next(
         item
         for item in reversed(state.code_runs.records)
         if item.claim_id == origin.claim_message_id
     )
-    return None if record.run_id is None else state.run(record.run_id)
 
 
-def code_call_security(
-    state: ContextState, operation: OperationRecord
-) -> RunSecurityOverrides:
-    """The flags a call of code was made under, also after that code ended."""
+def call_limit_sentence(state: ContextState, operation: OperationRecord) -> str | None:
+    """Why this call may do less than its request, None when it may not."""
 
-    run = code_call_run(state, operation)
-    return {} if run is None else explicit_run_security(run.configuration)
+    origin = operation.origin
+    if not isinstance(origin, CodeRunOperationOrigin):
+        return None
+    return limit_sentence(state, _calling_record(state, origin).code_run_id)
+
+
+def limit_sentence(state: ContextState, code_run_id: CodeRunId) -> str | None:
+    """Why this code may do less than its request, None when it may not."""
+
+    record = state.code_runs.record(code_run_id)
+    if record is None or record.limit is None:
+        return None
+    beside = state.code_runs.record(record.limit.beside)
+    title = "" if beside is None or beside.title is None else f" ({beside.title!r})"
+    return (
+        f"CodeRun {record.limit.beside}{title} has narrower permissions and was "
+        "running when this code started, so this code has them too. Code submitted "
+        "after that CodeRun has ended is not limited by it."
+    )
+
+
+def instance_flags(policy: CurrentFilePolicy) -> RequestFlags:
+    """The Instance's own sandbox and approval, as this policy states them."""
+
+    return RequestFlags(
+        sandbox=policy.lineage.sandbox, approval=policy.lineage.approval
+    )
 
 
 def with_run_security(
-    policy: CurrentFilePolicy, controls: RunSecurityOverrides
+    policy: CurrentFilePolicy, flags: RequestFlags
 ) -> CurrentFilePolicy:
     """This current policy under the flags one request stated for its execution."""
 
-    if not controls:
+    if not flags.stated:
         return policy
     return policy.model_copy(
-        update={"lineage": policy.lineage.model_copy(update=dict(controls))}
+        update={"lineage": policy.lineage.model_copy(update=flags.model_dump())}
     )
 
 

@@ -198,6 +198,7 @@ class ContextActor:
         try:
             configuration = await self._read_run_configuration(digest)
         except ValueError as error:
+            self._state = self.state.with_lost_configuration(digest)
             raise StoredRunConfigurationInvalid(
                 f"The configuration of an ended Run of Context "
                 f"{self._state.record.context_id} cannot be read: {error}"
@@ -244,21 +245,24 @@ class ContextActor:
 
         A decision is pure and cannot read the store. One that needs the
         configuration of an ended Run stops before anything is written, and is
-        made again once that configuration is read.
+        made again once that configuration is read. One that can go on without a
+        lost configuration does; any other is refused with the cause.
         """
 
-        read: set[str] = set()
+        read: dict[str, StoredRunConfigurationInvalid | None] = {}
         while True:
             try:
                 return await self._decide_and_commit(command)
             except RunConfigurationNotRead as missing:
                 if missing.digest in read:
+                    if (lost := read[missing.digest]) is not None:
+                        raise CommandDecisionRefused(str(lost)) from lost
                     raise
-                read.add(missing.digest)
+                read[missing.digest] = None
                 try:
                     await self._read_configuration_locked(missing.digest)
                 except StoredRunConfigurationInvalid as error:
-                    raise CommandDecisionRefused(str(error)) from error
+                    read[missing.digest] = error
 
     async def _decide_and_commit(self, command: Command) -> DomainCommandResult:
         return await _process_domain_command(

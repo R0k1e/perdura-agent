@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
+from perdura.abi.execution.context import (
+    FilesystemDirectoryPort,
+    StepKernelCtx,
+    originating_run,
+)
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.network import (
     NetworkEgressPort,
@@ -316,7 +320,7 @@ class ManagedPackageCommands:
                 environment_root=ctx.environment_root,
             ),
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
+            run_id=originating_run(ctx),
             interpreter=interpreter,
             workdir=workdir,
             argv=command,

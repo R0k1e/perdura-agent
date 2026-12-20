@@ -159,6 +159,7 @@ from perdura.infra.runtime.execution.python_value_syscall import (
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     UnpublishedHostStorageError,
 )
+from perdura.infra.runtime.source_reconciliation import SourceRefused
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -675,6 +676,8 @@ def _normalized_provider_error(
     operation_id: OperationId,
     tool: FailingTool | None,
 ) -> SyscallError:
+    if isinstance(error, SourceRefused):
+        return error.error
     if isinstance(error, UnpublishedHostStorageError):
         # This refusal is structural, not a request for another File grant.
         # The Python adapter supplies the caller's path; never publish an
@@ -1049,9 +1052,10 @@ class _SelectedHooks:
     pre_use: tuple[SelectedHook, ...]
     post_use: tuple[SelectedHook, ...]
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_seq: int
+    run_id: RunId | None
+    step_id: StepId | None
+    step_seq: int | None
+    code_run_id: str | None
     tool_name: str
     args: JsonObject
 
@@ -1753,8 +1757,9 @@ class RecordedSandboxSyscallDispatcher:
         Domain grants are already durable rules. An Allow once answer admits
         the resumed call and spends its card; a task answer holds for the
         goal. A resumed call reads them from the card instead of asking
-        again. ``later`` keeps an Allow once for the next call when this one
-        cannot continue. The entries cannot authorize an account.
+        again. ``later`` keeps an Allow once for the Step's next call when
+        this one cannot continue; one a call of code asked for ends with that
+        call. The entries cannot authorize an account.
         """
 
         authorization = operation.authorization
@@ -1789,6 +1794,10 @@ class RecordedSandboxSyscallDispatcher:
                 continue
             entries = body.sandbox_entries_for(answer)
             if later:
+                if answer.decision is ApprovalDecision.APPROVE and isinstance(
+                    operation.origin, CodeRunOperationOrigin
+                ):
+                    continue
                 record_answer_grants(
                     self._approval_grants,
                     str(self._context_id),
@@ -2362,18 +2371,29 @@ class RecordedSandboxSyscallDispatcher:
         post_use = self._hook_registry.hooks_for(HookPhase.TOOL_POST_USE, tool_name)
         if not pre_use and not post_use:
             return None
-        if self._run_id is None:
-            raise ValueError("This tool's hooks require Run authority")
+        code = self._run_id is None
         return _SelectedHooks(
             pre_use=pre_use,
             post_use=post_use,
             context_id=self._context_id,
             run_id=self._run_id,
-            step_id=self._originating_step(request),
-            step_seq=self._step_index(request),
+            step_id=None if code else self._originating_step(request),
+            step_seq=None if code else self._step_index(request),
+            code_run_id=self._calling_code(request) if code else None,
             tool_name=tool_name,
             args=_hook_arguments(request),
         )
+
+    def _calling_code(self, request: SandboxSyscallRequest) -> str:
+        origin = self._operation_origin(request)
+        if not isinstance(origin, CodeRunOperationOrigin):
+            raise ValueError("A call without a Run requires its CodeRun")
+        claim = self._access.resident_state(self._context_id).code_runs.running_claim(
+            origin.claim_message_id
+        )
+        if claim is None:
+            raise ValueError("This call's code has ended")
+        return str(claim.code_run_id)
 
     def _optional_step_index(self, request: SandboxSyscallRequest) -> int | None:
         try:
@@ -2442,6 +2462,7 @@ class RecordedSandboxSyscallDispatcher:
             run_id=selected.run_id,
             step_id=selected.step_id,
             step_seq=selected.step_seq,
+            code_run_id=selected.code_run_id,
             tool_name=selected.tool_name,
             args=selected.args,
         )
@@ -2467,6 +2488,7 @@ class RecordedSandboxSyscallDispatcher:
             run_id=selected.run_id,
             step_id=selected.step_id,
             step_seq=selected.step_seq,
+            code_run_id=selected.code_run_id,
             tool_name=selected.tool_name,
             ok=succeeded,
             result=(
@@ -2821,8 +2843,9 @@ def _record_hook_error(
         phase=hook_input.phase.value,
         tool_name=hook_input.tool_name,
         context_id=str(hook_input.context_id),
-        run_id=str(hook_input.run_id),
-        step_id=str(hook_input.step_id),
+        run_id=hook_input.run_id and str(hook_input.run_id),
+        step_id=hook_input.step_id and str(hook_input.step_id),
+        code_run_id=hook_input.code_run_id,
         operation_id=str(request.operation_id),
         reason=reason,
         exception_type=exception_type,

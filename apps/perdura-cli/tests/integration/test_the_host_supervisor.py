@@ -107,6 +107,49 @@ with Path(sys.argv[1]).open("a", encoding="utf-8") as stream:
 sys.exit(1)
 """
 
+# Runs the Host's own lifespan and dies the moment its ready line is written.
+_KILLED_ON_ITS_READY_LINE = """
+import os
+import signal
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import anyio
+from loguru import logger
+from perdura.api.http.host.lifespan import host_http_lifespan
+from starlette.applications import Starlette
+
+with Path(sys.argv[1]).open("a", encoding="utf-8") as stream:
+    stream.write(sys.argv[2] + "\\n")
+
+
+def kill_on_ready(line):
+    if "resident ApplicationServices ready" in line:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+logger.remove()
+logger.add(kill_on_ready)
+
+
+@asynccontextmanager
+async def opened():
+    yield object()
+
+
+async def serve():
+    async with host_http_lifespan(
+        Starlette(),
+        open_server_state=opened,
+        on_ready=lambda: os.write(int(sys.argv[3]), b"ready"),
+    ):
+        raise AssertionError("the ready line did not end this Host")
+
+
+anyio.run(serve)
+"""
+
 
 def _launches(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").split() if path.exists() else []
@@ -191,6 +234,34 @@ def test_a_host_killed_by_a_signal_is_restarted_with_backoff_then_stops(
     assert deaths == [-signal.SIGKILL] * 3
     assert len(pauses) == 2
     assert all(earlier < later for earlier, later in pairwise(pauses))
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in Host child is this interpreter running a fixed script that only appends to a test-owned file and kills itself.",
+)
+def test_a_host_killed_on_its_ready_line_had_become_ready(tmp_path: Path) -> None:
+    """Whoever reads the ready line may rely on a restart from then on."""
+
+    launches = tmp_path / "launches"
+
+    supervised = supervise_host(
+        lambda launch, ready: [
+            sys.executable,
+            "-c",
+            _KILLED_ON_ITS_READY_LINE,
+            str(launches),
+            launch.value,
+            str(ready),
+        ],
+        hand_on_stdin=False,
+        policy=HostRestartPolicy(quick_restart_limit=1),
+        pause=lambda _seconds: False,
+    )
+
+    assert supervised.exit_status == 128 + signal.SIGKILL
+    assert supervised.end is SupervisionEnd.RESTART_LOOP
+    assert _launches(launches) == [HostLaunch.INITIAL.value, HostLaunch.RESTART.value]
 
 
 @local_launch_effect(
