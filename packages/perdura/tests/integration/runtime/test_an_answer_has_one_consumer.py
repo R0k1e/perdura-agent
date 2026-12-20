@@ -18,7 +18,10 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.bootstrap import context_code_residency
+from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.infra.runtime.execution.run_interaction_operations import (
+    RunInteractionOperations,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import (
@@ -270,7 +273,11 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
             # The Host stops after the answer is stored and before the waiting
             # code returns it.
             stopped_before_delivery.setattr(
-                context_code_residency, "interaction_response_for", lambda *_: None
+                RunInteractionOperations,
+                "lifecycle",
+                lambda *_: {
+                    "state": InteractionRequestLifecycleState.AWAITING_RESPONSE
+                },
             )
             async with open_lane_host(tmp_path) as host:
                 context = await personal_context_id(host)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.work.records import WorkParentRef, WorkPhase
 from perdura.primitive.identities import (
     ContextId,
@@ -40,6 +41,10 @@ class DelegationRecord(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     sent_at: OccurredAt
+    # The CodeRun that delegated it.
+    code_run_id: CodeRunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     outcome: DelegationOutcome | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

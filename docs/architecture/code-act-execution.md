@@ -98,8 +98,51 @@ and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.
 
 A CodeRun runs under the security flags of the Run whose inference submitted
-it. A Run that goes on with the work of a full inference keeps the flags of that
-inference's Run. Code that no inference submitted has no such flags.
+it. A subscription's code runs under those of the Run that registered the
+subscription. A message from a person, or from the parent Agent, starts a
+request under its own flags. Every other input continues work, so its Run keeps
+the flags of the request that started that work, until the goal changes:
+
+| Input | Flags of |
+| --- | --- |
+| A CodeRun result, a decision, a long-running reminder or a full inference | The Run that submitted the code |
+| The end of a call that outlived its code | The Run whose code made the call |
+| A subscription event or a missed timer | The Run that registered the subscription |
+| A delegation result | The Run whose code delegated |
+| A message from an Agent below in the same Workspace | The Run whose work it answers, else its own request; never wider than the work that sent it |
+| A message from an Agent in another Workspace | The Run whose work it answers, else its own request |
+| A delivery report of a message | The Run whose work posted it |
+| A file shown, a result delivered or another fact that names a call | The Run that made the call |
+| An idle or cancelled WorkItem | The latest Run that worked on it, else the request for it |
+| The answer to a card | The Run that posted the card |
+| A recovery or a retry | The Run it goes on from |
+| The health of a connection or of the file watch, and an older record that names no source | The narrowest of the Instance's, the latest Run's and those of unfinished work |
+
+Each Run records its flags when it is admitted, and each message between Agents
+records those of the work that sent it. An ended Run's configuration is read
+only when its record is older than that. `INPUT_FLAGS` in
+`kernel/context/request_flags.py` names every kind of input, and a test refuses
+a waking Message without an entry there.
+
+A child Agent that narrowed work creates, writes to or delegates to works under
+the narrowed flags for that work. A delegation to another Workspace uses that
+Workspace's own settings.
+
+Code never waits for code of a request with other flags, so a person's question
+is answered while background code runs. One process runs all of an Agent's code:
+
+- Beside running code with narrower flags, new code starts under the narrower
+  ones. A refusal or a card names that CodeRun. Code submitted after it has
+  ended is not limited by it.
+- Beside running code with wider flags, new code starts under its own. The Host
+  applies them to each call, and the process applies them to Python's file
+  functions. This is not an operating-system boundary: the process's OS sandbox
+  stays the wider one until no code runs in it. A thread or subprocess
+  the code starts, and native code that opens files itself, meet only that
+  sandbox.
+
+Running code is never cancelled or widened for either case. A CodeRun with
+other sandbox flags gets a process of its own once nothing runs.
 
 A killed coroutine cannot report where it stopped, so the Runtime records it.
 A monitor thread in the process periodically records the line each CodeRun's
@@ -217,7 +260,9 @@ entry that covers the leaving permits it under both policies. Allow once
 admits the pending call after its card is answered; the awaiting code
 continues in the same call without retrying it. The waiting call occupies no
 inference, and other CodeRuns and inferences proceed. Allow once covers that
-one Operation. A workspace grant is durable state of the requesting
+one Operation. A download or a workspace folder that waits for its card is still
+carried out when the answer arrives after its code ended or the Host restarted.
+A workspace grant is durable state of the requesting
 Context, recorded through its normal records and read from its snapshot. It
 covers the Context's later calls, CodeRuns and subscription firings across
 Host restarts and ends when the Context closes. A child Agent starts with its

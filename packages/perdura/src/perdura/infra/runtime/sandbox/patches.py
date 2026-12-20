@@ -70,8 +70,12 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
 from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
+from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
 from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.process_state import (
+    CURRENT_SUBMISSION_SCOPE,
+    SandboxProcessContext,
+)
 from perdura.primitive.identities import ContextId, RunId
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -353,11 +357,13 @@ def _sys_path_read_roots() -> list[str]:
     return roots
 
 
+# What ``build_patch_config`` sends to this process.
+type _PatchConfig = dict[str, Any]
+
+
 def _init_patch_runtime(
-    cfg: dict[str, Any], ctx: SandboxProcessContext
-) -> tuple[
-    str, list[str], list[str], list[str], list[str], list[str], list[str], str, str, str
-]:
+    cfg: _PatchConfig, ctx: SandboxProcessContext
+) -> tuple[str, list[str]]:
     mimetypes.init()
     ctx.patch.update(cfg)
     ctx.workdir = cfg.get("workdir", ".")
@@ -415,30 +421,7 @@ def _init_patch_runtime(
         and not _path_in_any_root(ctx.private_root, [root])
     )
     tmp_roots: list[str] = [SANDBOX_TEMPORARY_DIRECTORY]
-    profile_read_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg.get("file_read_roots", [])
-    ]
-    profile_write_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg.get("file_write_roots", [])
-    ]
-    profile_runtime_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg["runtime_ro_paths"]
-    ]
-    profile_excluded_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg.get("file_excluded_roots", [])
-    ]
-    return (
-        workdir_path,
-        sys_path_roots,
-        tmp_roots,
-        profile_read_roots,
-        profile_write_roots,
-        profile_runtime_roots,
-        profile_excluded_roots,
-        ctx.runtime_artifacts_root,
-        environment_root,
-        ctx.media_inputs_root,
-    )
+    return workdir_path, tmp_roots
 
 
 def _configured_process_home(
@@ -580,6 +563,118 @@ def _build_workdir_confinement_checker(
             raise PermissionError(f"Path escapes workdir: {path!r} → {resolved!r}")
 
     return _check
+
+
+def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _ConfinementChecker:
+    """The check one boundary configuration asks for."""
+
+    def roots(key: str) -> list[str]:
+        return [os.path.realpath(str(root)) for root in cfg.get(key, [])]
+
+    return _build_workdir_confinement_checker(
+        os.path.realpath(cfg.get("workdir", ".")),
+        _sys_path_read_roots(),
+        tmp_roots,
+        roots("file_read_roots"),
+        roots("file_write_roots"),
+        roots("runtime_ro_paths"),
+        roots("file_excluded_roots"),
+        os.path.realpath(cfg["runtime_artifacts_root"]),
+        os.path.realpath(cfg["environment_root"]),
+        os.path.realpath(cfg["media_inputs_root"]),
+        profile_scoped_roots=tuple(roots("file_scoped_roots")),
+        profile_scoped_grants=tuple(roots("file_scoped_grants")),
+        journal_directory=shared_blob_journal_directory(cfg),
+        profile_file_grants=tuple(
+            SandboxFileGrant.model_validate(item) for item in cfg["file_grants"]
+        ),
+        profile_file_refusals=tuple(
+            SandboxFileBoundary.model_validate(item) for item in cfg["file_refusals"]
+        ),
+        protected_write_roots=tuple(
+            str(item) for item in cfg.get("file_protected_write_roots", ())
+        ),
+        process_home=_configured_process_home(cfg),
+    )
+
+
+def code_run_file_check(boot: _PatchConfig, limit: _PatchConfig) -> _ConfinementChecker:
+    """Hold one CodeRun's file functions below what its process may do.
+
+    It decides for Python's file functions only. The process's OS sandbox
+    stays the wider one, so it is no boundary against native code.
+    """
+
+    # Only a process with a private temporary directory may write there freely.
+    private_tmp = boot.get("process_home") is not None
+    check = _configured_checker(
+        {**boot, **limit, "process_home": boot.get("process_home")},
+        [SANDBOX_TEMPORARY_DIRECTORY] if private_tmp else [],
+    )
+
+    def limited(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes], *, is_write: bool
+    ) -> None:
+        if os.fspath(path) in (os.devnull, os.fsencode(os.devnull)):
+            return
+        try:
+            check(path, is_write=is_write)
+        except PermissionError as error:
+            raise PermissionError(f"{error}. {limit['reason']}") from None
+
+    return limited
+
+
+# The native mutations no capture wrapper covers, with the path each writes.
+_UNCAPTURED_MUTATIONS = (
+    ("mkdir", 0, "path"),
+    ("symlink", 1, "dst"),
+    ("link", 1, "dst"),
+    ("chmod", 0, "path"),
+    ("utime", 0, "path"),
+)
+
+
+def _limit_uncaptured_mutations() -> None:
+    """Apply a CodeRun's own file limit to the calls nothing else checks."""
+
+    def limited(function: str, position: int, name: str) -> Callable[..., object]:
+        native = os.__dict__[function]
+
+        @functools.wraps(native)
+        def call(*args: object, **kwargs: object) -> object:
+            check = _running_file_limit()
+            if check is not None:
+                path = args[position] if len(args) > position else kwargs[name]
+                given = path.__fspath__() if isinstance(path, os.PathLike) else path
+                if not isinstance(given, str | bytes) or any(
+                    kwargs.get(key) is not None for key in ("dir_fd", "dst_dir_fd")
+                ):
+                    raise PermissionError(
+                        f"os.{function} needs a path while this code's file "
+                        "permissions are narrower than its process's"
+                    )
+                check(given, is_write=True)
+            return native(*args, **kwargs)
+
+        return call
+
+    for function, position, name in _UNCAPTURED_MUTATIONS:
+        os.__dict__[function] = limited(function, position, name)
+
+
+def _running_file_limit() -> _ConfinementChecker | None:
+    """The limit of the CodeRun whose code calls, None for the runtime's own."""
+
+    scope = CURRENT_SUBMISSION_SCOPE.get()
+    if scope is None or scope.file_limit is None:
+        return None
+    owner = nearest_frame_owner(
+        sys._getframe(2),
+        ignored_filenames=(__file__, python_file_io.__file__),
+        agent_filename_prefix=CODE_RUN_FILENAME_PREFIX,
+    )
+    return None if owner is FrameOwner.RUNTIME else scope.file_limit
 
 
 def _permissive_confinement_checker() -> _ConfinementChecker:
@@ -1567,7 +1662,7 @@ def _install_interception_patches(
 
 
 def install_patches(
-    cfg: dict[str, Any], ctx: SandboxProcessContext
+    cfg: _PatchConfig, ctx: SandboxProcessContext
 ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     """Apply sandbox runtime patches to the sandbox subprocess.
 
@@ -1588,51 +1683,10 @@ def install_patches(
     it was projected for. A write through a subprocess or a native extension
     does not cross this Python grounding check.
     """
-    (
-        workdir_path,
-        sys_path_roots,
-        tmp_roots,
-        profile_read_roots,
-        profile_write_roots,
-        profile_runtime_roots,
-        profile_excluded_roots,
-        runtime_artifacts_root,
-        environment_directory,
-        media_inputs_root,
-    ) = _init_patch_runtime(cfg, ctx)
+    workdir_path, tmp_roots = _init_patch_runtime(cfg, ctx)
     isolation_released = cfg.get("isolation_released", False)
     if not isolation_released:
-        check_workdir_confinement = _build_workdir_confinement_checker(
-            workdir_path,
-            sys_path_roots,
-            tmp_roots,
-            profile_read_roots,
-            profile_write_roots,
-            profile_runtime_roots,
-            profile_excluded_roots,
-            runtime_artifacts_root,
-            environment_directory,
-            media_inputs_root,
-            profile_scoped_roots=tuple(
-                os.path.realpath(str(root)) for root in cfg.get("file_scoped_roots", [])
-            ),
-            profile_scoped_grants=tuple(
-                os.path.realpath(str(root))
-                for root in cfg.get("file_scoped_grants", [])
-            ),
-            journal_directory=shared_blob_journal_directory(cfg),
-            profile_file_grants=tuple(
-                SandboxFileGrant.model_validate(item) for item in cfg["file_grants"]
-            ),
-            profile_file_refusals=tuple(
-                SandboxFileBoundary.model_validate(item)
-                for item in cfg["file_refusals"]
-            ),
-            protected_write_roots=tuple(
-                str(item) for item in cfg.get("file_protected_write_roots", ())
-            ),
-            process_home=_configured_process_home(cfg),
-        )
+        check_workdir_confinement = _configured_checker(cfg, tmp_roots)
     else:
         check_workdir_confinement = _permissive_confinement_checker()
     raw_threshold = cfg.get(
@@ -1650,6 +1704,8 @@ def install_patches(
         )
         if owner is not FrameOwner.RUNTIME:
             check_workdir_confinement(path, is_write=is_write)
+        if (file_limit := _running_file_limit()) is not None:
+            file_limit(path, is_write=is_write)
 
     _install_interception_patches(
         ctx,
@@ -1657,6 +1713,7 @@ def install_patches(
         check_workdir_confinement=capture_confinement,
         write_capture_threshold_bytes=int(raw_threshold),
     )
+    _limit_uncaptured_mutations()
     python_file_io.install_python_file_io(ctx, check_workdir_confinement)
 
 
@@ -1767,7 +1824,7 @@ def _resource_limit(patch_cfg: dict[str, object], key: str) -> float:
 
 
 def install_rlimits(
-    patch_cfg: dict[str, Any],
+    patch_cfg: _PatchConfig,
 ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     """Apply OS-level resource limits to the current process (sandbox subprocess).
 

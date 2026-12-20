@@ -1,8 +1,8 @@
 """Code that opens a workspace on a folder asks the person on a card and waits.
 
 A real Host runs Personal on the CodeRun path with scripted model turns. One
-approval opens one workspace, a refusal raises in the waiting code, and a card
-whose code a restart interrupted is still answered and used.
+approval opens one workspace, a refusal raises in the waiting code, and a call
+whose code a restart interrupted still opens its workspace once approved.
 """
 
 from pathlib import Path
@@ -228,7 +228,7 @@ async def test_a_refused_folder_raises_in_the_waiting_code(
     reason="Only the repr-quoted path of the test's own folder is inserted into the fixed program.",
 )
 @pytest.mark.anyio
-async def test_a_folder_card_is_answered_and_used_after_a_host_restart(
+async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -240,7 +240,7 @@ async def test_a_folder_card_is_answered_and_used_after_a_host_restart(
         (
             code_tool_turn("Open the folder.", opening, background=True),
             "I asked about the folder.",
-            code_tool_turn("The folder is approved; open it.", opening),
+            "The folder still waits for your answer.",
             "It is open.",
             # The approval may join the inference the interruption woke or
             # start the next one.
@@ -265,12 +265,12 @@ async def test_a_folder_card_is_answered_and_used_after_a_host_restart(
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2,
-                what="the approved folder to be opened after the restart",
+                predicate=lambda state: len(state.runs) == 3
+                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                what="the Agent to hear that the approved folder is open",
             )
-            interrupted, opened = settled.code_runs.settled
+            (interrupted,) = settled.code_runs.settled
             assert interrupted.outcome is CodeRunOutcome.INTERRUPTED
-            assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
             assert [item.message_id for item in _cards(settled)] == [card.message_id]
             assert _folder_workspaces(host, personal_id) == [str(project.resolve())]
 

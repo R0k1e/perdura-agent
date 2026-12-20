@@ -459,7 +459,7 @@ ANY_BOUNDARY_INVENTORY = {
         2,
         "runtime-schema",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (7, "third-party"),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (5, "third-party"),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process.py": (
         26,
         "external-protocol",

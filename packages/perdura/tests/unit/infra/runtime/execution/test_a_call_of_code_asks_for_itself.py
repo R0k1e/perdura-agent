@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.live_code_run import (
     CODE_RUN,
@@ -16,11 +17,18 @@ from helpers.live_code_run import (
 )
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
+)
+from perdura.abi.execution.syscall_wait import bind_code_end
+from perdura.abi.plugin.interaction_protocol import (
+    ApprovalDecision,
+    ApprovalResponse,
+    InteractionIntent,
 )
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
@@ -36,17 +44,23 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
     AdmitPermissionApproval,
+    answered_for_the_goal,
     approval_still_applies,
+    cards_of_one_code_call,
+    code_waits_on_card,
     decide_admit_permission_approval,
 )
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
+    InteractionResponseContent,
+    MessageContentKind,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.interrupted_step_recovery import settle_interrupted_operation
-from perdura.primitive.identities import InstanceId, OccurredAt, OperationId
+from perdura.primitive.identities import InstanceId, MessageId, OccurredAt, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
 
@@ -164,8 +178,60 @@ async def test_code_does_not_wait_on_the_card_of_a_run(tmp_path: Path) -> None:
     code = code_executor(boundary, _TOOL, operation_id=_CALL)
     asked_by_code = await _ask(boundary, code)
     assert asked_by_code.message_id != asked_by_run.message_id
-    other = code_executor(boundary, _TOOL, operation_id=OperationId("second"))
-    assert (await _ask(boundary, other)).message_id == asked_by_code.message_id
+
+
+async def test_each_call_of_code_waits_on_its_own_sandbox_card(
+    tmp_path: Path,
+) -> None:
+    boundary = NativeRunOperationBoundary(tmp_path)
+    first = code_executor(boundary, _TOOL, operation_id=_CALL)
+    card = await _ask(boundary, first)
+    second = code_executor(boundary, _TOOL, operation_id=OperationId("second"))
+    other = await _ask(boundary, second)
+    assert other.message_id != card.message_id
+    for call, posted in ((_CALL, card), (OperationId("second"), other)):
+        assert code_waits_on_card(boundary.state, posted.message_id)
+        assert cards_of_one_code_call(boundary.state, call) == (posted.message_id,)
+
+
+@pytest.mark.parametrize(
+    ("decision", "covered"),
+    [
+        (ApprovalDecision.APPROVE, False),
+        (ApprovalDecision.DENY, False),
+        (ApprovalDecision.TASK, True),
+        (ApprovalDecision.ALWAYS, True),
+    ],
+)
+async def test_only_a_lasting_answer_covers_the_card_of_another_call(
+    tmp_path: Path, decision: ApprovalDecision, covered: bool
+) -> None:
+    boundary = NativeRunOperationBoundary(tmp_path)
+    card = await _ask(boundary, code_executor(boundary, _TOOL, operation_id=_CALL))
+    other = await _ask(
+        boundary, code_executor(boundary, _TOOL, operation_id=OperationId("second"))
+    )
+    answer = card.model_copy(
+        update={
+            "message_id": MessageId("answer"),
+            "reply_to": card.message_id,
+            "content": InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=ApprovalResponse(
+                    intent=InteractionIntent.APPROVAL, decision=decision
+                ),
+            ),
+        }
+    )
+    communication = boundary.state.communication
+    state = boundary.state.model_copy(
+        update={
+            "communication": communication.model_copy(
+                update={"messages": (*communication.messages, answer)}
+            )
+        }
+    )
+    assert bool(answered_for_the_goal(state, other.message_id)) is covered
 
 
 @pytest.mark.parametrize(
@@ -204,6 +270,58 @@ async def test_a_stopped_host_leaves_the_waiting_call_open(
         boundary.state.operations.require(_CALL), occurred_at=OccurredAt(12)
     )
     assert decision.command is None
+
+
+class _AccessWithoutTheCode:
+    """The Context admits no preparation for code that is gone."""
+
+    async def preparation_state(self, _caller: object) -> ContextState:
+        raise ContextAccessDenied("The code that made this call has ended")
+
+
+@pytest.mark.parametrize("how", ["cancelled", "ended"])
+async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
+    tmp_path: Path, how: str
+) -> None:
+    """Preparation posts the card; the wait begins only with the next attempt."""
+
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(boundary, _TOOL, operation_id=_CALL)
+    card = await _ask(boundary, executor)
+    queue = boundary.state.code_runs
+    (claim,) = queue.running
+    boundary.state = boundary.state.model_copy(
+        update={
+            "code_runs": queue.model_copy(
+                update={
+                    "pending": tuple(
+                        item.model_copy(update={"cancel_reason": "A person stopped it"})
+                        for item in queue.pending
+                    )
+                }
+                if how == "cancelled"
+                else {
+                    "pending": (),
+                    "running": (),
+                    "settled": (
+                        CodeRunSettlement(
+                            claim=claim, outcome=CodeRunOutcome.SUCCEEDED
+                        ),
+                    ),
+                }
+            )
+        }
+    )
+    end = anyio.Event()
+    if how == "ended":
+        end.set()
+    executor = replace(executor, access=_AccessWithoutTheCode())
+    with bind_code_end(end), pytest.raises(AuthorizationWaitSuspended):
+        await executor.require_permissions((_FOLDER,), reason="Write there")
+    authorization = boundary.state.operations.require(_CALL).authorization
+    assert authorization is not None
+    assert authorization.state is OperationAuthorizationState.AWAITING
+    assert authorization.request_message_ids == (card.message_id,)
 
 
 async def test_a_call_of_code_has_no_run_to_borrow(tmp_path: Path) -> None:

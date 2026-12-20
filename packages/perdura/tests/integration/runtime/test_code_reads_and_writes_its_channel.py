@@ -141,9 +141,8 @@ def _ask_then_fetch(url: str) -> str:
         "    try:\n"
         f"        await web.download({url!r})\n"
         "    except Exception as failure:\n"
-        "        return 'refused' if 'refused' in str(failure) else repr(failure)\n"
+        "        return 'denied' if 'denied' in str(failure) else repr(failure)\n"
         "    return 'fetched'\n"
-        "before = await fetch()\n"
         f"asked = [{{'requirements': [{requirement!r}], 'reason': 'Fetch the sheet'}}]\n"
         "first = await me.dashboard.request_approval(asked)\n"
         "again = None\n"
@@ -152,7 +151,7 @@ def _ask_then_fetch(url: str) -> str:
         "        await me.dashboard.request_approval(asked)\n"
         "    except Exception as failure:\n"
         "        again = 'refused' if 'denied' in str(failure) else repr(failure)\n"
-        "(before, first['decision'], again, await fetch(), await fetch())"
+        "(first['decision'], again, await fetch(), await fetch())"
     )
 
 
@@ -164,17 +163,17 @@ async def _answer(host: LaneHost, context: str, card: str, decision: str) -> Non
             "reply_to_message_id": card,
             "response": {"intent": "approval", "decision": decision},
         },
-        headers=headers("answer-the-approval", "answer-the-approval"),
+        headers=headers(f"answer-{card}", f"answer-{card}"),
     )
     assert answered.status_code == 200, answered.text
 
 
 @pytest.mark.parametrize(
-    ("decision", "read"),
+    ("decision", "read", "cards"),
     [
-        ("approve", ("refused", "approve", None, "fetched", "refused")),
-        ("for_task", ("refused", "for_task", None, "fetched", "fetched")),
-        ("deny", ("refused", "deny", "refused", "refused", "refused")),
+        ("approve", ("approve", None, "fetched", "denied"), 2),
+        ("for_task", ("for_task", None, "fetched", "fetched"), 1),
+        ("deny", ("deny", "refused", "denied", "denied"), 2),
     ],
     ids=["once", "workspace", "denied"],
 )
@@ -183,6 +182,7 @@ async def test_code_asks_for_a_permission_and_uses_the_answer(
     monkeypatch: pytest.MonkeyPatch,
     decision: str,
     read: tuple[str | None, ...],
+    cards: int,
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
@@ -226,14 +226,22 @@ async def test_code_asks_for_a_permission_and_uses_the_answer(
                 ]
                 (card,) = _approvals(asked)
                 await _answer(host, context, card, decision)
-                settled = await wait_for_context_state(
-                    server,
-                    context_id=context,
-                    predicate=lambda state: bool(state.code_runs.settled),
-                    what="the answer to resume the code",
-                )
+                # A later download asks for itself until a denial covers it.
+                answered = [card]
+                while True:
+                    settled = await wait_for_context_state(
+                        server,
+                        context_id=context,
+                        predicate=lambda state: bool(state.code_runs.settled)
+                        or len(_approvals(state)) > len(answered),
+                        what="the code to end or to ask again",
+                    )
+                    if settled.code_runs.settled:
+                        break
+                    answered.append(_approvals(settled)[-1])
+                    await _answer(host, context, answered[-1], "deny")
                 (run,) = settled.code_runs.settled
                 assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
                 assert run.value_excerpt is not None
                 assert literal_eval(run.value_excerpt) == read
-                assert _approvals(settled) == (card,)
+                assert len(_approvals(settled)) == cards

@@ -1850,7 +1850,7 @@ async def _open_instance_runtime_capabilities(
                             dashboard_url=dashboard_url,
                         ),
                         context.execution_authorities.creation,
-                        CodeRunDownloads(),
+                        CodeRunDownloads(bootstrap),
                     ),
                     runs_inferences=code_runtime,
                 )

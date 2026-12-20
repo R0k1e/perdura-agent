@@ -95,11 +95,13 @@ from perdura.kernel.context.execution_input import (
     pending_context_wake_deliveries,
     prove_read_readiness,
 )
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
     ReceiveContextMessage,
 )
+from perdura.kernel.context.request_flags import posted_flags
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -131,6 +133,11 @@ from perdura.kernel.run.maintenance_round import (
     is_idle_maintenance,
 )
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation, RunRecord
+from perdura.kernel.run.runtime_projection import (
+    code_call_security,
+    flags_for_a_child,
+    instance_flags,
+)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -521,7 +528,7 @@ class ContextConversationDispatcher:
                         )
                     configuration = (
                         await self._configurations.configuration_for_admission_held(
-                            current
+                            current, input_message_id=origin.message_id
                         )
                     )
                     identity = sha256(
@@ -665,6 +672,14 @@ class ContextConversationDispatcher:
                         occurred_at=occurred_at,
                         reply_to=None,
                         origin=None,
+                        request_flags=flags_for_a_child(
+                            code_call_security(
+                                state, state.current_operations.require(operation_id)
+                            ),
+                            instance=instance_flags(policy),
+                        )
+                        if receiver.record.layer is AgentRole.CHILD
+                        else None,
                     ),
                 ),
                 deadline=self._deadline(),
@@ -696,7 +711,7 @@ class ContextConversationDispatcher:
                 raise ContextAccessDenied(
                     "delegate requires its current CodeRun operation"
                 )
-            claim = state.code_runs.running_claim(origin.claim_message_id)
+            claim = calling_code(state, operation)
             if claim is None:
                 raise ContextAccessDenied("delegate requires a current CodeRun claim")
             try:
@@ -733,12 +748,6 @@ class ContextConversationDispatcher:
         occurred_at: OccurredAt,
         attach: Attach | None,
     ) -> WorkItemRecord:
-        queue = state.code_runs
-        if (
-            queue.running_claim(claim.claim_id) != claim
-            or claim.goal_revision != queue.goal_revision.value
-        ):
-            raise ContextAccessDenied("delegate requires a current CodeRun claim")
         return await self._delegations.delegate_held(
             state,
             request,
@@ -746,6 +755,15 @@ class ContextConversationDispatcher:
             anchor_message_id=self._delegation_anchor(state, claim, request),
             occurred_at=occurred_at,
             attach=attach,
+            code_run_id=claim.code_run_id,
+            request_flags=flags_for_a_child(
+                code_call_security(
+                    state, state.current_operations.require(operation_id)
+                ),
+                instance=instance_flags(
+                    await self._configurations.runtime_file_policy(state)
+                ),
+            ),
         )
 
     @staticmethod
@@ -794,15 +812,10 @@ class ContextConversationDispatcher:
         self._coordinator.require_held()
         await self._configurations.require_context_access_held(context_id)
         state = await self._contexts.current(context_id)
-        claim = (
-            state.code_runs.running_claim(origin.claim_message_id)
-            if isinstance(origin, CodeRunOperationOrigin)
-            else None
-        )
         operation = state.current_operations.get(operation_id)
         if (
-            claim is None
-            or operation is None
+            operation is None
+            or calling_code(state, operation) is None
             or operation.origin != origin
             or operation.phase is not OperationPhase.EXECUTING
             or operation.request.name != name
@@ -1113,6 +1126,7 @@ class ContextConversationDispatcher:
                                 endpoints=endpoints,
                                 members=member_ids,
                                 attachments=attachments,
+                                request_flags=posted_flags(state, posted),
                                 routing=DeliveryRouting(
                                     source_context_id=source_context_id,
                                     source_message_id=posted.message_id,
@@ -1269,7 +1283,7 @@ class ContextConversationDispatcher:
             raise ContextCommandRefused("Context responsibility is not Context-owned")
         lineage = await self._configurations.lineage_for_held(state)
         configuration = await self._configurations.configuration_for_admission_held(
-            state, recovery_of=recovery_of, wake_message_id=message_id
+            state, recovery_of=recovery_of, input_message_id=message_id
         )
         context_id = state.record.context_id
         if idle_maintenance_fits is None:

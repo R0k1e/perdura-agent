@@ -2,8 +2,9 @@
 
 An operator can state a sandbox for one new Agent's opening request. Code that
 request submits may write where that sandbox allows, whatever the Instance's
-own setting is, also once the request goes on after its context was full. The
-next request runs under the Instance's setting again.
+own setting is, also once the request goes on after its context was full or
+after something it started has come back. The next request runs under the
+Instance's setting again, at once, even while the first one's code still runs.
 """
 
 import json
@@ -13,12 +14,15 @@ from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import post_directed_message
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ProviderRefusal,
+    code_tool_turn,
+    configure_local_provider,
     execute_python_turn,
     scripted_inference,
 )
@@ -29,6 +33,7 @@ from perdura.contracts.public.context_creation import (
     ContextCreateSpec,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
@@ -65,6 +70,61 @@ try:
 except (OperationFailed, PermissionError):
     refused = True
 refused"""
+
+
+def _reason(name: str) -> str:
+    return f"""from pathlib import Path
+try:
+    Path({name!r}).write_text("written", encoding="utf-8")
+    reason = "written"
+except PermissionError as error:
+    reason = str(error)
+reason"""
+
+
+_EVERY_WAY = """import asyncio, os, shutil
+from pathlib import Path
+
+def copy():
+    shutil.copyfile("kept.txt", "copy.txt")
+
+written = []
+for name, attempt in {
+    "open": lambda: open("a.txt", "w").close(),
+    "path": lambda: Path("b.txt").write_text("b"),
+    "append": lambda: open("kept.txt", "a").close(),
+    "descriptor": lambda: os.open("c.txt", os.O_CREAT | os.O_WRONLY),
+    "copy": copy,
+    "mkdir": lambda: os.mkdir("d"),
+    "symlink": lambda: os.symlink("kept.txt", "e"),
+    "link": lambda: os.link("kept.txt", "f"),
+    "rename": lambda: os.rename("kept.txt", "g"),
+    "unlink": lambda: os.unlink("kept.txt"),
+    "chmod": lambda: os.chmod("kept.txt", 0o777),
+}.items():
+    try:
+        attempt()
+        written.append(name)
+    except PermissionError:
+        pass
+try:
+    await asyncio.to_thread(copy)
+    written.append("to_thread")
+except PermissionError:
+    pass
+[Path("kept.txt").read_text(), written]"""
+
+
+async def _requests(host: LaneHost, context_id: str, count: int) -> ContextState:
+    """Wait for this many Runs to end, whatever code still runs."""
+
+    return await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda current: len(current.runs) >= count
+        and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+        what=f"{count} requests to be answered",
+    )
 
 
 async def _settled(host: LaneHost, context_id: str, count: int) -> str | None:
@@ -225,3 +285,269 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
         assert (folder / "first.txt").exists() is not refused
         assert (folder / "continued.txt").exists() is not refused
         assert _states_refused(inference.received_payloads[3]) is refused
+
+
+# A background CodeRun that ends once the test releases it.
+_HELD = """import asyncio
+from pathlib import Path
+while not Path("release").exists():
+    await asyncio.sleep(0.1)
+try:
+    Path("held.txt").write_text("written", encoding="utf-8")
+    held_refused = False
+except PermissionError:
+    held_refused = True
+held_refused"""
+
+_FIRES = """import asyncio
+from pathlib import Path
+
+async def ledger(event):
+    try:
+        Path("action.txt").write_text("written", encoding="utf-8")
+    except PermissionError:
+        return True
+    return False
+
+await events.subscribe(events.source.timer.after(0.5), ledger, name="Ledger")
+await events.subscribe(events.source.timer.after(4.0), name="Check-in")"""
+
+_NARROWED_OR_WIDENED = pytest.mark.parametrize(
+    ("instance_sandbox", "requested", "refused"),
+    [
+        pytest.param("workspace-write", SandboxMode.READ_ONLY, True, id="narrowed"),
+        pytest.param("read-only", SandboxMode.WORKSPACE_WRITE, False, id="widened"),
+    ],
+)
+
+
+@_NARROWED_OR_WIDENED
+async def test_a_background_result_continues_under_the_flags_that_started_it(
+    tmp_path: Path,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    instance_sandbox: str,
+    requested: SandboxMode,
+    refused: bool,
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn("Count.", _HELD, background=True),
+                "It runs.",
+                execute_python_turn("Write it.", _write("continued.txt")),
+                "Noted.",
+            ),
+        ) as inference,
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(host, folder, instance_sandbox, requested)
+        await _requests(host, context_id, 1)
+        (folder / "release").touch()
+        assert await _settled(host, context_id, 2) == str(refused)
+        assert (folder / "continued.txt").exists() is not refused
+        assert _states_refused(inference.received_payloads[2]) is refused
+
+
+@_NARROWED_OR_WIDENED
+async def test_a_timer_works_under_the_flags_of_the_request_that_set_it(
+    tmp_path: Path,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    instance_sandbox: str,
+    requested: SandboxMode,
+    refused: bool,
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                execute_python_turn("Set the timers.", _FIRES),
+                "They are set.",
+                execute_python_turn("Write it.", _write("fired.txt")),
+                "Noted.",
+            ),
+        ),
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(host, folder, instance_sandbox, requested)
+        assert await _settled(host, context_id, 2) == str(refused)
+        assert (folder / "action.txt").exists() is not refused
+        assert await _settled(host, context_id, 3) == str(refused)
+        assert (folder / "fired.txt").exists() is not refused
+
+
+async def test_a_question_is_answered_while_narrower_code_runs(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn("Count.", _HELD, background=True, title="Count lines"),
+                "It runs.",
+                execute_python_turn("Write it.", _reason("during.txt")),
+                "Not while the count runs.",
+                "The count is done.",
+                execute_python_turn("Write it.", _write("after.txt")),
+                "Written.",
+            ),
+        ) as inference,
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(
+            host, folder, "workspace-write", SandboxMode.READ_ONLY
+        )
+        await _requests(host, context_id, 1)
+        await post_directed_message(host, context_id, "Write a file meanwhile")
+        refusal = await _settled(host, context_id, 1)
+        answered = await _requests(host, context_id, 2)
+        (held,) = answered.code_runs.running
+        assert refusal is not None
+        assert f"CodeRun {held.code_run_id}" in refusal
+        assert "Count lines" in refusal
+        assert not (folder / "during.txt").exists()
+        # What the model read about its permissions is what its code met.
+        assert _states_refused(inference.received_payloads[2])
+        (folder / "release").touch()
+        assert await _settled(host, context_id, 2) == "True"
+        await _requests(host, context_id, 3)
+        await post_directed_message(host, context_id, "Write it now")
+        assert await _settled(host, context_id, 3) == "False"
+        assert (folder / "after.txt").exists()
+
+
+async def test_narrower_code_stays_narrow_beside_wider_code(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn("Count.", _HELD, background=True),
+                "It runs.",
+                execute_python_turn("Try.", _EVERY_WAY),
+                "Nothing was written.",
+                "The count is done.",
+            ),
+        ),
+        open_lane_host(root) as host,
+    ):
+        (folder / "kept.txt").write_text("kept", encoding="utf-8")
+        context_id = await _request(
+            host, folder, "read-only", SandboxMode.WORKSPACE_WRITE
+        )
+        await _requests(host, context_id, 1)
+        await post_directed_message(host, context_id, "Look at the folder")
+        assert await _settled(host, context_id, 1) == "['kept', []]"
+        answered = await _requests(host, context_id, 2)
+        assert answered.code_runs.running
+        assert [item.name for item in folder.iterdir()] == ["kept.txt"]
+        # The wider code goes on as it started.
+        (folder / "release").touch()
+        assert await _settled(host, context_id, 2) == "False"
+        assert (folder / "held.txt").exists()
+
+
+async def test_a_child_agent_works_under_the_flags_of_the_work_that_asks(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    attempt = _write(str(folder / "child.txt"))
+    with DelegatedWorkInference(
+        "Ready.",
+        "Ready.",
+        "Ready.",
+        "Ready.",
+        tasks={"write-the-ledger": f"{attempt}\nawait item.complete(result=refused)"},
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        # The joined marker appears only in the child's requests.
+        inference.answer_when(
+            "Write the effect file",
+            execute_python_turn(
+                "Hand it over.",
+                "helper = await agents.create('Keep numbers')\n"
+                "item = await helper.delegate('write-' + 'the-ledger')\n"
+                "await item",
+            ),
+        )
+        async with open_lane_host(root) as host:
+            context_id = await _request(
+                host, folder, "workspace-write", SandboxMode.READ_ONLY
+            )
+            assert await _settled(host, context_id, 1) == "True"
+            assert not (folder / "child.txt").exists()
+            runtime = host_server_state(host.app).services.runtime
+            (child_id,) = (
+                entry.intent.context_id
+                for entry in runtime.state.contexts.entries
+                if str(entry.intent.parent_context_id) == context_id
+            )
+            child = runtime.resident_state(child_id)
+            assert child.runs
+            assert {run.configuration.settings.sandbox for run in child.runs} == {
+                SandboxMode.READ_ONLY
+            }
+
+
+async def test_a_message_of_a_child_stays_within_the_work_that_sent_it(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child speaks unasked, after its read-only work is done and wider work came."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    release = str(folder / "release")
+    with DelegatedWorkInference(
+        *("Ready.",) * 6,
+        tasks={
+            "count-the-ledger": f"""import asyncio
+from pathlib import Path
+await item.complete(result="counted")
+while not Path({release!r}).exists():
+    await asyncio.sleep(0.05)
+await me.parent.send("The ledger changed")"""
+        },
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "Write the effect file",
+            execute_python_turn(
+                "Hand it over.",
+                "helper = await agents.create('Keep numbers')\n"
+                "item = await helper.delegate('count-' + 'the-ledger')\n"
+                "await item",
+            ),
+        )
+        async with open_lane_host(root) as host:
+            context_id = await _request(
+                host, folder, "workspace-write", SandboxMode.READ_ONLY
+            )
+            await _settled(host, context_id, 1)
+            asked = len((await _requests(host, context_id, 1)).runs)
+            await post_directed_message(host, context_id, "Are you there?")
+            answered = await _requests(host, context_id, asked + 1)
+            assert (
+                answered.runs[-1].configuration.settings.sandbox
+                is SandboxMode.WORKSPACE_WRITE
+            )
+            (folder / "release").touch()
+            told = await _requests(host, context_id, asked + 2)
+            assert told.communication.messages[-1].request_flags is not None
+            assert told.runs[-1].configuration.settings.sandbox is SandboxMode.READ_ONLY
+            assert all(run.request_flags is not None for run in told.runs)

@@ -1567,7 +1567,7 @@ class BrowserDriver(ResourceDriver):
         self,
         future: asyncio.Future[dict[str, object]],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations,
         operation_id: OperationId,
         identity: BrowserWaitIdentity,

@@ -144,6 +144,30 @@ def _released_proxy_environment(
     return {name: host[name] for name in PROXY_ENVIRONMENT_NAMES if name in host}
 
 
+def file_boundary_config(profile: SandboxProfile | None) -> dict[str, object]:
+    """What the in-process file check needs of one profile."""
+
+    applied = SandboxProfile(profile_id="none") if profile is None else profile
+    return {
+        # A read-only runtime path is readable at every boundary; this is the
+        # in-process one's view of it.
+        "file_grants": [item.model_dump(mode="json") for item in applied.file_grants],
+        "file_refusals": [
+            item.model_dump(mode="json") for item in applied.file_refusals
+        ],
+        "file_protected_write_roots": list(applied.file_protected_write_roots),
+        "file_read_roots": [*applied.file_read_roots, *applied.read_only_paths],
+        "runtime_ro_paths": list(applied.read_only_paths),
+        "file_write_roots": list(applied.file_write_roots),
+        "file_excluded_roots": list(applied.file_excluded_roots),
+        "file_scoped_roots": list(applied.file_scoped_roots),
+        "process_home": None
+        if applied.process_home is None
+        else applied.process_home.model_dump(mode="json"),
+        "file_scoped_grants": list(applied.file_scoped_grants),
+    }
+
+
 def build_patch_config(
     *,
     workdir: Path,
@@ -177,50 +201,7 @@ def build_patch_config(
         "process_boundary_guarantees": list(process_boundary_guarantees),
         "sandbox_mode": sandbox_mode.value,
         "isolation_released": isolation_released,
-        # A read-only runtime path is readable at every boundary; this is the
-        # in-process one's view of it.
-        "file_grants": []
-        if sandbox_profile is None
-        else [item.model_dump(mode="json") for item in sandbox_profile.file_grants],
-        "file_refusals": []
-        if sandbox_profile is None
-        else [item.model_dump(mode="json") for item in sandbox_profile.file_refusals],
-        "file_protected_write_roots": []
-        if sandbox_profile is None
-        else list(sandbox_profile.file_protected_write_roots),
-        "file_read_roots": (
-            [*sandbox_profile.file_read_roots, *sandbox_profile.read_only_paths]
-            if sandbox_profile is not None
-            else []
-        ),
-        "runtime_ro_paths": (
-            list(sandbox_profile.read_only_paths) if sandbox_profile is not None else []
-        ),
-        "file_write_roots": (
-            list(sandbox_profile.file_write_roots)
-            if sandbox_profile is not None
-            else []
-        ),
-        "file_excluded_roots": (
-            list(sandbox_profile.file_excluded_roots)
-            if sandbox_profile is not None
-            else []
-        ),
-        "file_scoped_roots": (
-            list(sandbox_profile.file_scoped_roots)
-            if sandbox_profile is not None
-            else []
-        ),
-        "process_home": (
-            None
-            if sandbox_profile is None or sandbox_profile.process_home is None
-            else sandbox_profile.process_home.model_dump(mode="json")
-        ),
-        "file_scoped_grants": (
-            list(sandbox_profile.file_scoped_grants)
-            if sandbox_profile is not None
-            else []
-        ),
+        **file_boundary_config(sandbox_profile),
         "process_mode": (
             ProcessMode.ALLOW if isolation_released else ProcessMode.DENY
         ).value,

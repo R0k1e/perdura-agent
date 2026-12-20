@@ -31,9 +31,11 @@ class HookResult(BaseModel, frozen=True):
 class ToolPreUseHookInput(BaseModel, frozen=True):
     phase: Literal[HookPhase.TOOL_PRE_USE]
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_seq: int
+    # A Step's call names its Run and Step, a call of native code its CodeRun.
+    run_id: RunId | None = None
+    step_id: StepId | None = None
+    step_seq: int | None = None
+    code_run_id: str | None = None
     tool_name: str
     args: JsonObject = Field(default_factory=dict)
     payload: JsonObject = Field(default_factory=dict)
@@ -42,9 +44,11 @@ class ToolPreUseHookInput(BaseModel, frozen=True):
 class ToolPostUseHookInput(BaseModel, frozen=True):
     phase: Literal[HookPhase.TOOL_POST_USE]
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_seq: int
+    # A Step's call names its Run and Step, a call of native code its CodeRun.
+    run_id: RunId | None = None
+    step_id: StepId | None = None
+    step_seq: int | None = None
+    code_run_id: str | None = None
     tool_name: str
     ok: bool
     result: JsonObject = Field(default_factory=dict)

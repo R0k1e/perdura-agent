@@ -204,7 +204,7 @@ from perdura.plugins.tool.handle_completion_tasks import (
     HandleOperationCancelled,
     await_operation_outcome,
 )
-from perdura.primitive.identities import ContextId, InstanceId, RunId, StepId
+from perdura.primitive.identities import ContextId, InstanceId, RunId
 from perdura.primitive.secret_input import SecretEncoding, SecretInput
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -869,8 +869,6 @@ class PreparedRequestStart(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     request: PreparedWebRequest
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
     operation_id: OperationId
 
 
@@ -878,8 +876,6 @@ class PreparedWebCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     operation_id: OperationId
     resource_id: str = Field(min_length=1)
-    context_id: ContextId
-    run_id: RunId
 
 
 def _endpoint_requirement(
@@ -948,8 +944,6 @@ class WebRequestDriver:
         command = PreparedRequestStart(
             request=request,
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
             operation_id=ctx.operation_id,
         )
         destination = await DownloadDestination.prepare(
@@ -983,8 +977,6 @@ class WebRequestDriver:
         command = PreparedWebCancel(
             operation_id=OperationId(str(arguments.get("operation_id") or "")),
             resource_id=str(arguments.get("request_id") or ""),
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
         )
         record = require_run_owned_operations(ctx).handle_operation_record(
             command.operation_id
@@ -1014,8 +1006,6 @@ class WebRequestDriver:
     async def _execute_cancel(
         self, command: PreparedWebCancel, ctx: StepKernelCtx
     ) -> JsonValue:
-        if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("Prepared cancellation belongs to another source")
         return _JSON_VALUE_ADAPTER.validate_python(
             await self.web_request_cancel(
                 {
@@ -1039,10 +1029,8 @@ class WebRequestDriver:
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
             command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
+        ) != (ctx.context_id, ctx.operation_id):
             raise PermissionError("Prepared web request belongs to another source")
         prepared = command.request
         network = _require_network_egress(ctx, operation="web.request")
@@ -1199,7 +1187,7 @@ class WebRequestDriver:
         self,
         finished: asyncio.Task[dict[str, JsonValue]],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: WebRequestIdentity,
@@ -1640,8 +1628,6 @@ class WebDownloadDriver(ResourceDriver):
         command = PreparedWebCancel(
             operation_id=OperationId(str(arguments.get("operation_id") or "")),
             resource_id=str(arguments.get("download_id") or ""),
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
         )
         record = require_run_owned_operations(ctx).handle_operation_record(
             command.operation_id
@@ -1671,8 +1657,6 @@ class WebDownloadDriver(ResourceDriver):
     async def _execute_cancel(
         self, command: PreparedWebCancel, ctx: StepKernelCtx
     ) -> JsonValue:
-        if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("Prepared cancellation belongs to another source")
         return _JSON_VALUE_ADAPTER.validate_python(
             await self.web_download_cancel(
                 {
@@ -2066,9 +2050,6 @@ class WebDownloadDriver(ResourceDriver):
                     "download_id": download_id,
                 },
             )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.download_cancel: run_id is required")
         operations = require_run_owned_operations(ctx)
         record = operations.handle_operation_record(operation_id)
         current_context_id = str(ctx.context_id or "")
@@ -2972,7 +2953,7 @@ class WebSearchDriver:
         self,
         finished: asyncio.Task[WebSearchResultsView],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: WebSearchIdentity,

@@ -13,6 +13,7 @@ retry or a Host restart repeats nothing.
 from __future__ import annotations
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     Message,
     MessageMeta,
@@ -36,6 +37,7 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.communication.policy import validate_registered_context_resources
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.change import CONTEXT_CHANGED
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
@@ -111,6 +113,13 @@ class DelegationSent(BaseModel):
     attachments: tuple[ResourceAttachment, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # The CodeRun that delegates, and what its narrower work lets a child do.
+    code_run_id: CodeRunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _check(self) -> DelegationSent:
@@ -181,6 +190,9 @@ class ReceiveDelegation(BaseModel):
     parent: WorkParentRef | None = None
     anchor_message_id: MessageId | None = None
     attachments: tuple[ResourceAttachment, ...] = ()
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     created_message_id: MessageId
     started_message_id: MessageId
     occurred_at: OccurredAt
@@ -207,6 +219,7 @@ class ReceiveDelegation(BaseModel):
             parent=sent.parent,
             anchor_message_id=sent.anchor_message_id,
             attachments=sent.attachments,
+            request_flags=sent.request_flags,
             created_message_id=created_message_id,
             started_message_id=started_message_id,
             occurred_at=occurred_at,
@@ -375,6 +388,7 @@ def _decide_receive(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             caused_by=command.created_message_id,
             reply_to=None,
             origin=None,
+            request_flags=command.request_flags,
         ),
         context.communication,
         resources=context.resources,
@@ -541,6 +555,7 @@ def reduce_delegation_message(state: BaseModel, message: Message) -> BaseModel:
                         anchor_message_id=sent.anchor_message_id,
                         parent=sent.parent,
                         sent_at=message.meta.at,
+                        code_run_id=sent.code_run_id,
                     ),
                 )
             }

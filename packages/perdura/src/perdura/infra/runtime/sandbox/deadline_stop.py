@@ -44,7 +44,10 @@ class FrameOwner(StrEnum):
 
 
 def nearest_frame_owner(
-    frame: types.FrameType | None, *, ignored_filenames: tuple[str, ...] = ()
+    frame: types.FrameType | None,
+    *,
+    ignored_filenames: tuple[str, ...] = (),
+    agent_filename_prefix: str = AGENT_CODE_FILENAME,
 ) -> FrameOwner:
     """Who owns the nearest frame, outward from *frame*, that is not library code."""
 
@@ -54,7 +57,7 @@ def nearest_frame_owner(
         if filename in ignored_filenames:
             current = current.f_back
             continue
-        if filename == AGENT_CODE_FILENAME:
+        if filename.startswith(agent_filename_prefix):
             return FrameOwner.AGENT
         if filename.startswith(_RUNTIME_SOURCE_ROOTS):
             return FrameOwner.RUNTIME

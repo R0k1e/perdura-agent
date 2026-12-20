@@ -8,6 +8,7 @@ from pathlib import Path
 from types import ModuleType
 
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
+from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.source_version import SourceRead, SourceVersion
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.resource import MediaType
@@ -31,7 +32,10 @@ from perdura.infra.runtime.execution.process_environment_preparation import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.host_file_read import authorized_host_file
+from perdura.infra.runtime.host_file_read import (
+    HostCallFiles,
+    authorized_host_file,
+)
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     require_published_storage,
 )
@@ -53,7 +57,6 @@ from perdura.kernel.context.source_basis import entry_reads, maintained_entries
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import ChangedSource
 from perdura.kernel.run.runtime_projection import (
-    RunSecurityOverrides,
     with_run_security,
 )
 from perdura.primitive.identities import ContextId
@@ -142,7 +145,7 @@ async def host_file_authority_held(
     runtime: ContextPythonRuntimeFactory,
     state: ContextState,
     *,
-    security: RunSecurityOverrides | None = None,
+    security: RequestFlags = NO_REQUEST_FLAGS,
 ) -> HostFileAuthority:
     """Read the Context's current file authority without its process.
 
@@ -156,7 +159,7 @@ async def host_file_authority_held(
     environment_root = context_environment_root(root, context_id)
     media_inputs_root = context_media_inputs_root(root, context_id)
     policy = with_run_security(
-        await runtime.configurations.runtime_file_policy(state), security or {}
+        await runtime.configurations.runtime_file_policy(state), security
     )
     configuration = await runtime.configurations.configuration_for_held(state)
     filesystem = runtime.authorities.filesystems.context_projection_held(configuration)
@@ -195,6 +198,11 @@ class HostContextFiles:
     constructor_roots: tuple[Path, ...]
     network: TaskEgressAuthority
     user_timezone: str | None
+
+    def call_files(self) -> HostCallFiles:
+        return HostCallFiles(
+            self.policy, self.projection, self.compiled, self.constructor_roots
+        )
 
     def read_source(self, path: str) -> bytes:
         """A file the Context read before, for a comparison of its version."""
