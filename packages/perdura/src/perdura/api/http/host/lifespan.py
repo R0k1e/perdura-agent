@@ -21,7 +21,8 @@ async def host_http_lifespan(
     """Install one already-composed host state for the Starlette lifespan.
 
     `after_open` runs on the opened state before the Host reports ready;
-    `on_ready` hears the report.
+    `on_ready` hears it before the ready line is written, so whoever acts on
+    that line finds the supervisor already told.
     """
 
     logger.debug("[api] starting resident ApplicationServices")
@@ -30,9 +31,9 @@ async def host_http_lifespan(
         try:
             if after_open is not None:
                 await after_open(server_state)
-            logger.info("[api] resident ApplicationServices ready")
             if on_ready is not None:
                 on_ready()
+            logger.info("[api] resident ApplicationServices ready")
             yield
         finally:
             logger.info("[api] shutting down resident ApplicationServices")
