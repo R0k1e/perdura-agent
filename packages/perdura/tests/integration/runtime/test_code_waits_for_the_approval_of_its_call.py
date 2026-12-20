@@ -35,6 +35,7 @@ from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import (
+    OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -47,6 +48,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -454,19 +456,43 @@ async def _chat(
         yield chat
 
 
-@pytest.mark.parametrize("decision", ["approve", "for_task"])
-async def test_an_allowed_call_sends_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+def _rules_of_answers(state: ContextState) -> tuple[ObjectPermissionRule, ...]:
+    return tuple(
+        rule
+        for rule in state.record.declarations.permissions.rules
+        if rule.approval_message_id is not None
+    )
+
+
+async def test_allow_once_admits_one_call_and_stores_no_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _chat(tmp_path, monkeypatch) as chat:
         await chat.ask("send-it", _send(chat.chat.channel_id))
         card = await chat.asked()
         assert chat.sent() == 0
-        await chat.decide(card, decision)
+        await chat.decide(card, "approve")
         ended = await chat.settled(1)
         assert ended.value_excerpt == "'sent'", ended.traceback
         await chat.expect_no_run_for_the_answer(card)
         await chat.arrived(1)
+        await chat.ask("send-again", _send(chat.chat.channel_id))
+        second = await chat.asked(2)
+        await chat.decide(second, "deny")
+        again = await chat.settled(2)
+        assert again.value_excerpt == "'refused'", again.traceback
+        assert chat.sent() == 1
+        state = await chat.wait(lambda _: True, "the answered cards")
+        assert _rules_of_answers(state) == ()
+
+
+async def test_an_answer_for_the_workspace_admits_its_later_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        await chat.ask("send-it", _send(chat.chat.channel_id))
+        await chat.decide(await chat.asked(), "for_task")
+        await chat.settled(1)
         await chat.ask("send-again", _send(chat.chat.channel_id))
         again = await chat.settled(2)
         assert again.value_excerpt == "'sent'", again.traceback
@@ -474,6 +500,56 @@ async def test_an_allowed_call_sends_once(
         assert chat.sent() == 2
         state = await chat.wait(lambda _: True, "the answered card")
         assert len(_cards(state)) == 1
+        assert len(_rules_of_answers(state)) == 1
+
+
+async def test_an_approval_code_asked_for_itself_admits_its_next_call_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        needed = {
+            "object": chat.chat.counterpart.model_dump(mode="json"),
+            "level": "read_write",
+        }
+        asked = [{"requirements": [needed], "reason": "Write to this person"}]
+        await chat.ask(
+            "ask-then-send",
+            f"answer = await me.dashboard.request_approval({asked!r})\n"
+            + _send(chat.chat.channel_id)
+            + "\n"
+            + _send(chat.chat.channel_id),
+        )
+        state = await chat.wait(
+            lambda current: any(
+                isinstance(message.content, InteractionRequestContent)
+                for message in current.communication.messages
+            ),
+            "the code's own question",
+        )
+        (question,) = (
+            message
+            for message in state.communication.messages
+            if isinstance(message.content, InteractionRequestContent)
+        )
+        await chat.decide(question, "approve")
+        second = await chat.wait(
+            lambda current: any(
+                call.authorization.state is OperationAuthorizationState.AWAITING
+                for call in _waiting(current)
+            ),
+            "the second send to ask for itself",
+        )
+        await chat.arrived(1)
+        (call,) = _waiting(second)
+        assert call.authorization is not None
+        (card_id,) = call.authorization.request_message_ids
+        assert card_id != question.message_id
+        await chat.decide(second.communication.posted_message(card_id), "deny")
+        ended = await chat.settled(1)
+        assert ended.value_excerpt == "'refused'", ended.traceback
+        assert chat.sent() == 1
+        state = await chat.wait(lambda _: True, "the answered cards")
+        assert _rules_of_answers(state) == ()
 
 
 async def test_a_denied_call_sends_nothing(
@@ -884,9 +960,12 @@ async def test_an_unknown_effect_of_the_interrupted_code_ends_its_waiting_call(
                 assert reopened.sent() == 0
 
 
-async def test_two_waiting_calls_share_one_card_and_each_sends_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("decision", ["approve", "for_task"])
+async def test_each_waiting_call_has_its_own_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
 ) -> None:
+    """Allow once lets one call go on; an answer for the workspace lets both."""
+
     async with _chat(tmp_path, monkeypatch) as chat:
         await chat.ask("send-it", _send(chat.chat.channel_id))
         card = await chat.asked()
@@ -895,8 +974,15 @@ async def test_two_waiting_calls_share_one_card_and_each_sends_once(
             lambda current: len(_waiting(current)) == 2,
             "both calls to wait",
         )
-        assert len(_cards(state)) == 1
-        await chat.decide(card, "approve")
+        assert len(_cards(state)) == 2
+        await chat.decide(card, decision)
+        await chat.arrived(1)
+        if decision == "approve":
+            state = await chat.wait(
+                lambda current: len(_waiting(current)) == 1, "one call to go on"
+            )
+            assert chat.sent() == 1
+            await chat.decide(_cards(state)[1], "approve")
         await chat.settled(2)
         await chat.arrived(2)
         assert chat.sent() == 2
