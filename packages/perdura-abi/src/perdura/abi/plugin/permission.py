@@ -455,6 +455,7 @@ class PermissionActionKind(StrEnum):
     COMMAND = "command"
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
+    PAGE = "page"
 
 
 class CommandOperation(StrEnum):
@@ -583,14 +584,32 @@ class SubscriptionAction(BaseModel):
     subscription: str | None = Field(default=None, min_length=1)
 
 
+class PageAction(BaseModel):
+    """The address a browser page goes to, as the person sees it on a card.
+
+    Allow once on it covers that page's traffic to ``host`` until the page
+    goes to another host or closes. Going to another host asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.PAGE] = PermissionActionKind.PAGE
+    url: str = Field(min_length=1)
+    host: str = Field(min_length=1)
+
+
 PermissionAction = Annotated[
-    CommandAction | WebRequestAction | SubscriptionAction,
+    CommandAction | WebRequestAction | SubscriptionAction | PageAction,
     Field(discriminator="kind"),
 ]
 
 # What a provider states about its request so a card can name it.
 type RequestDisplay = (
-    PluginRequestFacts | CommandAction | WebRequestAction | SubscriptionAction
+    PluginRequestFacts
+    | CommandAction
+    | WebRequestAction
+    | SubscriptionAction
+    | PageAction
 )
 
 
@@ -928,6 +947,7 @@ __all__ = [
     "CommandRunsAs",
     "FilesystemRefusalAliases",
     "LivePermissionResolver",
+    "PageAction",
     "PermissionAction",
     "PermissionActionKind",
     "PermissionConfiguration",

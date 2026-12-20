@@ -35,8 +35,11 @@ from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationPhase,
 )
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.permission import PageAction
 from perdura.infra.config.paths import instance_config_path
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -134,6 +137,19 @@ def _asking(state: ContextState) -> dict[MessageId, str]:
         and operation.phase is OperationPhase.REQUEST_COMMITTED
         for card in operation.authorization.request_message_ids
     }
+
+
+def _page_actions(state: ContextState) -> list[PageAction]:
+    """What the approval cards of this Context say a page goes to."""
+
+    return [
+        permission.action
+        for message in state.communication.messages
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(message.content.request, ApprovalRequest)
+        for permission in message.content.request.permissions
+        if isinstance(permission.action, PageAction)
+    ]
 
 
 def _session_shells() -> frozenset[psutil.Process]:
@@ -386,7 +402,7 @@ async def test_a_browser_serves_the_next_code_until_closed(
 async def test_a_browser_asks_once_for_a_host_it_may_not_reach(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str, loads: bool
 ) -> None:
-    with StreamingOrigin() as origin:
+    with StreamingOrigin() as origin, StreamingOrigin() as elsewhere:
         async with _conversation(tmp_path, monkeypatch) as conversation:
             opened = await conversation.run(
                 "open-a-browser",
@@ -408,16 +424,23 @@ async def test_a_browser_asks_once_for_a_host_it_may_not_reach(
             )
             assert conversation.asked == ["browser.page.goto"]
             assert went.outcome is CodeRunOutcome.SUCCEEDED, went.traceback
+            cards = _page_actions(await conversation.wait(lambda _: True, "cards"))
+            assert cards == [PageAction(url=origin.url("/hello"), host=origin.host)]
             if not loads:
                 assert went.value_excerpt != "'loaded'", went.value_excerpt
                 return
             assert went.value_excerpt == "'loaded'"
-            # Allow once was this call's: reading the page is a call of its own.
+            # The page holds the host it was allowed once to reach.
             read = await conversation.run(
                 "read-the-page", "await page.locator('body').inner_text()"
             )
-            assert conversation.asked == [
-                "browser.page.goto",
-                "browser.locator.inner_text",
-            ]
             assert read.value_excerpt == "'hello'", read.traceback
+            assert conversation.asked == ["browser.page.goto"]
+            # Leaving it for another host asks again.
+            left = await conversation.run(
+                "go-elsewhere",
+                f"await page.goto({elsewhere.url('/hello')!r})\n"
+                "await page.locator('body').inner_text()",
+            )
+            assert left.value_excerpt == "'hello'", left.traceback
+            assert conversation.asked == ["browser.page.goto", "browser.page.goto"]
