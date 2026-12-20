@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 from enum import StrEnum
 from pathlib import Path
 from types import TracebackType
@@ -10,6 +11,11 @@ from urllib.parse import urlparse
 import portalocker
 from perdura.primitive.durable_io import sync_directory, sync_file
 from pydantic import BaseModel, ConfigDict, field_validator
+
+# An observation holds its shared lock for an instant; one that is suspended
+# there delays a new owner for at most this long.
+_OBSERVATION_WAIT_SECONDS = 5.0
+_OBSERVATION_POLL_SECONDS = 0.01
 
 
 class InstanceLockHolder(BaseModel):
@@ -132,6 +138,41 @@ def _open_lock_stream(path: Path) -> TextIO:
     return path.open(mode="a+", encoding="utf-8")
 
 
+def _lock_as_owner(stream: TextIO) -> None:
+    """Take exclusive ownership, waiting only for observations to end."""
+
+    deadline = time.monotonic() + _OBSERVATION_WAIT_SECONDS
+    while True:
+        try:
+            portalocker.lock(
+                stream,
+                portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
+            )
+        except portalocker.LockException:
+            if time.monotonic() >= deadline or _is_owned(stream):
+                raise
+        else:
+            return
+        time.sleep(_OBSERVATION_POLL_SECONDS)
+
+
+def _is_owned(stream: TextIO) -> bool:
+    """Whether an owner holds the lock; other observations do not count.
+
+    The system's query for a lock does not see this kind of lock on Linux, so
+    an observation takes a shared one, which only an owner's lock refuses.
+    """
+
+    try:
+        portalocker.lock(
+            stream, portalocker.LockFlags.SHARED | portalocker.LockFlags.NON_BLOCKING
+        )
+    except portalocker.LockException:
+        return True
+    portalocker.unlock(stream)
+    return False
+
+
 def _write_holder(stream: TextIO, holder: InstanceLockHolder) -> None:
     stream.seek(0)
     stream.truncate()
@@ -157,20 +198,12 @@ class InstanceLock:
         """Read ownership without creating a lock or replacing its metadata."""
         try:
             with path.open(mode="r", encoding="utf-8") as stream:
-                try:
-                    portalocker.lock(
-                        stream,
-                        portalocker.LockFlags.EXCLUSIVE
-                        | portalocker.LockFlags.NON_BLOCKING,
-                    )
-                except portalocker.LockException:
-                    holder = InstanceLockHolder.model_validate_json(stream.read())
-                    return InstanceLockObservation(
-                        state=InstanceLockState.HELD, holder=holder
-                    )
-                else:
-                    portalocker.unlock(stream)
+                if not _is_owned(stream):
                     return InstanceLockObservation(state=InstanceLockState.NOT_HELD)
+                holder = InstanceLockHolder.model_validate_json(stream.read())
+                return InstanceLockObservation(
+                    state=InstanceLockState.HELD, holder=holder
+                )
         except FileNotFoundError:
             return InstanceLockObservation(state=InstanceLockState.NOT_HELD)
         except (OSError, ValueError):
@@ -217,10 +250,7 @@ class InstanceLock:
                 reason="open_lock_file_failed",
             ) from error
         try:
-            portalocker.lock(
-                candidate_stream,
-                portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
-            )
+            _lock_as_owner(candidate_stream)
         except portalocker.LockException as error:
             candidate_stream.close()
             diagnostic = InstanceLockDiagnostic(

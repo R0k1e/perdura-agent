@@ -83,7 +83,8 @@ class PluginBindingView(BaseModel):
     """One held binding with the load state and, when it failed, why.
 
     `load_diagnostic` is the recorded loader failure fact and is null for every
-    state other than `failed`.
+    state other than `failed`. `config_refusal` is why the shipped Plugin does
+    not accept the configuration saved for it; it then needs configuration.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -94,6 +95,7 @@ class PluginBindingView(BaseModel):
     load_state: PluginBindingLoadState
     load_diagnostic: PluginActivationDiagnostic | None = None
     config_state: PluginConfigState
+    config_refusal: str | None = None
     enabled_surfaces: tuple[PluginSurface, ...]
 
 

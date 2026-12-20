@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Self
 
 from perdura.abi.context import ContextRevision
@@ -262,6 +263,72 @@ class ResolvedContext(BaseModel):
         if reading is None:
             raise LookupError(f"Unknown execution setting: {name}")
         return reading
+
+
+def with_builtin_bindings(
+    configuration: ResolvedContext,
+    *,
+    replacements: Mapping[PluginBinding, PluginBinding],
+    released: frozenset[PluginName],
+    refused: frozenset[PluginName] = frozenset(),
+) -> ResolvedContext:
+    """`configuration` with some Builtin bindings replaced or released.
+
+    A saved Plugin configuration names the package digest it was validated
+    for, so each one validated for a replaced binding follows the new digest.
+    One the new content does not accept, named in `refused`, keeps its digest
+    and is therefore not in effect.
+    """
+
+    digests = {
+        (old.name, old.content_digest): new.content_digest
+        for old, new in replacements.items()
+        if old.name not in refused
+    }
+
+    def followed[
+        ConfigurationT: (
+            ContextPluginConfiguration,
+            InstancePluginConfiguration,
+        )
+    ](item: ConfigurationT) -> ConfigurationT:
+        digest = digests.get((item.name, item.config.content_digest))
+        if digest is None:
+            return item
+        config = item.config.model_copy(update={"content_digest": digest})
+        return item.model_copy(update={"config": config})
+
+    return ResolvedContext.model_validate(
+        configuration.model_copy(
+            update={
+                "plugins": tuple(
+                    item.model_copy(
+                        update={
+                            "binding": None
+                            if item.name in released
+                            else replacements.get(item.binding, item.binding)
+                        }
+                    )
+                    if item.binding is not None
+                    else item
+                    for item in configuration.plugins
+                ),
+                "configuration_scopes": tuple(
+                    scope.model_copy(
+                        update={
+                            "configurations": tuple(
+                                followed(item) for item in scope.configurations
+                            )
+                        }
+                    )
+                    for scope in configuration.configuration_scopes
+                ),
+                "instance_configurations": tuple(
+                    followed(item) for item in configuration.instance_configurations
+                ),
+            }
+        )
+    )
 
 
 def resolve_context(

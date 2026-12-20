@@ -3,7 +3,8 @@
 import asyncio
 import json
 import queue
-from types import SimpleNamespace
+import time
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
@@ -15,12 +16,16 @@ RawRequest = _feishu_attr("core.model.RawRequest")
 
 
 class _SDKConnection:
-    def __init__(self, owner, event_handler):
+    def __init__(self, owner, app_id, event_handler):
         self.owner = owner
+        self.app_id = app_id
         self.handler = event_handler
 
     async def _connect(self):
-        return None
+        self.owner.connections.append((self.app_id, time.monotonic()))
+        refusal = self.owner.refusals.get(self.app_id)
+        if refusal is not None:
+            raise refusal
 
     async def _disconnect(self):
         return None
@@ -83,19 +88,30 @@ class ScriptedFeishuTransport:
         self.acknowledged = asyncio.Event()
         self.card_sent = asyncio.Event()
         self.errors: list[Exception] = []
+        # What the service answers a connection of an application with, and when
+        # each one arrived.
+        self.refusals: dict[str, Exception] = {}
+        self.connections: list[tuple[str, float]] = []
         self.cards: list[dict] = []
         self.messages: list[tuple[str, dict]] = []
         self.module = SimpleNamespace(Client=self.connection)
         feishu = builtin_plugin_module("feishu", "adapter")
-        monkeypatch.setattr(feishu, "load_websocket_client_module", lambda: self.module)
         monkeypatch.setattr(feishu.lark.Client, "builder", lambda: _SDKBuilder(self))
-        monkeypatch.setattr(feishu, "fetch_bot_identity", self.bot_identity)
+        self.serve(monkeypatch, feishu)
+
+    def serve(self, monkeypatch: pytest.MonkeyPatch, adapter: ModuleType) -> None:
+        """Also carry the Feishu adapter of another package revision."""
+
+        monkeypatch.setattr(
+            adapter, "load_websocket_client_module", lambda: self.module
+        )
+        monkeypatch.setattr(adapter, "fetch_bot_identity", self.bot_identity)
 
     async def bot_identity(self, config):
         return None
 
-    def connection(self, *args, event_handler):
-        return _SDKConnection(self, event_handler)
+    def connection(self, app_id, *args, event_handler):
+        return _SDKConnection(self, app_id, event_handler)
 
     def identity(self, request):
         return SimpleNamespace(

@@ -30,8 +30,9 @@ terminal's Ctrl-C and a service manager's group stop also reach.
 process, never supervised and never restarted.
 
 The child reports readiness by writing one byte to a pipe the supervisor
-hands it (`--host-ready-fd`, hidden) right after its ready line. A child that
-ends before that failed to start: a new process cannot fix it, so its end and
+hands it (`--host-ready-fd`, hidden) right before its ready line, so a Host
+that wrote the line counts as ready however soon it ends. A child that ends
+before that byte failed to start: a new process cannot fix it, so its end and
 its error are the end of `perdura start`, and nothing is recorded. The
 supervisor starts a child that had been ready again whenever it ended other
 than by an ordinary stop: with `HOST_RESTART_EXIT_STATUS`, any other failing
@@ -47,6 +48,11 @@ otherwise it holds a pipe's write end, so the Host stops however its
 supervisor ends. Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
+
+A command that asks who holds the Instance takes the lock as a reader for an
+instant. Readers never take each other for a holder. A Host that meets one
+waits for it, for at most five seconds, and is refused at once when another
+process owns the Instance.
 
 `perdura --instance <path> stop` requests a graceful stop from the selected
 Instance's live CLI supervisor. The supervisor holds a separate sidecar lock
