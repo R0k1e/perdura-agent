@@ -75,6 +75,7 @@ from perdura.abi.execution.tool_outcome import (
     ToolOutcomeReport,
 )
 from perdura.abi.json import JsonValue
+from perdura.abi.tool.based_on import current_references
 from perdura.abi.tool.documentation_snapshot import (
     ToolDocsSnapshot,
     parse_tool_docs_snapshot,
@@ -208,7 +209,22 @@ def build_syscall_request(
     single point every syscall_request passes through, so it is the single
     point that offers a resolved write an earlier ride out -- no separate IPC
     round trip is added.
+
+    A call that states what it rests on carries those references, and with
+    them the versions this code has read and not yet reported.
     """
+    based_on = (
+        ()
+        if name == TOOL_OUTCOME_SYSCALL or name in WAIT_ONLY_SYSCALLS
+        else current_references()
+    )
+    basis: dict[str, object] = {}
+    if based_on:
+        ctx.settle_written_sources(based_on)
+        reads = ctx.take_source_reads()
+        basis["based_on"] = list(based_on)
+        if reads is not None:
+            basis["source_reads"] = reads.model_dump(mode="json")
     return {
         "type": "syscall_request",
         "operation_id": operation_id,
@@ -221,6 +237,7 @@ def build_syscall_request(
         "arguments": args,
         "trace_context": ctx.trace_context,
         "resolved_file_writes": ctx.take_resolved_writes_for_early_carry(),
+        **basis,
     }
 
 

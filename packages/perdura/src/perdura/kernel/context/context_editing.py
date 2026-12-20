@@ -18,6 +18,7 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
     INSTRUCTIONS_KIND,
+    NO_EDIT_SOURCES,
     ContextEdit,
     ContextEditEntry,
     ContextEntry,
@@ -25,6 +26,7 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     ContextSegment,
     ContextSegmentEdit,
+    EditSources,
     MaintenanceRequest,
     StateOverride,
     context_entry_id,
@@ -172,6 +174,9 @@ class ContextEdited(BaseModel):
     claim_id: MessageId
     maintenance_run: RunId | None = None
     edit: ContextEdit
+    sources: EditSources = Field(
+        default=NO_EDIT_SOURCES, exclude_if=lambda value: value == NO_EDIT_SOURCES
+    )
 
 
 def _segment_edit(
@@ -188,6 +193,7 @@ def _apply_segment(
     base_version: int,
     version: int,
     author: str,
+    links: EditSources = NO_EDIT_SOURCES,
     notes: list[str],
 ) -> tuple[ContextEntry, ...]:
     base = {item.id: item.digest for item in change.base}
@@ -228,6 +234,7 @@ def _apply_segment(
                         "sources": present.sources
                         if item.sources is None
                         else item.sources,
+                        "reads": links.reads_for(present.reads, item.sources),
                         "version": version,
                     }
                 )
@@ -245,6 +252,7 @@ def _apply_segment(
                 kind=item.kind or _DEFAULT_KIND[segment],
                 text=item.text,
                 sources=item.sources or (),
+                reads=links.reads_for((), item.sources),
                 version=version,
             )
         )
@@ -375,6 +383,7 @@ def apply_context_edit(
     author: str,
     maintenance_run: RunId | None,
     now: OccurredAt | None,
+    links: EditSources = NO_EDIT_SOURCES,
 ) -> tuple[ContextSections, tuple[str, ...]]:
     """The sections after one edit, and what the Agent is told about it."""
 
@@ -411,6 +420,7 @@ def apply_context_edit(
             base_version=edit.version,
             version=version,
             author=author,
+            links=links,
             notes=notes,
         )
         if staged is None:
@@ -453,6 +463,7 @@ def _reduce_edited(state: BaseModel, message: Message) -> BaseModel:
         author=str(message.data.claim_id),
         maintenance_run=message.data.maintenance_run,
         now=message.meta.at,
+        links=message.data.sources,
     )
     return state.model_copy(update={"context_sections": sections})
 

@@ -403,6 +403,17 @@ def _init_patch_runtime(
     # under the Task-private home stay in that scratch too; an uncovered read
     # is decided later from the shipped process home.
     sys_path_roots: list[str] = _sys_path_read_roots()
+    ctx.runtime_code_roots = tuple(
+        root
+        for root in (
+            *sys_path_roots,
+            os.path.realpath(sys.base_prefix),
+            environment_root,
+            ctx.runtime_artifacts_root,
+        )
+        if not _path_in_any_root(workdir_path, [root])
+        and not _path_in_any_root(ctx.private_root, [root])
+    )
     tmp_roots: list[str] = [SANDBOX_TEMPORARY_DIRECTORY]
     profile_read_roots: list[str] = [
         os.path.realpath(str(root)) for root in cfg.get("file_read_roots", [])

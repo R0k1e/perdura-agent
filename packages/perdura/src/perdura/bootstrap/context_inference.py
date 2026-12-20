@@ -38,7 +38,10 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.inference_prompt import render_inference_prompt
+from perdura.kernel.execution.inference_prompt import (
+    ChangedSource,
+    render_inference_prompt,
+)
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -177,6 +180,7 @@ class ContextCodeInferenceExecutor:
     admission_deadline: Callable[[], LocalDeadline]
     execution: StepExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
+    changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
     state_access: CodeRunStateAccess | None = None
 
     async def __call__(
@@ -245,6 +249,7 @@ class ContextCodeInferenceExecutor:
             workspaces=workspaces,
             now=self.clock(),
             budget_chars=_budget_chars(configured, model_id),
+            changed_sources=await self.changed_sources(state) if maintenance else (),
         )
         if rendered.omitted and state.context_sections.wants_budget_request():
             await request_maintenance(

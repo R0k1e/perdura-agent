@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal
 
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationOutcome, SyscallError, SyscallResult
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.primitive.identities import (
@@ -284,6 +285,10 @@ class HandleCompletionWithResult(BaseModel):
     operation: str = Field(min_length=1)
     status: Literal[OperationOutcome.SUCCEEDED] = OperationOutcome.SUCCEEDED
     result: SyscallResult
+    # The external sources the work read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class HandleCompletionWithError(BaseModel):

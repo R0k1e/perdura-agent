@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
@@ -175,6 +176,7 @@ def terminal_syscall_command(
     command_id: CommandId,
     occurred_at: OccurredAt,
     shell_execution: ShellExecutionInterval | None = None,
+    sources: tuple[SourceRead, ...] = (),
 ) -> Command:
     """Build the one Command that records a terminal outcome and notifies its owner."""
 
@@ -199,6 +201,7 @@ def terminal_syscall_command(
             data=RecordSyscallSuccess(
                 operation_id=operation_id,
                 result=terminal_payload,
+                sources=sources,
                 shell_execution=shell_execution,
                 message_id=message_id,
                 occurred_at=occurred_at,
@@ -237,9 +240,11 @@ def handle_completion_command(
     """Commit a Handle terminal; only a Run owner needs a readiness message."""
     if isinstance(completion, HandleCompletionWithError):
         payload = completion.error
+        sources: tuple[SourceRead, ...] = ()
         error_summary = completion.error.agent_sentence
     else:
         payload = completion.result
+        sources = completion.sources
         error_summary = None
     ready = (
         None
@@ -261,6 +266,7 @@ def handle_completion_command(
         ready=ready,
         command_id=command_id,
         occurred_at=occurred_at,
+        sources=sources,
     )
 
 

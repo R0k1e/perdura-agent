@@ -7,6 +7,7 @@ from enum import StrEnum, unique
 from typing import Annotated, Generic, Literal, NewType, Self, TypeVar
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.source_version import BASED_ON_LIMIT, SourceVersion
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     MessageAuthority,
@@ -57,6 +58,9 @@ SyscallErrorCode = NewType(
 # because the Step that made it must end first. The call did not run and its
 # card stays pending.
 AUTHORIZATION_WAIT_DEFERRED = SyscallErrorCode("authorization_wait_deferred")
+# The code a call settles on when a source it rests on changed before it
+# committed. The call did not run.
+STALE_SOURCE = SyscallErrorCode("stale_source")
 
 
 @unique
@@ -215,6 +219,11 @@ class SyscallRequest(BaseModel):
     """The standing its raising callable declared for what it returns, captured
     when the call was dispatched; ``RUNTIME`` when no registered callable raised
     it. Every visible record of this Operation resolves to it."""
+    # What the call rests on: paths, URLs and object ids. The Host compares
+    # each one's version before the effect commits.
+    based_on: tuple[str, ...] = Field(
+        default=(), max_length=BASED_ON_LIMIT, exclude_if=lambda value: not value
+    )
 
     @field_validator("result_authority")
     @classmethod
@@ -396,6 +405,16 @@ one.
 """
 
 
+class StaleSourceDetails(BaseModel):
+    """The fields a ``stale_source`` error carries in its details."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reference: str = Field(min_length=1)
+    read: SourceVersion
+    current: SourceVersion | None = None
+
+
 class OperationFailure(KernelError):
     """An operation the Agent asked for ended without a value.
 
@@ -423,6 +442,21 @@ class OperationFailure(KernelError):
 
 class OperationFailed(OperationFailure):
     """The operation ran and refused; the external effect did not apply."""
+
+
+class StaleSource(OperationFailed):
+    """A source the call rests on changed, so the call did nothing.
+
+    ``reference`` names the source, ``read`` the version the code relied on
+    and ``current`` the version it has now, None when it no longer exists.
+    """
+
+    def __init__(self, error: SyscallError) -> None:
+        super().__init__(error)
+        details = StaleSourceDetails.model_validate(error.details)
+        self.reference = details.reference
+        self.read = details.read
+        self.current = details.current
 
 
 class OperationCancelled(OperationFailure):
@@ -471,6 +505,7 @@ if frozenset(OPERATION_FAILURE_BY_OUTCOME) | {OperationOutcome.SUCCEEDED} != fro
 
 AGENT_OPERATION_FAILURES: tuple[type[OperationFailure], ...] = (
     OperationFailure,
+    StaleSource,
     *sorted(
         frozenset(
             failure_type for _, failure_type in OPERATION_FAILURE_BY_OUTCOME.values()
@@ -513,6 +548,8 @@ def operation_failure(
             f"value rather than a failure; outcome={outcome.value!r} "
             f"code={error.code!r}"
         )
+    if outcome is OperationOutcome.FAILED and error.code == STALE_SOURCE:
+        return StaleSource(error)
     _, failure_type = entry
     return failure_type(error)
 
@@ -534,6 +571,7 @@ class SandboxSyscallRequest(BaseModel):
         JsonValue,
         ExternalProtocolData(protocol="sandbox.syscall.request.arguments"),
     ]
+    based_on: tuple[str, ...] = Field(default=(), max_length=BASED_ON_LIMIT)
 
     @field_validator("tool_name", "invocation_key")
     @classmethod
@@ -1293,6 +1331,7 @@ __all__ = [
     "AGENT_OPERATION_FAILURES",
     "AUTHORIZATION_WAIT_DEFERRED",
     "OPERATION_FAILURE_BY_OUTCOME",
+    "STALE_SOURCE",
     "CodeOperationOrigin",
     "CodeRunOperationOrigin",
     "OperationCancelled",
@@ -1316,6 +1355,8 @@ __all__ = [
     "RecordedSyscallTimedOut",
     "SandboxSyscallReply",
     "SandboxSyscallRequest",
+    "StaleSource",
+    "StaleSourceDetails",
     "StepOperationOrigin",
     "SyscallError",
     "SyscallErrorCategory",

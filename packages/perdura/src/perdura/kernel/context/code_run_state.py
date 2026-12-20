@@ -12,6 +12,7 @@ from enum import StrEnum
 from typing import Annotated, NewType
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -302,6 +303,11 @@ class CodeRunSettlement(BaseModel):
     # What the code left in me.context, against what it read; the Context
     # applies it at settlement and keeps it in its own fact, not here.
     context_edit: ContextEdit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The files this code read and had not reported; the Context records them
+    # as one Operation at settlement and keeps them there, not here.
+    source_reads: CapturedSourceReads | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # What the Agent is told about its context edit: entries restored, edits

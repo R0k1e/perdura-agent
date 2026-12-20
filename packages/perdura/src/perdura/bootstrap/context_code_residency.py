@@ -3,7 +3,7 @@
 import ast
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
@@ -130,6 +130,11 @@ from perdura.app.interaction_use_cases import (
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
+from perdura.bootstrap.context_source_checks import (
+    changed_context_sources,
+    context_task_network,
+    page_reader,
+)
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_media_inputs_root,
@@ -190,7 +195,7 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
+from perdura.infra.runtime.source_reconciliation import SourceBasis, SourceRefused
 from perdura.infra.telemetry.otel import get_tracer
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
@@ -280,6 +285,7 @@ from perdura.kernel.execution.context_state_elements import (
     workspace_reading,
 )
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
+from perdura.kernel.execution.inference_prompt import ChangedSource
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationCommit,
@@ -461,6 +467,19 @@ _CARD_OPERATIONS = frozenset(
     }
 )
 
+# Effects that are one commit in the same hold as their comparison, with
+# nothing prepared before it: one comparison settles whether they happen.
+_COMPARED_AT_COMMIT = _CARD_OPERATIONS | {
+    CREATE_WORK,
+    START_WORK,
+    UPDATE_WORK,
+    COMPLETE_WORK,
+    ChannelOperation.SEND,
+    EventOperation.REGISTER,
+    EventOperation.CANCEL,
+    EventOperation.RESUME,
+}
+
 
 _CHANNEL_HISTORY = frozenset(
     {ChannelOperation.MESSAGES.value, ChannelOperation.THREAD.value}
@@ -597,6 +616,8 @@ class ContextCodeEffects:
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
+    # What the call being executed rests on, None when it named nothing.
+    basis: SourceBasis | None = None
 
     async def execute(
         self,
@@ -609,6 +630,62 @@ class ContextCodeEffects:
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
         del step_id, step_index
+        try:
+            effects = (
+                await self._resting_on(request, origin) if request.based_on else self
+            )
+            return await effects._perform(request, operation_id, origin, deadline)
+        except SourceRefused as refusal:
+            return RecordedSyscallFailure(error=refusal.error)
+
+    async def _resting_on(
+        self, request: SyscallRequest, origin: OperationOrigin
+    ) -> "ContextCodeEffects":
+        """These effects bound to the sources a call names.
+
+        ``_confirm_sources_held`` compares them where the effect commits. A
+        call that prepares something first is also compared here, so a stale
+        one prepares nothing.
+        """
+
+        state = await self.runtime.contexts.snapshot(self.context_id)
+        claim = (
+            state.code_runs.running_claim(origin.claim_message_id)
+            if isinstance(origin, CodeRunOperationOrigin)
+            else None
+        )
+        if claim is None:
+            raise PermissionError("based_on requires its current CodeRun")
+        basis = SourceBasis.of(state, request.based_on, claim)
+        await basis.require_pages(
+            page_reader(self.runtime, self.context_id, self.network)
+        )
+        effects = replace(self, basis=basis)
+        if request.name not in _COMPARED_AT_COMMIT:
+            async with self.runtime.coordinator.hold():
+                await effects._confirm_sources_held()
+        return effects
+
+    async def _confirm_sources_held(self) -> None:
+        """Refuse the effect about to commit when a source it rests on changed."""
+
+        if self.basis is None:
+            return
+        runtime = self.runtime
+        runtime.coordinator.require_held()
+        state = await runtime.contexts.current(self.context_id)
+        policy = await runtime.configurations.runtime_file_policy(state)
+        await self.basis.require_held(
+            state, lambda path: self.publications.read(path, policy).content
+        )
+
+    async def _perform(
+        self,
+        request: SyscallRequest,
+        operation_id: OperationId,
+        origin: OperationOrigin,
+        deadline: LocalDeadline,
+    ) -> RecordedSyscallOutcome:
         if request.name == ContextHostOperation.SEND:
             try:
                 send = ContextSendRequest.model_validate(request.arguments)
@@ -1104,6 +1181,7 @@ class ContextCodeEffects:
             state = await self.conversations.require_code_operation_held(
                 self.context_id, origin, operation_id, operation
             )
+            await self._confirm_sources_held()
             policy = await self.runtime.configurations.runtime_file_policy(state)
             answer = await self.creation.create_from_code_held(
                 state,
@@ -1121,9 +1199,13 @@ class ContextCodeEffects:
         )
 
     def _attacher(self, files: tuple[str, ...], target_id: ContextId) -> Attach | None:
-        """Copy the files a message from this Agent carries into its receiver."""
+        """Copy the files a message from this Agent carries into its receiver.
 
-        if not files:
+        It runs immediately before the message commits, so it is also where
+        the sources the message rests on are confirmed.
+        """
+
+        if not files and self.basis is None:
             return None
         runtime = self.runtime
 
@@ -1131,6 +1213,9 @@ class ContextCodeEffects:
             command_id: CommandId, occurred_at: OccurredAt
         ) -> tuple[ResourceAttachment, ...]:
             runtime.coordinator.require_held()
+            if not files:
+                await self._confirm_sources_held()
+                return ()
             state = await runtime.contexts.current(self.context_id)
             policy = await runtime.configurations.runtime_file_policy(state)
             prepared = {}
@@ -1163,6 +1248,7 @@ class ContextCodeEffects:
                     prepared.setdefault(
                         file.canonical_path, (file.name, file.media_type, file.content)
                     )
+            await self._confirm_sources_held()
             target = runtime.authorities.resources(target_id)
             attachments = []
             for key, (name, media_type, content) in prepared.items():
@@ -1223,6 +1309,7 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Web download is outside the current tool availability"
                 )
+            await self._confirm_sources_held()
         arguments = validate_json_object_projection(
             request.arguments, location="CodeRun download"
         )
@@ -1483,6 +1570,9 @@ class ContextCodeEffects:
                     state, PermissionApprovalIntent.model_validate(arguments)
                 )
                 if not isinstance(asked, ApprovalRequest):
+                    # The open card already asks this; the call still rests on
+                    # the sources it names.
+                    await self._confirm_sources_held()
                     return {
                         "request_message_id": str(asked),
                         "interaction_intent": intent.value,
@@ -1563,6 +1653,7 @@ class ContextCodeEffects:
         if message_by_id(communication, message_id) is not None:
             return message_id
         await self._require_channel_held(state, channel_id, PermissionLevel.READ_WRITE)
+        await self._confirm_sources_held()
         await runtime.contexts.submit(
             self.context_id,
             Command(
@@ -1967,6 +2058,7 @@ class ContextCodeEffects:
             command_id = CommandId(
                 derive_intent_digest("native-code.register-timer", str(operation_id))
             )
+            await self._confirm_sources_held()
             await runtime.contexts.submit(
                 self.context_id,
                 Command(
@@ -2062,6 +2154,7 @@ class ContextCodeEffects:
                         occurred_at=occurred_at,
                     ),
                 )
+                await self._confirm_sources_held()
                 await runtime.contexts.submit(
                     self.context_id, command, deadline=deadline
                 )
@@ -2088,6 +2181,7 @@ class ContextCodeEffects:
                 )
                 is not None
             )
+            await self._confirm_sources_held()
             await runtime.contexts.submit(
                 self.context_id,
                 Command(
@@ -2218,6 +2312,9 @@ class ContextCodeEffects:
                 ):
                     raise PermissionError("WorkItem is unavailable in this Context")
                 if isinstance(target, WorkSettlementRequest):
+                    if target.files:
+                        # Registering the files is already an effect.
+                        await self._confirm_sources_held()
                     name = COMPLETE_WORK
                     data = CompleteWorkItem(
                         work_item_id=target.work_item_id,
@@ -2226,6 +2323,7 @@ class ContextCodeEffects:
                             target.files, policy, command_id, at
                         ),
                         returned=target.result,
+                        sources=() if self.basis is None else self.basis.versions,
                         message_id=message_id,
                         occurred_at=at,
                     )
@@ -2282,6 +2380,7 @@ class ContextCodeEffects:
                         message_id=message_id,
                         occurred_at=at,
                     )
+            await self._confirm_sources_held()
             await runtime.contexts.submit(
                 self.context_id,
                 Command(command_id=command_id, name=name, data=data),
@@ -2582,6 +2681,11 @@ class ContextCodeRuntimeFactory:
     ) -> tuple[WorkspaceReading, ...]:
         return await workspace_readings(self.runtime, personal_id)
 
+    async def changed_sources(self, state: ContextState) -> tuple[ChangedSource, ...]:
+        """The sources behind this Context's entries that changed since."""
+
+        return await changed_context_sources(self.runtime, state)
+
     @asynccontextmanager
     async def __call__(
         self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
@@ -2704,18 +2808,12 @@ class ContextCodeRuntimeFactory:
             "perdura.plugins.builtin.web.driver"
         ).WebDownloadDriver
         downloads = download_type()
-        network = TaskEgressAuthority(
-            instance_id=file_policy.instance_id,
-            task_environment=build_task_process_environment(
-                host_environment=runtime.host_environment,
-                host_execution=runtime.security.host_execution,
-                task_dotenv=dotenv,
-                workdir=filesystem.workdir,
-                runtime={},
-                isolation_released=boundary.isolation_released,
-            ),
-            isolation_released=boundary.isolation_released,
-            upstream_proxy=runtime.upstream_proxy,
+        network = context_task_network(
+            runtime,
+            policy=file_policy,
+            filesystem=filesystem,
+            boundary=boundary,
+            dotenv=dotenv,
         )
         process.set_syscall_handler(
             RecordedSandboxSyscallDispatcher(

@@ -25,7 +25,10 @@ from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.file_read_capture import CapturedFileRead
+from perdura.abi.execution.file_read_capture import (
+    CapturedFileRead,
+    CapturedSourceReads,
+)
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
@@ -1154,6 +1157,7 @@ async def handle_syscall(
             ToolEffect(str(msg["tool_effect"])) if msg.get("tool_effect") else None
         ),
         arguments=msg.get("arguments", {}),
+        based_on=tuple(msg.get("based_on") or ()),
     )
     resolved_writes = _validated_resolved_file_writes(msg, task_id=task_id)
     if resolved_writes and proc._on_syscall is not None:
@@ -1167,6 +1171,13 @@ async def handle_syscall(
             step_id=request.step_id,
             deadline_at=request.deadline_at,
             writes=resolved_writes,
+        )
+    if msg.get("source_reads") is not None and proc._on_syscall is not None:
+        # The call rests on sources: what this code read of them is recorded
+        # before the call itself, so the Host compares against it.
+        await proc._on_syscall.record_source_reads(
+            step_id=request.step_id,
+            captured=CapturedSourceReads.model_validate(msg["source_reads"]),
         )
     trace_context: str | None = msg.get("trace_context")
 

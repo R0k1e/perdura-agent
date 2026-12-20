@@ -379,6 +379,12 @@ context still exceeds the budget afterwards, rendering omits the oldest tail
 entries, names their ids and requests Maintenance again. Memory means only the
 LLM Wiki documents, outside these sections.
 
+An Operation that reads a file or a page records the version it read, and
+entries and WorkItem results keep the versions they rest on. An effect or
+`item.complete` with `based_on=[...]` commits only while those versions are
+current; otherwise it raises `StaleSource` and does nothing
+([source versions](architecture/tool-kernel-execution-model.md#source-versions)).
+
 ### Execution evidence
 
 A CodeRun settles `succeeded`, `failed`, `cancelled`, `interrupted` or

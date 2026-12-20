@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
 from perdura.abi.execution.python_value import PythonValueTransfer
@@ -73,6 +74,11 @@ class OnSyscallCallback(Protocol):
         opts out of the early-carry optimization and loses nothing: every such
         write still lands with the Step's `exec_result`.
         """
+
+    async def record_source_reads(
+        self, *, step_id: StepId, captured: CapturedSourceReads
+    ) -> None:
+        """Record the versions of the files a CodeRun read."""
 
 
 class SyscallHandlerStepAbort(Exception):

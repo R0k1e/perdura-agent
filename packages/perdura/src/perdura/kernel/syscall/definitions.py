@@ -23,6 +23,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.syscall.commands import (
+    RECORD_SOURCE_READS,
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -31,6 +32,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
+    RecordSourceReads,
     RecordSyscallAuthorization,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
@@ -45,6 +47,7 @@ from perdura.kernel.syscall.commands import (
     decide_record_failure,
     decide_record_outcome_unknown,
     decide_record_request,
+    decide_record_source_reads,
     decide_record_success,
     decide_record_timed_out,
 )
@@ -158,6 +161,14 @@ class _Decision:
                 command,
                 origin_is_active=self.dependencies.active_origin_validator(
                     command, state
+                ),
+            )
+        if isinstance(command, RecordSourceReads):
+            return decide_record_source_reads(
+                command,
+                selected,
+                origin_is_active=self.dependencies.active_origin_validator(
+                    command.request, state
                 ),
             )
         if isinstance(command, RecordSyscallSuccess):
@@ -448,6 +459,12 @@ def syscall_command_definitions(
 ) -> tuple[CommandDefinition, ...]:
     specifications = (
         (RECORD_SYSCALL_REQUEST, RecordSyscallRequest, (SYSCALL_REQUESTED,), None),
+        (
+            RECORD_SOURCE_READS,
+            RecordSourceReads,
+            (SYSCALL_REQUESTED, SYSCALL_EXECUTION_STARTED, SYSCALL_SUCCEEDED),
+            None,
+        ),
         (
             RECORD_STEP_DECISION_REQUEST,
             RecordStepDecisionRequest,

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationOrigin,
@@ -54,6 +55,7 @@ from perdura.kernel.syscall.messages import (
     SyscallRequested,
     SyscallSettledInError,
     SyscallSucceeded,
+    reduce_syscall_message,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -83,6 +85,7 @@ RECORD_SYSCALL_FAILURE = CommandName("syscall.record_failure")
 RECORD_SYSCALL_OUTCOME_UNKNOWN = CommandName("syscall.record_outcome_unknown")
 RECORD_SYSCALL_TIMED_OUT = CommandName("syscall.record_timed_out")
 RECORD_SYSCALL_CANCELLED = CommandName("syscall.record_cancelled")
+RECORD_SOURCE_READS = CommandName("syscall.record_source_reads")
 
 
 class RecordSyscallRequest(BaseModel):
@@ -198,6 +201,7 @@ class _VisibleSyscallTerminal(BaseModel):
 
 class RecordSyscallSuccess(_VisibleSyscallTerminal):
     result: SyscallResult
+    sources: tuple[SourceRead, ...] = ()
 
 
 class RecordSyscallExecutionStarted(BaseModel):
@@ -217,6 +221,17 @@ class RecordSyscallAuthorization(BaseModel):
     authorization: OperationAuthorization
     message_id: MessageId
     occurred_at: OccurredAt
+
+
+class RecordSourceReads(BaseModel):
+    """Record reads a CodeRun already made, as one finished Operation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    request: RecordSyscallRequest
+    sources: tuple[SourceRead, ...] = Field(min_length=1)
+    started_message_id: MessageId
+    settled_message_id: MessageId
 
 
 class _RecordSyscallSettlementError(_VisibleSyscallTerminal):
@@ -289,6 +304,7 @@ def decide_record_success(
             result=command.result,
             shell_execution=command.shell_execution,
             value_ref=result_value_ref(operation.request.name, command.result.value),
+            sources=command.sources,
         ),
         caused_by=operation.request_message_id,
         content_authority=MessageAuthority.RUNTIME,
@@ -297,6 +313,39 @@ def decide_record_success(
         command, state, internal=message, payload=visible_payload
     )
     return (message,) if visible is None else (message, visible)
+
+
+def decide_record_source_reads(
+    command: RecordSourceReads,
+    state: OperationState,
+    *,
+    origin_is_active: bool,
+) -> tuple[Message, ...]:
+    """Request, start and settle one read Operation in a single commit."""
+
+    request = command.request
+    requested = decide_record_request(request, origin_is_active=origin_is_active)
+    for message in requested:
+        state = reduce_syscall_message(state, message)
+    started = decide_record_execution_started(
+        RecordSyscallExecutionStarted(
+            operation_id=request.operation_id,
+            message_id=command.started_message_id,
+            occurred_at=request.occurred_at,
+        ),
+        state,
+    )
+    settled = decide_record_success(
+        RecordSyscallSuccess(
+            operation_id=request.operation_id,
+            message_id=command.settled_message_id,
+            occurred_at=request.occurred_at,
+            result=SyscallResult(value={}),
+            sources=command.sources,
+        ),
+        state,
+    )
+    return (*requested, *started, *settled)
 
 
 def decide_record_authorization(
@@ -498,6 +547,7 @@ def _message(
 
 
 __all__ = [
+    "RECORD_SOURCE_READS",
     "RECORD_SYSCALL_AUTHORIZATION",
     "RECORD_SYSCALL_CANCELLED",
     "RECORD_SYSCALL_EXECUTION_STARTED",
@@ -506,6 +556,7 @@ __all__ = [
     "RECORD_SYSCALL_REQUEST",
     "RECORD_SYSCALL_SUCCESS",
     "RECORD_SYSCALL_TIMED_OUT",
+    "RecordSourceReads",
     "RecordSyscallAuthorization",
     "RecordSyscallCancelled",
     "RecordSyscallExecutionStarted",
@@ -520,6 +571,7 @@ __all__ = [
     "decide_record_failure",
     "decide_record_outcome_unknown",
     "decide_record_request",
+    "decide_record_source_reads",
     "decide_record_success",
     "decide_record_timed_out",
 ]
