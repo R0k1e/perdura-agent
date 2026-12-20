@@ -145,8 +145,9 @@ class RunNamingInference:
             deadline=deadline,
             stream_idle_timeout_seconds=self.inference().retry.stream_idle_timeout_seconds,
             model_name=model_id,
+            # Its diagnostics name no Run: a Run's own are the model requests
+            # it waits on, and nothing waits on its name.
             context_id=run.invocation.context_id,
-            run_id=run.invocation.run_id,
         )
 
 

@@ -157,6 +157,11 @@ class RuntimeDiagnosticSink(Protocol):
 class RuntimeDiagnosticReads(Protocol):
     """The recorded diagnostics of one owner, newest first."""
 
+    @property
+    def host_runtime_id(self) -> str | None:
+        """The Host run that records here now."""
+        ...
+
     def list_records(
         self,
         *,
@@ -219,13 +224,18 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
     def latest_inference_record(
         self, context_id: ContextId, run_id: RunId
     ) -> RuntimeDiagnosticRecord | None:
-        """The newest diagnostic recorded for one Inference, if a readable store holds one."""
+        """The newest diagnostic this Host run recorded for one Inference, if any.
+
+        A request an earlier Host run was making ended with that Host.
+        """
 
         reads = self._reads
         if reads is None:
             return None
         records = reads.list_records(context_id=context_id, run_id=run_id, limit=1)
-        return records[0] if records else None
+        if not records or records[0].host_runtime_id != reads.host_runtime_id:
+            return None
+        return records[0]
 
 
 class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
@@ -260,7 +270,7 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
                 f"actual={retention_max_records!r} db_path={db_path!s}"
             )
         self._db_path = db_path
-        self._host_runtime_id = host_runtime_id
+        self.host_runtime_id = host_runtime_id
         self._host_column = _HOST_RUN_COLUMN
         self._storage_guard = storage_guard
         self._read_only = read_only
@@ -311,7 +321,7 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
                             None
                             if diagnostic.context_id is None
                             else str(diagnostic.context_id),
-                            self._host_runtime_id,
+                            self.host_runtime_id,
                         ),
                     )
                     if overflow > 0:
