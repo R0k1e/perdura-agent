@@ -23,12 +23,6 @@ _ABSENT = {
     "suspend": "Code simply ends; a new message starts the next inference.",
     "show": "Code cannot show a file or an image yet; print what you need to read.",
     **dict.fromkeys(
-        ("shell.new_session", "shell.sudo"),
-        "Code has no shell session yet; await shell.external(argv) runs one command.",
-    ),
-    "browser": "Code has no browser yet; web.request and web.search read pages.",
-    "mcp": "Code cannot reach MCP servers yet.",
-    **dict.fromkeys(
         ("events.source.file", "events.source.webhook", "events.webhook"),
         "Code cannot subscribe to files or webhooks yet; "
         "timers, messages and WorkItems are available.",

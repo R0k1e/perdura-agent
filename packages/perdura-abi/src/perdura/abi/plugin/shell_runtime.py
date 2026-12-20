@@ -180,14 +180,18 @@ class BoundedShellCapture(Protocol):
 
 
 @dataclass(frozen=True)
-class StepShellLaunchOwner:
-    """The admitted Run whose Step acquires a persistent receiver."""
+class AgentShellLaunchOwner:
+    """The Agent that acquires a persistent receiver for its Context.
 
-    run_id: RunId
+    A Step names its Run; code names none, and its receivers serve every
+    CodeRun of the Context.
+    """
+
+    run_id: RunId | None
 
 
 ContextShellLaunchOwner = AppPortOperationOrigin
-ShellLaunchOwner = StepShellLaunchOwner | ContextShellLaunchOwner
+ShellLaunchOwner = AgentShellLaunchOwner | ContextShellLaunchOwner
 
 
 class ShellLaunchContext(ExecutionFileAdmission, Protocol):

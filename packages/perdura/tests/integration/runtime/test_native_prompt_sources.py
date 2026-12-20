@@ -196,7 +196,7 @@ found = [name for name in names["tools"] if resolved(name)]
 _EVERY_ACCOUNT = """\
 documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
 said = {}
-for name in ("browser.create", "suspend", "shell.new_session", "events.webhook"):
+for name in ("suspend",):
     first, *rest = name.split(".")
     try:
         target = globals()[first]
@@ -260,12 +260,8 @@ async def test_the_catalog_names_exactly_what_code_can_call(
             named, documented, said = json.loads((workspace / "asked.json").read_text())
             assert named == found
             assert set(found) <= set(documented)
-            assert not [name for name in documented if name.startswith("browser.")]
-            for name, sentence in said.items():
-                assert sentence.startswith(
-                    f"{name.partition('.create')[0]} is not available to code."
-                )
-            assert len(said) == 4
+            assert "suspend" not in documented
+            assert said["suspend"].startswith("suspend is not available to code.")
 
 
 async def test_a_changing_clock_leaves_the_cached_context_unchanged(

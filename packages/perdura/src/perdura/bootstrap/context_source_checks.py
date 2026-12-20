@@ -70,9 +70,25 @@ def context_task_network(
     boundary: ResolvedProcessBoundary,
     dotenv: CapturedTaskDotenv,
 ) -> TaskEgressAuthority:
-    """The network route this Context's own code uses."""
+    """The network route this Context's own code uses.
+
+    A session code opened, such as a browser page or a shell, reaches the
+    network through it under the Context's current permissions.
+    """
 
     return TaskEgressAuthority(
+        admission=ContextNetworkAdmission(
+            context_id=policy.context_id,
+            approval_grants=runtime.approval_grants,
+            contexts=runtime.contexts,
+            live_permissions=RunLivePermissionFactory(
+                runtime.contexts,
+                runtime.configurations,
+                runtime.coordinator,
+                runtime.authorities.filesystems,
+            ).for_context(policy.context_id),
+            resource_is_open=lambda: True,
+        ),
         instance_id=policy.instance_id,
         task_environment=build_task_process_environment(
             host_environment=runtime.host_environment,
@@ -87,39 +103,19 @@ def context_task_network(
     )
 
 
-def page_reader(
-    runtime: ContextPythonRuntimeFactory,
-    context_id: ContextId,
-    network: TaskEgressAuthority,
-) -> ReadPage:
+def page_reader(network: TaskEgressAuthority) -> ReadPage:
     """Ask a page for its version under the Context's permissions.
 
     It never asks a person: a page the Context may not read now cannot be
     checked.
     """
 
-    permissions = RunLivePermissionFactory(
-        runtime.contexts,
-        runtime.configurations,
-        runtime.coordinator,
-        runtime.authorities.filesystems,
-    ).for_context(context_id)
-    egress = network.with_admission(
-        ContextNetworkAdmission(
-            context_id=context_id,
-            approval_grants=runtime.approval_grants,
-            contexts=runtime.contexts,
-            live_permissions=permissions,
-            resource_is_open=lambda: True,
-        )
-    )
-
     async def read(source: SourceRead) -> SourceVersion | None:
         # The Web plugin owns HTTP, and is first needed by a page that was read.
         pages: ModuleType = import_module("perdura.plugins.builtin.web.source_version")
         try:
             return await pages.current_page_version(
-                source, egress, timeout_seconds=PAGE_CHECK_SECONDS
+                source, network, timeout_seconds=PAGE_CHECK_SECONDS
             )
         except pages.PageVersionUnavailable as error:
             raise SourceUnavailable(str(error)) from error
@@ -292,9 +288,7 @@ async def changed_context_sources(
         return ()
     owner = state.record.context_id
     files = await host_context_files(runtime, owner)
-    return await changed_sources(
-        state, files.read_source, page_reader(runtime, owner, files.network)
-    )
+    return await changed_sources(state, files.read_source, page_reader(files.network))
 
 
 __all__ = [

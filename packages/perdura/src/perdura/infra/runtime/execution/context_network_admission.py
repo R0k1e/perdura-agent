@@ -54,6 +54,18 @@ class ContextNetworkAdmission:
             resource_is_open,
         )
 
+    def resource_background(
+        self, resource_is_open: Callable[[], bool]
+    ) -> ContextNetworkAdmission:
+        return self.while_open(resource_is_open)
+
+    def live_or_resource_background(
+        self, resource_is_open: Callable[[], bool]
+    ) -> ContextNetworkAdmission:
+        """A Context's own call and its resource share the Context's authority."""
+
+        return self.while_open(resource_is_open)
+
     async def require_permissions(
         self,
         requirements: tuple[PermissionRequirement, ...],

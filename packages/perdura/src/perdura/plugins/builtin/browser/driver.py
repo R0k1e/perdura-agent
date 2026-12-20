@@ -540,7 +540,7 @@ class BrowserResource(FDResource):
         processes: LaunchedProcesses,
         browser_id: str,
         context_id: str,
-        authorization_execution_id: str,
+        authorization_run_id: RunId | None,
         on_close: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._playwright = playwright
@@ -552,7 +552,7 @@ class BrowserResource(FDResource):
         self._processes = processes
         self.browser_id: str = browser_id
         self.context_id: str = context_id
-        self.authorization_execution_id = authorization_execution_id
+        self.authorization_run_id = authorization_run_id
         self.created_at: float = time.time()
         self.last_activity_at: float = self.created_at
         self._on_close = on_close
@@ -563,12 +563,12 @@ class BrowserResource(FDResource):
         self.navigation_policy = BrowserNavigationPolicy()
 
     def refresh_authority(
-        self, egress: NetworkEgressPort, *, execution_id: str
+        self, egress: NetworkEgressPort, *, run_id: RunId | None
     ) -> None:
         """Use this call's authority while retaining the Context's resource."""
 
         self._network_proxy.refresh_authority(egress)
-        self.authorization_execution_id = execution_id
+        self.authorization_run_id = run_id
 
     def page(self, page_id: str) -> Page:
         live = self._pages.get(page_id)
@@ -775,16 +775,13 @@ class BrowserDriver(ResourceDriver):
         }
     )
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         """Every live browser session held by this Context, across executions.
 
         Pages are not listed. A session adopts pages no Handle ever named, a
         popup among them, so a page ends with its session or by its own close.
         """
 
-        del run_id
         return tuple(
             HeldResource(
                 handle_type=BrowserSession.contract.handle_type,
@@ -795,11 +792,10 @@ class BrowserDriver(ResourceDriver):
         )
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        """Close one browser session `held_by` returned for the same Task."""
+        """Close one browser session `held_by` returned for the same Context."""
 
-        del run_id
         browser_id = str(dict(resource.identity)["browser_id"])
         held = self._sessions.get(browser_id)
         if held is None or held.context_id != str(context_id):
@@ -1331,7 +1327,7 @@ class BrowserDriver(ResourceDriver):
             # no longer a live source.
             resource.refresh_authority(
                 _require_network_egress(ctx),
-                execution_id=str(ctx.run_id or ""),
+                run_id=ctx.run_id,
             )
         await resource.navigation_policy.check(page)
         root = page
@@ -1737,9 +1733,7 @@ class BrowserDriver(ResourceDriver):
                     f"owner_context_id={existing.context_id!r}, "
                     f"current_run_id={current_run_id!r}"
                 )
-            existing.refresh_authority(
-                _require_network_egress(ctx), execution_id=current_run_id
-            )
+            existing.refresh_authority(_require_network_egress(ctx), run_id=ctx.run_id)
             logger.debug(
                 f"[browser] reconnected run_id={current_run_id!r} browser_id={browser_id!r}"
             )
@@ -1764,7 +1758,7 @@ class BrowserDriver(ResourceDriver):
             processes,
             new_id,
             str(ctx.context_id or ""),
-            current_run_id,
+            ctx.run_id,
         )
         await resource.navigation_policy.install(context)
         await context.route(
@@ -1863,16 +1857,12 @@ class BrowserDriver(ResourceDriver):
         browser_id = str(args.get("browser_id") or "")
         if not browser_id:
             raise ValueError("browser.close: browser_id is required")
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("browser.close: run_id is required")
         if not self._is_authorized_browser_identity_access(
             str(ctx.context_id), browser_id
         ):
             raise RuntimeError(
                 "[BrowserDriver] live session access denied: "
-                f"browser_id={browser_id!r}, "
-                f"current_run_id={current_run_id!r}"
+                f"browser_id={browser_id!r}, context_id={ctx.context_id!r}"
             )
         resource = self._sessions.get(browser_id)
         self._end_session(browser_id, SessionState.CLOSED)
@@ -1953,7 +1943,7 @@ class BrowserDriver(ResourceDriver):
         processes: LaunchedProcesses,
         browser_id: str,
         context_id: str,
-        authorization_execution_id: str,
+        authorization_run_id: RunId | None,
     ) -> BrowserResource:
         browser.on("disconnected", lambda *_args: self._on_disconnected(browser_id))
         return BrowserResource(
@@ -1964,7 +1954,7 @@ class BrowserDriver(ResourceDriver):
             processes,
             browser_id,
             context_id,
-            authorization_execution_id,
+            authorization_run_id,
             on_close=self._remove_session,
         )
 

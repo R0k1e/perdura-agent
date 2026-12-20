@@ -8,6 +8,7 @@ from secrets import token_hex
 from typing import Never, Protocol
 
 from anyio import CancelScope, Lock, to_thread
+from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import (
     ContextCaller,
@@ -780,9 +781,7 @@ class ContextCodeEffects:
         """Refuse a call when a page it rests on changed. Asks the pages."""
 
         if self.basis is not None:
-            await self.basis.require_pages(
-                page_reader(self.runtime, self.context_id, self.network)
-            )
+            await self.basis.require_pages(page_reader(self.network))
 
     async def _confirm_sources_held(self) -> None:
         """Refuse the effect about to commit when a source it rests on changed."""
@@ -1309,8 +1308,10 @@ class _ResidentCodeRuns:
         owner: ContextId,
         value_limit: int,
         is_current: Callable[[ContextState], Awaitable[bool]],
+        close_sessions: Callable[[], Awaitable[None]],
     ) -> None:
         self._is_current = is_current
+        self._close_sessions = close_sessions
         self._value_limit = value_limit
         self._execute = execute
         self._process = process
@@ -1373,6 +1374,9 @@ class _ResidentCodeRuns:
 
     async def is_current(self, state: ContextState) -> bool:
         return await self._is_current(state)
+
+    async def close_sessions(self) -> None:
+        await self._close_sessions()
 
 
 def _started_with(
@@ -1755,6 +1759,33 @@ class ContextCodeRuntimeFactory:
                         or "This code has the narrower permissions of its request.",
                     )
 
+            async def close_sessions() -> None:
+                async with runtime.coordinator.hold():
+                    state = await runtime.contexts.current(owner)
+                    configuration = await runtime.configurations.configuration_for_held(
+                        state
+                    )
+                    lineage = (
+                        await runtime.configurations.runtime_file_policy(state)
+                    ).lineage
+                index = runtime.configurations.runtime_for(
+                    configuration
+                ).resource_authority_index
+                chain = contribution_owner_chain(
+                    context_lineage=tuple(node.context_id for node in lineage.nodes)
+                )
+                for authority in index.session_authorities(chain=chain):
+                    for resource in authority.held_by(context_id=owner):
+                        try:
+                            await authority.release_held(resource, context_id=owner)
+                        except Exception:
+                            logger.exception(
+                                "An idle session could not be closed; "
+                                "context_id={} handle_type={}",
+                                owner,
+                                resource.handle_type,
+                            )
+
             yield _ResidentCodeRuns(
                 ResidentCodeRunExecutor(
                     owner, process, values, runtime.clock, context_binding, file_limit
@@ -1765,6 +1796,7 @@ class ContextCodeRuntimeFactory:
                 owner,
                 runtime.security.max_var_value_len,
                 started_as_now,
+                close_sessions,
             )
         finally:
             with CancelScope(shield=True):

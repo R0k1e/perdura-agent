@@ -99,7 +99,7 @@ from perdura.abi.plugin.web_search_configuration import project_web_search_confi
 from perdura.abi.tool.handle_status import SessionState
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
@@ -507,20 +507,18 @@ class DeferredRegistrar:
             return registrar.recorded_end(identity, context_id=context_id)
         return None
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         registrar = self._runtime.acquired
-        if isinstance(registrar, RunResourceAuthority):
-            return registrar.held_by(context_id=context_id, run_id=run_id)
+        if isinstance(registrar, HeldSessionAuthority):
+            return registrar.held_by(context_id=context_id)
         return ()
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
         registrar = self._runtime.acquired
-        if isinstance(registrar, RunResourceAuthority):
-            await registrar.release_held(resource, context_id=context_id, run_id=run_id)
+        if isinstance(registrar, HeldSessionAuthority):
+            await registrar.release_held(resource, context_id=context_id)
 
 
 @runtime_checkable
