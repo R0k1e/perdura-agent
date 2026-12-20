@@ -32,6 +32,8 @@ from perdura.kernel.instance.plugins import (
     InstancePluginActivation,
     InstancePluginConfiguration,
     InstancePluginSelection,
+    RefusedInstancePluginConfiguration,
+    StoredInstancePluginConfiguration,
 )
 from perdura.kernel.instance.settings_models import (
     InstanceModelRecord,
@@ -158,9 +160,12 @@ INSTANCE_PLUGIN_BINDING = keyed_partition_contract(
     PluginBinding,
     lambda binding: actor_state_record_key(str(binding.name)),
 )
-INSTANCE_PLUGIN_CONFIGURATION = keyed_partition_contract(
+INSTANCE_PLUGIN_CONFIGURATION = adapted_partition_contract(
     ActorStatePartition.INSTANCE_PLUGIN_CONFIGURATION,
-    InstancePluginConfiguration,
+    StoredInstancePluginConfiguration,
+    TypeAdapter[InstancePluginConfiguration | RefusedInstancePluginConfiguration](
+        StoredInstancePluginConfiguration
+    ),
     lambda configuration: actor_state_record_key(str(configuration.name)),
 )
 INSTANCE_PLUGIN_SELECTION = keyed_partition_contract(

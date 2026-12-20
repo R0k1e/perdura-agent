@@ -27,6 +27,7 @@ from perdura.app.config.service import ConfigService
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_builtin_upgrade import settled_run_configuration
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
@@ -287,6 +288,9 @@ async def compose_context_owners(
         materializer=context_packages,
         security=runtime.host_security,
         security_stamp=lambda: runtime.state.settings,
+        settled_run=lambda run: settled_run_configuration(
+            run, registry=registry, catalog=runtime.state.plugins
+        ),
     )
 
     async def authorize_plugin_ui(

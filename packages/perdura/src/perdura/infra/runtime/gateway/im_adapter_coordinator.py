@@ -108,12 +108,18 @@ class IMAdapterConfigPort(Protocol):
         self, profile: GatewayProfile
     ) -> IMAccountPermissionIdentity | None: ...
 
+    def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool: ...
 
     def credential_fingerprint(self, profile: GatewayProfile) -> str: ...
 
     @property
     def secret_resolver(self) -> SecretResolverPort: ...
+
+
+class IMAccountNotConfigured(ValueError):
+    """An account is recorded, but no accepted configuration connects it."""
 
 
 class IMIngressPort(Protocol):
@@ -154,6 +160,20 @@ class GatewayProfileCredentialPort(Protocol):
     """
 
     def credential_fingerprint(self, profile: GatewayProfile) -> str: ...
+
+
+@runtime_checkable
+class GatewayProfileConfigurationPort(Protocol):
+    """Optional builder capability: why a profile has nothing to connect with."""
+
+    def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
+
+
+@runtime_checkable
+class GatewayProfileSettingsPort(Protocol):
+    """Optional builder capability: what a profile would be started with."""
+
+    def saved_settings(self, profile: GatewayProfile) -> object: ...
 
 
 @runtime_checkable
@@ -274,6 +294,17 @@ class RestoredIMAdapterBuilder(IMAdapterBuilder):
             connection_name=profile.connection_name,
         )
 
+    def missing_configuration(self, profile: GatewayProfile) -> str | None:
+        return self.config.missing_configuration(profile)
+
+    def saved_settings(self, profile: GatewayProfile) -> object:
+        if self.config.missing_configuration(profile) is not None:
+            return None
+        return (
+            self.config.credential_fingerprint(profile),
+            self.config.restored_config(profile),
+        )
+
     def is_enabled(self, profile: GatewayProfile) -> bool:
         return self.config.is_profile_enabled(profile)
 
@@ -291,6 +322,7 @@ class _Reconnect:
     """One background reconnect of a connection that failed as a whole."""
 
     profile: GatewayProfile
+    settings: object
     cancel_scope: anyio.CancelScope
 
 
@@ -400,6 +432,44 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._stop_reconnect(profile.profile_id)
         await self._connect(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
 
+    async def restore(self, profile: GatewayProfile) -> None:
+        """Start a saved account that the Host or its Context opens with.
+
+        A failure is stated on the account and left to the background
+        reconnect, so it holds back neither the opener nor other accounts.
+        """
+
+        pending = self._reconnects.get(profile.profile_id)
+        if pending is not None:
+            if pending.settings == self._saved_settings(profile):
+                return
+            # A person changed what is saved; it is tried without the delay.
+            self._stop_reconnect(profile.profile_id)
+        try:
+            await self._connect(profile)
+        except Exception as error:
+            if self.profile_status(profile.profile_id) is not (
+                GatewayProfileRuntimeStatus.FAILED
+            ):
+                raise
+            logger.warning(
+                "[gateway-runtime] account not restored; reconnecting in the "
+                "background platform={!r} profile={!r} exception_type={!r}",
+                profile.platform,
+                profile.connection_name,
+                type(error).__qualname__,
+            )
+            self._start_reconnect(
+                profile, f"connecting it failed ({type(error).__name__})"
+            )
+
+    def _saved_settings(self, profile: GatewayProfile) -> object:
+        return (
+            self._builder.saved_settings(profile)
+            if isinstance(self._builder, GatewayProfileSettingsPort)
+            else None
+        )
+
     async def _connect(self, profile: GatewayProfile, *, attempts: int = 1) -> None:
         async with self._profile_lock(profile.platform, profile.connection_name):
             await self._connect_serialized(profile, attempts=attempts)
@@ -412,6 +482,16 @@ class IMAdapterRuntime(IMTransportControlPort):
     async def _connect_serialized(
         self, profile: GatewayProfile, *, attempts: int
     ) -> None:
+        missing = (
+            self._builder.missing_configuration(profile)
+            if isinstance(self._builder, GatewayProfileConfigurationPort)
+            else None
+        )
+        if missing is not None:
+            # Only a person can configure the account again, so this is stated
+            # on the account and holds back neither the Host nor other accounts.
+            await self._state_not_configured(profile, missing)
+            return
         credentials = (
             self._builder.credential_fingerprint(profile)
             if isinstance(self._builder, GatewayProfileCredentialPort)
@@ -543,6 +623,27 @@ class IMAdapterRuntime(IMTransportControlPort):
                     ),
                 )
             raise
+
+    async def _state_not_configured(
+        self, profile: GatewayProfile, missing: str
+    ) -> None:
+        running = self._live.get(profile.profile_id)
+        if running is not None:
+            await self._close_live(running)
+        self._statuses[profile.profile_id] = GatewayProfileRuntimeStatus.FAILED
+        logger.warning(
+            "[gateway-runtime] profile not configured; skip connect "
+            "platform={!r} profile={!r} cause={!r}",
+            profile.platform,
+            profile.connection_name,
+            missing,
+        )
+        await self._report_failure_safely(
+            profile=profile,
+            generation_id=RuntimeGenerationId(uuid4().hex),
+            stage=GatewayProfileFailureStage.CONNECT,
+            error=IMAccountNotConfigured(missing),
+        )
 
     async def disconnect(self, *, platform: str, name: str) -> JsonObject:
         async with self._profile_lock(platform, name):
@@ -976,19 +1077,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             stage=stage,
             error=error,
         )
-        self._start_reconnect(live.profile, stage, error)
-
-    def _start_reconnect(
-        self,
-        profile: GatewayProfile,
-        stage: GatewayProfileFailureStage,
-        error: Exception,
-    ) -> None:
-        if self._closing or self._task_group is None:
-            return
-        self._stop_reconnect(profile.profile_id)
-        pending = _Reconnect(profile=profile, cancel_scope=anyio.CancelScope())
-        self._reconnects[profile.profile_id] = pending
         # The reason is composed, never the provider error's text: a
         # provider URL can carry the connection's credential.
         what = (
@@ -996,9 +1084,19 @@ class IMAdapterRuntime(IMTransportControlPort):
             if stage is GatewayProfileFailureStage.CONSUME
             else "accepting an inbound message failed"
         )
-        self._task_group.start_soon(
-            self._reconnect, pending, f"{what} ({type(error).__name__})"
+        self._start_reconnect(live.profile, f"{what} ({type(error).__name__})")
+
+    def _start_reconnect(self, profile: GatewayProfile, reason: str) -> None:
+        if self._closing or self._task_group is None:
+            return
+        self._stop_reconnect(profile.profile_id)
+        pending = _Reconnect(
+            profile=profile,
+            settings=self._saved_settings(profile),
+            cancel_scope=anyio.CancelScope(),
         )
+        self._reconnects[profile.profile_id] = pending
+        self._task_group.start_soon(self._reconnect, pending, reason)
 
     def _stop_reconnect(self, profile_id: GatewayProfileId) -> None:
         pending = self._reconnects.pop(profile_id, None)
@@ -1751,10 +1849,23 @@ class ScopedIMRuntimeSupervisor:
         *,
         owner: IMProfileOwner,
         operation_id: OperationId,
+        restoring: bool = False,
     ) -> None:
+        """Register and start one account.
+
+        A person's start reports its failure to the caller. `restoring` starts
+        a saved account with its Context, which goes on without it.
+        """
+
         if profile.owner != owner:
             raise ValueError("IM activation requires the exact committed profile owner")
         if owner.scope is OwnerScopeKind.INSTANCE:
+            if restoring:
+                await self._instance_sessions.register_profile(
+                    profile, operation_id=operation_id
+                )
+                await self._instance_transport.restore(profile)
+                return
             await self._instance_activator.activate(
                 profile,
                 owner=owner,
@@ -1770,7 +1881,10 @@ class ScopedIMRuntimeSupervisor:
                 await holder.sessions.register_profile(
                     profile, operation_id=operation_id
                 )
-                await holder.transport.connect(profile)
+                if restoring:
+                    await holder.transport.restore(profile)
+                else:
+                    await holder.transport.connect(profile)
         except Exception as error:
             # A closing Context retires the bindings and runtime this start
             # reads; whichever of those it hit first, the close is the cause.
@@ -2109,6 +2223,7 @@ class ScopedIMRuntimeSupervisor:
                     f"scoped-im-reconcile:{owner.scope.value}:"
                     f"{owner.owner_id}:{plugin_name}:{profile.name}"
                 ),
+                restoring=True,
             )
 
 

@@ -88,7 +88,7 @@ export const zhCNObservability = {
       contextOwnerFailed: { title: "工作区出错", sentence: "承载这个工作区的运行时出错了。" },
       contextResidencyFailed: { title: "工作区停止监听", sentence: "这个工作区停止监听它的事件和触发器。" },
       contextExecutionFailed: { title: "运行无法继续", sentence: "运行时无法继续这次运行。" },
-      builtinPinRetained: { title: "保留了旧版内置插件", sentence: "这个工作区仍在使用旧版本的内置插件。" },
+      builtinPinRetained: { title: "内置插件需要重新配置", sentence: "当前版本不接受这个工作区为内置插件保存的配置。原来的值已保留。" },
       sandboxRestart: { title: "运行环境已重启", sentence: "运行环境重启了。" },
       inferenceRetry: { title: "模型请求已重试", sentence: "一次模型请求失败后又重试了。" },
       inferenceRetryExhausted: { title: "模型请求重试已用完", sentence: "一次模型请求一直失败，直到重试次数用完。" },

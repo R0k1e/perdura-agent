@@ -32,7 +32,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId, RunId
 
 if TYPE_CHECKING:
@@ -147,8 +147,10 @@ class ContextRuntimeQueries:
         materializer: ContextRuntimeMaterializer,
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
+        settled_run: Callable[[RunRecord], ResolvedContext] | None = None,
     ) -> None:
         self._port = port
+        self._settled_run = settled_run
         self._security_stamp = security_stamp
         if security is None:
             self._security: Callable[[], HostSecurity] = HostSecurity
@@ -429,8 +431,19 @@ class ContextRuntimeQueries:
             )
             if run is None:
                 raise LookupError("Run does not belong to the requested Context")
-            configuration = run.configuration
+            configuration = self.run_configuration(run)
         return configuration
+
+    def run_configuration(self, run: RunRecord) -> ResolvedContext:
+        """The configuration one Run's own facts are read with.
+
+        An unfinished Run executes exactly what it saved. A settled one is only
+        read, with the Builtins the running Host ships.
+        """
+
+        if self._settled_run is None or run.phase not in SETTLED_RUN_PHASES:
+            return run.configuration
+        return self._settled_run(run)
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():

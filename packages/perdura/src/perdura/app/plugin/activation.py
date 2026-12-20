@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import TYPE_CHECKING, Protocol
 
+from loguru import logger
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.catalog import (
     PluginActivationResult,
@@ -23,6 +24,10 @@ from perdura.app.plugin.catalog import (
     _retired_builtin_binding_names,
     require_catalog_package_in,
 )
+from perdura.app.plugin.configuration import (
+    instance_config_provider_owner,
+    plugin_configuration_refusal,
+)
 from perdura.app.plugin.disable_policy import require_instance_deactivate_allowed
 from perdura.app.plugin_host.validation.model import PluginAppProfileRefused
 from perdura.kernel.instance.plugin_commands import (
@@ -31,6 +36,7 @@ from perdura.kernel.instance.plugin_commands import (
     BindInstancePlugin,
     UnbindInstancePlugin,
 )
+from perdura.kernel.instance.plugin_messages import RetainedPluginConfiguration
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -110,7 +116,12 @@ def plugin_activation_failure_details(
 async def reconcile_builtin_bindings(
     self: PluginUseCases, runtime: PluginCatalogRuntime
 ) -> None:
-    """Converge every Built-in Instance binding before Job admission resumes."""
+    """Converge every Built-in Instance binding before Job admission resumes.
+
+    A Builtin's content is part of the running Host, so a release changes it
+    without anyone choosing to. What a person configured for it goes on with
+    the shipped content, or is kept with the reason that content refuses it.
+    """
 
     catalog = self.catalog_packages(runtime)
     builtin_packages = tuple(
@@ -132,7 +143,8 @@ async def reconcile_builtin_bindings(
             self,
             runtime,
             package=package,
-            idempotency_key=IdempotencyKey(f"bootstrap:bind-builtin:{package.name}"),
+            idempotency_key=_builtin_bind_key(runtime, package.name),
+            configuration=_retained_builtin_configuration(self, runtime, package),
         )
     for name in _retired_builtin_binding_names(runtime, catalog):
         await _unbind_instance_package(
@@ -141,6 +153,56 @@ async def reconcile_builtin_bindings(
             name=name,
             idempotency_key=IdempotencyKey(f"bootstrap:unbind-builtin:{name}"),
         )
+
+
+def _builtin_bind_key(
+    runtime: PluginCatalogRuntime, name: PluginName
+) -> IdempotencyKey:
+    """One key per replaced binding: going back to earlier content binds again."""
+
+    previous = runtime.state.plugins.binding(name)
+    replaced = "" if previous is None else f":{previous.binding_message_id}"
+    return IdempotencyKey(f"bootstrap:bind-builtin:{name}{replaced}")
+
+
+def _retained_builtin_configuration(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    package: ResolvedCatalogPackage,
+) -> RetainedPluginConfiguration | None:
+    """Whether the shipped Builtin goes on with the configuration saved for it.
+
+    A name an admitted package held keeps nothing: that configuration was set
+    for other code.
+    """
+
+    plugins = runtime.state.plugins
+    previous = plugins.binding(package.name)
+    saved = plugins.stored_configuration(package.name)
+    if (
+        previous is None
+        or saved is None
+        or previous.content_digest == package.content_digest
+        or plugins.holds_package(package.name, previous.version)
+    ):
+        return None
+    refusal = plugin_configuration_refusal(
+        self._registry,
+        package,
+        saved.config,
+        provider_owner=instance_config_provider_owner(
+            self._registry, package.name, package.version
+        ),
+    )
+    if refusal is not None:
+        logger.warning(
+            "[plugin-upgrade] The shipped Plugin does not accept its saved "
+            "configuration; the values are kept and it needs configuration; "
+            "name={!r} cause={!r}",
+            package.name,
+            refusal,
+        )
+    return RetainedPluginConfiguration(refusal=refusal)
 
 
 async def dashboard_activate(
@@ -260,6 +322,7 @@ async def _bind_instance_package(
     *,
     package: ResolvedCatalogPackage,
     idempotency_key: IdempotencyKey,
+    configuration: RetainedPluginConfiguration | None = None,
 ) -> None:
     binding = runtime.state.plugins.binding(package.name)
     if binding is not None and (
@@ -283,6 +346,7 @@ async def _bind_instance_package(
                 name=package.name,
                 version=package.version,
                 content_digest=package.content_digest,
+                configuration=configuration,
                 message_id=derive_message_id(command_id, 0),
                 occurred_at=runtime.command_time(),
             ),

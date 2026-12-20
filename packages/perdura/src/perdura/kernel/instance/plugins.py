@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Self
+from typing import Annotated, Self
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.credential_admission import MessagingCredentialAdmission
@@ -26,6 +26,7 @@ from perdura.primitive.identities import (
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     model_validator,
 )
 
@@ -43,6 +44,29 @@ class InstancePluginConfiguration(BaseModel):
     config: ValidatedPluginConfig
     credential_admissions: tuple[MessagingCredentialAdmission, ...] = ()
     configuration_message_id: MessageId
+
+
+class RefusedInstancePluginConfiguration(BaseModel):
+    """A saved configuration the bound Builtin does not accept.
+
+    It keeps what the person set exactly as it was saved. Nothing runs with it:
+    the Plugin is shown as needing configuration with the refusal, until it is
+    configured again or a later release accepts the saved values.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: PluginName
+    config: ValidatedPluginConfig
+    credential_admissions: tuple[MessagingCredentialAdmission, ...] = ()
+    configuration_message_id: MessageId
+    refusal: str = Field(min_length=1)
+
+
+StoredInstancePluginConfiguration = Annotated[
+    InstancePluginConfiguration | RefusedInstancePluginConfiguration,
+    Field(union_mode="left_to_right"),
+]
 
 
 class InstancePluginSelection(BaseModel):
@@ -68,6 +92,7 @@ class InstancePluginState(BaseModel):
     refused_packages: tuple[RefusedPluginCatalogPackage, ...] = ()
     bindings: tuple[PluginBinding, ...] = ()
     configurations: tuple[InstancePluginConfiguration, ...] = ()
+    refused_configurations: tuple[RefusedInstancePluginConfiguration, ...] = ()
     selections: tuple[InstancePluginSelection, ...] = ()
     activations: tuple[InstancePluginActivation, ...] = ()
 
@@ -85,7 +110,9 @@ class InstancePluginState(BaseModel):
             raise ValueError(
                 "InstancePluginState requires one Backend binding per name"
             )
-        config_names = tuple(item.name for item in self.configurations)
+        config_names = tuple(
+            item.name for item in (*self.configurations, *self.refused_configurations)
+        )
         if len(config_names) != len(frozenset(config_names)):
             raise ValueError("InstancePluginState requires one config per PluginName")
         slots = tuple(selection.slot for selection in self.selections)
@@ -107,6 +134,12 @@ class InstancePluginState(BaseModel):
                 raise ValueError(
                     "InstancePluginState config must match the exact bound package"
                 )
+        if any(
+            refused.name not in binding_names for refused in self.refused_configurations
+        ):
+            raise ValueError(
+                "InstancePluginState refused configurations must name a bound Plugin"
+            )
         self._validate_definition_versions()
         return self
 
@@ -132,6 +165,14 @@ class InstancePluginState(BaseModel):
                 if package.name == name and package.version == version
             ),
             None,
+        )
+
+    def holds_package(self, name: PluginName, version: PluginVersion) -> bool:
+        """Whether one exact version was admitted, rather than shipped."""
+
+        return (
+            self.package(name, version) is not None
+            or self.refused_package(name, version) is not None
         )
 
     def resolves_to_no_package(
@@ -164,6 +205,23 @@ class InstancePluginState(BaseModel):
             (config for config in self.configurations if config.name == name), None
         )
         return record.config if record is not None else None
+
+    def refused_configuration(
+        self, name: PluginName
+    ) -> RefusedInstancePluginConfiguration | None:
+        return next(
+            (item for item in self.refused_configurations if item.name == name), None
+        )
+
+    def stored_configuration(
+        self, name: PluginName
+    ) -> InstancePluginConfiguration | RefusedInstancePluginConfiguration | None:
+        """What was saved for one Plugin, whether or not its binding accepts it."""
+
+        return next(
+            (item for item in self.configurations if item.name == name),
+            self.refused_configuration(name),
+        )
 
     def activation(self, name: PluginName) -> PluginActivationRecord | None:
         record = next((item for item in self.activations if item.name == name), None)
@@ -215,5 +273,7 @@ __all__ = [
     "InstancePluginSelection",
     "InstancePluginSelectionSlot",
     "InstancePluginState",
+    "RefusedInstancePluginConfiguration",
+    "StoredInstancePluginConfiguration",
     "validate_plugin_namespace_segment",
 ]
