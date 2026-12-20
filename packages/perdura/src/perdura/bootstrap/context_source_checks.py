@@ -7,10 +7,12 @@ from mimetypes import guess_type
 from pathlib import Path
 from types import ModuleType
 
+from perdura.abi.execution.network import NetworkEgressPort
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.source_version import SourceRead, SourceVersion
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
+from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
 from perdura.abi.plugin.resource import MediaType
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.persistence.context.layout import (
@@ -24,6 +26,7 @@ from perdura.infra.runtime.context_submission_files import (
     submitted_location,
 )
 from perdura.infra.runtime.execution.context_network_admission import (
+    CallNetworkAdmission,
     ContextNetworkAdmission,
 )
 from perdura.infra.runtime.execution.process_environment_preparation import (
@@ -59,7 +62,42 @@ from perdura.kernel.execution.inference_prompt import ChangedSource
 from perdura.kernel.run.runtime_projection import (
     with_run_security,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
+
+
+def context_network_admission(
+    runtime: ContextPythonRuntimeFactory, context_id: ContextId
+) -> ContextNetworkAdmission:
+    """What the Context's permissions admit now, without asking anyone."""
+
+    return ContextNetworkAdmission(
+        context_id=context_id,
+        approval_grants=runtime.approval_grants,
+        contexts=runtime.contexts,
+        live_permissions=RunLivePermissionFactory(
+            runtime.contexts,
+            runtime.configurations,
+            runtime.coordinator,
+            runtime.authorities.filesystems,
+        ).for_context(context_id),
+        resource_is_open=lambda: True,
+    )
+
+
+def call_network(
+    runtime: ContextPythonRuntimeFactory,
+    context_id: ContextId,
+    network: TaskEgressAuthority,
+    call: NetworkPermissionAdmission,
+    operation_id: OperationId,
+) -> NetworkEgressPort:
+    """The route of one call of code: its traffic asks through the call's card."""
+
+    return network.with_admission(
+        CallNetworkAdmission(
+            call, operation_id, context_network_admission(runtime, context_id)
+        )
+    )
 
 
 def context_task_network(
@@ -72,23 +110,12 @@ def context_task_network(
 ) -> TaskEgressAuthority:
     """The network route this Context's own code uses.
 
-    A session code opened, such as a browser page or a shell, reaches the
-    network through it under the Context's current permissions.
+    It admits under the Context's current permissions and never asks a person;
+    a call of code asks through its own card (`call_network`).
     """
 
     return TaskEgressAuthority(
-        admission=ContextNetworkAdmission(
-            context_id=policy.context_id,
-            approval_grants=runtime.approval_grants,
-            contexts=runtime.contexts,
-            live_permissions=RunLivePermissionFactory(
-                runtime.contexts,
-                runtime.configurations,
-                runtime.coordinator,
-                runtime.authorities.filesystems,
-            ).for_context(policy.context_id),
-            resource_is_open=lambda: True,
-        ),
+        admission=context_network_admission(runtime, policy.context_id),
         instance_id=policy.instance_id,
         task_environment=build_task_process_environment(
             host_environment=runtime.host_environment,

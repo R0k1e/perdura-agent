@@ -57,8 +57,10 @@ class _Conversation:
     context_id: str
     asked: list[str] = field(default_factory=list)
 
-    async def run(self, marker: str, code: str) -> CodeRunSettlement:
-        """Run the code of one request, answering each card it asks with Allow once."""
+    async def run(
+        self, marker: str, code: str, *, decision: str = "approve"
+    ) -> CodeRunSettlement:
+        """Run the code of one request, giving each card it asks `decision`."""
 
         count = len((await self.wait(lambda _: True, "the Context")).code_runs.settled)
         self.inference.answer_when(marker, execute_python_turn("Run it.", code))
@@ -80,19 +82,27 @@ class _Conversation:
             for card in sorted(unanswered):
                 answered.add(card)
                 self.asked.append(_asking(state)[card])
-                await self._allow_once(card)
+                await self._answer(card, decision)
 
-    async def _allow_once(self, card: MessageId) -> None:
+    async def _answer(self, card: MessageId, decision: str) -> None:
         answered = await self.host.http.post(
             f"/ui-api/v1/contexts/{self.context_id}/channels/messages/respond",
             json={
                 "channel_id": str(operator_channel_id(ContextId(self.context_id))),
                 "reply_to_message_id": str(card),
-                "response": {"intent": "approval", "decision": "approve"},
+                "response": {"intent": "approval", "decision": decision},
             },
             headers=headers(f"answer-{card}", f"answer-{card}"),
         )
         assert answered.status_code == 200, answered.text
+
+    async def turn_network_off(self) -> None:
+        response = await self.host.http.patch(
+            "/ui-api/v1/settings/instance",
+            json={"execution": {"network": False, "approval": "on-request"}},
+            headers=headers("network-off", "network-off"),
+        )
+        assert response.status_code == 200, response.text
 
     async def archive(self) -> None:
         state = await self.wait(lambda _: True, "the Context revision")
@@ -341,3 +351,48 @@ async def test_a_browser_serves_the_next_code_until_closed(
             )
             assert closed.outcome is CodeRunOutcome.SUCCEEDED, closed.traceback
             assert closed.value_excerpt == "'closed'"
+
+
+@pytest.mark.parametrize(
+    ("decision", "loads"),
+    [("approve", True), ("deny", False)],
+    ids=["allowed", "refused"],
+)
+async def test_a_browser_asks_once_for_a_host_it_may_not_reach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str, loads: bool
+) -> None:
+    with StreamingOrigin() as origin:
+        async with _conversation(tmp_path, monkeypatch) as conversation:
+            opened = await conversation.run(
+                "open-a-browser",
+                "session = await browser.create()\n"
+                "page = await session.new_page()\n"
+                "True",
+            )
+            assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
+            await conversation.turn_network_off()
+            went = await conversation.run(
+                "go-to-the-page",
+                "try:\n"
+                f"    await page.goto({origin.url('/hello')!r})\n"
+                "    told = 'loaded'\n"
+                "except Exception as failure:\n"
+                "    told = type(failure).__name__\n"
+                "told",
+                decision=decision,
+            )
+            assert conversation.asked == ["browser.page.goto"]
+            assert went.outcome is CodeRunOutcome.SUCCEEDED, went.traceback
+            if not loads:
+                assert went.value_excerpt != "'loaded'", went.value_excerpt
+                return
+            assert went.value_excerpt == "'loaded'"
+            # Allow once was this call's: reading the page is a call of its own.
+            read = await conversation.run(
+                "read-the-page", "await page.locator('body').inner_text()"
+            )
+            assert conversation.asked == [
+                "browser.page.goto",
+                "browser.locator.inner_text",
+            ]
+            assert read.value_excerpt == "'hello'", read.traceback

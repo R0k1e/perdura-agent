@@ -98,6 +98,7 @@ from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.code_run_kernel_context import code_run_kernel_context
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_source_checks import (
+    call_network,
     changed_context_sources,
     context_task_network,
     host_context_files,
@@ -693,7 +694,9 @@ class ContextCodeEffects:
                 security=self.security,
                 filesystem=self.publications.projection,
                 files=files,
-                network=self.network,
+                network=call_network(
+                    runtime, self.context_id, self.network, operations, operation_id
+                ),
                 deadline=deadline,
             )
             with (

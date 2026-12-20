@@ -12,21 +12,31 @@ it.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from perdura.abi.execution.verified_route import GrantedObject
+from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
 from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionRequirement,
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
+from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.infra.runtime.context_live_permissions import ContextOwnedPermissions
 from perdura.infra.runtime.object_grant import grant_objects, unwrap_grant
-from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
+from perdura.kernel.communication.interaction_commands import (
+    allowed_once_for_code_call,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.permissions import (
+    HostApprovalGrants,
+    bind_approval_grants,
+    note_allow_once,
+)
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 
 
 class ResidentContextStates(Protocol):
@@ -53,18 +63,6 @@ class ContextNetworkAdmission:
             self.live_permissions,
             resource_is_open,
         )
-
-    def resource_background(
-        self, resource_is_open: Callable[[], bool]
-    ) -> ContextNetworkAdmission:
-        return self.while_open(resource_is_open)
-
-    def live_or_resource_background(
-        self, resource_is_open: Callable[[], bool]
-    ) -> ContextNetworkAdmission:
-        """A Context's own call and its resource share the Context's authority."""
-
-        return self.while_open(resource_is_open)
 
     async def require_permissions(
         self,
@@ -111,4 +109,64 @@ class ContextNetworkAdmission:
                     self.context_id
                 ).record.permission_goal_epoch,
             )
+        )
+
+
+@dataclass(frozen=True)
+class CallNetworkAdmission:
+    """One call's own traffic, asked through that call's card.
+
+    A page or a process the call opened goes on under its Context's admission:
+    at once for the resource's own requests, and for the call's traffic once
+    the call is no longer live.
+    """
+
+    call: NetworkPermissionAdmission
+    operation_id: OperationId
+    context: ContextNetworkAdmission
+    falls_back: bool = False
+
+    def resource_background(
+        self, resource_is_open: Callable[[], bool]
+    ) -> ContextNetworkAdmission:
+        return self.context.while_open(resource_is_open)
+
+    def live_or_resource_background(
+        self, resource_is_open: Callable[[], bool]
+    ) -> CallNetworkAdmission:
+        return replace(
+            self, context=self.context.while_open(resource_is_open), falls_back=True
+        )
+
+    async def require_permissions(
+        self,
+        requirements: tuple[PermissionRequirement, ...],
+        *,
+        reason: str,
+        ownership: tuple[PermissionRequirement, ...] = (),
+    ) -> GrantedObject:
+        # A page's or a process's connection is served in its own task, where
+        # the Allow once its call took is not bound: read it from the card.
+        note_allow_once(
+            allowed_once_for_code_call(
+                self.context.contexts.resident_state(self.context.context_id),
+                self.operation_id,
+            )
+        )
+        try:
+            return await self.call.require_permissions(
+                requirements, reason=reason, ownership=ownership
+            )
+        except (
+            ContextAccessDenied,
+            ContextCommandRefused,
+            PermissionUnavailableError,
+        ) as refusal:
+            if not self.falls_back or (
+                isinstance(refusal, PermissionUnavailableError)
+                and refusal.reason is not PermissionUnavailableReason.SOURCE_NOT_LIVE
+            ):
+                raise
+        return await self.context.require_permissions(
+            requirements, reason=reason, ownership=ownership
         )
