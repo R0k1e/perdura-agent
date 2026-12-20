@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
@@ -24,7 +23,10 @@ from perdura.infra.persistence.context.layout import (
     context_media_inputs_root,
     context_runtime_root,
 )
-from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
+from perdura.infra.runtime.execution.live_step_context import (
+    FilesystemViewLookup,
+    LiveStepKernelContext,
+)
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
 )
@@ -34,11 +36,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import (
-    HeldFilesystemView,
-    NativeFilesystemViewUnavailable,
-)
-from perdura.infra.runtime.sandbox.process import SandboxProcess
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
@@ -47,21 +44,7 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.run.runtime_projection import with_run_security
-from perdura.primitive.identities import ContextId, InstanceId, PluginName, RunId
-
-
-@dataclass(frozen=True)
-class _ProcessFiles:
-    """The files the resident process of the calling code holds."""
-
-    process: SandboxProcess | None
-
-    def lookup(
-        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
-    ) -> HeldFilesystemView:
-        if self.process is None:
-            raise NativeFilesystemViewUnavailable("The code that asked has ended")
-        return self.process.publication_view()[0]
+from perdura.primitive.identities import ContextId, PluginName
 
 
 class _NoMemory:
@@ -86,7 +69,7 @@ async def code_run_kernel_context(
     policy: CurrentFilePolicy,
     security: RequestFlags,
     filesystem: ContextFilesystemProjection,
-    process: SandboxProcess | None,
+    files: FilesystemViewLookup,
     network: NetworkEgressPort | None,
     deadline: LocalDeadline,
 ) -> LiveStepKernelContext:
@@ -167,7 +150,7 @@ async def code_run_kernel_context(
         workdir=filesystem.workdir,
         private_root=filesystem.shared_root,
         filesystem_projection=filesystem,
-        filesystem_views=_ProcessFiles(process),
+        filesystem_views=files,
         file_policy_resolver=current_policy,
         execution_profile_resolver=compiled,
         publication_profile_resolver=lambda policy: (

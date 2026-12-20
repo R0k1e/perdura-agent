@@ -84,7 +84,6 @@ from perdura.infra.runtime.filesystem_grant import (
     grant_filesystem_route,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
-    HeldFilesystemView,
     HostFilesystemResources,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
@@ -131,12 +130,32 @@ class RunOwnedOperationBuilder(Protocol):
     ) -> RunOwnedOperationPort: ...
 
 
+class CallFilesystemView(Protocol):
+    """The files one execution holds, as a call prepares its targets."""
+
+    @property
+    def ownership(self) -> tuple[PermissionRequirement, ...]: ...
+
+    @property
+    def host_resources(self) -> HostFilesystemResources: ...
+
+    def prepare_target(
+        self,
+        path: str,
+        extent: FilesystemObjectExtent,
+        *,
+        follow_final_symlink: bool = True,
+    ) -> FilesystemTargetPort: ...
+
+    def prepare_creation(self, path: str) -> FilesystemCreationPort: ...
+
+
 class FilesystemViewLookup(Protocol):
     """Where a call finds the files its execution holds."""
 
     def lookup(
         self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
-    ) -> HeldFilesystemView: ...
+    ) -> CallFilesystemView: ...
 
 
 @dataclass(frozen=True)

@@ -50,12 +50,15 @@ from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_delegation import Attach
+from perdura.app.plugin_host.code_run_tool_surface import CODE_RUN_OPERATIONS
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
 from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.run.runtime_projection import (
@@ -65,6 +68,26 @@ from perdura.kernel.run.runtime_projection import (
 from perdura.primitive.identities import ContextId
 
 _READS = frozenset({ContextHostOperation.HISTORY, ContextHostOperation.CAPABILITIES})
+
+
+def require_available_to_code(
+    registry: PluginRegistry,
+    configuration: ResolvedContext,
+    name: str,
+    arguments: JsonObject,
+    *,
+    caller: ContextId,
+) -> None:
+    """Refuse a public call that no registered callable offers this Agent."""
+
+    if name not in CODE_RUN_OPERATIONS:
+        # Internal to ``me`` and Handles; its typed preparation decides.
+        return
+    availability = registry.resolve_syscall_availability(name)
+    if availability is None or not availability.allows(
+        configuration.layer, caller=caller, arguments=arguments
+    ):
+        raise ContextAccessDenied(f"{name} is not available to this Agent and target")
 
 
 @dataclass(frozen=True)
@@ -181,15 +204,13 @@ class CodeContextOperations:
         state = await self.operations.validate(operation.value, arguments)
         configurations = self.runtime.configurations
         configuration = await configurations.configuration_for_held(state)
-        availability = configurations.runtime_for(
-            configuration
-        ).registry.resolve_syscall_availability(operation.value)
-        if availability is not None and not availability.allows(
-            configuration.layer, caller=state.record.context_id, arguments=arguments
-        ):
-            raise ContextAccessDenied(
-                f"{operation.value} is not available to this Agent and target"
-            )
+        require_available_to_code(
+            configurations.runtime_for(configuration).registry,
+            configuration,
+            operation.value,
+            arguments,
+            caller=state.record.context_id,
+        )
         return state
 
     async def _is_own_held(self, target_id: ContextId) -> bool:
@@ -300,4 +321,4 @@ class CodeContextOperations:
             return page.response(request.context_id)
 
 
-__all__ = ["CodeContextOperations"]
+__all__ = ["CodeContextOperations", "require_available_to_code"]

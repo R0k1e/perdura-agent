@@ -2050,9 +2050,6 @@ class WebDownloadDriver(ResourceDriver):
                     "download_id": download_id,
                 },
             )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.download_cancel: run_id is required")
         operations = require_run_owned_operations(ctx)
         record = operations.handle_operation_record(operation_id)
         current_context_id = str(ctx.context_id or "")

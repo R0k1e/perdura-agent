@@ -32,7 +32,10 @@ from perdura.infra.runtime.execution.process_environment_preparation import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.host_file_read import authorized_host_file
+from perdura.infra.runtime.host_file_read import (
+    HostCallFiles,
+    authorized_host_file,
+)
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     require_published_storage,
 )
@@ -195,6 +198,11 @@ class HostContextFiles:
     constructor_roots: tuple[Path, ...]
     network: TaskEgressAuthority
     user_timezone: str | None
+
+    def call_files(self) -> HostCallFiles:
+        return HostCallFiles(
+            self.policy, self.projection, self.compiled, self.constructor_roots
+        )
 
     def read_source(self, path: str) -> bytes:
         """A file the Context read before, for a comparison of its version."""

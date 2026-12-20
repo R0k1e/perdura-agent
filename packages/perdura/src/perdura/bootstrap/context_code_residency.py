@@ -2,14 +2,13 @@
 
 import ast
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
-from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, NamedTuple, Never, Protocol
+from typing import NamedTuple, Never, Protocol
 
-from anyio import CancelScope, Lock, move_on_after, to_thread
+from anyio import CancelScope, Lock, to_thread
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
@@ -36,6 +35,7 @@ from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
     InteractionOperation,
+    OperationOperation,
 )
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
@@ -54,12 +54,11 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
-from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.work_operations import (
     WorkCancelRequest as DelegatedCancelRequest,
 )
-from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import (
@@ -100,10 +99,8 @@ from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionLevel,
     PermissionRequirement,
-    RuntimeResourcePermissionObject,
     is_person_answered_object,
 )
-from perdura.abi.plugin.secret_boundary import bound_secret_arguments
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
@@ -134,6 +131,7 @@ from perdura.app.context_delegation import (
     terminal_result,
 )
 from perdura.app.context_maintenance import request_maintenance
+from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
@@ -150,7 +148,10 @@ from perdura.app.prepared_communication_targets import (
     channel_target_requirements,
 )
 from perdura.app.work_result_files import SubmissionFile
-from perdura.bootstrap.code_context_operations import CodeContextOperations
+from perdura.bootstrap.code_context_operations import (
+    CodeContextOperations,
+    require_available_to_code,
+)
 from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.code_run_kernel_context import code_run_kernel_context
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
@@ -182,8 +183,8 @@ from perdura.infra.runtime.context_submission_files import (
     PreparedPublicationFile,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.code_run_download import CodeRunDownload
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
@@ -302,6 +303,7 @@ from perdura.kernel.context.operation_source import (
     calling_code,
     calls_left_by_code,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
@@ -358,10 +360,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
     work_item_id_forms,
 )
-from perdura.kernel.operation.records import (
-    NativeOperationRecord,
-    project_operation_result,
-)
 from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
@@ -376,6 +374,7 @@ from perdura.kernel.run.runtime_projection import (
     submitting_request,
     with_run_security,
 )
+from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -392,13 +391,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
-if TYPE_CHECKING:
-    from perdura.plugins.builtin.web.driver import (
-        PreparedDownloadStart,
-        WebDownloadDriver,
-    )
-    from perdura.plugins.tool.download_files import DownloadDestination
 
 _WORK_ITEM_MUTATIONS = frozenset(
     {CREATE_WORK, START_WORK, UPDATE_WORK, COMPLETE_WORK, CANCEL_WORK}
@@ -687,7 +679,11 @@ class _ChannelRequirements(NamedTuple):
 
 
 class PublicationFiles(Protocol):
-    """The files this Context may send, as its process or the Host sees them."""
+    """The files of this Context, as its process or the Host sees them."""
+
+    def call_files(self) -> AbstractContextManager[FilesystemViewLookup]:
+        """The files one call prepares its targets in."""
+        ...
 
     @property
     def projection(self) -> ContextFilesystemProjection: ...
@@ -706,6 +702,9 @@ class CodeCallOperations(Protocol):
 _SEND_REASON = "Send to every exact Channel counterpart before reading outgoing files"
 
 
+_DOWNLOAD = "web.download"
+_DOWNLOAD_CANCEL = "web.download_cancel"
+
 # The operations of code that the drivers carry out, as they do for a Step.
 _SHARED_OPERATIONS = frozenset(
     {
@@ -721,6 +720,9 @@ _SHARED_OPERATIONS = frozenset(
         ContextHostOperation.DELEGATE.value,
         ContextHostOperation.HISTORY.value,
         ContextHostOperation.CAPABILITIES.value,
+        OperationOperation.RESULT_READ.value,
+        _DOWNLOAD,
+        _DOWNLOAD_CANCEL,
     }
 )
 
@@ -777,7 +779,7 @@ class ContextCodeEffects:
     context_id: ContextId
     publications: PublicationFiles
     conversations: ContextConversationDispatcher
-    downloads: "WebDownloadDriver"
+    downloads: IVFSDispatcher
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
@@ -882,6 +884,14 @@ class ContextCodeEffects:
             policy = await self._file_policy(state)
             configuration = await runtime.configurations.configuration_for_held(state)
             selected = runtime.configurations.runtime_for(configuration)
+        try:
+            self._require_available(request, configuration, selected)
+        except PermissionError as refusal:
+            return RecordedSyscallFailure(
+                error=normalize_vfs_error(
+                    refusal, type(self).__name__, operation_id=operation_id
+                )
+            )
         operations = replace(
             await self.operations(operation_id, origin),
             sources=None
@@ -900,42 +910,89 @@ class ContextCodeEffects:
                 cancel_delegated=self._cancel_delegated,
             ),
         )
-        context = await code_run_kernel_context(
-            runtime,
-            request=request,
-            operations=operations,
-            contexts=CodeContextOperations(
+        with self.publications.call_files() as files:
+            context = await code_run_kernel_context(
                 runtime,
-                operations,
-                self.conversations,
-                self.creation,
-                self.capabilities,
-                self.security,
-                self._attacher,
-                _work_item_value,
-            ),
-            configuration=configuration,
-            policy=policy,
-            security=self.security,
-            filesystem=self.publications.projection,
-            process=self.process,
-            network=None,
-            deadline=deadline,
-        )
-        with (
-            nullcontext()
-            if self.crosses_effect_barrier(request.name)
-            else bind_effect_barrier(_already_started)
-        ):
-            return await BoundVfsSyscallExecutor(
-                dispatcher=selected.dispatcher, context_factory=lambda **_call: context
-            ).execute(
-                request,
-                operation_id=operation_id,
-                origin=origin,
-                step_id=step_id,
+                request=request,
+                operations=operations,
+                contexts=CodeContextOperations(
+                    runtime,
+                    operations,
+                    self.conversations,
+                    self.creation,
+                    self.capabilities,
+                    self.security,
+                    self._attacher,
+                    _work_item_value,
+                ),
+                configuration=configuration,
+                policy=policy,
+                security=self.security,
+                filesystem=self.publications.projection,
+                files=files,
+                network=self.network,
                 deadline=deadline,
             )
+            with (
+                nullcontext()
+                if self.crosses_effect_barrier(request.name)
+                else bind_effect_barrier(_already_started)
+            ):
+                return await BoundVfsSyscallExecutor(
+                    dispatcher=self._dispatcher(state, request, selected),
+                    context_factory=lambda **_call: context,
+                ).execute(
+                    request,
+                    operation_id=operation_id,
+                    origin=origin,
+                    step_id=step_id,
+                    deadline=deadline,
+                )
+
+    def _require_available(
+        self,
+        request: SyscallRequest,
+        configuration: ResolvedContext,
+        selected: ContextRuntimeView,
+    ) -> None:
+        require_available_to_code(
+            selected.registry,
+            configuration,
+            str(request.name),
+            validate_json_object_projection(
+                request.arguments, location="Arguments of a call of code"
+            ),
+            caller=self.context_id,
+        )
+        # The Host's own driver serves a download, so the Plugins this Context
+        # disabled are read here and not from the drivers it has.
+        if request.name == _DOWNLOAD and not any(
+            tool.qualified_name == _DOWNLOAD
+            for tool in selected.registry.build_context_tool_docs_snapshot(
+                configuration
+            ).tool_specs
+        ):
+            raise PermissionError(
+                "Web download is outside the current tool availability"
+            )
+
+    def _dispatcher(
+        self, state: ContextState, request: SyscallRequest, selected: ContextRuntimeView
+    ) -> IVFSDispatcher:
+        """The drivers of this call: a download of code belongs to the Host.
+
+        It outlives the process and the Run configuration that started it.
+        """
+
+        if request.name == _DOWNLOAD:
+            return self.downloads
+        if request.name == _DOWNLOAD_CANCEL and isinstance(request.arguments, dict):
+            target = state.operations.get(
+                OperationId(str(request.arguments.get("operation_id")))
+            )
+            if target is not None and target.run_id is None:
+                return self.downloads
+        return selected.dispatcher
 
     async def _resting_on(
         self, request: SyscallRequest, operation_id: OperationId
@@ -1050,57 +1107,6 @@ class ContextCodeEffects:
                         code=SyscallErrorCode("channel_send_refused"),
                         summary=str(refusal),
                         details={},
-                    )
-                )
-            return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name == "web.download":
-            try:
-                if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError("A download requires its current CodeRun")
-                value = await self._start_download(request, origin, operation_id)
-            except (OSError, ValueError) as refusal:
-                return RecordedSyscallFailure(
-                    error=normalize_vfs_error(
-                        refusal, type(self).__name__, operation_id=operation_id
-                    )
-                )
-            return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name == "web.download_cancel":
-            try:
-                if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError(
-                        "Download cancellation requires its current CodeRun"
-                    )
-                cancel = CodeDownloadCancel.model_validate(request.arguments)
-                async with self.runtime.coordinator.hold():
-                    target = await self._download_access_held(
-                        cancel.operation_id,
-                        origin,
-                        operation_id,
-                        resource_kind="web_download",
-                        level=PermissionLevel.READ_WRITE,
-                    )
-                value = validate_json_object_projection(
-                    await self.downloads.cancel_download(target, cancel.download_id),
-                    location="CodeRun download cancellation",
-                )
-            except (OSError, ValueError) as refusal:
-                return RecordedSyscallFailure(
-                    error=normalize_vfs_error(
-                        refusal, type(self).__name__, operation_id=operation_id
-                    )
-                )
-            return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name == "operation.result.read":
-            try:
-                if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError("A Handle read requires its current CodeRun")
-                read = CodeHandleRead.model_validate(request.arguments)
-                value = await self._read_handle_result(read, origin, operation_id)
-            except (PermissionError, ValueError) as refusal:
-                return RecordedSyscallFailure(
-                    error=normalize_vfs_error(
-                        refusal, type(self).__name__, operation_id=operation_id
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
@@ -1623,185 +1629,6 @@ class ContextCodeEffects:
                 parent_context_channel_id(send.context_id, self.context_id)
             ),
         }
-
-    async def _start_download(
-        self,
-        request: SyscallRequest,
-        origin: CodeRunOperationOrigin,
-        operation_id: OperationId,
-    ) -> JsonValue:
-        runtime = self.runtime
-        process = self.process
-        if process is None:
-            raise PermissionError("A download starts from running code")
-        projection = self.publications.projection
-        async with runtime.coordinator.hold():
-            state = await runtime.contexts.current(self.context_id)
-            configuration = await runtime.configurations.configuration_for_held(state)
-            policy = await self._file_policy(state)
-            registry = runtime.configurations.runtime_for(configuration).registry
-            visible = registry.build_context_tool_docs_snapshot(
-                configuration
-            ).tool_specs
-            if not any(
-                tool.module == "web" and tool.name == "download" for tool in visible
-            ):
-                raise PermissionError(
-                    "Web download is outside the current tool availability"
-                )
-            await self._confirm_sources_held()
-        arguments = validate_json_object_projection(
-            request.arguments, location="CodeRun download"
-        )
-        # Resolve the executable classes only after admission to the Web tool.
-        start_type: type[PreparedDownloadStart] = import_module(
-            "perdura.plugins.builtin.web.driver"
-        ).PreparedDownloadStart
-        destination_type: type[DownloadDestination] = import_module(
-            "perdura.plugins.tool.download_files"
-        ).DownloadDestination
-        start = start_type.from_request(
-            arguments,
-            context_id=self.context_id,
-            origin=origin,
-            operation_id=operation_id,
-        )
-        owner = CodeRunDownload(
-            self.context_id,
-            operation_id,
-            origin,
-            projection,
-            process,
-            runtime.contexts,
-            runtime.configurations,
-            runtime.coordinator,
-            runtime.authorities.commands,
-            lambda: runtime.catalog.state,
-            runtime.secret_backend,
-            runtime.clock,
-            runtime.deadline,
-            self.security,
-        )
-        resolved = await owner.resolve_secret_inputs(
-            arguments, registry.resolve_tool_secret_inputs("web.download")
-        )
-        destination = await destination_type.prepare(
-            str(projection.shared_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), owner
-        )
-        try:
-            with bound_secret_arguments(resolved):
-                return await self.downloads.start_download(
-                    start,
-                    destination,
-                    files=owner,
-                    operations=owner,
-                    network=self.network,
-                    instance_id=policy.instance_id,
-                    run_id=None,
-                )
-        finally:
-            destination.close()
-
-    async def _download_access_held(
-        self,
-        target_id: OperationId,
-        origin: CodeRunOperationOrigin,
-        operation_id: OperationId,
-        *,
-        resource_kind: str,
-        level: PermissionLevel,
-    ) -> NativeOperationRecord:
-        runtime = self.runtime
-        runtime.coordinator.require_held()
-        state = await runtime.contexts.current(self.context_id)
-        queue = state.code_runs
-        claim = queue.running_claim(origin.claim_message_id)
-        caller = state.current_operations.get(operation_id)
-        if (
-            state.record.lifecycle is not ContextLifecycle.OPEN
-            or state.record.paused
-            or claim is None
-            or claim.claim_id != origin.claim_message_id
-            or claim.goal_revision != queue.goal_revision.value
-            or caller is None
-            or caller.origin != origin
-            or caller.phase is not OperationPhase.EXECUTING
-        ):
-            raise PermissionError("Download access requires the active CodeRun")
-        target = state.current_operations.get(target_id)
-        if target is None:
-            target = (await runtime.contexts.snapshot(self.context_id)).operations.get(
-                target_id
-            )
-        if (
-            not isinstance(target, NativeOperationRecord)
-            or target.context_id != self.context_id
-            or target.request.name != "web.download"
-            or not isinstance(admission := target.host_admission, WebTransferAdmission)
-            or admission.code_run_claim_id is None
-            or admission.goal_epoch != state.record.permission_goal_epoch
-        ):
-            raise PermissionError(
-                "Download Handle belongs to another execution authority"
-            )
-
-        policy = await self._file_policy(state)
-        requirements = (
-            PermissionRequirement(
-                object=ContextPermissionObject(
-                    instance_id=policy.instance_id, context_id=self.context_id
-                ),
-                level=PermissionLevel.READ,
-            ),
-            PermissionRequirement(
-                object=RuntimeResourcePermissionObject(
-                    instance_id=policy.instance_id,
-                    context_id=self.context_id,
-                    resource_kind=resource_kind,
-                    resource_identity=str(target_id),
-                ),
-                level=level,
-            ),
-        )
-        decision = policy.resolve(requirements, ownership=requirements)
-        if not decision.permits_effect:
-            raise PermissionDeniedError(
-                tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                refusal=decision.refusal,
-            )
-        return target
-
-    async def _read_handle_result(
-        self,
-        read: CodeHandleRead,
-        origin: CodeRunOperationOrigin,
-        operation_id: OperationId,
-    ) -> JsonValue:
-        runtime = self.runtime
-
-        async def observe() -> NativeOperationRecord:
-            async with runtime.coordinator.hold():
-                return await self._download_access_held(
-                    read.operation_id,
-                    origin,
-                    operation_id,
-                    resource_kind="operation",
-                    level=PermissionLevel.READ,
-                )
-
-        subscription = runtime.contexts.subscribe(self.context_id)
-        try:
-            target = await observe()
-            if target.outcome is not None or read.settle_seconds == 0:
-                return project_operation_result(target)
-            with move_on_after(read.settle_seconds):
-                while target.outcome is None:
-                    await subscription.receive()
-                    target = await observe()
-            return project_operation_result(await observe())
-        finally:
-            with CancelScope(shield=True):
-                await subscription.aclose()
 
     async def _await_message_reply(
         self,

@@ -850,9 +850,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> PreparedEffectPort:
         if (
             ctx.context_id != self.context_id
-            or ctx.run_id != self.run_id
+            or ctx.run_id != self.origin_run_id
             or ctx.operation_id != self.operation_id
-            or ctx.step_id != self.step_id
+            or ctx.step_id != self.origin_step_id
             or ctx.instance_id != LOCAL_INSTANCE_ID
         ):
             raise ContextAccessDenied("Operation preparation has another caller")
