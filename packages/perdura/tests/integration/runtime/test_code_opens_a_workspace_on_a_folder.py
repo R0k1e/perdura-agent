@@ -242,6 +242,9 @@ async def test_a_folder_card_is_answered_and_used_after_a_host_restart(
             "I asked about the folder.",
             code_tool_turn("The folder is approved; open it.", opening),
             "It is open.",
+            # The approval may join the inference the interruption woke or
+            # start the next one.
+            "It stays open.",
         ),
     ) as inference:
         inference.answer_when(_OPENING, "I keep the notes.")
