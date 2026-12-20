@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
 from perdura.abi.notice.message import (
     EndpointMessageSource,
     MessageSource,
@@ -64,6 +64,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
+    SubscriptionId,
 )
 
 CHANGE_CONTEXT_PERMISSIONS = CommandName("context.change_permissions")
@@ -117,6 +118,7 @@ async def plan_ancestor_reviews(
     occurred_at: OccurredAt,
     snapshot: Callable[[ContextId], Awaitable[ContextState]],
     run_id: RunId | None,
+    subscription_id: SubscriptionId | None,
     applied_digest: Callable[[ContextId, CommandId], Awaitable[str | None]],
 ) -> tuple[tuple[ContextId, Command], ...]:
     """Build ancestor edits without submitting them.
@@ -155,11 +157,13 @@ async def plan_ancestor_reviews(
         if command is not None:
             planned.append((writer_id, command))
     if planned:
-        if run_id is None:
+        if subscription_id is not None:
             raise ContextCommandRefused(
                 "A subscription's approval does not change ancestor rules"
             )
-        require_current_approval_source(requesting, run_id)
+        require_current_approval_source(
+            requesting, run_id, request_message_id=request_message_id
+        )
     return tuple(planned)
 
 
@@ -201,7 +205,10 @@ async def complete_recorded_ancestor_reviews(
         return
     if (
         operation.context_id != state.record.context_id
-        or operation.run_id is None
+        or (
+            operation.run_id is None
+            and not isinstance(operation.origin, CodeRunOperationOrigin)
+        )
         or operation.phase
         not in {
             OperationPhase.REQUEST_COMMITTED,
@@ -256,6 +263,7 @@ async def complete_recorded_ancestor_reviews(
                 occurred_at=occurred_at,
                 snapshot=snapshot,
                 run_id=operation.run_id,
+                subscription_id=posted.content.subscription_id,
                 applied_digest=applied_digest,
             )
         except AuthorizationReviewConflict:

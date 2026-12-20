@@ -20,7 +20,6 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.plugin.channel import (
     ChannelOperation,
     ChannelSendIntent,
-    OperationCommunicationOrigin,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -46,8 +45,12 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.lifecycle_commands import ReopenContext
+from perdura.kernel.context.operation_source import (
+    CodeRunCaller,
+    operation_source,
+    validate_live_operation_permission_origin,
+)
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult
@@ -55,7 +58,13 @@ from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.syscall.commands import RECORD_SYSCALL_AUTHORIZATION
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OperationId,
+    RunId,
+)
 
 
 def require_recorded_call(
@@ -214,7 +223,7 @@ class LocalContextExecutionAccess:
             intent.model_dump(mode="json", exclude_unset=True),
         )
 
-    async def snapshot(self, caller: ContextCaller) -> ContextState:
+    async def snapshot(self, caller: ContextCaller | CodeRunCaller) -> ContextState:
         """Validate the canonical operation while the application holds admission.
 
         Provider commands use this. An operation that has not crossed the
@@ -227,7 +236,9 @@ class LocalContextExecutionAccess:
             refusal="Context call operation is not executing",
         )
 
-    async def preparation_state(self, caller: ContextCaller) -> ContextState:
+    async def preparation_state(
+        self, caller: ContextCaller | CodeRunCaller
+    ) -> ContextState:
         """The active operation while its effect has not necessarily started.
 
         Preparation and permission checks run before the effect barrier.
@@ -245,7 +256,7 @@ class LocalContextExecutionAccess:
 
     async def _live_operation(
         self,
-        caller: ContextCaller,
+        caller: ContextCaller | CodeRunCaller,
         *,
         phases: frozenset[OperationPhase],
         refusal: str,
@@ -257,13 +268,16 @@ class LocalContextExecutionAccess:
         if (
             operation is None
             or operation.context_id != caller.context_id
-            or operation.run_id != caller.run_id
+            or operation.run_id != _calling_run(caller)
         ):
             raise ContextAccessDenied(
                 "Context call does not own its recorded operation"
             )
         if operation.phase not in phases:
             raise ContextAccessDenied(refusal)
+        if isinstance(caller, CodeRunCaller):
+            _require_live_source(state, operation, require_interactive=False)
+            return state
         step_id = state.operations.origin_step_id(operation)
         active = state.active_step(caller.run_id)
         owns_active_step = (
@@ -640,7 +654,9 @@ class LocalContextExecutionAccess:
             target_context_id, command, deadline=self._deadline()
         )
 
-    async def submit(self, caller: ContextCaller, command: Command) -> AppendReceipt:
+    async def submit(
+        self, caller: ContextCaller | CodeRunCaller, command: Command
+    ) -> AppendReceipt:
         if command.name in {ADMIT_PERMISSION_APPROVAL, RECORD_SYSCALL_AUTHORIZATION}:
             # The card and its pre-effect note are not provider work. Effect
             # commands still require the operation to be EXECUTING.
@@ -666,7 +682,7 @@ class LocalContextExecutionAccess:
         )
 
     async def _require_authorization_source(
-        self, caller: ContextCaller, *, asks_for_a_decision: bool
+        self, caller: ContextCaller | CodeRunCaller, *, asks_for_a_decision: bool
     ) -> None:
         """Admit one authorization command before the effect barrier.
 
@@ -684,43 +700,35 @@ class LocalContextExecutionAccess:
         if (
             operation is None
             or operation.context_id != caller.context_id
-            or operation.run_id != caller.run_id
+            or operation.run_id != _calling_run(caller)
             or operation.phase
             not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
         ):
             raise ContextAccessDenied(
                 "Authorization command requires its unsettled operation"
             )
-        if operation.run_id is None:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            )
-        try:
-            step_id = state.operations.origin_step_id(operation)
-        except (LookupError, TypeError, ValueError) as error:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            ) from error
-        if step_id is None:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            )
-        try:
-            validate_live_operation_permission_origin(
-                OperationCommunicationOrigin(
-                    context_id=caller.context_id,
-                    run_id=operation.run_id,
-                    step_id=step_id,
-                    operation_id=caller.operation_id,
-                    goal_epoch=state.record.permission_goal_epoch,
-                ),
-                state,
-                require_interactive=asks_for_a_decision,
-            )
-        except ContextCommandRefused as error:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating operation"
-            ) from error
+        _require_live_source(state, operation, require_interactive=asks_for_a_decision)
+
+
+def _calling_run(caller: ContextCaller | CodeRunCaller) -> RunId | None:
+    return caller.run_id if isinstance(caller, ContextCaller) else None
+
+
+def _require_live_source(
+    state: ContextState, operation: OperationRecord, *, require_interactive: bool
+) -> None:
+    try:
+        validate_live_operation_permission_origin(
+            operation_source(
+                state, operation, goal_epoch=state.record.permission_goal_epoch
+            ),
+            state,
+            require_interactive=require_interactive,
+        )
+    except (ContextCommandRefused, LookupError, TypeError, ValueError) as error:
+        raise ContextAccessDenied(
+            "Authorization command has no live originating operation"
+        ) from error
 
 
 def _asks_for_a_decision(command: Command) -> bool:

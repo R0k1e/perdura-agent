@@ -1267,7 +1267,7 @@ class ContextConversationDispatcher:
             raise ContextCommandRefused("Context responsibility is not Context-owned")
         lineage = await self._configurations.lineage_for_held(state)
         configuration = await self._configurations.configuration_for_admission_held(
-            state, recovery_of=recovery_of
+            state, recovery_of=recovery_of, wake_message_id=message_id
         )
         context_id = state.record.context_id
         if idle_maintenance_fits is None:

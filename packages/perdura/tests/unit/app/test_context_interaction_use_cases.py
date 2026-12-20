@@ -1150,7 +1150,9 @@ async def test_a_waiting_approval_no_answer_can_allow_leaves_every_pending_read(
             }
         )
         posted = message_by_id(context.state.communication, request_id)
-        assert approval_still_applies(context.state, posted.content) is applies
+        assert (
+            approval_still_applies(context.state, posted.content, request_id) is applies
+        )
         async with native_external_runs(tmp_path / "owners") as opened:
             pending = await opened.reads.pending_requests(call_context(), context.state)
         assert (request_id in {item.message_id for item in pending}) is applies

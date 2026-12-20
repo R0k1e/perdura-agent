@@ -12,7 +12,11 @@ import json
 from dataclasses import dataclass
 
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
-from perdura.abi.execution.syscall import operation_outcome_certainty
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    operation_outcome_certainty,
+)
 from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.queries import message_by_id
@@ -49,7 +53,8 @@ from perdura.kernel.execution.context_state_elements import (
     overridden,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 EXECUTION_PROTOCOL = """\
 You are the Agent responsible for this Context. Answer in the user's language.
@@ -444,6 +449,27 @@ def _wake_input(
                 "instructions": revised.instructions,
             }
         }
+    if frame.meta.name in CALL_END_MESSAGE_NAMES:
+        # A call waited for an approval longer than its code lived.
+        ended = _inbox_input(state, origin.input_message_id)
+        operation = (
+            state.operations.get(OperationId(str(frame.payload["operation_id"])))
+            if isinstance(frame.payload, dict)
+            else None
+        )
+        if operation is None or not isinstance(
+            operation.origin, CodeRunOperationOrigin
+        ):
+            raise ValueError("A call's end requires the recorded call of its CodeRun")
+        return {
+            "call_settled": {
+                "name": operation.request.name,
+                "code_run": str(operation.origin.claim_message_id),
+                "code_ended": True,
+                "outcome": operation.outcome,
+                **ended,
+            }
+        }
     if frame.meta.name != CODE_RUN_SETTLED:
         # A handle result, a child's result, a cross-Agent message: one typed
         # input, shown as it was committed.
@@ -482,6 +508,12 @@ def _wake_input(
                     operation.phase, operation.outcome
                 ),
                 "outcome": operation.outcome,
+                **(
+                    {"waits_for_approval": True}
+                    if operation.authorization is not None
+                    and operation.phase is OperationPhase.REQUEST_COMMITTED
+                    else {}
+                ),
             }
             for operation in state.operations.recent_of_code_run(
                 settlement.claim.claim_id, limit=16

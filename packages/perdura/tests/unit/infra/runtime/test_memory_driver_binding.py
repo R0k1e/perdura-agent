@@ -384,8 +384,8 @@ async def _binding(root: Path, *, enabled: bool):
     boundary.template = replace(
         boundary.template,
         context_id=OWNER,
-        run_id=RUN,
-        step_id=STEP,
+        origin_run_id=RUN,
+        origin_step_id=STEP,
         contexts=boundary,
         access=boundary,
         commands=boundary,
@@ -442,7 +442,7 @@ async def _binding(root: Path, *, enabled: bool):
                 boundary.template,
                 operation_id=operation_id,
                 operation_origin=operation_origin,
-                step_id=step_id,
+                origin_step_id=step_id,
                 deadline_factory=lambda: deadline,
                 mailbox_handle_bindings=mailbox_handle_bindings,
             )

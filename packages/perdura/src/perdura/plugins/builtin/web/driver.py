@@ -1852,6 +1852,13 @@ class WebDownloadDriver(ResourceDriver):
     async def open_context(self, context_id: ContextId) -> None:
         await self._completions.open_context(context_id)
 
+    def owns_operation(
+        self, operation_id: OperationId, *, context_id: ContextId
+    ) -> bool:
+        """Whether this driver still runs the download and will record its end."""
+
+        return self._completions.owns(operation_id, context_id=context_id)
+
     async def release_context(self, context_id: ContextId) -> None:
         await self._completions.release_context(context_id)
         # A released Job's transfer will never commit a completion, so the

@@ -501,6 +501,7 @@ class InteractionUseCases:
                         call_context.call, writer_id
                     ),
                     run_id=content.run_id,
+                    subscription_id=content.subscription_id,
                     applied_digest=applied_digest,
                 )
             await self._runtime.submit(

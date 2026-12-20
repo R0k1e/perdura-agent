@@ -136,7 +136,13 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
     if settlement.decision is not None:
         lines.append(f"needs decision: {settlement.decision.reason}")
     for operation in settlement.operations:
-        outcome = "unknown" if operation.outcome is None else operation.outcome.value
+        outcome = (
+            "waits for an approval, which continues it without this code"
+            if operation.waits_for_approval
+            else "unknown"
+            if operation.outcome is None
+            else operation.outcome.value
+        )
         lines.append(f"operation {operation.name}: {outcome}")
     if settlement.context_notes:
         lines.append("context: " + " ".join(settlement.context_notes))
