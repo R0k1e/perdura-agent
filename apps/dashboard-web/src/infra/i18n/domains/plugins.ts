@@ -240,6 +240,8 @@ export const plugins = {
     refusedTitle: "This version cannot be used",
     refusedBody: "This Perdura version no longer accepts the package it stored, so it is not loaded or enabled anywhere. Delete it and build or install it again.",
     refusedReason: "Reason",
+    configurationRefusedTitle: "The saved configuration is not in use",
+    configurationRefusedBody: "This Perdura version does not accept the configuration saved for this Plugin. The saved values are kept below. Configure the Plugin again to use it.",
     refusedStatus: "Cannot be used",
     packageDetails: "Package details",
     technicalDetails: "Technical details",

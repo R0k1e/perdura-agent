@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import threading
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import ExitStack
 from pathlib import Path
@@ -49,8 +50,13 @@ def builtins_with_edited_source(
     root: Path,
     packages: tuple[CanonicalPluginPackage, ...],
     names: frozenset[str],
+    *,
+    replacements: Mapping[str, Mapping[str, tuple[bytes, bytes]]] | None = None,
 ) -> tuple[CanonicalPluginPackage, ...]:
-    """Ship selected Builtins with the same versions and different source bytes."""
+    """Ship selected Builtins with the same versions and different source bytes.
+
+    `replacements` changes one passage of a file, by Plugin name and file path.
+    """
     edited = []
     for package in packages:
         name = package.manifest.name
@@ -63,6 +69,10 @@ def builtins_with_edited_source(
             ).members
         )
         members["dev.perdura/plugin.py"] += b"\n# A different source revision.\n"
+        for path, (old, new) in (replacements or {}).get(str(name), {}).items():
+            if members[path].count(old) != 1:
+                raise ValueError(f"{name}: {path} must hold {old!r} exactly once")
+            members[path] = members[path].replace(old, new)
         edited.append(build_canonical_source_members(root / str(name), members))
     return tuple(edited)
 
@@ -92,6 +102,23 @@ def builtin_plugin_package_snapshot() -> tuple[PluginPackage, ...]:
         raise
     pending.set_result(packages)
     return packages
+
+
+def shipped_package_module(package: CanonicalPluginPackage, module: str) -> ModuleType:
+    """The module a Host loads from one exact shipped package."""
+    (held,) = _BUILTIN_SNAPSHOT_RESOURCES.enter_context(
+        open_builtin_plugin_package_snapshot(
+            plugin_package_root_store_for_tests(), (package,)
+        )
+    )
+    return PLUGIN_MODULE_LOADER.load_module(
+        plugin_package_root_store_for_tests().module_package(
+            name=held.manifest.name,
+            content_digest=held.content_digest,
+            root=held.root,
+        ),
+        module,
+    )
 
 
 def builtin_plugin_module(name: str, module: str) -> ModuleType:

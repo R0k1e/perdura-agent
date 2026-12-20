@@ -352,6 +352,10 @@ other user-action failures return immediately. Exhaustion returns the existing
 failure to the caller and leaves the profile failed; it starts no background
 reconnect loop.
 
+An Instance account without a configuration in effect, because the shipped
+Plugin refuses the saved one or none is saved, is not started. The profile is
+marked failed with that cause, and the Host and other accounts start.
+
 ## Email execution leases
 
 Email configuration provenance and transport ownership are separate. Each live

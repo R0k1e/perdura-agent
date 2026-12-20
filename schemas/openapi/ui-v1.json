@@ -4351,6 +4351,16 @@
             "title": "Read Only",
             "type": "boolean"
           },
+          "refused_configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardRefusedPluginConfigView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "removals": {
             "default": [],
             "items": {
@@ -8215,6 +8225,16 @@
             "title": "Read Only",
             "type": "boolean"
           },
+          "refused_configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardRefusedPluginConfigView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "removals": {
             "default": [],
             "items": {
@@ -8984,6 +9004,16 @@
           "read_only": {
             "title": "Read Only",
             "type": "boolean"
+          },
+          "refused_configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardRefusedPluginConfigView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "removals": {
             "default": [],
@@ -9903,6 +9933,16 @@
           "read_only": {
             "title": "Read Only",
             "type": "boolean"
+          },
+          "refused_configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardRefusedPluginConfigView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "removals": {
             "default": [],
@@ -12379,6 +12419,25 @@
           "location"
         ],
         "title": "DashboardRecordedFileTouch",
+        "type": "object"
+      },
+      "DashboardRefusedPluginConfigView": {
+        "additionalProperties": false,
+        "description": "The configuration a person saved and the shipped Plugin does not accept.\n\nIts values are in effect nowhere. They stay readable, with the reason, until\nthe Plugin is configured again or a later version accepts them.",
+        "properties": {
+          "refusal": {
+            "title": "Refusal",
+            "type": "string"
+          },
+          "values": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          }
+        },
+        "required": [
+          "refusal",
+          "values"
+        ],
+        "title": "DashboardRefusedPluginConfigView",
         "type": "object"
       },
       "DashboardRemoteAccessAction": {
@@ -15429,6 +15488,16 @@
           "read_only": {
             "title": "Read Only",
             "type": "boolean"
+          },
+          "refused_configuration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardRefusedPluginConfigView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "removals": {
             "default": [],
@@ -22940,8 +23009,19 @@
       },
       "PluginBindingView": {
         "additionalProperties": false,
-        "description": "One held binding with the load state and, when it failed, why.\n\n`load_diagnostic` is the recorded loader failure fact and is null for every\nstate other than `failed`.",
+        "description": "One held binding with the load state and, when it failed, why.\n\n`load_diagnostic` is the recorded loader failure fact and is null for every\nstate other than `failed`. `config_refusal` is why the shipped Plugin does\nnot accept the configuration saved for it; it then needs configuration.",
         "properties": {
+          "config_refusal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Refusal"
+          },
           "config_state": {
             "$ref": "#/components/schemas/PluginConfigState"
           },
