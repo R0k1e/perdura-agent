@@ -74,6 +74,7 @@ from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
     SETTLED_RUN_PHASES,
+    RunInvocation,
     RunNameEntry,
     RunNameRecord,
     RunRecord,
@@ -115,10 +116,10 @@ class ContextState(BaseModel):
     delivery: DeliveryState = DeliveryState()
     conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
-    steps: tuple[StepProjection, ...] = ()
     # Configurations a Run had before its Builtins followed a new release. The
     # facts recorded until then still name them.
     superseded_run_configurations: tuple[ResolvedContext, ...] = ()
+    steps: tuple[StepProjection, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.
     namespace_head: NamespaceLineageEntry | None = None
@@ -175,6 +176,14 @@ class ContextState(BaseModel):
         if position is None:
             raise ValueError(f"Run is absent: {run_id}")
         return self.runs[position]
+
+    def original_invocation(self, run: RunRecord) -> RunInvocation:
+        """The invocation whose input a Run answers: its own, or what it recovers."""
+
+        invocation = run.invocation
+        while invocation.recovery_of is not None:
+            invocation = self.run(invocation.recovery_of).invocation
+        return invocation
 
     def run_configurations(self) -> tuple[ResolvedContext, ...]:
         """Every configuration a recorded fact of this Context names."""
@@ -1126,6 +1135,12 @@ def _require_namespace_producer(
 def _distinct_configurations(
     runs: tuple[RunRecord, ...],
 ) -> tuple[ResolvedContext, ...]:
+    return _distinct(run.configuration for run in runs)
+
+
+def _distinct(
+    configurations: Iterable[ResolvedContext],
+) -> tuple[ResolvedContext, ...]:
     distinct: dict[str, ResolvedContext] = {}
     for config in configurations:
         distinct.setdefault(configuration_ref(config).sha256, config)
@@ -1133,12 +1148,6 @@ def _distinct_configurations(
 
 
 def _held_steps(state: ContextState) -> tuple[StepProjection, ...]:
-) -> tuple[ResolvedContext, ...]:
-    return _distinct(run.configuration for run in runs)
-
-
-def _distinct(
-    configurations: Iterable[ResolvedContext],
     """The Steps this value holds: all of them, or only current ones."""
     return state.__dict__["steps"]
 

@@ -57,6 +57,13 @@ class RunInvocation(BaseModel):
     wake_message_id: MessageId | None = None
     recovery_of: RunId | None = None
 
+    @property
+    def input_message_id(self) -> MessageId | None:
+        """The message this Run was started to answer."""
+
+        origin = self.communication_origin
+        return self.wake_message_id if origin is None else origin.message_id
+
 
 class RunNameRecord(BaseModel):
     """The name recorded for a Run, by whom, and what an automatic one cost.

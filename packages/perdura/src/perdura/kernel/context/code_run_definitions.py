@@ -831,12 +831,7 @@ def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin)
 
     run = state.run(origin.run_id)
     invocation = run.invocation
-    communication = invocation.communication_origin
-    expected_input = (
-        communication.message_id
-        if communication is not None
-        else invocation.wake_message_id
-    )
+    expected_input = state.original_invocation(run).input_message_id
     if (
         run.phase is not RunPhase.QUEUED
         or run.step_ids

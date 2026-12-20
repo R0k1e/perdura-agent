@@ -1006,16 +1006,12 @@ class ContextRunLoop:
         """The Inbox input one queued Run answers; every wake is one.
 
         A message, a CodeRun settlement, a handle or child result and a
-        cross-Agent message all reach the model the same way.
+        cross-Agent message all reach the model the same way. A Run that
+        recovers another one answers the input that one was started for.
         """
 
         invocation = run.invocation
-        communication = invocation.communication_origin
-        input_id = (
-            invocation.wake_message_id
-            if communication is None
-            else communication.message_id
-        )
+        input_id = state.original_invocation(run).input_message_id
         if input_id is None:
             return None
         if (
@@ -1065,6 +1061,15 @@ class ContextRunLoop:
                 raise ValueError(
                     "Inference returned without settling its queued execution"
                 )
+        except ProviderRequestStopped:
+            # The Host stop ended the model request. The Run stays queued, and
+            # the next start asks the model again.
+            logger.info(
+                "[context-execution] host stop left a queued inference "
+                "context_id={} run_id={}",
+                self.context_id,
+                run.invocation.run_id,
+            )
         except Exception as error:
             current = await self._contexts.current(self.context_id)
             if current.run(run.invocation.run_id).phase in SETTLED_RUN_PHASES:
@@ -1075,15 +1080,6 @@ class ContextRunLoop:
         finally:
             self._dispatching = None
             self._wake()
-        except ProviderRequestStopped:
-            # The Host stop ended the model request. The Run stays queued, and
-            # the next start asks the model again.
-            logger.info(
-                "[context-execution] host stop left a queued inference "
-                "context_id={} run_id={}",
-                self.context_id,
-                run.invocation.run_id,
-            )
 
     async def _dispatch(
         self,
@@ -1129,11 +1125,11 @@ class ContextRunLoop:
             step = state.active_step(run.invocation.run_id)
             if step is None:
                 raise ValueError("Dispatch requires an actual committed active Step")
-            await self._prepare_plugins(run)
             # An operator may edit this Context's declarations while the Step
             # is being prepared. Its File policy is frozen from the same
             # snapshot as the Step, so a concurrent edit is prepared again from
             # the current record instead of failing the Run.
+            await self._prepare_plugins(run)
             for preparation in range(_STEP_PREPARATION_ATTEMPTS):
                 filesystem = await self._filesystem(run)
                 current = await self._snapshot()
@@ -1453,15 +1449,15 @@ class ContextRunLoop:
             return None
         if not mutating:
             queued = tuple(run for run in state.runs if run.phase is RunPhase.QUEUED)
+            if queued:
+                if len(queued) != 1:
+                    raise ValueError("A Context admits one execution at a time")
+                selected = queued[0]
                 try:
                     await self._prepare_plugins(selected)
                 except RunPluginsUnavailable as error:
                     await self._fail(selected, error)
                     return None
-            if queued:
-                if len(queued) != 1:
-                    raise ValueError("A Context admits one execution at a time")
-                selected = queued[0]
                 execute = self._execute_inference
                 origin = (
                     None if execute is None else self._inference_origin(state, selected)
@@ -1496,11 +1492,11 @@ class ContextRunLoop:
             return None
         run = mutating[0]
         if run.phase is RunPhase.CANCELLING:
-            await self._prepare_plugins(run)
             return await self._escalate_if_due(run)
         if run.phase is RunPhase.PAUSING:
             return None
         try:
+            await self._prepare_plugins(run)
             await self._admit_step(state, run)
         except Exception as error:
             await self._fail(run, error)

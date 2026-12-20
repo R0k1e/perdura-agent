@@ -588,3 +588,29 @@ def test_declarations_without_the_original_operator_activation_do_not_supply_fla
         ).settings
         == defaults
     )
+
+
+def test_a_run_that_recovers_another_answers_the_input_of_the_first_one():
+    state = _state()
+    admitted = _admit(state, _invoke("first")).runs[0]
+    causes = (("first", "asked", None), ("second", "first-failed", "first"))
+    runs = tuple(
+        admitted.model_copy(
+            update={
+                "invocation": _invoke(identity).model_copy(
+                    update={
+                        "wake_message_id": MessageId(wake),
+                        "recovery_of": None if recovered is None else RunId(recovered),
+                    }
+                )
+            }
+        )
+        for identity, wake, recovered in (
+            *causes,
+            ("third", "second-failed", "second"),
+        )
+    )
+    recovered_state = state.model_copy(update={"runs": runs})
+    assert [
+        recovered_state.original_invocation(run).input_message_id for run in runs
+    ] == [MessageId("asked")] * 3
