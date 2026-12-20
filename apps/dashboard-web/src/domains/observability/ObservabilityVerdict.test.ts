@@ -21,8 +21,8 @@ function stats(degradationCode: RuntimeStatsViewOutput["process_boundary"]["degr
       kind: "seatbelt",
       file_enforcement: "strict",
     },
-    steps: { active_today: 0, total: 0 },
-    runs: { running: 0, suspended: 0, total: 0 },
+    code_runs: { running: 0, settled_today: 0, total: 0 },
+    inferences: { running: 0, suspended: 0, total: 0 },
     storage: {
       state_bytes: { bytes: 0, sampled_at: "2026-08-10T09:00:00Z", unavailable_reason: null },
       cache_roots: [],
@@ -57,7 +57,7 @@ function health(
 const failingGroup: DashboardAttentionListResponseOutput[number] = {
   context_id: "context-7",
   run_id: "run-3",
-  kind: "tool_failure",
+  kind: "operation_failure",
   severity: "error",
   subject: "file.show",
   summary: "no such file",
@@ -65,7 +65,7 @@ const failingGroup: DashboardAttentionListResponseOutput[number] = {
   occurrence_count: 2,
   first_occurred_at: 1,
   last_occurred_at: 2,
-  latest_step_seq: 3,
+  latest_code_run_number: 3,
 };
 
 const warningGroup: DashboardAttentionListResponseOutput[number] = {
@@ -130,13 +130,13 @@ describe("buildVerdict", () => {
     expect(verdict.targets[0].selection).toEqual({
       contextId: "context-7",
       runId: "run-3",
-      stepIdx: 3, stepId: null,
+      codeRunId: null,
     });
   });
 
   it("states a group that named no Run and opens nothing", () => {
     const verdict = buildVerdict({
-      attention: [{ ...failingGroup, context_id: null, run_id: null, latest_step_seq: null }],
+      attention: [{ ...failingGroup, context_id: null, run_id: null, latest_code_run_number: null }],
       health: health([]),
       stats: stats(null),
     });

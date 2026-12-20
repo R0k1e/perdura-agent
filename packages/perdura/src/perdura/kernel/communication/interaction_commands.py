@@ -297,6 +297,10 @@ def _policies(
         raise ValueError("Only a secret request response can contain secret bindings")
     if not isinstance(request, ApprovalRequest):
         return ()
+    if content.answered_each_time:
+        # The code's operation reads this answer itself and uses it once, so it
+        # leaves no rule that would admit a second effect.
+        return ()
     return approval_permission_facts(command, request, state)
 
 
@@ -638,12 +642,18 @@ def _approval_source_refusal(
     """Why a positive answer to an approval of this Run is refused, if it is.
 
     A pause refuses for as long as it lasts; ``lasting_only`` leaves it out
-    and names only what no later event undoes. A card a subscription raised
-    has no Run: it is current while its Context is open and the subscription
-    is not cancelled; its goal epoch is checked against the request.
+    and names only what no later event undoes. A card a CodeRun asked belongs
+    to its Context and is current while that is open, whether or not the code
+    still waits. A card a subscription raised has no Run either: it is current
+    while its Context is open and the subscription is not cancelled. The goal
+    epoch is checked against the request.
     """
 
     record = state.record
+    if run_id is None and subscription_id is None:
+        if record.lifecycle is not ContextLifecycle.OPEN:
+            return "Approval belongs to an Agent that is closed"
+        return None
     if run_id is None:
         subscription = (
             None if subscription_id is None else state.events.get(subscription_id)

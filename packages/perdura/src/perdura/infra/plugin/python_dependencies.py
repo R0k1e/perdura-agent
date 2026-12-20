@@ -91,12 +91,15 @@ def install_plugin_python_dependencies(
     instance_dir: Path,
     plugin: PluginManifest,
     run: CommandRunner = subprocess.run,
+    on_provisioning: Callable[[], object] | None = None,
 ) -> PluginDependencyInstallResult:
     """Install every Python dependency `plugin` declares into the Instance.
 
     Uses the uv the Host already requires, targeting the running interpreter so
-    the wheels match it. Raises `PluginDependencyInstallError` naming what
-    failed; the Instance directory holds only what uv completed.
+    the wheels match it. `on_provisioning` hears that the packages are in place
+    and what they need beyond them is being fetched. Raises
+    `PluginDependencyInstallError` naming what failed; the Instance directory
+    holds only what uv completed.
     """
 
     dependencies = plugin.python_dependencies
@@ -124,6 +127,7 @@ def install_plugin_python_dependencies(
             sys.executable,
             "--target",
             str(root),
+            "--",
             *requirements,
         ),
         what=f"installing {', '.join(requirements)}",
@@ -135,6 +139,8 @@ def install_plugin_python_dependencies(
         provisioning = _PROVISIONING_COMMANDS.get(dependency.package)
         if provisioning is None:
             continue
+        if on_provisioning is not None:
+            on_provisioning()
         _run_checked(
             run,
             (sys.executable, *provisioning),

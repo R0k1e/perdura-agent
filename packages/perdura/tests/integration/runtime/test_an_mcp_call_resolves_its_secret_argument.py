@@ -119,5 +119,5 @@ async def test_a_secret_reference_in_a_call_argument_reaches_the_server_as_its_v
                 run_id = await converse(host, workspace, "Call the echo server.")
                 steps = await run_steps(host, workspace, run_id)
 
-    assert steps[0]["error"] is None, steps[0]
+    assert steps[0].error is None, steps[0]
     assert received == [_TOKEN]

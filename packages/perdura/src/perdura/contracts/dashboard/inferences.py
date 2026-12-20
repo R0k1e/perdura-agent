@@ -1,0 +1,161 @@
+"""Inferences as the Dashboard reads them.
+
+An Inference is recorded as one Run; `run_id` identifies it.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from perdura.abi.execution.run_limit import RunLimit
+from perdura.abi.execution.run_name import RunNameSource
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunRef,
+    DashboardTurnUsageView,
+)
+from perdura.contracts.dashboard.inference_configuration import (
+    DashboardInferenceConfigurationView,
+)
+from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
+from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.primitive.identities import (
+    ContextId,
+    OccurredAt,
+    RunId,
+)
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class DashboardInferenceFailureCause(StrEnum):
+    """Why a failed execution stopped, for a person to read.
+
+    Derived from the execution's recorded failure origin and category, never
+    from its failure text.
+    """
+
+    AGENT_REPORTED = "agent_reported"
+    LIMIT_REACHED = "limit_reached"
+    MODEL_REQUEST_FAILED = "model_request_failed"
+    ENVIRONMENT_FAILED = "environment_failed"
+    RUNTIME_FAULT = "runtime_fault"
+    # The execution could not start: its workspace's existing folder was gone.
+    WORKSPACE_FOLDER_MISSING = "workspace_folder_missing"
+
+
+class DashboardInferenceSummaryView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    run_id: RunId
+    # The display name: a recorded name, else the caller's, else the
+    # trigger excerpt. `name_source` is set only for a recorded name.
+    name: str
+    name_source: RunNameSource | None = None
+    # An excerpt of the Message a conversation Run answers.
+    trigger_excerpt: str | None = None
+    phase: RunPhase
+    admitted_at: OccurredAt
+    started_at: OccurredAt | None = None
+    settled_at: OccurredAt | None = None
+    wait_reason: str | None = None
+    # The Agent's reported reason or a redacted, bounded diagnostic line.
+    failure: str | None = None
+    # None for a run that did not fail, or failed with no recorded origin.
+    failure_cause: DashboardInferenceFailureCause | None = None
+    # The declared limit a `limit_reached` run reached, as its failure records it.
+    failure_limit: RunLimit | None = None
+    # Set when a failed model request ended the run.
+    model_failure: DashboardModelFailureView | None = None
+
+    @model_validator(mode="after")
+    def _a_limit_belongs_to_a_limit_cause(self) -> DashboardInferenceSummaryView:
+        if (
+            self.failure_limit is not None
+            and self.failure_cause is not DashboardInferenceFailureCause.LIMIT_REACHED
+        ):
+            raise ValueError("Only a run that reached a limit names one")
+        return self
+
+
+class DashboardInferenceListView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    cursor: MessageLogCursor
+    observed_at: OccurredAt
+    items: tuple[DashboardInferenceSummaryView, ...]
+    next_cursor: MessageLogCursor | None = None
+
+    @model_validator(mode="after")
+    def valid_owners(self) -> DashboardInferenceListView:
+        if any(item.context_id != self.context_id for item in self.items):
+            raise ValueError("Run list contains a foreign Context")
+        return self
+
+
+class DashboardInferenceNamingUsageView(BaseModel):
+    """What an Inference's one naming inference cost; never a turn's usage."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model_id: str
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_cost: float = 0.0
+
+
+class DashboardInferenceDetailView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    run_id: RunId
+    cursor: MessageLogCursor
+    observed_at: OccurredAt
+    run: DashboardInferenceSummaryView
+    turn_count: int = Field(ge=0)
+    code_run_count: int = Field(ge=0)
+    # CodeRuns that failed or were interrupted.
+    failed_code_run_count: int = Field(ge=0)
+    active_code_run_count: int = Field(ge=0)
+    configuration: DashboardInferenceConfigurationView
+    naming_usage: DashboardInferenceNamingUsageView | None = None
+
+    @model_validator(mode="after")
+    def valid_evidence_owner(self) -> DashboardInferenceDetailView:
+        if self.configuration.lineage[-1].context_id != self.context_id:
+            raise ValueError("Run configuration belongs to another Context")
+        expected = (self.context_id, self.run_id)
+        if (self.run.context_id, self.run.run_id) != expected:
+            raise ValueError("Run detail summary has a different owner")
+        return self
+
+
+class DashboardInferenceTurnView(BaseModel):
+    """One model call of an Inference: its text, its cost and its CodeRun."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    turn: int = Field(ge=0)
+    requested_at: OccurredAt | None
+    completed_at: OccurredAt | None
+    duration_ms: int | None = Field(default=None, ge=0)
+    # The model's own words of this turn, absent when it wrote none.
+    text: str | None
+    finish_reason: str | None
+    usage: DashboardTurnUsageView | None
+    code_run: DashboardCodeRunRef | None
+
+
+class DashboardInferenceTurnPage(BaseModel):
+    """The turns of one Inference, read from its records on request."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    run_id: RunId
+    cursor: MessageLogCursor
+    observed_at: OccurredAt
+    items: tuple[DashboardInferenceTurnView, ...]
+    next_after: int | None

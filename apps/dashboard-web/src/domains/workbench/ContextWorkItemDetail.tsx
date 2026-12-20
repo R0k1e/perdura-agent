@@ -1,9 +1,8 @@
 import { Grid, Text } from "@/primitives/StyleUtilities";
 import { interactionTitle } from "@/infra/i18n/systemLabels";
-import { FailureNote } from "@/infra/platform/failurePresentation";
-import { useContextActivity } from "@/domains/personal/activityQueries";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
-import { stepNumber } from "@/infra/stepNumber";
+import { codeRunLabel } from "./codeRunDetailModel";
+import { codeRunStatusLabel } from "./format";
 import { useQuery } from "@tanstack/react-query";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
@@ -24,15 +23,13 @@ type Navigate = (target: ContextTarget, page?: ContextPage, focus?: ContextFocus
 /**
  * A plan item's detail: its state, the Run that created it, its
  * completion conditions, its prerequisites and their state, its results, and
- * the Steps that changed it.
+ * the CodeRuns that changed it.
  */
 export function ContextWorkItemDetail({ target, workItemId, onNavigate }: { target: ContextTarget; workItemId: string; onNavigate: Navigate }) {
   const { api } = useConnectionApi(target.connectionId);
   const live = { ...target, runId: null };
   const progress = useContextProgressQuery(api, live);
   const detail = useQuery({ queryKey: [...queryKeys.contextScope(target.connectionId, target.contextId), "work-item", workItemId], queryFn: ({ signal }) => dashboardContextWorkItem(target.contextId, workItemId, { signal }, requireApiClient(api, "Context WorkItem").fetch), enabled: api !== null });
-  const activity = useContextActivity(api, live, { filter: "steps", range: "all", workItemId, eventId: null });
-  const recordedSteps = activity.data?.pages.flatMap(page => page.items).filter(item => item.kind === "step") ?? [];
   const runs = useContextRunsQuery(api, live);
   const results = useContextResultsQuery(api, live);
   if (api === null) return <SourceUnavailable />;
@@ -48,14 +45,12 @@ export function ContextWorkItemDetail({ target, workItemId, onNavigate }: { targ
           {evidence.message_id !== null && evidence.channel_id !== null ? <Button variant="row" className="subject-row-link" onClick={() => onNavigate(live, "conversation", { kind: "message", channelId: evidence.channel_id!, messageId: evidence.message_id! })}>{evidence.preview ?? t("personal.activityDetails")}</Button> : <><span>{evidence.preview}</span><Text role="metadata" className="subject-row-meta">{t("personal.workEvidenceUnavailable")}</Text></>}
           </Grid>
         </li>)}</ul></ProductSection>}
-        <ProductSection title={t("personal.planItemSteps")}>{item.activity_steps.length === 0 ? <SectionEmptyNote statement={t("personal.planItemNoSteps")} /> : <ol className="subject-rows subject-rows--keyed">{item.activity_steps.map((step) => { const recorded = recordedSteps.find(item => item.kind === "step" && item.context_id === step.context_id && item.run_id === step.run_id && item.step_id === step.step_id); return <li key={`${step.run_id}:${step.step_id}`}>
-          <Grid as="span" columns="single" gap="tight" className="subject-row-copy"><Button className="records-step" variant="row" onClick={() => onNavigate({ connectionId: target.connectionId, contextId: step.context_id, runId: step.run_id }, "records", { kind: "step", stepId: step.step_id })}>{t("personal.stepNumber", { number: stepNumber(step.step_seq) })}{recorded?.intent_summary ? ` · ${recorded.intent_summary}` : ""}</Button>
-          {recorded === undefined ? null : <Text role="metadata" className="subject-row-meta">{recorded.terminal == null ? t("personal.inProgress") : recorded.terminal.interrupted ? t("personal.activityTerminal.interrupted") : t(`personal.activityTerminal.${recorded.terminal?.kind ?? "completed"}`)} · <time dateTime={new Date(recorded.recorded_at * 1000).toISOString()}>{formatAbsoluteInstant(recorded.recorded_at)}</time></Text>}
-          <Text role="metadata" className="subject-row-meta">{step.transitions.map(transition => t(`personal.workTransition.${transition}`)).join(", ")}</Text></Grid>
-        </li>; })}</ol>}</ProductSection>
+        <ProductSection title={t("personal.planItemCodeRuns")}>{item.code_runs.length === 0 ? <SectionEmptyNote statement={t("personal.planItemNoCodeRuns")} /> : <ol className="subject-rows subject-rows--keyed">{item.code_runs.map((codeRun) => <li key={codeRun.code_run_id}>
+          <Grid as="span" columns="single" gap="tight" className="subject-row-copy"><Button className="records-code-run" variant="row" onClick={() => onNavigate({ connectionId: target.connectionId, contextId: codeRun.context_id, runId: codeRun.run_id }, "records", { kind: "code_run", codeRunId: codeRun.code_run_id })}>{codeRunLabel(codeRun)}</Button>
+          <Text role="metadata" className="subject-row-meta">{codeRunStatusLabel(codeRun.status)} · <time dateTime={new Date(codeRun.submitted_at * 1000).toISOString()}>{formatAbsoluteInstant(codeRun.submitted_at)}</time></Text>
+          <Text role="metadata" className="subject-row-meta">{codeRun.work_item_transitions.filter((change) => change.work_item_id === workItemId).map((change) => t(`personal.workTransition.${change.transition}`)).join(", ")}</Text></Grid>
+        </li>)}</ol>}</ProductSection>
       </Grid>
-      <FailureNote failure={activity.error} />
-      {activity.hasNextPage ? <Button variant="link" disabled={activity.isFetchingNextPage} onClick={() => { void activity.fetchNextPage(); }}>{t("personal.loadMoreSteps")}</Button> : null}
     </Grid>;
   }}</ContextQueryView>}</ContextQueryView>;
 }

@@ -8,7 +8,6 @@ from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
     ExitStack,
-    aclosing,
     asynccontextmanager,
     closing,
 )
@@ -62,6 +61,7 @@ from perdura.app.application_services import (
 )
 from perdura.app.backend_dashboard import BackendServerState
 from perdura.app.channel_use_cases import ChannelApplicationService
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.context_activity_queries import ContextActivityQueries
@@ -83,7 +83,6 @@ from perdura.app.context_runtime_queries import (
     ContextRuntimeView,
 )
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
-from perdura.app.context_step_queries import ContextStepQueries
 from perdura.app.context_use_cases import ContextApplicationService
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.delivery_executor import (
@@ -188,9 +187,6 @@ from perdura.infra.diagnostics.native_diagnostics_adapter import (
     LocalObservabilityReadAdapter,
 )
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
-from perdura.infra.diagnostics.persisted_run_projection import (
-    LocalRunProjectionPersistence,
-)
 from perdura.infra.diagnostics.service import HealthService
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import (
@@ -421,7 +417,7 @@ class ShutdownClock:
             self._marked_at = monotonic()
 
     def stop_to_restart(self, reason: HostRestartReason, detail: str) -> None:
-        """Stop this Host because it cannot work; the first reason is kept.
+        """Stop this Host so a new one takes over; the first reason is kept.
 
         It is the same stop as any other: the mark ends provider waits and
         refuses another Step dispatch at once, and whoever serves the Host
@@ -432,9 +428,11 @@ class ShutdownClock:
             self._restart = HostRestart(
                 reason=reason, detail=detail, requested_at=time()
             )
-            logger.error(
-                "[host] the Host cannot work and stops to be started again; "
-                "reason={} detail={}",
+            logger.log(
+                "INFO"
+                if reason is HostRestartReason.PLUGIN_DEPENDENCIES_INSTALLED
+                else "ERROR",
+                "[host] the Host stops to be started again; reason={} detail={}",
                 reason.value,
                 detail,
             )
@@ -1128,7 +1126,7 @@ async def _open_validated_application_services_with_process_broker(
                 instance_dir=paths.instance_dir,
                 capture_binding=trace_capture_binding,
             ) as span_reader:
-                services, observability = await _build_application_services(
+                services = await _build_application_services(
                     host_runtime_id=runtime_id,
                     lifecycle=lifecycle,
                     bootstrap=bootstrap,
@@ -1152,7 +1150,7 @@ async def _open_validated_application_services_with_process_broker(
                     capabilities=opened.capabilities,
                     app_commands=app_commands,
                 )
-                async with aclosing(observability), create_task_group() as root_tasks:
+                async with create_task_group() as root_tasks:
                     root_tasks.start_soon(release_on_root_loss)
                     try:
                         yield OpenedHttpApplication(
@@ -1321,7 +1319,7 @@ class _LiveInstanceRuntimeCapabilities(InstanceRuntimeCapabilities):
     context_lifecycle: ContextLifecycleApplicationService
     context_deletion: ContextDeletionUseCases
     context_exports: ContextExports
-    steps: ContextStepQueries
+    code_runs: CodeRunQueries
     search: DashboardSearchUseCases
     context_channels: ChannelApplicationService
     context_interactions: InteractionApplicationService
@@ -1436,7 +1434,7 @@ async def _open_context_services(
                 stop_clock=shutdown_clock,
             )
         )
-        context_reads, context_memory, context_steps, context_results = (
+        context_reads, context_memory, context_code_runs, context_results = (
             compose_context_reads(
                 registry=registry,
                 memory_runtimes=memory_runtimes,
@@ -1499,7 +1497,7 @@ async def _open_context_services(
                 approval_grants=approval_grants,
                 # The invalidation the person's settings writes call.
                 backend_changed=context_channels.invalidate_backend,
-                step_diagnostic=runtime_diagnostic_sink.latest_step_record,
+                inference_diagnostic=runtime_diagnostic_sink.latest_inference_record,
             )
         )
         runtime_diagnostic_sink.listen(
@@ -1568,7 +1566,7 @@ async def _open_context_services(
                 plugins=context_plugins,
                 search=context_search,
                 memory=context_memory,
-                steps=context_steps,
+                code_runs=context_code_runs,
                 memory_runtimes=memory_runtimes,
                 lifecycle=ContextLifecycleUseCases(
                     context_access,
@@ -1625,6 +1623,7 @@ async def _open_instance_runtime_capabilities(
         setup,
         plugin_runtime_lifecycle,
         plugins,
+        dependency_installation,
         sandbox_profile,
     ) = await compose_instance_plugin_services(
         secret_backend=secret_backend,
@@ -1642,6 +1641,12 @@ async def _open_instance_runtime_capabilities(
         security=security,
         task_environment_registry=task_environment_registry,
         context_configurations=lambda: context.configurations,
+        restart_host=partial(
+            (
+                ShutdownClock() if shutdown_clock is None else shutdown_clock
+            ).stop_to_restart,
+            HostRestartReason.PLUGIN_DEPENDENCIES_INSTALLED,
+        ),
     )
     async with (
         _open_context_services(
@@ -1967,6 +1972,7 @@ async def _open_instance_runtime_capabilities(
                     context_tasks.start_soon(residencies.run)
                     context_tasks.start_soon(webhook_deliveries.run)
                     context_tasks.start_soon(tree_discard.run)
+                    context_tasks.start_soon(dependency_installation.run)
                     if unrestored_email:
                         context_tasks.start_soon(email_restore, unrestored_email)
                     try:
@@ -1983,7 +1989,7 @@ async def _open_instance_runtime_capabilities(
                             context_exports=context.exports,
                             search=context.search,
                             memory=context.memory,
-                            steps=context.steps,
+                            code_runs=context.code_runs,
                             context_events=context.events,
                             context_files=context.files,
                             context_channels=context.channels,
@@ -2049,7 +2055,7 @@ async def _build_application_services(
     context_port_runtime: PluginPortRuntime,
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None = None,
     capabilities: _LiveInstanceRuntimeCapabilities,
-) -> tuple[ApplicationServices, ObservabilityQueryProvider]:
+) -> ApplicationServices:
     runtime_queries = LocalRuntimeQueryAdapter(
         config=config,
         runtime=lifecycle,
@@ -2074,9 +2080,6 @@ async def _build_application_services(
             resolve_capability=plugin_registry.resolve_provider_capability,
             host_runtime_id=host_runtime_id,
             context_opened_at=capabilities.context_observers.opened_at,
-        ),
-        persistence=LocalRunProjectionPersistence(
-            instance=lifecycle, contexts=capabilities.context_runtime.contexts
         ),
     )
     mcp_oauth = McpOAuthApplicationService(
@@ -2163,7 +2166,7 @@ async def _build_application_services(
         context_lifecycle=capabilities.context_lifecycle,
         context_deletion=capabilities.context_deletion,
         context_exports=capabilities.context_exports,
-        steps=capabilities.steps,
+        code_runs=capabilities.code_runs,
         search=capabilities.search,
         plugin_library_runtime=capabilities.plugin_library_runtime,
         runtime=capabilities.context_runtime,
@@ -2218,7 +2221,7 @@ async def _build_application_services(
         ),
         mcp_oauth=mcp_oauth,
     )
-    return (services, observability_query_provider)
+    return services
 
 
 __all__ = ["DefaultApplicationServicesFactory"]

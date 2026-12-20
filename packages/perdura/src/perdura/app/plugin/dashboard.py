@@ -27,6 +27,7 @@ from perdura.app.application_boundary import (
 from perdura.app.config.experiment import USER_CONFIGURABLE_WEB_SEARCH_PROVIDERS
 from perdura.app.plugin.catalog import (
     PluginCatalogRuntime,
+    ResolvedCatalogPackage,
     _catalog_package,
     _components,
     _require_package,
@@ -306,6 +307,28 @@ def ports(self: PluginUseCases, plugin_name: str) -> DashboardPluginPortListView
     )
 
 
+def exact_package(
+    self: PluginUseCases,
+    name: str,
+    version: str,
+    *,
+    runtime: PluginCatalogRuntime | None,
+) -> PluginPackageRegistration | ResolvedCatalogPackage:
+    """The package this name and version mean, registered or only catalogued."""
+
+    package = self._registry.plugin_package(name, version)
+    if package is not None:
+        return package
+    catalogued = (
+        None
+        if runtime is None
+        else _catalog_package(self, runtime, PluginName(name), PluginVersion(version))
+    )
+    if catalogued is None:
+        raise PluginNotFoundError(f"Plugin {name!r} version {version!r} not found")
+    return catalogued
+
+
 def plugin_detail(
     self: PluginUseCases,
     name: str,
@@ -314,16 +337,7 @@ def plugin_detail(
     runtime: PluginCatalogRuntime | None = None,
 ) -> DashboardPluginDetailView:
     registration = self._registry.plugin_package(name, version)
-    catalog_package = (
-        None
-        if runtime is None
-        else _catalog_package(self, runtime, PluginName(name), PluginVersion(version))
-    )
-    if registration is None and catalog_package is None:
-        raise PluginNotFoundError(f"Plugin {name!r} version {version!r} not found")
-    package = registration if registration is not None else catalog_package
-    if package is None:
-        raise PluginNotFoundError(f"Plugin {name!r} version {version!r} not found")
+    package = exact_package(self, name, version, runtime=runtime)
     manifest = package.manifest
     memory_provider = self._registry.memory_providers.get(name)
     # Read membership once per response: every Skill and every filesystem

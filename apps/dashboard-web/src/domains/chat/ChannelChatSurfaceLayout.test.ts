@@ -45,7 +45,7 @@ function baseEvent(
     kind: "agent",
     messageId,
     messageKind: "message",
-    originatingStep: null,
+    originatingCodeRun: null,
     replyParent: null,
     replyToMessageId: null,
     senderAvatarLabel: "P",

@@ -28,12 +28,9 @@ from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILITY
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.bootstrap.http_server import open_host_server_state
-from perdura.contracts.dashboard.runs import DashboardRunListView
-from perdura.contracts.dashboard.steps import (
-    DashboardRunStepDetailView,
-    DashboardRunStepPage,
-    DashboardRunStepView,
-    DashboardStepFullContextView,
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunDetailView,
+    DashboardCodeRunPage,
 )
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.security.api_token import InstanceApiToken
@@ -60,6 +57,7 @@ from returns.result import Success
 from helpers.host_state import host_server_state
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.permissions_preview import state_harness_permissions
+from helpers.recorded_step import RecordedStep, RecordedStepPrompt, step_decision_prompt
 
 test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
     contextvars.ContextVar("test_operator_http", default=None)
@@ -274,110 +272,74 @@ async def open_test_http_client(
                 test_operator_http.reset(marker)
 
 
-async def read_test_run_steps(
+async def _read_test_code_runs(
     store_root: Path,
     context_id: ContextId | PublicContextId,
-    run_id: RunId,
-) -> list[DashboardRunStepView]:
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
-    )
-    run_text = str(run_id)
-    path = f"/ui-api/v1/contexts/{context_text}/runs/{run_text}/steps"
-    steps: list[DashboardRunStepView] = []
-    after: StepId | None = None
+    run_id: RunId | None,
+) -> list[RecordedStep]:
+    path = f"/ui-api/v1/contexts/{_context_text(context_id)}/code-runs"
+    steps: list[RecordedStep] = []
+    after: int | None = None
     while True:
-        page_path = path if after is None else f"{path}?{urlencode({'after': after})}"
-        content = await _read_test_dashboard_response(store_root, path=page_path)
-        page = DashboardRunStepPage.model_validate_json(content)
-        steps.extend(page.items)
+        query = {
+            **({} if run_id is None else {"run_id": str(run_id)}),
+            **({} if after is None else {"after": str(after)}),
+        }
+        content = await _read_test_dashboard_response(
+            store_root, path=f"{path}?{urlencode(query)}" if query else path
+        )
+        page = DashboardCodeRunPage.model_validate_json(content)
+        steps.extend(RecordedStep(code_run=item) for item in page.items)
         if page.next_after is None:
             return steps
         after = page.next_after
 
 
-async def read_test_context_steps(
-    store_root: Path, context_id: ContextId | PublicContextId
-) -> list[DashboardRunStepView]:
-    """Read all retained execution Steps through their exact Dashboard references."""
-
-    context_text = (
+def _context_text(context_id: ContextId | PublicContextId) -> str:
+    return (
         str(context_id.root)
         if isinstance(context_id, PublicContextId)
         else str(context_id)
     )
-    content = await _read_test_dashboard_response(
-        store_root, path=f"/ui-api/v1/contexts/{context_text}/runs"
-    )
-    executions = DashboardRunListView.model_validate_json(content)
-    steps = [
-        step
-        for execution in executions.items
-        for step in await read_test_run_steps(store_root, context_id, execution.run_id)
-    ]
-    return sorted(steps, key=lambda step: step.step_seq)
 
 
-async def read_test_run_step_detail(
+async def read_test_run_steps(
     store_root: Path,
     context_id: ContextId | PublicContextId,
     run_id: RunId,
-    step_id: StepId,
-) -> DashboardRunStepDetailView:
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
-    )
-    run_text = str(run_id)
-    content = await _read_test_dashboard_response(
-        store_root,
-        path=(
-            f"/ui-api/v1/contexts/{context_text}/runs/{run_text}/steps/{step_id}/detail"
-        ),
-    )
-    return DashboardRunStepDetailView.model_validate_json(content)
+) -> list[RecordedStep]:
+    """The Steps of one Run as the Dashboard serves them."""
+
+    return await _read_test_code_runs(store_root, context_id, run_id)
+
+
+async def read_test_context_steps(
+    store_root: Path, context_id: ContextId | PublicContextId
+) -> list[RecordedStep]:
+    """Every Step of a Context in order, as the Dashboard serves them."""
+
+    return await _read_test_code_runs(store_root, context_id, None)
 
 
 async def read_test_context_step_detail(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
-) -> DashboardRunStepDetailView:
-    steps = await read_test_context_steps(store_root, context_id)
-    step = next(item for item in steps if item.step_id == step_id)
-    return await read_test_run_step_detail(store_root, context_id, step.run_id, step_id)
+) -> DashboardCodeRunDetailView:
+    content = await _read_test_dashboard_response(
+        store_root,
+        path=f"/ui-api/v1/contexts/{_context_text(context_id)}/code-runs/{step_id}",
+    )
+    return DashboardCodeRunDetailView.model_validate_json(content)
 
 
 async def read_test_context_step_context(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
-) -> DashboardStepFullContextView:
-    steps = await read_test_context_steps(store_root, context_id)
-    step = next(item for item in steps if item.step_id == step_id)
-    return await read_test_run_step_context(
-        store_root, context_id, step.run_id, step_id
-    )
+) -> RecordedStepPrompt:
+    """The prompt one Step's decision was given, from the committed state."""
 
-
-async def read_test_run_step_context(
-    store_root: Path,
-    context_id: ContextId | PublicContextId,
-    run_id: RunId,
-    step_id: StepId,
-) -> DashboardStepFullContextView:
-    context_text = (
-        str(context_id.root)
-        if isinstance(context_id, PublicContextId)
-        else str(context_id)
+    state = await read_test_context_state(
+        store_root, ContextId(_context_text(context_id))
     )
-    run_text = str(run_id)
-    content = await _read_test_dashboard_response(
-        store_root,
-        path=(
-            f"/ui-api/v1/contexts/{context_text}/runs/{run_text}/steps/{step_id}/full-context"
-        ),
-    )
-    return DashboardStepFullContextView.model_validate_json(content)
+    return step_decision_prompt(state, step_id)
 
 
 async def read_test_contextdir_file(

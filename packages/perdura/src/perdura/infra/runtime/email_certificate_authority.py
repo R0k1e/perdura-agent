@@ -58,6 +58,7 @@ class EmailCertificateAuthority:
             with authorized_host_file(
                 path,
                 purpose="email-ca-sources",
+                replaced="Email CA constructor source is no longer available",
                 policy=policy,
                 projection=projection,
                 compiled=compiled,

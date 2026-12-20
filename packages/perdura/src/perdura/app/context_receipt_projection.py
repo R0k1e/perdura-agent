@@ -9,15 +9,16 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.code_run_fact import CodeRunFact
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityAssociationAvailability,
     DashboardWorkActivityAssociations,
+    DashboardWorkActivityCodeRun,
+    DashboardWorkActivityCodeRunDetail,
+    DashboardWorkActivityCodeRunOutcome,
     DashboardWorkActivityItem,
     DashboardWorkActivityPlanAssociations,
     DashboardWorkActivityResultAssociations,
-    DashboardWorkActivityStep,
-    DashboardWorkActivityStepDetail,
-    DashboardWorkActivityStepOutcome,
 )
 from perdura.contracts.dashboard.contexts import DashboardOriginatingRequestView
 from perdura.contracts.dashboard.receipts import DashboardReceiptOutcome
@@ -25,10 +26,11 @@ from perdura.kernel.communication.models import (
     MessageAddressing,
     TextMessageContent,
 )
+from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
+from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     LogPosition,
     MessageId,
@@ -37,6 +39,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
+_WORKING_PHASES = frozenset({RunPhase.QUEUED, RunPhase.RUNNING, RunPhase.PAUSING})
 RECEIPT_VISIBLE_WORK_EVIDENCE = (WorkCompleted, WorkCancelled)
 
 
@@ -79,15 +82,22 @@ async def _is_opening_work(
     opened_at: OccurredAt | None,
     read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None,
 ) -> bool:
-    if (
-        opened_at is None
-        or item.created_by_run_id is None
-        or item.created_from_step_id is None
-        or not state.runs
-        or item.created_by_run_id != state.runs[0].invocation.run_id
-    ):
+    if opened_at is None or not state.runs:
         return False
     run = state.runs[0]
+    if item.created_by_run_id is None:
+        created_by = next(
+            (
+                record.run_id
+                for record in state.code_runs.records
+                if item.work_item_id in served_work_item_ids(state, record)
+            ),
+            None,
+        )
+    else:
+        created_by = item.created_by_run_id
+    if created_by != run.invocation.run_id:
+        return False
     invocation = run.invocation
     if (
         invocation.communication_origin is not None
@@ -103,16 +113,27 @@ async def _is_opening_work(
     later = state.runs[1:]
     if not later:
         return True
+    served = {
+        record.run_id
+        for record in state.code_runs.records
+        if item.work_item_id in served_work_item_ids(state, record)
+    } | {
+        turn.run_id
+        for turn in state.code_runs.turns
+        if item.work_item_id in turn.work_item_ids
+    }
     if read_step is not None:
         for candidate in later:
+            if candidate.invocation.run_id in served:
+                continue
             for step_id in candidate.step_ids:
                 if item.work_item_id in (await read_step(step_id)).work_item_ids:
                     break
             else:
                 return False
         return True
-    # Later runs enter the episode through the item's recorded Step scope.
-    admitted_runs = {
+    # Later Inferences join the episode by the work they are recorded to serve.
+    admitted_runs = served | {
         step.run_id for step in state.steps if item.work_item_id in step.work_item_ids
     }
     return all(candidate.invocation.run_id in admitted_runs for candidate in later)
@@ -121,7 +142,7 @@ async def _is_opening_work(
 def receipt_outcome(
     state: ContextState,
     item: WorkItemRecord,
-    step: StepProjection | None,
+    latest: CodeRunFact | None,
     open_questions: int,
 ) -> DashboardReceiptOutcome:
     if item.phase is WorkPhase.COMPLETED:
@@ -132,13 +153,20 @@ def receipt_outcome(
         return DashboardReceiptOutcome.NEEDS_YOU
     if state.record.paused or state.record.lifecycle is not ContextLifecycle.OPEN:
         return DashboardReceiptOutcome.NOT_FINISHED
-    run_id = item.created_by_run_id if step is None else step.run_id
+    if latest is not None and latest.step is None:
+        # An Inference ends while its CodeRuns run, and each one's end wakes
+        # the next: the item is at work while either is open.
+        working = not latest.settled or any(
+            run.phase in _WORKING_PHASES for run in state.runs
+        )
+        return (
+            DashboardReceiptOutcome.RUNNING
+            if working
+            else DashboardReceiptOutcome.NOT_FINISHED
+        )
+    run_id = item.created_by_run_id if latest is None else latest.run_id
     run = None if run_id is None else state.run(run_id)
-    if run is not None and run.phase in {
-        RunPhase.QUEUED,
-        RunPhase.RUNNING,
-        RunPhase.PAUSING,
-    }:
+    if run is not None and run.phase in _WORKING_PHASES:
         return DashboardReceiptOutcome.RUNNING
     if run is not None and run.phase is RunPhase.WAITING:
         return DashboardReceiptOutcome.WAITING
@@ -146,48 +174,55 @@ def receipt_outcome(
 
 
 @dataclass(frozen=True)
-class ReceiptStepIndex:
-    ordered: tuple[StepProjection, ...]
+class ReceiptCodeRunIndex:
+    ordered: tuple[CodeRunFact, ...]
     times: tuple[OccurredAt, ...]
     wakers: tuple[MessageId | None, ...]
     wake_boundaries: tuple[int, ...]
-    positions: dict[StepId, int]
-    latest: StepProjection
+    positions: dict[str, int]
+    latest: CodeRunFact
 
     @classmethod
-    def from_steps(
-        cls, state: ContextState, steps: list[StepProjection]
-    ) -> "ReceiptStepIndex":
-        ordered = tuple(sorted(steps, key=lambda step: (step.started_at, step.seq)))
+    def from_facts(
+        cls, state: ContextState, facts: list[CodeRunFact]
+    ) -> "ReceiptCodeRunIndex":
+        ordered = tuple(
+            sorted(facts, key=lambda fact: (fact.submitted_at, fact.number))
+        )
         wakers = tuple(
-            state.run(step.run_id).invocation.wake_message_id for step in ordered
+            None
+            if fact.run_id is None
+            else state.run(fact.run_id).invocation.wake_message_id
+            for fact in ordered
         )
         boundaries = [0]
         for left, right in pairwise(wakers):
             boundaries.append(boundaries[-1] + int(left != right))
         return cls(
             ordered=ordered,
-            times=tuple(step.started_at for step in ordered),
+            times=tuple(fact.submitted_at for fact in ordered),
             wakers=wakers,
             wake_boundaries=tuple(boundaries),
-            positions={step.step_id: index for index, step in enumerate(ordered)},
-            latest=steps[-1],
+            positions={
+                str(fact.code_run_id): index for index, fact in enumerate(ordered)
+            },
+            latest=facts[-1],
         )
 
 
-async def receipt_step_groups(
+async def receipt_code_run_groups(
     facts: tuple[DashboardWorkActivityItem, ...],
-    index: ReceiptStepIndex | None,
+    index: ReceiptCodeRunIndex | None,
     position_of: Callable[[MessageId], Awaitable[LogPosition | None]],
 ) -> tuple[tuple[DashboardWorkActivityItem, ...], dict[MessageId, int]]:
-    """Resolve one Step per interval between receipt facts."""
+    """Resolve one CodeRun per interval between receipt facts."""
     if len(facts) < 2 or index is None:
         return facts, {}
     stop = next(
         (
-            index.positions.get(fact.step_id)
+            index.positions.get(str(fact.code_run_id))
             for fact in facts
-            if isinstance(fact, DashboardWorkActivityStepOutcome)
+            if isinstance(fact, DashboardWorkActivityCodeRunOutcome)
         ),
         None,
     )
@@ -200,7 +235,7 @@ async def receipt_step_groups(
             # Equal wall times still order by committed source position.
             before = bisect_left(index.times, fact.recorded_at, lo=start, hi=end)
             while before < end:
-                source = await position_of(index.ordered[before].started_message_id)
+                source = await position_of(index.ordered[before].submitted_message_id)
                 if source is None or source >= fact.source_seq:
                     break
                 before += 1
@@ -210,7 +245,7 @@ async def receipt_step_groups(
         count = end - start - int(stop is not None and start <= stop < end)
         if count > 0 and groups:
             first = index.ordered[first_index]
-            position = await position_of(first.started_message_id)
+            position = await position_of(first.submitted_message_id)
             if position is not None:
                 wake = (
                     index.wakers[first_index]
@@ -219,14 +254,15 @@ async def receipt_step_groups(
                     else None
                 )
                 groups.append(
-                    DashboardWorkActivityStep(
+                    DashboardWorkActivityCodeRun(
                         context_id=first.context_id,
-                        message_id=first.started_message_id,
+                        message_id=first.submitted_message_id,
                         source_seq=position,
-                        recorded_at=first.started_at,
+                        recorded_at=first.submitted_at,
                         run_id=first.run_id,
-                        step_id=first.step_id,
-                        step_seq=int(first.seq),
+                        code_run_id=first.code_run_id,
+                        number=first.number,
+                        origin=first.origin,
                         run_wake_message_id=wake,
                         associations=DashboardWorkActivityAssociations(
                             plans=DashboardWorkActivityPlanAssociations(
@@ -238,14 +274,14 @@ async def receipt_step_groups(
                                 references=(),
                             ),
                         ),
-                        detail=DashboardWorkActivityStepDetail(
+                        detail=DashboardWorkActivityCodeRunDetail(
                             context_id=first.context_id,
                             run_id=first.run_id,
-                            step_id=first.step_id,
+                            code_run_id=first.code_run_id,
                         ),
                     )
                 )
-                counts[first.started_message_id] = count
+                counts[first.submitted_message_id] = count
         groups.append(fact)
         start = end
     return tuple(groups), counts

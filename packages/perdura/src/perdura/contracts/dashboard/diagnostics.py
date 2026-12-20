@@ -2,7 +2,7 @@
 
 from perdura.abi.observability import (
     ContextObservabilityView,
-    RunObservabilityView,
+    InferenceObservabilityView,
     RuntimeStatsView,
     UsageView,
 )
@@ -21,5 +21,5 @@ class DashboardContextObservabilityView(RootModel[ContextObservabilityView]):
     model_config = ConfigDict(frozen=True)
 
 
-class DashboardRunObservabilityView(RootModel[RunObservabilityView]):
+class DashboardInferenceObservabilityView(RootModel[InferenceObservabilityView]):
     model_config = ConfigDict(frozen=True)

@@ -4,7 +4,7 @@ import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
 import { ApiError, planeSaturationDetail } from "@/infra/platform/apiError";
 import type { ApiFailure, ApiProblemCode } from "@/infra/platform/apiError";
-import type { DashboardModelFailureViewOutput, DashboardStepTerminalErrorViewOutput } from "@/generated/ui/schemas";
+import type { DashboardModelFailureViewOutput, DashboardCodeRunErrorViewOutput } from "@/generated/ui/schemas";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { formatSpan } from "@/primitives/span";
@@ -219,23 +219,23 @@ export function ModelFailureStatement({ failure }: { failure: DashboardModelFail
   </Stack>;
 }
 
-/** The typed facts a Step's failure is worded from. */
-export type StepFailureFacts = Readonly<{
-  category?: DashboardStepTerminalErrorViewOutput["category"] | null;
+/** The typed facts a diagnostic keeps of a CodeRun's failure. */
+export type CodeRunFailureFacts = Readonly<{
+  category?: DashboardCodeRunErrorViewOutput["category"] | null;
   failure_code?: string | null;
   model_failure?: Pick<DashboardModelFailureViewOutput, "code" | "attempts"> | null;
 }>;
 
-/** A Step's recorded cause, localized independently of its Agent-authored note. */
-export function stepFailureReason(error: StepFailureFacts | DashboardStepTerminalErrorViewOutput | null | undefined): string {
+/** A CodeRun's recorded cause, localized independently of its Agent-authored note. */
+export function codeRunFailureReason(error: CodeRunFailureFacts | DashboardCodeRunErrorViewOutput | null | undefined): string {
   if (error?.model_failure != null) return modelFailureReason(error.model_failure);
-  if (error?.failure_code === "browser_session_crashed") return t("failure.step.browserCrashed");
+  if (error?.failure_code === "browser_session_crashed") return t("failure.codeRun.browserCrashed");
   switch (error?.category) {
-    case "input_validation": return t("failure.step.inputValidation");
-    case "policy_denied": return t("failure.step.policyDenied");
-    case "execution_failed": return t("failure.step.executionFailed");
-    case "sandbox_failed": return t("failure.step.sandboxFailed");
-    case "resource_exhausted": return t("failure.step.resourceExhausted");
-    default: return t("failure.step.unknown");
+    case "input_validation": return t("failure.codeRun.inputValidation");
+    case "policy_denied": return t("failure.codeRun.policyDenied");
+    case "execution_failed": return t("failure.codeRun.executionFailed");
+    case "sandbox_failed": return t("failure.codeRun.sandboxFailed");
+    case "resource_exhausted": return t("failure.codeRun.resourceExhausted");
+    default: return error == null || !("exception_type" in error) || error.exception_type == null ? t("failure.codeRun.unknown") : t("failure.codeRun.raised", { type: error.exception_type });
   }
 }

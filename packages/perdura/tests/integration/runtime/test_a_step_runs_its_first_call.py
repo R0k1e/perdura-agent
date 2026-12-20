@@ -17,8 +17,8 @@ import pytest
 from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_detail,
 )
 from helpers.queued_inference import (
     SeveralCallsTurn,
@@ -71,12 +71,12 @@ def _calls_and_outputs(payload: object) -> tuple[list[str], list[str]]:
 
 async def _first_step_code(store_root: Path, context_id: str) -> str:
     steps = await read_test_context_steps(store_root, ContextId(context_id))
-    detail = await read_test_run_step_detail(
-        store_root, ContextId(context_id), steps[0].run_id, steps[0].step_id
+    detail = await read_test_context_step_detail(
+        store_root, ContextId(context_id), steps[0].step_id
     )
-    assert detail.canonical_code is not None
+    assert detail.code is not None
     assert steps[0].output_tokens > 0
-    return detail.canonical_code
+    return detail.code
 
 
 @pytest.mark.anyio

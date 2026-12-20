@@ -17,7 +17,7 @@ import {
   type InteractionRequestLifecycleViewOutput,
 } from "@/generated/ui/schemas";
 import { getContextResourceUiApiV1ContextsContextIdResourcesResourceIdGetUrl } from "@/generated/ui/client";
-import type { DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { epochSecondsFromMillis, formatAbsoluteInstant } from "@/primitives/timeFormat";
 import type { ContextTarget } from "@/app/contextTarget";
 import { t } from "@/infra/i18n/t";
@@ -33,7 +33,6 @@ export type ChannelAttachmentViewModel = {
 
 export type ChannelRunInboxDeliveryViewModel = {
   phase: "pending" | "reserved" | "consumed";
-  stepId: string | null;
   contextId: string;
   runId: string;
   // The receiving Run failed and nothing will replace it by itself.
@@ -79,7 +78,7 @@ export type ChannelChatEventViewModel = {
   senderIsPersonalAgent?: boolean;
   sentAt: number;
   sentAtLabel: string;
-  originatingStep: DashboardStepRefOutput | null;
+  originatingCodeRun: DashboardCodeRunRefOutput | null;
   runInboxDeliveries: ChannelRunInboxDeliveryViewModel[];
   workItemIds: string[];
   tagLabel: string | null;
@@ -97,7 +96,7 @@ export type ChannelChatEventViewModel = {
 export type ChannelEventOptions = {
   apiRootUrl: string;
   target: ContextTarget;
-  workItemIdsByStepId?: ReadonlyMap<string, readonly string[]>;
+  workItemIdsByCodeRunId?: ReadonlyMap<string, readonly string[]>;
   personalContextId?: string | null;
   personalTitle?: string;
 };
@@ -226,10 +225,9 @@ export function toChannelChatEvent(
     senderIsPersonalAgent: senderKind === "context" && senderContextId !== null && senderContextId === options.personalContextId,
     sentAt,
     sentAtLabel: formatChannelChatTime(sentAt),
-    originatingStep: meta.origin,
+    originatingCodeRun: meta.origin,
     runInboxDeliveries: message.run_inbox_deliveries.map((delivery) => ({
       phase: delivery.phase,
-      stepId: delivery.step_id,
       contextId: delivery.context_id,
       runId: delivery.run_id,
       runFailed: delivery.run_failed,
@@ -237,7 +235,7 @@ export function toChannelChatEvent(
     workItemIds:
       meta.origin === null
         ? []
-        : [...(options.workItemIdsByStepId?.get(JSON.stringify([meta.origin.context_id, meta.origin.run_id, meta.origin.step_id])) ?? [])],
+        : [...(options.workItemIdsByCodeRunId?.get(JSON.stringify([meta.origin.context_id, meta.origin.run_id, meta.origin.code_run_id])) ?? [])],
     tagLabel: data.kind === "interaction_request" ? "interaction" : null,
     interactionRequest: data.kind === "interaction_request" ? data.request : null,
     interactionOwner: data.kind === "interaction_request" ? { context_id: data.context_id, run_id: data.run_id } : null,

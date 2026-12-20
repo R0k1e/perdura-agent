@@ -28,8 +28,8 @@ from helpers.held_loop_clock import held_loop_clock
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -149,8 +149,8 @@ async def test_a_completion_that_raises_settles_its_operation_failed(
             store_root, run.context_id, context="completion that cannot commit"
         )
         steps = await read_test_context_steps(store_root, run.context_id)
-        woken_step = await read_test_run_step_context(
-            store_root, run.context_id, steps[1].run_id, steps[1].step_id
+        woken_step = await read_test_context_step_context(
+            store_root, run.context_id, steps[1].step_id
         )
 
         assert injected == 1
@@ -352,8 +352,8 @@ async def test_an_mcp_call_completion_that_raises_settles_its_operation_failed(
             store_root, run.context_id, context="MCP completion cannot commit"
         )
         steps = await read_test_context_steps(store_root, run.context_id)
-        woken_step = await read_test_run_step_context(
-            store_root, run.context_id, steps[1].run_id, steps[1].step_id
+        woken_step = await read_test_context_step_context(
+            store_root, run.context_id, steps[1].step_id
         )
 
         assert injected == 1

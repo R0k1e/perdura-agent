@@ -8,13 +8,13 @@ describe("product URL boundary", () => {
     const selection = readWorkspaceUrlSnapshot(`?center=results&search=1&q=report&preview=${encodeURIComponent(JSON.stringify(preview))}`);
     expect(selection).toMatchObject({ center: "receipts", contextTarget: null, preview, searchOpen: true, searchQuery: "report" });
     expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selection))).toEqual(selection);
-    for (const focus of [{ kind: "file", root: "workspace", path: "report.html" }, { kind: "step", stepId: "step" }, { kind: "unknown" }]) {
+    for (const focus of [{ kind: "file", root: "workspace", path: "report.html" }, { kind: "unknown" }]) {
       expect(readWorkspaceUrlSnapshot(`?preview=${encodeURIComponent(JSON.stringify({ ...preview, focus }))}`).preview).toBeNull();
     }
     expect(readWorkspaceUrlSnapshot("?preview=malformed").preview).toBeNull();
   });
-  it("round trips a run-owned Step preview while retaining an ownerless Activity body", () => {
-    const preview = { target: { connectionId: "remote", contextId: "owner", runId: "recorded-run" }, focus: { kind: "step", stepId: "recorded-step" } };
+  it("round trips a run-owned CodeRun preview while retaining an ownerless Activity body", () => {
+    const preview = { target: { connectionId: "remote", contextId: "owner", runId: "recorded-run" }, focus: { kind: "code_run", codeRunId: "recorded-code-run" } };
     const selected = readWorkspaceUrlSnapshot(`?center=history&preview=${encodeURIComponent(JSON.stringify(preview))}`);
     expect(selected).toMatchObject({ center: "history", contextTarget: null, contextFocus: null, preview });
     expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selected))).toEqual(selected);

@@ -22,6 +22,7 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import json_object, read_written_json_object
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -30,9 +31,6 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneSectionKind,
     SectionPlacement,
     data_plane_sections_at,
-)
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
 )
 from perdura.kernel.execution.agent_prompt_instruction_entries import ACTIVATED_MARKER
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
@@ -466,7 +464,7 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
     assert second.step_count == run.step_count, "reuse takes the same Steps"
 
 
-def _full_text(context: DashboardStepFullContextView) -> str:
+def _full_text(context: RecordedStepPrompt) -> str:
     return "\n".join(
         message.content if isinstance(message.content, str) else ""
         for message in context.full_context

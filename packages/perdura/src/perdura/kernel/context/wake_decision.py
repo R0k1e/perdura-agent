@@ -1,25 +1,17 @@
 """Decide pending input wakes against the state at a scheduling boundary."""
 
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
-    OperationPhase,
-    OperationState,
-)
+from perdura.abi.execution.syscall import OperationState
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
     CodeRunSettlement,
     CodeRunStillRunning,
-)
-from perdura.kernel.context.delegation import (
-    AWAIT_WORK_COMPLETION,
-    DELEGATION_SETTLED,
-    DelegationSettled,
 )
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
@@ -42,31 +34,6 @@ _REOPENS_ENDED_STEPS = frozenset({MESSAGE_POSTED, CONTEXT_METADATA_CHANGED})
 _ENDED_EXECUTION_PHASES = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
 )
-
-
-def delegated_result_is_awaited(
-    state: ContextState, settled: DelegationSettled
-) -> bool:
-    """Whether live code of this Agent awaits the delegated WorkItem now."""
-
-    for operation in state.current_operations.operations:
-        arguments = operation.request.arguments
-        if (
-            operation.request.name != AWAIT_WORK_COMPLETION
-            or operation.phase
-            not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-            or not isinstance(origin := operation.origin, CodeRunOperationOrigin)
-            or not isinstance(arguments, dict)
-        ):
-            continue
-        active = state.code_runs.running_claim(origin.claim_message_id)
-        if (
-            active is not None
-            and arguments.get("context_id") == settled.receiver_context_id
-            and arguments.get("work_item_id") == settled.work_item_id
-        ):
-            return True
-    return False
 
 
 def context_input_wakes(
@@ -98,10 +65,6 @@ def context_input_wakes(
         # A report of the ended Run's own calls, or of a source's health, is
         # read with the next input. A connection that keeps failing would
         # otherwise start a Run for every failure.
-        return False
-    if name == DELEGATION_SETTLED and delegated_result_is_awaited(
-        state, DelegationSettled.model_validate(frame.payload)
-    ):
         return False
     if name == CODE_RUN_SETTLED:
         settlement = CodeRunSettlement.model_validate(frame.payload)
@@ -143,6 +106,16 @@ def context_input_wakes(
     first = state.inbox.first_delivery(message_id)
     addressed_run_id = run_id if first is None else first.run_id
     _, message = frame.framed_message(definitions)
+    if (
+        isinstance(message.data, MessagePosted)
+        and message.data.sender_endpoint_id
+        == context_endpoint_id(state.record.context_id)
+        and addressed_run_id is not None
+        and not state.run(addressed_run_id).step_ids
+    ):
+        # What this Agent's code posts while an inference is in flight, a card
+        # included, is no input: the next inference reads it in its tail.
+        return False
     return wake_admits(
         definitions.resolve_visibility(name).wake,
         message,

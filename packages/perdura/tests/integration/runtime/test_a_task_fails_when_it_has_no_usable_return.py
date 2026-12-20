@@ -109,7 +109,7 @@ async def test_a_last_statement_raise_fails_the_run_with_the_agents_reason(
             assert inference.request_count == 1
 
             steps = await read_test_context_steps(store_root, result.context_id)
-            assert tuple(step.status for step in steps) == ("error",)
+            assert tuple(step.status for step in steps) == ("failed",)
 
 
 @local_launch_effect(

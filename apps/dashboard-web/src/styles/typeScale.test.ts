@@ -8,11 +8,9 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vitest";
 import { IdentityChip } from "@/primitives/IdentityChip";
-import { LedgerRow } from "@/primitives/Ledger";
 import { Button } from "@/primitives/Button";
 import { Select } from "@/primitives/Select";
 import { SettingsGroup, SettingsRow } from "@/primitives/settingsDisplay";
-import { ProductSectionHeading } from "@/shell/ProductPage";
 import { useStyledPage } from "./testUtils";
 
 // Contract for the dashboard type system. Two layers, one authority each:
@@ -381,7 +379,6 @@ interface ComputedText {
 interface RenderedComposites {
   readonly sidebar: Readonly<Record<string, ComputedText>>;
   readonly card: Readonly<Record<string, ComputedText>>;
-  readonly ledger: Readonly<Record<string, ComputedText>>;
   readonly pluginRegion: Readonly<Record<string, ComputedText>>;
   readonly tags: Readonly<Record<string, ComputedText>>;
   readonly chips: Readonly<Record<string, ComputedText>>;
@@ -396,8 +393,7 @@ const dominates = (heading: ComputedText, content: ComputedText): boolean =>
   (heading.size === content.size && heading.weight > content.weight);
 
 // Representative composites rendered against the shipped barrel: the seams
-// where the pre-convergence tree inverted (sidebar Jobs list, inspector card,
-// ledger) and the families whose uniformity is the role contract (tags,
+// where the pre-convergence tree inverted (sidebar Jobs list, inspector card) and the families whose uniformity is the role contract (tags,
 // chips, kicker). Class names are the app's real ones, so a domain rule that
 // drifts off its role is caught here even though the declaration assertions
 // cannot see which role a selector meant to claim.
@@ -419,7 +415,6 @@ const COMPOSITE_FIXTURE = `
           ${renderToStaticMarkup(createElement(Grid, { columns: "single", as: "section", className: "task-canvas-card", dangerouslySetInnerHTML: { __html: `
             <h3 id="card-heading">Agent Result</h3>
           ` } }))}
-          <div id="ledger-heading">${renderToStaticMarkup(createElement(ProductSectionHeading, { title: "Work Items" }))}</div>
           <section class="plugin-capability-section">
             ${renderToStaticMarkup(createElement(Grid<"header">, { columns: "implicit", gap: "loose", as: "header", className: "plugin-capability-section-head", dangerouslySetInnerHTML: { __html: `
               ${renderToStaticMarkup(createElement(Row<"h4">, { align: "center", gap: "normal", as: "h4", className: "plugin-capability-section-title", id: "plugin-section-title", dangerouslySetInnerHTML: { __html: `Tools` } }))}
@@ -435,13 +430,12 @@ const COMPOSITE_FIXTURE = `
               </li>
             ` } }))}
           </section>
-          <div id="ledger-row">${renderToStaticMarkup(createElement(LedgerRow, { className: "", marker: null, metadata: null, onClick: () => undefined, primary: "Greet the user", selected: false }))}</div>
           <span class="badge" id="tag-badge">Waiting</span>
           <span class="badge is-wait" id="tag-badge-wait">Waiting</span>
-          ${renderToStaticMarkup(createElement(Text, { role: "tag", tone: "tertiary", weight: "regular", className: "step-status-state", id: "tag-status" }, "Completed"))}
-          ${renderToStaticMarkup(createElement(Text, { role: "tag", weight: "regular", className: "workbench-ledger-state", id: "tag-ledger-state" }, "Done"))}
+          ${renderToStaticMarkup(createElement(Text, { role: "tag", tone: "tertiary", weight: "regular", className: "code-run-status-state", id: "tag-status" }, "Completed"))}
+          ${renderToStaticMarkup(createElement(Text, { role: "tag", weight: "regular", className: "code-run-operation-outcome", id: "tag-operation-outcome" }, "Done"))}
           <span class="chip" id="chip-base">value</span>
-          <div id="chip-identity">${renderToStaticMarkup(createElement(IdentityChip, { value: "id", copyable: false }))}</div>
+          <div id="chip-identity">${renderToStaticMarkup(createElement(IdentityChip, { value: "id" }))}</div>
           <span class="kicker" id="kicker">Group</span>
         </div>
       `;
@@ -452,7 +446,7 @@ const CAPS_SELECTORS = [
   "#tag-badge",
   "#tag-badge-wait",
   "#tag-status",
-  "#tag-ledger-state",
+  "#tag-operation-outcome",
   "#kicker",
   "#sidebar-group-label",
 ] as const;
@@ -490,10 +484,6 @@ describe("rendered hierarchy and family uniformity", () => {
         card: {
           heading: computed("#card-heading"),
         },
-        ledger: {
-          heading: computed("#ledger-heading h2"),
-          row: computed("#ledger-row .workbench-ledger-primary"),
-        },
         pluginRegion: {
           sectionTitle: computed("#plugin-section-title"),
           count: computed("#plugin-section-count"),
@@ -504,7 +494,7 @@ describe("rendered hierarchy and family uniformity", () => {
           badge: computed("#tag-badge"),
           badgeWait: computed("#tag-badge-wait"),
           status: computed("#tag-status"),
-          ledgerState: computed("#tag-ledger-state"),
+          operationOutcome: computed("#tag-operation-outcome"),
         },
         chips: {
           base: computed("#chip-base"),
@@ -538,20 +528,6 @@ describe("rendered hierarchy and family uniformity", () => {
     expect(groupLabel.size).toBeLessThan(row.size);
     expect(groupLabel.size).toBe(composites.metaPx);
     expect(groupLabel.transform).toBe("uppercase");
-  });
-
-  it("renders every heading dominant over the content it introduces", () => {
-    const seams: ReadonlyArray<readonly [string, ComputedText, ComputedText]> = [
-      ["ledger", composites.ledger.heading, composites.ledger.row],
-    ];
-    const inverted = seams
-      .filter(([, heading, content]) => !dominates(heading, content))
-      .map(
-        ([name, heading, content]) =>
-          `${name}: ${heading.size}/${heading.weight} does not dominate ${content.size}/${content.weight}`,
-      );
-
-    expect(inverted).toEqual([]);
   });
 
   // Weight dominance is enough where a heading sits directly on the content it

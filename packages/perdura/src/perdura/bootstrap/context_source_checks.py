@@ -156,6 +156,7 @@ async def _host_readers(
         with authorized_host_file(
             path,
             purpose="source-version",
+            replaced="The file is no longer the source it was named by",
             policy=policy,
             projection=filesystem,
             compiled=compiled,

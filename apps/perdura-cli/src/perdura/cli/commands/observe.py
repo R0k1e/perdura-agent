@@ -91,10 +91,12 @@ async def _dispatch_observability_query(
         return {
             "context": {
                 "context_id": str(view.context_id),
-                "step_count": view.step_count,
-                "failed_step_count": view.failed_step_count,
+                "inference_count": view.inference_count,
+                "code_run_count": view.code_run_count,
+                "failed_inference_count": view.failed_inference_count,
+                "failed_code_run_count": view.failed_code_run_count,
                 "usage": view.usage.model_dump(mode="json"),
-                "tools": view.tools.model_dump(mode="json"),
+                "operations": view.operations.model_dump(mode="json"),
                 "warning_count": view.warning_count,
                 "error_count": view.error_count,
                 "state_bytes": view.state_bytes.model_dump(mode="json"),
@@ -143,7 +145,7 @@ async def _dispatch_observability_query(
                 "status_message": span.status_message,
                 "service_name": span.service_name,
                 "context_id": str(span.context_id),
-                "step_id": span.attributes.get("perdura.step_id"),
+                "code_run_id": span.attributes.get("perdura.code_run_id"),
             }
             for span in result.unwrap().root
         ]
@@ -189,7 +191,7 @@ def context_command(
     context: typer.Context,
     context_id: str = CONTEXT_ID_OPTION,
 ) -> int:
-    """Print one Context's usage, tool and failure totals."""
+    """Print one Context's usage, Operation and failure totals."""
     return _run_observability_query(
         _dependencies(context),
         {

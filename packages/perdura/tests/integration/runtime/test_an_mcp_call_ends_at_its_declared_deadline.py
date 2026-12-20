@@ -31,8 +31,8 @@ from helpers.grounded_work_prelude import (
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -218,10 +218,9 @@ async def test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call(
         run = result.unwrap()
         assert run.status is RunOutcomeStatus.RETURNED, run
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-        woken = await read_test_run_step_context(
+        woken = await read_test_context_step_context(
             store_root,
             ContextId(run.context_id),
-            steps[_WOKEN_STEP].run_id,
             steps[_WOKEN_STEP].step_id,
         )
 

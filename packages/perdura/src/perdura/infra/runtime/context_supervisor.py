@@ -53,7 +53,6 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_record,
     read_result_read_records,
 )
-from perdura.infra.persistence.message_log.projection import ProjectionBasis
 from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
@@ -73,10 +72,6 @@ from perdura.kernel.actor.log_advance import (
 )
 from perdura.kernel.actor.ref import ActorClosedError
 from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.change_coverage import (
-    ContextChangeCursor,
-    ContextReadSnapshot,
-)
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.current_state import (
     assemble_context_state,
@@ -782,25 +777,6 @@ class ContextSupervisor:
                 )
                 return receipt
 
-    async def read_snapshot(
-        self, context_id: ContextId, after: ContextChangeCursor | None
-    ) -> ContextReadSnapshot:
-        actor = await self._owner(self._entry(context_id))
-        await actor.complete_state()
-        return actor.read_snapshot(after)
-
-    async def projection_basis(
-        self, context_id: ContextId, position: LogPosition
-    ) -> ProjectionBasis | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_projection_basis(position)
-
-    async def projection_anchor(
-        self, context_id: ContextId, position: LogPosition
-    ) -> MessageId | None:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].projection_anchor(position)
-
     def resident_state(self, context_id: ContextId) -> ContextState:
         self._group()
         self._entry(context_id)
@@ -899,12 +875,6 @@ class ContextSupervisor:
     ) -> MessageLogPage:
         await self._owner(self._entry(context_id))
         return await self._logs[context_id].read_after(position, limit=limit)
-
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        await self._owner(self._entry(context_id))
-        return await self._logs[context_id].read_run_stream_after(position, limit=limit)
 
     async def read_by_name(
         self,

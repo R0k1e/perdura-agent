@@ -9,6 +9,7 @@ from perdura.kernel.context.conversation_projection import (
     assign_conversation_input,
     project_conversation_input,
     reconcile_settled_conversation_input,
+    settle_awaited_inputs,
 )
 from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.state import ContextState
@@ -50,6 +51,7 @@ def finish_context_message(
     delivered = reconcile_settled_conversation_input(
         context.model_copy(update={"inbox": inbox}), message
     )
+    delivered = settle_awaited_inputs(delivered, message)
     if isinstance(message.data, RunChanged):
         delivered = release_ended_run_carries(
             delivered, message.data.run.invocation.run_id

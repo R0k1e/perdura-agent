@@ -40,13 +40,17 @@ def authorized_host_file(
     path: str,
     *,
     purpose: str,
+    replaced: str,
     policy: CurrentFilePolicy,
     projection: ContextFilesystemProjection,
     compiled: CompiledRunSandboxProfile,
     constructor_roots: tuple[Path, ...],
     revision: object,
 ) -> Iterator[tuple[HeldFilesystemTarget, VerifiedRoute]]:
-    """Hold one file the Context may read, proven to be the source it names."""
+    """Hold one file the Context may read, proven to be the source it names.
+
+    ``replaced`` is the refusal when the path leads to another source by now.
+    """
 
     constructed_roots = {root.resolve() for root in constructor_roots}
     # Only physical constructor roots belong here. Process-home and
@@ -131,7 +135,7 @@ def authorized_host_file(
             or route.requested_identity
             != declared_sources.object_at(Path(path)).identity
         ):
-            raise PermissionError("The file is no longer the source it was named by")
+            raise PermissionError(replaced)
         yield target, route
 
 

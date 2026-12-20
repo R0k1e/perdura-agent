@@ -1,6 +1,6 @@
 import { useContext, useMemo } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { DashboardFileLinkViewOutput, DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardFileLinkViewOutput, DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { dashboardOpenLocalFile, dashboardResolveMessageLinks } from "@/generated/ui/client";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
 import { MarkdownBlock } from "@/primitives/MarkdownBlock";
@@ -25,8 +25,8 @@ function dashboardRoute(actions: MessageReferenceActions | null): (href: string)
 
 type Props = {
   body: string;
-  origin: DashboardStepRefOutput | null;
-  onWorkspaceFile?: (origin: DashboardStepRefOutput, path: string) => void;
+  origin: DashboardCodeRunRefOutput | null;
+  onWorkspaceFile?: (origin: DashboardCodeRunRefOutput, path: string) => void;
 };
 
 export function MessageFileBody(props: Props) {
@@ -40,7 +40,7 @@ export function MessageFileBody(props: Props) {
     }} />;
 }
 
-function ResolvedMessageBody({ body: written, origin, actions }: Props & { origin: DashboardStepRefOutput; actions: MessageReferenceActions }) {
+function ResolvedMessageBody({ body: written, origin, actions }: Props & { origin: DashboardCodeRunRefOutput; actions: MessageReferenceActions }) {
   // The stored text is the Agent's own; the reader sees a path inside this Context's files as the path within it.
   const places = useInsideContextPaths(actions.api, actions.connectionId, origin.context_id, [written]);
   const body = useMemo(() => relativizeMessageBody(written, places), [written, places]);

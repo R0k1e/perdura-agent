@@ -54,6 +54,7 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
@@ -66,12 +67,13 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.context_use_cases import ContextUseCases
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunRef
 from perdura.contracts.dashboard.contexts import (
     DashboardContextApplicationView,
     DashboardContextRequestView,
     DashboardContextResultView,
 )
-from perdura.contracts.dashboard.runs import DashboardRunFailureCause
+from perdura.contracts.dashboard.inferences import DashboardInferenceFailureCause
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
@@ -279,12 +281,12 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
     directory = await queries.directory(call())
     assert detail.created_at == OccurredAt(4)
     assert directory.items[0].created_at == detail.created_at
-    assert directory.items[0].latest_step_activity_at is None
-    assert detail.created_from_step is None
+    assert directory.items[0].latest_activity_at is None
+    assert detail.created_from is None
 
 
 @pytest.mark.anyio
-async def test_directory_projects_latest_step_activity_from_canonical_facts():
+async def test_directory_projects_the_latest_activity_from_canonical_facts():
     class StepReads(ReadPort):
         def __init__(self):
             super().__init__()
@@ -335,11 +337,11 @@ async def test_directory_projects_latest_step_activity_from_canonical_facts():
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
     directory = await queries.directory(call())
-    assert directory.items[0].latest_step_activity_at == OccurredAt(4)
+    assert directory.items[0].latest_activity_at == OccurredAt(4)
     port.include_active = False
     port.position = LogPosition(2)
     settled_only = await queries.directory(call())
-    assert settled_only.items[0].latest_step_activity_at == OccurredAt(3)
+    assert settled_only.items[0].latest_activity_at == OccurredAt(3)
 
 
 @pytest.mark.anyio
@@ -691,7 +693,7 @@ async def test_personal_is_discovered_and_foreign_or_absent_execution_is_refused
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("observation_at_latest", [False, True])
-async def test_run_reads_its_frozen_configuration_and_exact_recorded_step_refs(
+async def test_run_reads_its_frozen_configuration_and_the_namespace_its_code_left(
     observation_at_latest: bool,
 ):
     class RunPort(ReadPort):
@@ -803,21 +805,22 @@ async def test_run_reads_its_frozen_configuration_and_exact_recorded_step_refs(
     detail = await queries.run(call(), port.owner, RunId("execution"))
     assert detail.configuration.settings.user_timezone == "UTC"
     assert detail.configuration.lineage[0].revision == 0
-    assert detail.steps[0].context_id == port.owner
-    assert detail.steps[0].run_id == RunId("execution")
-    assert detail.steps[0].step_id == StepId("opaque-step")
-    assert detail.observed_namespace_step is None
+    assert detail.code_run_count == 1
+    code_runs = CodeRunQueries(port, clock=lambda: OccurredAt(10))
+    unobserved = (await code_runs.namespace(call(), port.owner)).unwrap()
+    assert unobserved.left_by is None
     port.namespace = True
-    observed = await queries.run(call(), port.owner, RunId("execution"))
-    assert observed.steps[-1].step_id == StepId("latest-without-observation")
-    assert (
-        observed.observed_namespace_step
-        == observed.steps[-1 if observation_at_latest else 0]
+    observed = (await code_runs.namespace(call(), port.owner)).unwrap()
+    assert observed.left_by == DashboardCodeRunRef(
+        context_id=port.owner,
+        run_id=RunId("execution"),
+        code_run_id="latest-without-observation"
+        if observation_at_latest
+        else "opaque-step",
     )
     port.empty = True
     empty = await queries.run(call(), port.owner, RunId("execution"))
-    assert empty.steps == ()
-    assert empty.observed_namespace_step is None
+    assert empty.code_run_count == 0
 
 
 @pytest.mark.anyio
@@ -969,7 +972,7 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
     detail = await queries.work_item(call(), port.owner, WorkItemId("compare"))
     assert detail.evidence[0].message_id == MessageId("source-fact")
     assert detail.evidence[0].preview is None
-    assert detail.activity_steps == ()
+    assert detail.code_runs == ()
     with pytest.raises(LookupError):
         await queries.work_item(call(), port.owner, WorkItemId("missing"))
 
@@ -1091,31 +1094,31 @@ async def test_attention_states_why_a_failed_run_stopped():
             RunFailureClaimOrigin.AGENT_CLAIMED,
             ErrorCategory.EXECUTION_FAILED,
             None,
-            DashboardRunFailureCause.AGENT_REPORTED,
+            DashboardInferenceFailureCause.AGENT_REPORTED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_LIMIT,
             ErrorCategory.SANDBOX_FAILED,
             None,
-            DashboardRunFailureCause.LIMIT_REACHED,
+            DashboardInferenceFailureCause.LIMIT_REACHED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.EXECUTION_FAILED,
             ModelRequestFailure(code=ProviderErrorCode.AUTHENTICATION_FAILED),
-            DashboardRunFailureCause.MODEL_REQUEST_FAILED,
+            DashboardInferenceFailureCause.MODEL_REQUEST_FAILED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.SANDBOX_FAILED,
             None,
-            DashboardRunFailureCause.ENVIRONMENT_FAILED,
+            DashboardInferenceFailureCause.ENVIRONMENT_FAILED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.RESOURCE_EXHAUSTED,
             None,
-            DashboardRunFailureCause.RUNTIME_FAULT,
+            DashboardInferenceFailureCause.RUNTIME_FAULT,
         ),
         (None, ErrorCategory.SANDBOX_FAILED, None, None),
     ],
@@ -1125,7 +1128,7 @@ async def test_a_failed_run_cause_follows_its_recorded_origin_and_category(
     origin: RunFailureClaimOrigin | None,
     category: ErrorCategory,
     model_failure: ModelRequestFailure | None,
-    cause: DashboardRunFailureCause | None,
+    cause: DashboardInferenceFailureCause | None,
 ) -> None:
     state = await ReadPort().snapshot(call(), ContextId("owner"))
     run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
@@ -1696,7 +1699,6 @@ async def test_progress_keeps_status_evidence_and_run_history_keeps_every_run() 
         run.invocation.run_id
         for run in (runs[-1], old_wait, last_to_finish, newest_by_clock)
     }
-    assert progress.work_items[0].steps[0].step_id == runs[0].step_ids[0]
     assert tuple(row.run_id for row in history.items) == tuple(
         run.invocation.run_id for run in reversed(runs)
     )
@@ -1704,9 +1706,7 @@ async def test_progress_keeps_status_evidence_and_run_history_keeps_every_run() 
 
 
 @pytest.mark.anyio
-async def test_run_detail_includes_the_step_count_and_the_two_displayed_references() -> (
-    None
-):
+async def test_run_detail_counts_every_recorded_execution() -> None:
     state = long_context(runs=1, steps_per_run=120, messages_per_run=4).state
 
     class LongRunPort(ReadPort):
@@ -1726,7 +1726,4 @@ async def test_run_detail_includes_the_step_count_and_the_two_displayed_referenc
     run = state.runs[0]
     detail = await queries.run(call(), state.record.context_id, run.invocation.run_id)
 
-    assert detail.step_count == len(run.step_ids)
-    assert detail.steps[-1].step_id == run.step_ids[-1]
-    assert detail.observed_namespace_step is not None
-    assert set(detail.steps) == {detail.steps[-1], detail.observed_namespace_step}
+    assert detail.code_run_count == detail.turn_count == len(run.step_ids)

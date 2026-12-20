@@ -18,24 +18,22 @@ import pytest
 from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_step_context,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_context,
-    read_test_run_step_detail,
 )
 from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStep
 from helpers.tool_sandbox_lane_support import (
     observed_once,
     read_written_json_object,
 )
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.contracts.dashboard.steps import (
-    DashboardRunStepView,
-)
 from perdura.infra.persistence.context.layout import context_namespace_root
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.run.failure import RunFailureClaimOrigin
@@ -343,9 +341,9 @@ async def _run(client: Client, task: str) -> RunOutcome:
     return result.unwrap()
 
 
-def _tool_outcomes(steps: list[DashboardRunStepView]) -> set[tuple[str, str]]:
+def _tool_outcomes(steps: list[RecordedStep]) -> set[tuple[str, str]]:
     """Project the (tool name, status) pairs one Task's Steps recorded."""
-    return {(tool.name, tool.status) for step in steps for tool in step.tool_calls}
+    return {(tool.name, tool.outcome) for step in steps for tool in step.tool_calls}
 
 
 async def _file_tools_observation(
@@ -440,7 +438,7 @@ async def test_public_run_preserves_namespace_and_effects_after_partial_failure(
     assert observation["namespace_heads"] == 1
     # The file Step completes, the failed show fails its Step, and the
     # correction Step after it completes the Run.
-    assert observation["statuses"] == ["completed", "failed", "completed"]
+    assert observation["statuses"] == ["succeeded", "failed", "succeeded"]
     tool_outcomes = observation["tool_outcomes"]
     assert isinstance(tool_outcomes, list)
     assert ["show", "succeeded"] in tool_outcomes
@@ -591,25 +589,25 @@ async def test_invalid_model_output_opens_next_step_and_infers_again(
             steps = await read_test_context_steps(store_root, context_id)
             assert len(steps) == 2
             assert steps[0].status == "failed"
-            assert steps[1].status == "completed"
-            failed_detail = await read_test_run_step_detail(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            assert steps[1].status == "succeeded"
+            failed_detail = await read_test_context_step_detail(
+                store_root, context_id, steps[0].step_id
             )
-            failed_context = await read_test_run_step_context(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            failed_context = await read_test_context_step_context(
+                store_root, context_id, steps[0].step_id
             )
-            correction_context = await read_test_run_step_context(
-                store_root, context_id, steps[1].run_id, steps[1].step_id
+            correction_context = await read_test_context_step_context(
+                store_root, context_id, steps[1].step_id
             )
-            assert failed_detail.status == "failed"
+            assert failed_detail.code_run.status == "failed"
             # Inference succeeded with an invalid completion; Step Detail exposes the
             # typed parser failure exactly once, through the persisted terminal_error
             # (the query layer no longer recomputes a second, duplicate error string).
-            assert failed_detail.agent_summary is None
-            assert failed_detail.canonical_code is None
-            assert failed_detail.terminal_error is not None
-            assert failed_detail.terminal_error.category == "input_validation"
-            assert failed_detail.terminal_error.location == (
+            assert failed_detail.code_run.title is None
+            assert failed_detail.code is None
+            assert failed_detail.error is not None
+            assert failed_detail.error.category == "input_validation"
+            assert failed_detail.error.location == (
                 "LiveAgentStepExecution.run.parse_completion"
             )
             assert failed_context.full_context[-1].role == "user"
@@ -652,11 +650,11 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
             assert inference.request_count == 1
 
             steps = await read_test_context_steps(store_root, context_id)
-            detail = await read_test_run_step_detail(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            detail = await read_test_context_step_detail(
+                store_root, context_id, steps[0].step_id
             )
-            assert detail.agent_summary == "Greeting sent."
-            assert detail.canonical_code == "return {'greeted': True}"
+            assert detail.code_run.title == "Greeting sent."
+            assert detail.code == "return {'greeted': True}"
 
 
 @pytest.mark.anyio
@@ -675,16 +673,16 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
             assert inference.request_count == 1
             steps = await read_test_context_steps(store_root, context_id)
-            assert tuple(step.status for step in steps) == ("error",)
-            failed_detail = await read_test_run_step_detail(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            assert tuple(step.status for step in steps) == ("failed",)
+            failed_detail = await read_test_context_step_detail(
+                store_root, context_id, steps[0].step_id
             )
-            assert failed_detail.status == "error"
+            assert failed_detail.code_run.status == "failed"
             # The provider request itself failed, so no completion was recorded.
-            assert failed_detail.agent_summary is None
-            assert failed_detail.canonical_code is None
-            assert failed_detail.terminal_error is not None
-            assert failed_detail.terminal_error.summary == result.error
+            assert failed_detail.code_run.title is None
+            assert failed_detail.code is None
+            assert failed_detail.error is not None
+            assert failed_detail.error.summary == result.error
 
 
 pytestmark = pytest.mark.contract_family("runtime.events")

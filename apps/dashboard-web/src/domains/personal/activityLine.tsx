@@ -1,12 +1,12 @@
 import { Grid, Text } from "@/primitives/StyleUtilities";
-import { stepFailureReason } from "@/infra/platform/failurePresentation";
+import { codeRunFailureReason } from "@/infra/platform/failurePresentation";
 import type { DashboardWorkActivityPageOutput, PermissionRequirementOutput } from "@/generated/ui/schemas";
 import { sourceHeadline, sourceKindLabel, type EventSourceKind } from "@/domains/events/eventsFormat";
 import { formatSpan } from "@/primitives/span";
 import { pluginFacts } from "@/infra/i18n/pluginRequest";
 import { approvalTitle, permissionsObject } from "@/infra/i18n/systemLabels";
 import { t, type TranslationKey } from "@/infra/i18n/t";
-import { stepNumber } from "@/infra/stepNumber";
+import { codeRunNumber } from "@/infra/codeRunNumber";
 
 export type ActivityItem = DashboardWorkActivityPageOutput["items"][number];
 
@@ -135,13 +135,17 @@ function eventSubject(source: EventFact["source"], kind: EventSourceKind): { lea
     : { lead: t("personal.activityLine.eventTimer"), subject: sourceHeadline(source) };
 }
 
-function stepEnding(kind: string | undefined): string | undefined {
-  return kind === "failed" || kind === "error" || kind === "cancelled" ? t(`personal.activityTerminal.${kind}`) : undefined;
-}
-
-/** A Step stopped before its code ran: nothing ran and its work continued, so it is not a failure. */
-function interruptedLine(stepSeq: number): ActivityLineParts {
-  return { lead: t("personal.activityLine.stepInterrupted", { number: stepNumber(stepSeq) }), meta: t("personal.activityLine.interruptedContinued") };
+/** What a CodeRun that settled did: its title when it finished, its recorded cause when it failed. */
+function codeRunLine(item: Extract<ActivityItem, { kind: "code_run" | "code_run_outcome" }>): ActivityLineParts {
+  const number = codeRunNumber(item.number);
+  const terminal = item.terminal ?? null;
+  switch (terminal?.status) {
+    case "failed": return { lead: t("personal.activityLine.codeRunFailed", { number }), meta: codeRunFailureReason(terminal.error) };
+    case "interrupted": return { lead: t("personal.activityLine.codeRunInterrupted", { number }) };
+    case "cancelled": return { lead: t("personal.activityLine.codeRunStopped", { number }) };
+  }
+  const ended = terminal === null ? undefined : terminal.waiting_for_approval ? t("personal.activityLine.codeRunWaitingForApproval") : t("personal.activityLine.codeRunTook", { duration: formatSpan(Math.max(0, terminal.recorded_at - item.recorded_at)) });
+  return { lead: t("personal.codeRunNumber", { number }), ...(item.title == null ? {} : { subject: item.title }), ...(ended === undefined ? {} : { meta: ended }) };
 }
 
 /** What one recorded fact states, on every surface that lists facts. */
@@ -149,16 +153,11 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
   switch (item.kind) {
     case "creation": return { lead: t("personal.activityLine.created") };
     case "work_change": return workLine(item);
-    case "step": {
-      if (item.terminal?.interrupted) return interruptedLine(item.step_seq);
-      if (item.terminal?.kind === "failed" || item.terminal?.kind === "error") return { lead: t("personal.activityLine.stepFailed", { number: stepNumber(item.step_seq) }), meta: stepFailureReason(item.terminal.error) };
-      const ended = item.terminal == null ? undefined : item.terminal.waiting_for_approval ? t("personal.activityLine.stepWaitingForApproval") : stepEnding(item.terminal.kind) ?? t("personal.activityLine.stepTook", { duration: formatSpan(Math.max(0, item.terminal.recorded_at - item.recorded_at)) });
-      return { lead: t("personal.stepNumber", { number: stepNumber(item.step_seq) }), ...(item.intent_summary == null ? {} : { subject: t("failure.agentNote", { note: item.intent_summary }) }), ...(ended === undefined ? {} : { meta: ended }) };
-    }
-    case "step_outcome": return item.terminal.interrupted ? interruptedLine(item.step_seq) : { lead: t(item.terminal.kind === "cancelled" ? "personal.activityLine.stepStopped" : "personal.activityLine.stepFailed", { number: stepNumber(item.step_seq) }), ...(item.terminal.kind === "cancelled" ? {} : { meta: stepFailureReason(item.terminal.error) }) };
-    case "run_returned": return {
+    case "code_run":
+    case "code_run_outcome": return codeRunLine(item);
+    case "inference_returned": return {
       lead: t("personal.activityLine.finished"),
-      subject: item.run_title,
+      subject: item.inference_title,
       after: ` · ${item.result_count > 0 ? t("personal.activityLine.resultCount", { count: item.result_count }) : t(`personal.activityLine.trigger.${item.trigger}`)}`,
     };
     case "result_submission": return { lead: t("personal.activityLine.delivered"), subject: item.title, meta: t("personal.resultVersion", { version: item.version }) };

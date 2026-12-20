@@ -12,8 +12,8 @@ import {
   dashboardContextUiApiV1ContextsContextIdGet,
   dashboardContextResultsUiApiV1ContextsContextIdResultsGet,
   dashboardContextResultUiApiV1ContextsContextIdResultsResultIdGet,
-  dashboardContextRunsUiApiV1ContextsContextIdRunsGet,
-  dashboardContextRunUiApiV1ContextsContextIdRunsRunIdGet,
+  dashboardContextRunsUiApiV1ContextsContextIdInferencesGet,
+  dashboardContextRunUiApiV1ContextsContextIdInferencesRunIdGet,
   dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet,
   dashboardAttentionUiApiV1AttentionGet,
   dashboardContextProgressUiApiV1ContextsContextIdProgressGet,
@@ -157,7 +157,7 @@ export function useSubmissionPrimaryText(api: ApiClient | null, connectionId: st
 export function contextRunsQueryOptions(api: ApiClient | null, target: ContextTarget | null) {
   return queryOptions({
     queryKey: queryKeys.contextRuns(target?.connectionId ?? "none", target?.contextId ?? "none"),
-    queryFn: ({ signal }) => dashboardContextRunsUiApiV1ContextsContextIdRunsGet(target?.contextId ?? "", { signal }, requireApiClient(api, "contextRuns").fetch),
+    queryFn: ({ signal }) => dashboardContextRunsUiApiV1ContextsContextIdInferencesGet(target?.contextId ?? "", { signal }, requireApiClient(api, "contextRuns").fetch),
     enabled: api !== null && target !== null,
   });
 }
@@ -167,7 +167,7 @@ export function useContextRunsQuery(api: ApiClient | null, target: ContextTarget
 export function useContextRunQuery(api: ApiClient | null, target: ContextTarget | null) {
   return useQuery({
     queryKey: queryKeys.contextRun(target?.connectionId ?? "none", target?.contextId ?? "none", target?.runId ?? "none"),
-    queryFn: ({ signal }) => dashboardContextRunUiApiV1ContextsContextIdRunsRunIdGet(target?.contextId ?? "", target?.runId ?? "", { signal }, requireApiClient(api, "contextRun").fetch),
+    queryFn: ({ signal }) => dashboardContextRunUiApiV1ContextsContextIdInferencesRunIdGet(target?.contextId ?? "", target?.runId ?? "", { signal }, requireApiClient(api, "contextRun").fetch),
     enabled: api !== null && target !== null && target.runId !== null,
   });
 }

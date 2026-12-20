@@ -129,7 +129,9 @@ async def test_a_restart_lists_a_workspace_suspended_after_a_provider_outage(
                 "Keep the reading list",
                 (_WAIT_FOR_COMMAND, _KEEP_WORK_AND_PARK),
             )
-            runs_before = await _read(host, f"/ui-api/v1/contexts/{suspended}/runs")
+            runs_before = await _read(
+                host, f"/ui-api/v1/contexts/{suspended}/inferences"
+            )
 
         async with open_lane_host(root) as host:
             # The scenario: both workspaces open with current state only.
@@ -165,6 +167,8 @@ async def test_a_restart_lists_a_workspace_suspended_after_a_provider_outage(
             cards = {str(card["context_id"]): card for card in home["home"]}
             assert cards[other]["work"] is not None
             assert cards[other]["work"]["goal"] == "Keep the reading list"
-            runs_after = await _read(host, f"/ui-api/v1/contexts/{suspended}/runs")
+            runs_after = await _read(
+                host, f"/ui-api/v1/contexts/{suspended}/inferences"
+            )
             assert runs_after["items"] == runs_before["items"]
             assert runs_after["items"][-1]["phase"] == RunPhase.WAITING.value

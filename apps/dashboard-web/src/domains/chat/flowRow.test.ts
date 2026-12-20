@@ -8,12 +8,10 @@ import {
   flowRowId,
   flowRowSentAt,
   foldCadenceFlowEventFirings,
-  foldSilentFlowSteps,
   messageFlowRowKind,
   toChannelFlowMessageShapedRow,
   type ChannelFlowEventFiringDetailRow,
   type ChannelFlowRow,
-  type ChannelFlowStepDetailRow,
   type FlowRowKind,
 } from "./flowRow";
 
@@ -33,7 +31,6 @@ const ALL_FLOW_ROW_KINDS: readonly FlowRowKind[] = [
   "interaction_reply",
   "spawn",
   "event_firing",
-  "step",
 ];
 
 function assertKnownFlowRowKind(kind: FlowRowKind): void {
@@ -43,7 +40,6 @@ function assertKnownFlowRowKind(kind: FlowRowKind): void {
     case "interaction_reply":
     case "spawn":
     case "event_firing":
-    case "step":
       return;
     default: {
       const exhaustive: never = kind;
@@ -71,7 +67,7 @@ function eventBase(overrides: Partial<ChannelChatEventViewModel>): ChannelChatEv
     senderSourceLabel: null,
     sentAt: 1,
     sentAtLabel: "Jun 23, 10:00",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     workItemIds: [],
     tagLabel: null,
@@ -99,30 +95,13 @@ function eventFiringRow(
   };
 }
 
-function stepRow(overrides: Partial<ChannelFlowStepDetailRow>): ChannelFlowStepDetailRow {
-  return { kind: "step",
-folded: false,
-id: "flow-step-1",
-stepIdx: 1,
-sentAt: 10,
-sentAtLabel: "10:00",
-intentSummary: "Ran the changed gate.",
-headCallLabel: "shell.run(...)",
-executionMs: 242_000,
-status: "completed",
-changes: [],
-namespaceChangesRecorded: true,
-step: { context_id: "job-1", run_id: "task-1", step_id: "step-1" },
-...overrides };
-}
-
 describe("FlowRowKind", () => {
-  it("has exactly its original six members, unchanged in name or count (flow_row_kind_union_is_unchanged)", () => {
+  it("has exactly its five members, unchanged in name or count (flow_row_kind_union_is_unchanged)", () => {
     ALL_FLOW_ROW_KINDS.forEach(assertKnownFlowRowKind);
-    expect(ALL_FLOW_ROW_KINDS).toHaveLength(6);
-    expect(new Set(ALL_FLOW_ROW_KINDS).size).toBe(6);
+    expect(ALL_FLOW_ROW_KINDS).toHaveLength(5);
+    expect(new Set(ALL_FLOW_ROW_KINDS).size).toBe(5);
     expect([...ALL_FLOW_ROW_KINDS].sort()).toEqual(
-      ["event_firing", "interaction", "interaction_reply", "message", "spawn", "step"].sort(),
+      ["event_firing", "interaction", "interaction_reply", "message", "spawn"].sort(),
     );
   });
 });
@@ -201,24 +180,18 @@ describe("flowRowSentAt / flowRowId", () => {
       sentAtLabel: "10:01",
       spawnedContextId: "task-2",
       spawnedContextLabel: "Verify contract",
-      originatingStep: null,
+      originatingCodeRun: null,
     };
     expect(flowRowSentAt(row)).toBe(7);
     expect(flowRowId(row)).toBe("spawn-1");
   });
 
-  it("reads sentAt and id off the row itself for a step row", () => {
-    const row = stepRow({ id: "flow-step-2", sentAt: 99 });
-    expect(flowRowSentAt(row)).toBe(99);
-    expect(flowRowId(row)).toBe("flow-step-2");
-  });
 });
 
 describe("filterFlowRowsByDensity", () => {
-  it("keeps only the exchange in conversation-only — no step, no firing", () => {
+  it("keeps only the exchange in conversation-only and no firing", () => {
     const rows: ChannelFlowRow[] = [
       { kind: "message", event: eventBase({ id: "m-1" }) },
-      stepRow({ id: "s-1" }),
       {
         kind: "spawn",
         id: "sp-1",
@@ -226,7 +199,7 @@ describe("filterFlowRowsByDensity", () => {
         sentAtLabel: "10:02",
         spawnedContextId: "task-3",
         spawnedContextLabel: "Draft release notes",
-        originatingStep: null,
+        originatingCodeRun: null,
       },
       eventFiringRow({}),
     ];
@@ -272,121 +245,6 @@ describe("filterFlowRowsByDensity", () => {
     expect(visible.every((row) => row.kind === "event_firing" && !row.folded)).toBe(true);
   });
 
-  it("keeps step rows in full activity, folding runs of silent ones", () => {
-    const rows: ChannelFlowRow[] = [
-      { kind: "message", event: eventBase({ id: "m-1" }) },
-      stepRow({ id: "s-1", changes: [] }),
-      stepRow({ id: "s-2", changes: [] }),
-    ];
-    const visible = filterFlowRowsByDensity(rows, FLOW_DENSITY_FULL_ACTIVITY);
-    expect(visible.map((row) => row.kind)).toEqual(["message", "step"]);
-    const folded = visible[1];
-    if (folded.kind !== "step" || !folded.folded) {
-      throw new Error("expected the two silent steps to fold into one folded step row");
-    }
-    expect(folded.foldedStepCount).toBe(2);
-  });
-});
-
-describe("foldSilentFlowSteps", () => {
-  it("leaves a lone silent step rendering individually — folding needs a run of two or more", () => {
-    const rows: ChannelFlowRow[] = [stepRow({ id: "s-1", changes: [] })];
-    const folded = foldSilentFlowSteps(rows);
-    expect(folded).toHaveLength(1);
-    expect(folded[0]).toEqual(rows[0]);
-  });
-
-  it("folds three consecutive silent steps into one row stating their count", () => {
-    const rows: ChannelFlowRow[] = [
-      stepRow({ id: "s-1", sentAt: 1, sentAtLabel: "10:00", changes: [] }),
-      stepRow({ id: "s-2", sentAt: 2, sentAtLabel: "10:01", changes: [] }),
-      stepRow({ id: "s-3", sentAt: 3, sentAtLabel: "10:02", changes: [] }),
-    ];
-    const folded = foldSilentFlowSteps(rows);
-    expect(folded).toHaveLength(1);
-    const [row] = folded;
-    if (row.kind !== "step" || !row.folded) {
-      throw new Error("expected a folded step row");
-    }
-    expect(row.foldedStepCount).toBe(3);
-    expect(row.sentAt).toBe(1);
-  });
-
-  it("does not fold a step that recorded a change, even between two silent ones", () => {
-    const rows: ChannelFlowRow[] = [
-      stepRow({ id: "s-1", changes: [] }),
-      stepRow({ id: "s-2", changes: [{ changeClass: "variables", count: 1 }] }),
-      stepRow({ id: "s-3", changes: [] }),
-    ];
-    const folded = foldSilentFlowSteps(rows);
-    expect(folded).toHaveLength(3);
-    expect(folded.map((row) => (row.kind === "step" ? row.folded : undefined))).toEqual([
-      false,
-      false,
-      false,
-    ]);
-  });
-
-  it("does not fold across a non-step row breaking the run", () => {
-    const rows: ChannelFlowRow[] = [
-      stepRow({ id: "s-1", changes: [] }),
-      { kind: "message", event: eventBase({ id: "m-1" }) },
-      stepRow({ id: "s-2", changes: [] }),
-    ];
-    const folded = foldSilentFlowSteps(rows);
-    expect(folded.map((row) => row.kind)).toEqual(["step", "message", "step"]);
-  });
-
-  // The correctness gap this change closes: a Step recorded before
-  // `namespace_change_counts` existed is not the same fact as a Step
-  // recorded as having changed nothing, and folding must not erase that
-  // difference by treating an empty `changes` array as proof of silence on
-  // its own.
-  it("does not fold a Step with unrecorded namespace counts, even though its changes array is empty like a genuinely silent Step's", () => {
-    const rows: ChannelFlowRow[] = [
-      stepRow({ id: "s-1", changes: [], namespaceChangesRecorded: false }),
-    ];
-    const folded = foldSilentFlowSteps(rows);
-    expect(folded).toHaveLength(1);
-    expect(folded[0]).toEqual(rows[0]);
-    if (folded[0].kind !== "step" || folded[0].folded) {
-      throw new Error("expected the unrecorded Step to keep rendering individually, unfolded");
-    }
-  });
-
-  it("does not extend a silent run across a Step with unrecorded namespace counts", () => {
-    const rows: ChannelFlowRow[] = [
-      stepRow({ id: "s-1", changes: [], namespaceChangesRecorded: true }),
-      stepRow({ id: "s-2", changes: [], namespaceChangesRecorded: false }),
-      stepRow({ id: "s-3", changes: [], namespaceChangesRecorded: true }),
-    ];
-    const folded = foldSilentFlowSteps(rows);
-    // A run needs two or more *consecutive* silent Steps; the unrecorded Step
-    // in the middle is not silent, so it breaks the run into three isolated
-    // single-Step rows rather than folding any of them.
-    expect(folded).toHaveLength(3);
-    expect(
-      folded.map((row) => (row.kind === "step" ? row.folded : undefined)),
-    ).toEqual([false, false, false]);
-  });
-
-  // This is the assertion that would fail if someone re-collapsed the two
-  // facts: a Step recorded as changing nothing and a Step whose counts were
-  // never recorded must not be interchangeable inputs to folding.
-  it("distinguishes a recorded all-zero Step (foldable) from an unrecorded Step (not foldable)", () => {
-    const recordedZero = stepRow({
-      id: "s-recorded-zero",
-      changes: [],
-      namespaceChangesRecorded: true,
-    });
-    const unrecorded = stepRow({
-      id: "s-unrecorded",
-      changes: [],
-      namespaceChangesRecorded: false,
-    });
-    expect(foldSilentFlowSteps([recordedZero, recordedZero])).toHaveLength(1);
-    expect(foldSilentFlowSteps([unrecorded, unrecorded])).toHaveLength(2);
-  });
 });
 
 describe("foldCadenceFlowEventFirings", () => {
@@ -443,9 +301,8 @@ describe("foldCadenceFlowEventFirings", () => {
     ).toBe(true);
   });
 
-  // The grouping gap `foldSilentFlowSteps` deliberately does not close (its
-  // own runs must stay consecutive): a heartbeat's own fires must still fold
-  // together even when an unrelated row happens to land between two of them.
+  // A heartbeat's own fires fold together even when an unrelated row lands
+  // between two of them.
   it("folds a cadence subscription's fires across a non-cadence row breaking their adjacency", () => {
     const rows: ChannelFlowRow[] = [
       eventFiringRow({ id: "ef-1", sentAt: 1, cadence: true }),
@@ -462,10 +319,7 @@ describe("foldCadenceFlowEventFirings", () => {
   });
 });
 
-// The whole reported defect in one table: `onOpenDetail` used to take a Step id,
-// so five of the six frozen row kinds had no addressable form at all and the
-// event line a reader clicked could not go anywhere. Every kind now either names
-// a destination — one item's own detail, or the Task the row names — or states
+// Every kind either names a destination — one item's own detail, or the Task the row names — or states
 // that it has none, and this is the only place that decision is made.
 describe("flowRowDestination", () => {
   it("names the fire itself for an unfolded event_firing row, by activity id", () => {
@@ -481,17 +335,9 @@ describe("flowRowDestination", () => {
     expect(target).toEqual({ kind: "focus", focus: { kind: "event", eventId: "sub-1", activityId: "act-77" } });
   });
 
-  it("names the Step by its focus key, not by the Step id the row also carries", () => {
-    expect(flowRowDestination(stepRow({ step: { context_id: "source", run_id: "run-7", step_id: "step-xyz" }, stepIdx: 42 }))).toEqual({
-      kind: "focus",
-      focus: { kind: "step", stepId: "step-xyz" },
-      step: { context_id: "source", run_id: "run-7", step_id: "step-xyz" },
-    });
-  });
-
   // A spawn row names a Task and nothing else, so the Task is where activating
   // it goes. It is a scope, not an item: no focus kind is invented to carry it,
-  // and it is not translated into one of the Task's Steps or files, which would
+  // and it is not translated into one of the Task's files, which would
   // open something the reader did not ask for.
   it("names the spawned Task itself for a spawn row", () => {
     expect(
@@ -502,23 +348,9 @@ describe("flowRowDestination", () => {
         sentAtLabel: "10:05",
         spawnedContextId: "task-2",
         spawnedContextLabel: "Verify contract",
-        originatingStep: null,
+        originatingCodeRun: null,
       }),
     ).toEqual({ kind: "context", contextId: "task-2" });
-  });
-
-  it("states no detail for a folded run of Steps — it names no single Step", () => {
-    expect(
-      flowRowDestination({
-        kind: "step",
-        folded: true,
-        id: "folded:flow-step-1",
-        contextId: "job-1", runId: "task-1",
-        sentAt: 10,
-        sentAtLabel: "10:00",
-        foldedStepCount: 3,
-      }),
-    ).toBeNull();
   });
 
   it("states no detail for a folded group of firings — it names no single fire", () => {

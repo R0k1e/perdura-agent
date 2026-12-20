@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from math import isfinite
 from typing import Literal, Protocol
 
@@ -109,8 +110,10 @@ from perdura.kernel.communication.queries import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.permissions import escalation_item, object_covers
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
 from pydantic import (
     BaseModel,
@@ -608,35 +611,7 @@ class RunInteractionOperations:
     def _honor_denied_answers(
         self, decision: ObjectPermissionDecision
     ) -> ObjectPermissionDecision:
-        state = self.context.snapshot()
-        refused: list[PermissionRequirement] = []
-        refusal = decision.refusal
-        for requirement in decision.missing:
-            posted = denied_permission_request(
-                state.communication,
-                context_id=self.context.context_id,
-                goal_epoch=state.record.permission_goal_epoch,
-                ended_at=state.record.refusals_ended_at,
-                requirement=requirement,
-            )
-            if posted is None:
-                continue
-            refused.append(requirement)
-            if not refusal:
-                refusal = _sentence_for_denied_card(posted, requirement)
-        if not refused:
-            return decision
-        return decision.model_copy(
-            update={
-                "denied": (*decision.denied, *refused),
-                "missing": tuple(
-                    requirement
-                    for requirement in decision.missing
-                    if requirement not in refused
-                ),
-                "refusal": refusal,
-            }
-        )
+        return honor_denied_answers(self.context.snapshot(), decision)
 
     async def request_approval(
         self,
@@ -647,31 +622,11 @@ class RunInteractionOperations:
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
     ) -> JsonObject:
-        requirements = tuple(
-            dict.fromkeys(
-                requirement
-                for permission in permissions
-                for requirement in permission.requirements
-            )
-        )
         decision = self._honor_denied_answers(
-            await self.live_permissions.resolve(requirements)
+            await self.live_permissions.resolve(requested_requirements(permissions))
         )
-        if decision.denied:
-            raise PermissionDeniedError(
-                decision.denied,
-                writable_roots_only=decision.writable_roots_only,
-                refusal=decision.refusal,
-            )
-        if not decision.missing:
-            raise ValueError(
-                "The requested authority is already available; no approval is pending"
-            )
         message_id = await self.post_approval(
-            PermissionRequest(
-                requirements=decision.missing,
-                reason="\n".join(dict.fromkeys(item.reason for item in permissions)),
-            ),
+            missing_permission(permissions, decision),
             channel_id,
             goal_epoch=goal_epoch,
             delivery_targets=delivery_targets,
@@ -698,37 +653,15 @@ class RunInteractionOperations:
         waits_for_decision: bool = True,
         scope_options: tuple[AlwaysAllowEntry, ...] = (),
     ) -> MessageId:
-        entries = tuple(
-            item for item in always_allow if isinstance(item, AlwaysAllowEntry)
-        )
-        # A command run as root is allowed only once: no task or stored grant.
-        once_only = any(
-            entry.command is not None and entry.command.elevated for entry in entries
-        )
-        # A program that runs any code is allowed once or for this exact
-        # command and input within the task, never stored.
-        never_stored = once_only or any(
-            entry.command is not None and command_runs_any_code(entry.command.argv)
-            for entry in entries
-        )
         block_key = ",".join(block.rule_id for block in blocks)
         result = await self.post_request(
-            ApprovalRequest(
-                intent=InteractionIntent.APPROVAL,
-                title=leaving_title(entries, permission.action)
-                or permission.reason
-                or None,
-                permissions=(permission,),
+            approval_card(
+                permission,
                 goal_epoch=self.context.snapshot().record.permission_goal_epoch
                 if goal_epoch is None
                 else goal_epoch,
-                approve_label="Allow once",
-                always_label="Always allow",
-                deny_label="Deny",
-                always_allow=entries,
-                scope_options=() if once_only else scope_options,
-                allow_task=not once_only,
-                allow_always=not never_stored,
+                always_allow=always_allow,
+                scope_options=scope_options,
                 blocks=blocks,
                 waits_for_decision=waits_for_decision,
             ),
@@ -941,7 +874,7 @@ class RunInteractionOperations:
                 state.communication,
                 context_id=self.context.context_id,
                 goal_epoch=state.record.permission_goal_epoch,
-                ended_at=state.record.refusals_ended_at,
+                stands=partial(refusal_stands, state),
                 requirement=requirement,
             )
             if posted is None:
@@ -1052,6 +985,113 @@ class RunInteractionOperations:
             "request_message_id": str(message_id),
             **agent_lifecycle.model_dump(mode="json"),
         }
+
+
+def requested_requirements(
+    permissions: tuple[PermissionRequest, ...],
+) -> tuple[PermissionRequirement, ...]:
+    return tuple(
+        dict.fromkeys(
+            requirement
+            for permission in permissions
+            for requirement in permission.requirements
+        )
+    )
+
+
+def missing_permission(
+    permissions: tuple[PermissionRequest, ...], decision: ObjectPermissionDecision
+) -> PermissionRequest:
+    """What an explicit approval request still has to ask the person."""
+
+    if decision.denied:
+        raise PermissionDeniedError(
+            decision.denied,
+            writable_roots_only=decision.writable_roots_only,
+            refusal=decision.refusal,
+        )
+    if not decision.missing:
+        raise ValueError(
+            "The requested authority is already available; no approval is pending"
+        )
+    return PermissionRequest(
+        requirements=decision.missing,
+        reason="\n".join(dict.fromkeys(item.reason for item in permissions)),
+    )
+
+
+def honor_denied_answers(
+    state: ContextState, decision: ObjectPermissionDecision
+) -> ObjectPermissionDecision:
+    """Deny what the person already refused while the work that asked lasts."""
+
+    refused: list[PermissionRequirement] = []
+    refusal = decision.refusal
+    for requirement in decision.missing:
+        posted = denied_permission_request(
+            state.communication,
+            context_id=state.record.context_id,
+            goal_epoch=state.record.permission_goal_epoch,
+            stands=partial(refusal_stands, state),
+            requirement=requirement,
+        )
+        if posted is None:
+            continue
+        refused.append(requirement)
+        if not refusal:
+            refusal = _sentence_for_denied_card(posted, requirement)
+    if not refused:
+        return decision
+    return decision.model_copy(
+        update={
+            "denied": (*decision.denied, *refused),
+            "missing": tuple(
+                requirement
+                for requirement in decision.missing
+                if requirement not in refused
+            ),
+            "refusal": refusal,
+        }
+    )
+
+
+def approval_card(
+    permission: PermissionRequest,
+    *,
+    goal_epoch: int,
+    always_allow: tuple[object, ...] = (),
+    scope_options: tuple[AlwaysAllowEntry, ...] = (),
+    blocks: tuple[AuthorizationBlock, ...] = (),
+    waits_for_decision: bool = True,
+) -> ApprovalRequest:
+    """The card that asks one permission, with the answers its object allows."""
+
+    entries = tuple(item for item in always_allow if isinstance(item, AlwaysAllowEntry))
+    # A command run as root is allowed only once: no task or stored grant.
+    once_only = any(
+        entry.command is not None and entry.command.elevated for entry in entries
+    )
+    # A program that runs any code is allowed once or for this exact
+    # command and input within the task, never stored.
+    never_stored = once_only or any(
+        entry.command is not None and command_runs_any_code(entry.command.argv)
+        for entry in entries
+    )
+    return ApprovalRequest(
+        intent=InteractionIntent.APPROVAL,
+        title=leaving_title(entries, permission.action) or permission.reason or None,
+        permissions=(permission,),
+        goal_epoch=goal_epoch,
+        approve_label="Allow once",
+        always_label="Always allow",
+        deny_label="Deny",
+        always_allow=entries,
+        scope_options=() if once_only else scope_options,
+        allow_task=not once_only,
+        allow_always=not never_stored,
+        blocks=blocks,
+        waits_for_decision=waits_for_decision,
+    )
 
 
 def _requirement_is_blocked(

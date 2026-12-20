@@ -3,7 +3,7 @@ import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { Database } from "@phosphor-icons/react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { t } from "@/infra/i18n/t";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { LeafCard } from "@/primitives/LeafCard";
 import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { PanelBody, fmtNum } from "./SystemViewPrimitives";
@@ -24,9 +24,9 @@ function attentionCountsByRun(
 }
 
 function rankRunSummaries(
-  runs: readonly DashboardRunSummaryViewOutput[],
+  runs: readonly DashboardInferenceSummaryViewOutput[],
   attention: DashboardAttentionListResponseOutput,
-): readonly DashboardRunSummaryViewOutput[] {
+): readonly DashboardInferenceSummaryViewOutput[] {
   const counts = attentionCountsByRun(attention);
   return [...runs].sort(
     (left, right) =>
@@ -41,7 +41,7 @@ export function RunsRailPane({
   selectedRunId,
   onSelectRun,
 }: {
-  query: UseQueryResult<readonly DashboardRunSummaryViewOutput[]>;
+  query: UseQueryResult<readonly DashboardInferenceSummaryViewOutput[]>;
   attention: DashboardAttentionListResponseOutput;
   contextLabel: string;
   selectedRunId: string | null;

@@ -493,7 +493,9 @@ nothing could be compared.
 The Runtime compares under the Host's mutation hold immediately before the
 effect is submitted. A call that prepares something before its commit, such as
 opening an Agent, starting a download or registering files, is also compared
-before it prepares anything. Each comparison reads every named file once. A
+before it prepares anything. An opening that a person approves on a card is
+compared before the card and again after the answer. Each comparison reads
+every named file once. A
 difference fails the Operation and raises `StaleSource` with `.reference`,
 `.read` and `.current` (None when the source is gone). A source that cannot be
 checked also stops the effect, as `OperationFailed`. The comparison calls no

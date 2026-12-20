@@ -2,7 +2,7 @@ import { Grid, Text } from "@/primitives/StyleUtilities";
 import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { Briefcase, ListChecks } from "@phosphor-icons/react";
 import type {
-  DashboardRunSummaryViewOutput,
+  DashboardInferenceSummaryViewOutput,
   ContextObservabilityViewOutput,
 } from "@/generated/ui/schemas";
 import { useAppServices } from "@/app/providers";
@@ -25,7 +25,7 @@ import {
 } from "./observabilityQueries";
 import type {
   DashboardAttentionListResponseOutput,
-  RunObservabilitySummaryViewOutput,
+  InferenceObservabilitySummaryViewOutput,
 } from "@/generated/ui/schemas";
 
 /**
@@ -35,9 +35,9 @@ import type {
  * rather than something the reader sorts for themselves.
  */
 export function rankRuns(
-  runs: readonly RunObservabilitySummaryViewOutput[],
+  runs: readonly InferenceObservabilitySummaryViewOutput[],
   attention: DashboardAttentionListResponseOutput,
-): readonly RunObservabilitySummaryViewOutput[] {
+): readonly InferenceObservabilitySummaryViewOutput[] {
   const attentionByRun = new Map<string, number>();
   for (const group of attention) {
     if (!needsHandling(group) || group.run_id === null || group.run_id === undefined) {
@@ -54,8 +54,8 @@ export function rankRuns(
     if (leftAttention !== rightAttention) {
       return rightAttention - leftAttention;
     }
-    const leftFailures = left.failed_step_count + left.tools.failed_count;
-    const rightFailures = right.failed_step_count + right.tools.failed_count;
+    const leftFailures = left.failed_code_run_count + left.operations.failed_count;
+    const rightFailures = right.failed_code_run_count + right.operations.failed_count;
     if (leftFailures !== rightFailures) {
       return rightFailures - leftFailures;
     }
@@ -70,7 +70,7 @@ export function ContextDetailPanel({
   onSelectAttention,
 }: {
   contextId: string;
-  runLabels: readonly DashboardRunSummaryViewOutput[];
+  runLabels: readonly DashboardInferenceSummaryViewOutput[];
   onSelectRun: (runId: string) => void;
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
@@ -132,19 +132,19 @@ function ContextMetrics({ context }: { context: ContextObservabilityViewOutput }
     <Grid columns="implicit" gap="0" className="metric-grid">
       <Metric
         label={t("observability.contextDetail.runsLabel")}
-        value={`${fmtNum(context.run_count)} / ${fmtNum(context.step_count)}`}
+        value={`${fmtNum(context.inference_count)} / ${fmtNum(context.code_run_count)}`}
         detail={t("observability.contextDetail.runsDetail")}
       />
       <Metric
         label={t("observability.contextDetail.failedLabel")}
-        value={`${fmtNum(context.failed_run_count)} / ${fmtNum(context.failed_step_count)}`}
+        value={`${fmtNum(context.failed_inference_count)} / ${fmtNum(context.failed_code_run_count)}`}
         detail={t("observability.contextDetail.runsDetail")}
       />
       <Metric
-        label={t("observability.contextDetail.toolCallsLabel")}
-        value={fmtNum(context.tools.call_count)}
-        detail={t("observability.contextDetail.failedToolsDetail", {
-          count: fmtNum(context.tools.failed_count),
+        label={t("observability.contextDetail.operationsLabel")}
+        value={fmtNum(context.operations.call_count)}
+        detail={t("observability.contextDetail.failedOperationsDetail", {
+          count: fmtNum(context.operations.failed_count),
         })}
       />
       <Metric
@@ -189,7 +189,7 @@ function RunComparison({
   attention: DashboardAttentionListResponseOutput;
   onSelectRun: (runId: string) => void;
 }) {
-  const ranked = rankRuns(context.runs, attention);
+  const ranked = rankRuns(context.inferences, attention);
   if (ranked.length === 0) {
     return (
       <Text as="p" role="supporting" className="observability-empty-note">
@@ -218,7 +218,7 @@ function RunComparison({
             <th>{t("observability.contextDetail.runColumn")}</th>
             <th>{t("observability.contextDetail.statusColumn")}</th>
             <th className="num">{t("observability.contextDetail.tokensColumn")}</th>
-            <th className="num">{t("observability.contextDetail.toolsColumn")}</th>
+            <th className="num">{t("observability.contextDetail.operationsColumn")}</th>
             <th className="num">{t("observability.contextDetail.failuresColumn")}</th>
             <th className="num">{t("observability.contextDetail.warningsColumn")}</th>
           </tr>
@@ -259,15 +259,15 @@ function RunComparison({
                 <td className="num">
                   {fmtTokens(run.usage.input_tokens)} / {fmtTokens(run.usage.output_tokens)}
                 </td>
-                <td className="num">{fmtNum(run.tools.call_count)}</td>
+                <td className="num">{fmtNum(run.operations.call_count)}</td>
                 <td
                   className={`num${
-                    run.failed_step_count + run.tools.failed_count > 0
+                    run.failed_code_run_count + run.operations.failed_count > 0
                       ? " is-danger"
                       : ""
                   }`}
                 >
-                  {fmtNum(run.failed_step_count + run.tools.failed_count)}
+                  {fmtNum(run.failed_code_run_count + run.operations.failed_count)}
                 </td>
                 <td className="num">
                   {fmtNum(run.warning_count)} / {fmtNum(run.error_count)}

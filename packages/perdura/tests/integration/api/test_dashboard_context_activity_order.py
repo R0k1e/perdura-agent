@@ -95,11 +95,9 @@ async def test_context_directory_projects_newest_step_activity(
         assert item["active_work_item_count"] == 0
         assert item["result_head_count"] == 0
         assert item["contextual_preview"] is None
-    assert first_item["latest_step_activity_at"] is not None
-    assert second_item["latest_step_activity_at"] is not None
-    assert (
-        second_item["latest_step_activity_at"] > first_item["latest_step_activity_at"]
-    )
+    assert first_item["latest_activity_at"] is not None
+    assert second_item["latest_activity_at"] is not None
+    assert second_item["latest_activity_at"] > first_item["latest_activity_at"]
     assert partial_response.status_code == 200, partial_response.text
     partial_items = {
         item["context_id"]: item for item in partial_response.json()["items"]
@@ -146,10 +144,10 @@ async def test_failed_step_activity_keeps_failure_separate_from_agent_note(
             outcome = next(
                 item
                 for item in response.json()["items"]
-                if item["kind"] == "step_outcome"
+                if item["kind"] == "code_run_outcome"
             )
-            assert outcome["intent_summary"] == note
-            assert outcome["terminal"]["kind"] in {"failed", "error"}
+            assert outcome["title"] == note
+            assert outcome["terminal"]["status"] == "failed"
             assert outcome["terminal"]["error"]["category"] == "execution_failed"
             assert outcome["terminal"]["error"]["location"]
 

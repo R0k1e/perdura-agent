@@ -288,7 +288,7 @@ it("keeps the workspace heading, status, and instructions when switching tabs", 
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
-  client.setQueryData(queryKeys.contextProgress("remote", "owner"), { context_id: "owner", observed_at: 1, cursor: "cursor", pending_requests: [], runs: [], attention_run_id: null, continuation_conditions: [], plan_counts: { completed: 3, total: 7 }, work_items: [{ context_id: "owner", work_item_id: "active-item", goal: "Compare recorded sources", phase: "active", refs: [], steps: [], done_when: null, result_ids: [], wait: null }] });
+  client.setQueryData(queryKeys.contextProgress("remote", "owner"), { context_id: "owner", observed_at: 1, cursor: "cursor", pending_requests: [], runs: [], attention_run_id: null, continuation_conditions: [], plan_counts: { completed: 3, total: 7 }, work_items: [{ context_id: "owner", work_item_id: "active-item", goal: "Compare recorded sources", phase: "active", refs: [], codeRuns: [], done_when: null, result_ids: [], wait: null }] });
   const container = document.createElement("div"), root = createRoot(container), onNavigate = vi.fn();
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={onNavigate}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
@@ -409,18 +409,18 @@ it.each([Locale.EN, Locale.ZH_CN])("adds a sub-workspace with nothing measured t
   client.setQueryData(queryKeys.contextDirectory("remote"), { items: [{ context_id: "owner", layer: "workspace", descendant_context_ids: ["child"] }] });
   const totals = (contextId: string, figures: object) => ({ context_id: contextId, cursor: "c", observed_at: 9, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, waiting_on_person_seconds: 0, request_count: 0, open_request_count: 0, ...figures });
   const page = (contextId: string, figures: object) => ({ context_id: contextId, title: contextId, totals: totals(contextId, figures), items: [], unattributed: totals(contextId, figures), unassigned_results: [], pending_requests: [], continuation_conditions: [] });
-  client.setQueryData(queryKeys.workspaceReceipts("remote", "owner"), page("owner", { active_seconds: 30, step_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed" }));
-  client.setQueryData(queryKeys.workspaceReceipts("remote", "child"), page("child", { active_seconds: 12, step_count: 0, input_tokens: 0, output_tokens: 0, cost: null, cost_basis: "unknown" }));
+  client.setQueryData(queryKeys.workspaceReceipts("remote", "owner"), page("owner", { active_seconds: 30, code_run_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed" }));
+  client.setQueryData(queryKeys.workspaceReceipts("remote", "child"), page("child", { active_seconds: 12, code_run_count: 0, input_tokens: 0, output_tokens: 0, cost: null, cost_basis: "unknown" }));
   // Home reads the same workspace's measured time, summed over its sub-workspaces.
   client.setQueryData(queryKeys.homeDirectory("remote"), { observed_at: 9, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, descendant_context_ids: ["child"] }],
-    home: [{ context_id: "owner", updated_at: 9, totals: { active_seconds: 42, step_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed", received_count: 0, answered_count: 0 }, working: false, work: null, triggers: [] }] });
+    home: [{ context_id: "owner", updated_at: 9, totals: { active_seconds: 42, code_run_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed", received_count: 0, answered_count: 0 }, working: false, work: null, triggers: [] }] });
   client.setQueryData(queryKeys.contextAttention("remote"), { observed_at: 9, sources: [], pending_requests: [], alerts: [], failed_runs: [], submissions: [] });
   const container = document.createElement("div"), root = createRoot(container);
   const home = document.createElement("div"), homeRoot = createRoot(home);
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={vi.fn()}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     const figures = new Map([...container.querySelectorAll(".personal-work-head .work-figure")].map(row => [row.firstElementChild?.textContent, row.querySelector("dd")?.firstChild?.textContent]));
-    expect(figures.get(t("personal.receipt.total.steps"))).toBe("3");
+    expect(figures.get(t("personal.receipt.total.codeRuns"))).toBe("3");
     expect(figures.get(t("personal.receipt.total.cost"))).toBe(new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: 2 }).format(0.2));
     const head = container.querySelector(".personal-work-head .work-figures");
     expect(head?.querySelector('[data-figure="usage"]')).toBeNull();

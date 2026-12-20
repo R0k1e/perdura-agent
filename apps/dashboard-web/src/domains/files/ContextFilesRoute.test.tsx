@@ -32,7 +32,7 @@ describe("native Context Files", () => {
       await act(async () => root.render(<ContextFilesRoute target={{ connectionId: "remote", contextId: "research", runId: "frozen-run" }} focus={{ kind: "file", root: "user", path: "papers/notes.md" }} onNavigate={vi.fn()} />));
       expect(container.querySelector('[role="dialog"] .markdown-block')).not.toBeNull();
       const first = new URL(String(fetch.mock.calls[0]?.[0]));
-      expect(first.pathname).toBe("/ui-api/v1/contexts/research/runs/frozen-run/files/content");
+      expect(first.pathname).toBe("/ui-api/v1/contexts/research/inferences/frozen-run/files/content");
       expect(Object.fromEntries(first.searchParams)).toEqual({ root: "user", path: "papers/notes.md" });
       await act(async () => container.querySelector<HTMLAnchorElement>('[role="dialog"] .markdown-block a')?.click());
       expect(new URL(String(fetch.mock.calls[1]?.[0])).searchParams.get("path")).toBe("papers/source.txt");

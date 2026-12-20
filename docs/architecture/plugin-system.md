@@ -940,17 +940,32 @@ A dependency Perdura does not ship (Playwright for `tool-browser`, `lark-oapi`
 for `feishu`) is declared `optional`: the Plugin registers and the Host starts
 without it, and the missing dependency is reported where it is needed. The
 browser module is withdrawn and named absent to the Agent; the Feishu adapter
-raises `FeishuSdkNotInstalledError`; admission warnings name the fix. Every
-report names `perdura plugin-deps install <plugin>`, the one installer
-(`perdura.infra.plugin.python_dependencies`). It runs `uv pip install --target`
+raises `FeishuSdkNotInstalledError`; admission warnings name the fix. One
+installer (`perdura.infra.plugin.python_dependencies`) serves both entrances:
+the Plugin's page in the Dashboard and `perdura plugin-deps install <plugin>`. It runs `uv pip install --target`
 into the Instance directory `_instance/plugin-python` with the Host's
 interpreter, then provisions what the package needs beyond Python files
 (Chromium for Playwright). `perdura plugin-deps status` shows which declared
 dependencies import. Every CLI invocation and Host start appends that
 directory after the shipped site-packages (a shipped package always wins) and
 publishes it through `PYTHONPATH` to the Host's own child interpreters, so the
-shipped runtime, including the sealed desktop one, is never written. The Host
-loads the Plugin after a restart. Registration import closures of these Plugins
+shipped runtime, including the sealed desktop one, is never written. Tool
+modules and Plugin registrations are resolved at startup, so a Host uses what
+was installed after it starts again. A command-line installation leaves that
+start to the person.
+
+A Dashboard installation belongs to the running Host
+(`perdura.infra.plugin.dependency_installation`). The Plugin's page states
+which packages are missing and offers one action; the read answers `ready`,
+`missing`, `installing` with its stage, `restarting` or `failed` with the
+installer's own message, and a failed installation can be started again. The
+Host runs one installation at a time, joins a repeated request to the one
+underway and refuses another Plugin's, naming the one it waits for. After the
+packages are in place it checks that the Plugin can use them, the browser by
+launching it, and then restarts itself with the reason
+`plugin_dependencies_installed`. An installation that changes nothing usable
+fails instead. The state of an attempt is kept in memory; after the restart the
+installed packages are the state. Registration import closures of these Plugins
 never import the SDK at module level.
 
 ## Authority a package contributes, and configuration that carries it

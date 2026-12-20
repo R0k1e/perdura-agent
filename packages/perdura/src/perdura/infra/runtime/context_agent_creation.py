@@ -1,6 +1,7 @@
 """The Agent entries of Context creation: `workspace.open` and `agents.create`."""
 
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 
 from perdura.abi.execution.context_operations import (
     ContextCaller,
@@ -9,6 +10,14 @@ from perdura.abi.execution.context_operations import (
     ContextHostOperation,
 )
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.interaction_protocol import ApprovalDecision
+from perdura.abi.plugin.permission import (
+    PermissionDeniedError,
+    PermissionLevel,
+    PermissionRequest,
+    PermissionRequirement,
+    workspace_folder_object,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_creation import (
@@ -20,14 +29,50 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.kernel.communication.models import ContextEndpointDescriptor
+from perdura.kernel.communication.queries import (
+    approval_answer,
+    context_approval_cards,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import inherited_workspace_grants
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.idempotency import derive_intent_digest
-from perdura.primitive.identities import OperationId, RunId
+from perdura.kernel.run.task_grants import refusal_stands
+from perdura.primitive.identities import (
+    ContextId,
+    InstanceId,
+    MessageId,
+    OperationId,
+    RunId,
+)
 from pydantic import TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
+
+
+def folder_permission_request(
+    instance_id: InstanceId, context_id: ContextId, folder: str
+) -> PermissionRequest:
+    """What one card asks the person before a workspace opens in this folder."""
+
+    return PermissionRequest(
+        requirements=(
+            PermissionRequirement(
+                object=workspace_folder_object(instance_id, context_id, folder),
+                level=PermissionLevel.READ_WRITE,
+            ),
+        ),
+        reason=f"Open a workspace in this folder: {folder}",
+    )
+
+
+@dataclass(frozen=True)
+class FolderApprovalRequired:
+    """The person answers a card before code opens a workspace in a folder."""
+
+    request: PermissionRequest
+    # The open card that already asks this; None when none does.
+    pending_card: MessageId | None
 
 
 class ContextAgentCreation:
@@ -106,11 +151,14 @@ class ContextAgentCreation:
         operation: ContextHostOperation,
         *,
         operation_id: OperationId,
-    ) -> ContextCreateReceipt:
+        instance_id: InstanceId,
+    ) -> ContextCreateReceipt | FolderApprovalRequired:
         """Create the Agent one current CodeRun operation of `source` asked for.
 
-        A CodeRun cannot ask the person for the folder card yet, and nothing
-        else approves a folder, so a folder is refused here.
+        A folder opens only with the person's approval on a card, and each
+        approval opens one workspace: the card is the identity of the creation
+        it admitted. An approval whose code ended before using it is taken by
+        the next opening of the same folder.
         """
 
         configuration = await self._configurations.configuration_for_held(source)
@@ -132,20 +180,73 @@ class ContextAgentCreation:
             )
         ):
             raise PermissionError(f"{operation.value} is not available to this Agent")
-        if self.admit_options(requested, operation) is not None:
-            raise PermissionError(
-                "Opening a workspace in an existing folder needs the person's "
-                "approval, which code cannot ask for here. Open it without a "
-                "folder, or ask the person to open the folder as a workspace."
+        folder = self.admit_options(requested, operation)
+        if folder is None:
+            return await self._create_held(
+                source,
+                requested,
+                operation,
+                operation_id=operation_id,
+                run_id=None,
+                folder=None,
             )
-        return await self._create_held(
+        approval = self._folder_approval(
+            source,
+            folder_permission_request(instance_id, source.record.context_id, folder),
+            awaited=requested.folder_approval_id,
+        )
+        if isinstance(approval, FolderApprovalRequired):
+            return approval
+        created = await self._create_held(
             source,
             requested,
             operation,
-            operation_id=operation_id,
+            operation_id=OperationId(approval),
             run_id=None,
-            folder=None,
+            folder=folder,
         )
+        return created.model_copy(update={"operation_id": operation_id})
+
+    def _folder_approval(
+        self,
+        source: ContextState,
+        request: PermissionRequest,
+        *,
+        awaited: MessageId | None,
+    ) -> MessageId | FolderApprovalRequired:
+        """The unused card that approves this folder, or what is still missing."""
+
+        (requirement,) = request.requirements
+        communication = source.communication
+        pending: MessageId | None = None
+        answered = False
+        for card in context_approval_cards(
+            communication,
+            context_id=source.record.context_id,
+            goal_epoch=source.record.permission_goal_epoch,
+            requirement=requirement,
+        ):
+            answer = approval_answer(communication, card.message_id)
+            if answer is None:
+                pending = pending or card.message_id
+                continue
+            if answer.decision is not ApprovalDecision.DENY:
+                identity = (
+                    source.record.context_id,
+                    None,
+                    OperationId(card.message_id),
+                )
+                if self._directory().context_for_source(identity) is None:
+                    return card.message_id
+            elif card.message_id == awaited or (
+                not answered and refusal_stands(source, card)
+            ):
+                # The newest answer stands until the work that asked has ended.
+                raise PermissionDeniedError(
+                    (requirement,), refusal=_folder_refusal(request, answer.comment)
+                )
+            answered = True
+        return FolderApprovalRequired(request=request, pending_card=pending)
 
     async def _create_held(
         self,
@@ -214,3 +315,9 @@ class ContextAgentCreation:
             )
         )
         return ContextCreateReceipt(context_id=context_id, operation_id=operation_id)
+
+
+def _folder_refusal(request: PermissionRequest, comment: str) -> str:
+    refusal = f"The person refused this request. {request.reason}"
+    said = comment.strip()
+    return f"{refusal}. The person said: {said}" if said else refusal

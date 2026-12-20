@@ -19,8 +19,7 @@ from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
+    read_test_context_state,
 )
 from helpers.queued_inference import (
     STEP_REPORT_FILE_PREFIX,
@@ -30,6 +29,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
 )
+from helpers.recorded_step import step_decision_prompt
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
@@ -42,10 +42,6 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
 )
 from perdura.app.schedule_executor import ScheduleRuntime
-from perdura.contracts.dashboard.steps import (
-    DashboardStateSegmentForm,
-    DashboardWakeCategory,
-)
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
@@ -55,6 +51,7 @@ from perdura.kernel.context.scheduling.models import (
     ScheduleRecord,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.run.models import MUTATING_RUN_PHASES
 from perdura.primitive.identities import ContextId as ContextIdentity
 from perdura.primitive.identities import MessageId
@@ -357,32 +354,21 @@ async def test_a_fired_timer_wakes_each_parked_run(
                     for item in listed.unwrap().root
                     if item.origin.value == "agent"
                 )
-            steps = await read_test_context_steps(
-                store_root, ContextIdentity(started.context_id)
-            )
+                state = await read_test_context_state(
+                    store_root, ContextIdentity(started.context_id)
+                )
 
             observed = [
-                (
-                    step.step_seq,
-                    step.mode.value,
-                    step.status,
-                    None
-                    if step.wake_trigger is None
-                    else tuple(
-                        category.value for category in step.wake_trigger.categories
-                    ),
-                )
-                for step in steps
+                (int(step.seq), step.mode.value, step.wake_message_ids)
+                for step in state.steps
             ]
             assert run.status is RunOutcomeStatus.RETURNED, (run.error, observed)
-            normal_steps = [step for step in steps if step.mode is StepMode.NORMAL]
+            normal_steps = [
+                step for step in state.steps if step.mode is StepMode.NORMAL
+            ]
             woken_steps = normal_steps[2:]
             assert woken_steps, observed
-            for step in woken_steps:
-                assert step.wake_trigger is not None, observed
-                assert step.wake_trigger.categories == (DashboardWakeCategory.EVENT,), (
-                    observed
-                )
+            assert all(step.wake_message_ids for step in woken_steps), observed
             assert server.fires_delivered == _TIMER_FIRES, observed
             # One deliberate no-effect Step, registration, then one per fire.
             assert len(normal_steps) == _TIMER_FIRES + 2, observed
@@ -392,10 +378,8 @@ async def test_a_fired_timer_wakes_each_parked_run(
             ]
             assert len(subscriptions) == len(normal_steps)
             assert subscriptions[0] == subscriptions[1] == ()
-            unchanged = await read_test_context_step_context(
-                store_root, ContextIdentity(started.context_id), normal_steps[1].step_id
-            )
-            assert unchanged.state_form is DashboardStateSegmentForm.CHANGES
+            unchanged = step_decision_prompt(state, normal_steps[1].step_id)
+            assert unchanged.state_form is StateSegmentForm.CHANGES
             assert subscriptions[-1] == ()
             live = subscriptions[2:-1]
             assert all(len(rows) == 1 for rows in live)
@@ -407,7 +391,7 @@ async def test_a_fired_timer_wakes_each_parked_run(
                 store_root,
                 ContextIdentity(started.context_id),
                 context="timer state at each wake",
-                step_index=normal_steps[-2].step_seq,
+                step_index=normal_steps[-2].seq,
             )
             states = report["observations"]
             assert isinstance(states, list)

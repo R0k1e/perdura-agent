@@ -210,6 +210,10 @@ consumer, chosen by one atomic claim in fixed order: a live coroutine awaiting
 it (a reply, a card, an Operation, a WorkItem); then a subscription whose
 source matches it; then the wake table. The claimant is recorded. A consumer
 lost to a restart passes the fact to the next consumer, so no input is lost.
+The claim commits with the input when code already awaits it, and with the wait
+when the input came first and no inference was opened for it. The inference
+that reads an interrupted CodeRun also takes the answers that CodeRun awaited.
+What the Agent's own code posts, a card included, is no input to it.
 An inference claims every pending input atomically when it starts.
 
 | Input | Wakes the model |
@@ -360,7 +364,9 @@ tightened permission applies at once: a revoked account, tool or outbound
 target is refused at the next Operation, and tightening the process's own
 OS isolation scope (for example from writable to read-only) replaces the
 process, settling its running CodeRuns as `interrupted` and restoring the
-namespace from the latest commit. Permission or metadata revisions alone do not
+namespace from the latest commit. A change counts as widened only when every
+declaration is proven at least as wide as before; a mixed change, or one whose
+direction cannot be read, counts as tightened. Permission or metadata revisions alone do not
 replace Context-held driver owners; materialized Plugin views follow the
 construction inputs described in [Plugin system](plugin-system.md).
 
@@ -397,7 +403,8 @@ provider waits end from then on. The HTTP server records the reason beside the
 Instance lock (`<instance>.restart.json`), stops through the ordinary
 shutdown, and the Host process exits with `HOST_RESTART_EXIT_STATUS` (75).
 `perdura start` then starts a new Host, whose restart recovery settles the
-CodeRuns the stopped Host left. A new condition joins by reporting to the same
+CodeRuns the stopped Host left. A finished Plugin dependency installation
+restarts the Host through the same clock. A new condition joins by reporting to the same
 clock; nothing restarts a broker, reopens a lost root or rebuilds the actor
 inside one Host.
 

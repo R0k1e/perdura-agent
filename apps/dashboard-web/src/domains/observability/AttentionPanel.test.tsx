@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Locale, getLocale, setLocale } from "@/infra/i18n/locale";
+import { t } from "@/infra/i18n/t";
 import { AttentionList } from "./AttentionPanel";
 import { buildVerdict } from "./ObservabilityVerdict";
 import type { DashboardAttentionListResponseOutput } from "@/generated/ui/schemas";
@@ -16,7 +17,7 @@ const reachable: DashboardAttentionListResponseOutput[number] = {
   context_id: "context-7",
   run_id: "run-3",
   run_name: "reconcile august report",
-  kind: "tool_failure",
+  kind: "operation_failure",
   severity: "error",
   subject: "file.show",
   summary: "no such file under the Context mount",
@@ -24,8 +25,8 @@ const reachable: DashboardAttentionListResponseOutput[number] = {
   occurrence_count: 2,
   first_occurred_at: 1_770_000_000,
   last_occurred_at: 1_770_000_002,
-  latest_step_seq: 3,
-  latest_step_id: "opaque-step",
+  latest_code_run_number: 3,
+  latest_code_run_id: "opaque-code-run",
 };
 
 const unowned: DashboardAttentionListResponseOutput[number] = {
@@ -39,7 +40,7 @@ const unowned: DashboardAttentionListResponseOutput[number] = {
   occurrence_count: 1,
   first_occurred_at: null,
   last_occurred_at: null,
-  latest_step_seq: null,
+  latest_code_run_number: null,
 };
 
 async function render(groups: DashboardAttentionListResponseOutput, onSelect: () => void) {
@@ -76,7 +77,7 @@ describe("AttentionList", () => {
     await act(async () => root.unmount());
   });
 
-  it("opens the Run and the Step the newest occurrence was recorded at", async () => {
+  it("opens the Inference and the CodeRun the newest occurrence was recorded at", async () => {
     const onSelect = vi.fn();
     const { container, root } = await render([reachable], onSelect);
     const row = container.querySelector(".attention-row");
@@ -84,13 +85,13 @@ describe("AttentionList", () => {
     expect(onSelect).toHaveBeenCalledWith({
       contextId: "context-7",
       runId: "run-3",
-      stepIdx: 3, stepId: "opaque-step",
+      codeRunId: "opaque-code-run",
     });
-    expect(container.textContent).toContain("Step 4");
+    expect(container.textContent).toContain(t("personal.codeRunNumber", { number: 4 }));
     await act(async () => root.unmount());
   });
 
-  it("states a group that named no Run and gives it nothing to activate", async () => {
+  it("states a group that named no Inference and gives it nothing to activate", async () => {
     const onSelect = vi.fn();
     const { container, root } = await render([unowned], onSelect);
     expect(container.textContent).toContain("sandbox.restart");
@@ -114,8 +115,9 @@ describe("AttentionList", () => {
 describe("AttentionList in the reader's language", () => {
   const recorded = "The model request failed.";
   const groups: DashboardAttentionListResponseOutput = [
-    { ...reachable, kind: "step_error", subject: recorded, summary: recorded, error_category: "execution_failed", provider_code: "unavailable", attempts: 3 },
-    { ...reachable, kind: "step_error", subject: "boom", summary: "ValueError: boom", error_category: "execution_failed", run_id: "run-1", superseded: true },
+    { ...reachable, kind: "code_run_error", subject: recorded, summary: recorded, error_category: "execution_failed", provider_code: "unavailable", attempts: 3 },
+    { ...reachable, kind: "code_run_error", subject: "boom", summary: "ValueError: boom", error_category: "execution_failed", run_id: "run-1", superseded: true },
+    { ...reachable, kind: "inference_error", subject: recorded, summary: recorded, run_id: "run-2", provider_code: "unavailable", latest_code_run_id: null, latest_code_run_number: null },
     { ...reachable, summary: "FileNotFoundError: no such file under the Context mount" },
     { ...reachable, kind: "diagnostic", subject: "inference.failed", summary: "inference failed: provider unavailable", diagnostic_code: "inference.failed", provider_code: "unavailable" },
     { ...unowned, severity: "error", subject: "sandbox.restart", summary: "sandbox restarted after a crash", diagnostic_code: "sandbox.restart" },

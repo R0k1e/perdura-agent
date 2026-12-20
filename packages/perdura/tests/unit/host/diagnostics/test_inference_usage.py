@@ -351,83 +351,26 @@ def _cache_runtime(
 
 
 @pytest.mark.anyio
-async def test_dashboard_observability_uses_committed_operations_and_stable_prefixes() -> (
-    None
-):
+async def test_usage_counts_every_committed_model_call() -> None:
     view = await build_usage_view(
-        _cache_runtime(((0, "stable"), (20, "stable"), (10, "changed"))),
-        _resolve_model,
-        unstable_prefix_limit=20,
+        _cache_runtime(((0, "stable"), (20, "stable"), (10, "changed"))), _resolve_model
     )
-    assert view.summary.step_count == 3
+    assert view.summary.model_call_count == 3
     assert view.summary.total_cached_input_tokens == 30
     assert view.by_model[0].provider == "openai"
-    assert view.unstable_prefixes[0].stable_prefix_fingerprint_count == 2
-    assert view.unstable_prefixes[0].context_id == _CONTEXT_ID
-    assert view.unstable_prefixes[0].run_id == _RUN_ID
-
-
-@pytest.mark.anyio
-async def test_cache_rates_group_by_step_mode_and_use_reported_counts() -> None:
-    view = await build_usage_view(
-        _cache_runtime(
-            ((20, "base"), (40, "base"), (80, "base"), (0, "base")),
-            modes=(
-                StepMode.NORMAL,
-                StepMode.NORMAL,
-                StepMode.MAINTENANCE,
-                StepMode.COMPRESSION,
-            ),
-            cache_writes=(10, None, 0, None),
-        ),
-        _resolve_model,
-        unstable_prefix_limit=20,
-    )
-    assert [
-        (item.mode, item.inference_count, item.cache_hit_rate, item.cache_write_rate)
-        for item in view.by_step_mode
-    ] == [
-        (StepMode.NORMAL, 2, 0.3, 0.1),
-        (StepMode.MAINTENANCE, 1, 0.8, 0.0),
-        (StepMode.COMPRESSION, 1, 0.0, None),
-    ]
-
-
-@pytest.mark.anyio
-async def test_changed_stable_prefix_is_distinguished_from_a_warm_cache_hit() -> None:
-    changed = await build_usage_view(
-        _cache_runtime(((0, "stable"), (20, "stable"), (10, "changed"))),
-        _resolve_model,
-        unstable_prefix_limit=20,
-    )
-    stable = await build_usage_view(
-        _cache_runtime(((0, "stable"), (20, "stable"), (10, "stable"))),
-        _resolve_model,
-        unstable_prefix_limit=20,
-    )
-    assert len(changed.unstable_prefixes) == len(stable.unstable_prefixes) == 1
-    assert changed.unstable_prefixes[0].stable_prefix_fingerprint_count == 2
-    assert stable.unstable_prefixes[0].stable_prefix_fingerprint_count == 1
-    assert (
-        changed.unstable_prefixes[0].realized_hit_step_count
-        == stable.unstable_prefixes[0].realized_hit_step_count
-        == 2
-    )
 
 
 @pytest.mark.anyio
 async def test_warm_cache_hits_accumulate_in_the_public_prompt_cache_metrics() -> None:
     view = await build_usage_view(
-        _cache_runtime(((0, "stable"), (20, "stable"), (10, "stable"))),
-        _resolve_model,
-        unstable_prefix_limit=20,
+        _cache_runtime(((0, "stable"), (20, "stable"), (10, "stable"))), _resolve_model
     )
-    assert view.summary.step_count == 3
-    assert view.summary.realized_hit_step_count == 2
+    assert view.summary.model_call_count == 3
+    assert view.summary.cache_hit_count == 2
     assert view.summary.total_cached_input_tokens == 30
     assert view.summary.total_input_tokens == 300
     assert view.summary.total_uncached_input_tokens == 270
-    assert view.by_model[0].realized_hit_step_count == 2
+    assert view.by_model[0].cache_hit_count == 2
     assert view.by_model[0].total_cached_input_tokens == 30
 
 
@@ -439,8 +382,8 @@ async def test_injected_provider_identity_does_not_change_metric_semantics() -> 
         assert model_id == "configured-model"
         return "other-provider", "other-model"
 
-    original = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
-    injected = await build_usage_view(runtime, other_provider, unstable_prefix_limit=20)
+    original = await build_usage_view(runtime, _resolve_model)
+    injected = await build_usage_view(runtime, other_provider)
     assert original.summary == injected.summary
     assert (injected.by_model[0].provider, injected.by_model[0].model_name) == (
         "other-provider",
@@ -450,11 +393,10 @@ async def test_injected_provider_identity_does_not_change_metric_semantics() -> 
         "openai",
         "gpt-5.5",
     )
-    assert injected.by_model[0].step_count == original.by_model[0].step_count
     assert (
-        injected.by_model[0].realized_hit_step_count
-        == original.by_model[0].realized_hit_step_count
+        injected.by_model[0].model_call_count == original.by_model[0].model_call_count
     )
+    assert injected.by_model[0].cache_hit_count == original.by_model[0].cache_hit_count
     assert injected.by_model[0].cache_hit_rate == original.by_model[0].cache_hit_rate
 
 
@@ -473,15 +415,15 @@ def test_runtime_router_does_not_expose_observability_queries() -> None:
 async def test_usage_projections_derive_from_recorded_model_operations() -> None:
     runtime = _runtime()
 
-    view = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
+    view = await build_usage_view(runtime, _resolve_model)
 
     summary = view.summary
     history = view.history
     by_model = view.by_model
 
     assert summary.model_dump() == {
-        "step_count": 3,
-        "realized_hit_step_count": 2,
+        "model_call_count": 3,
+        "cache_hit_count": 2,
         "total_input_tokens": 300,
         "total_cached_input_tokens": 100,
         "total_cache_write_input_tokens": 0,
@@ -492,14 +434,14 @@ async def test_usage_projections_derive_from_recorded_model_operations() -> None
         "cost_basis": CostBasis.NONE,
         "includes_subscription": False,
     }
-    assert sum(bucket.step_count for bucket in history) == 3
+    assert sum(bucket.model_call_count for bucket in history) == 3
     assert sum(bucket.cached_input_tokens for bucket in history) == 100
     assert [row.model_dump() for row in by_model] == [
         {
             "provider": "openai",
             "model_name": "gpt-5.5",
-            "step_count": 3,
-            "realized_hit_step_count": 2,
+            "model_call_count": 3,
+            "cache_hit_count": 2,
             "total_input_tokens": 300,
             "total_cached_input_tokens": 100,
             "total_cache_write_input_tokens": 0,
@@ -512,35 +454,7 @@ async def test_usage_projections_derive_from_recorded_model_operations() -> None
 
 
 @pytest.mark.anyio
-async def test_prefix_fingerprint_ignores_step_index_and_detects_prefix_change() -> (
-    None
-):
-    rows = (
-        await build_usage_view(_runtime(), _resolve_model, unstable_prefix_limit=20)
-    ).unstable_prefixes
-
-    assert [row.model_dump() for row in rows] == [
-        {
-            "context_id": "long-context",
-            "run_id": "run-0",
-            "provider": "openai",
-            "model_name": "gpt-5.5",
-            "stable_prefix_fingerprint_count": 2,
-            "realized_hit_step_count": 2,
-            "cache_hit_rate": 1 / 3,
-        }
-    ]
-
-
-@pytest.mark.anyio
-async def test_prompt_cache_projection_excludes_operation_without_snapshot() -> None:
-    """An inference whose Step recorded no prompt contributes no observation.
-
-    The native Step has an empty `context.step_prompt` slice. Its inference
-    usage remains recorded, but without a measured prefix it contributes no
-    prompt-cache observation.
-    """
-
+async def test_a_model_call_without_a_recorded_prompt_still_counts() -> None:
     operation = _operation(0, input_tokens=10, cached_input_tokens=0).model_copy(
         update={
             "request": SyscallRequest(
@@ -580,11 +494,12 @@ async def test_prompt_cache_projection_excludes_operation_without_snapshot() -> 
         )
     )
 
-    view = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
+    view = await build_usage_view(runtime, _resolve_model)
 
     summary = view.summary
 
-    assert summary.step_count == 0
+    assert summary.model_call_count == 1
+    assert summary.total_input_tokens == 10
 
 
 @pytest.mark.anyio
@@ -625,9 +540,9 @@ async def test_prompt_cache_projection_reads_the_recorded_step_prompt() -> None:
         )
     )
 
-    view = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
+    view = await build_usage_view(runtime, _resolve_model)
 
-    assert view.summary.step_count == 1
+    assert view.summary.model_call_count == 1
     assert {(row.provider, row.model_name) for row in view.by_model} == {
         ("openai", "gpt-5.5")
     }
@@ -673,11 +588,11 @@ async def test_observations_are_bucketed_by_the_operation_clock() -> None:
         )
     )
 
-    view = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
+    view = await build_usage_view(runtime, _resolve_model)
 
-    populated = [bucket for bucket in view.history if bucket.step_count > 0]
+    populated = [bucket for bucket in view.history if bucket.model_call_count > 0]
     assert len(populated) == 2
-    assert sum(bucket.step_count for bucket in populated) == 2
+    assert sum(bucket.model_call_count for bucket in populated) == 2
 
 
 @pytest.mark.anyio
@@ -686,10 +601,10 @@ async def test_every_view_comes_from_one_history_read() -> None:
     # walk a Context once per view.
     runtime = _CountingRuntime(_runtime())
 
-    view = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
+    view = await build_usage_view(runtime, _resolve_model)
 
     assert runtime.snapshot_calls == 1
-    assert view.summary.step_count == 3
+    assert view.summary.model_call_count == 3
     assert len(view.by_model) >= 1
 
 
@@ -737,7 +652,7 @@ async def test_usage_view_decodes_a_recorded_third_party_section_kind() -> None:
         )
     )
 
-    view = await build_usage_view(runtime, _resolve_model, unstable_prefix_limit=20)
+    view = await build_usage_view(runtime, _resolve_model)
 
-    assert view.summary.step_count == 1
+    assert view.summary.model_call_count == 1
     assert view.summary.total_input_tokens == 100

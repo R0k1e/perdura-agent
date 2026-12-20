@@ -1,8 +1,7 @@
 """A variable one Step binds and a later Step reads names the reading Step.
 
 A Run on the worker lane Host binds a value in its first Step and reads it in its second. The
-sandbox observes the read; the exact Run's recorded namespace view answers, for that
-variable, the Step that read it.
+sandbox observes the read and records it with the Step that read.
 """
 
 from __future__ import annotations
@@ -39,19 +38,15 @@ async def test_the_namespace_index_names_the_step_that_read_a_variable(
     )
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
-    row = await run.step_context(run.steps()[-1].step_id)
-    assert row.variable_attribution is not None
-    attribution = {entry.public_path: entry for entry in row.variable_attribution}
-
-    inventory = attribution["inventory"]
-    assert inventory.created is not None
-    read_indexes = tuple(step.step_seq for step in inventory.read_steps)
-    assert len(read_indexes) == 1, attribution
-    (read_index,) = read_indexes
-    # The read is recorded with the same Step-boundary convention as the
-    # write: one observation, taken after the reading Step, states both the
-    # name it bound and the name it read.
-    assert attribution["bolt_count"].created is not None
-    assert read_index == attribution["bolt_count"].created.step_seq
-    assert read_index > inventory.created.step_seq
-    assert attribution["bolt_count"].read_steps == ()
+    observations = [
+        step.execution.namespace_observation
+        for step in run.steps()
+        if step.execution is not None
+    ]
+    reads = [
+        "inventory" in observation.read_public_paths
+        for observation in observations
+        if observation is not None
+    ]
+    # One observation, taken after the reading Step, states the name it read.
+    assert reads == [False, True, False, False]

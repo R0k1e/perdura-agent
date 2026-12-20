@@ -105,22 +105,22 @@ try {
     return response.json();
   }, { requestedContextId: contextId, requestedChannelId: defaultChannel.channel_id });
   const receiving = messages.messages.find((message) => message.message_id === messageId)?.run_inbox_deliveries.find((delivery) => delivery.phase === "consumed");
-  if (receiving === undefined || receiving.run_id === runId) throw new Error("The Chat input must have an exact receiving Step in a fresh execution");
-  const receivingStep = receivingRow.getByRole("button", { name: "Jump to receiving step", exact: true });
-  await receivingStep.waitFor({ state: "visible" });
+  if (receiving === undefined || receiving.run_id === runId) throw new Error("The Chat input must have an exact receiving Inference in a fresh execution");
+  const receivingInference = receivingRow.getByRole("button", { name: "Open the inference that read it", exact: true });
+  await receivingInference.waitFor({ state: "visible" });
   await receivingRow.hover();
-  await receivingStep.click();
+  await receivingInference.click();
   await page.waitForFunction(() => {
     const url = new URL(location.href);
-    return JSON.parse(url.searchParams.get("preview") ?? "null")?.focus.kind === "step";
+    return JSON.parse(url.searchParams.get("preview") ?? "null")?.focus.kind === "run";
   });
-  await page.locator(".step-detail").waitFor({ state: "visible" });
+  await page.locator(".work-run").waitFor({ state: "visible" });
   const destination = new URL(page.url());
   const selectedPreview = JSON.parse(destination.searchParams.get("preview") ?? "null");
-  const exactStepOpen = selectedPreview?.target.connectionId === "local" && selectedPreview.target.contextId === receiving.context_id && selectedPreview.target.runId === receiving.run_id && selectedPreview.focus.kind === "step" && selectedPreview.focus.stepId === receiving.step_id;
+  const exactInferenceOpen = selectedPreview?.target.connectionId === "local" && selectedPreview.target.contextId === receiving.context_id && selectedPreview.target.runId === receiving.run_id && selectedPreview.focus.kind === "run";
   destination.searchParams.delete("preview");
-  if (destination.href !== bodyUrl) throw new Error("Opening the receiving Step replaced the mounted conversation owner");
-  process.stdout.write(`${JSON.stringify({ phases, chat_open: await chat.isVisible(), body_url_preserved: bodyUrlPreserved, exact_step_open: exactStepOpen, draft_retained: await input.inputValue() === "A retained draft after execution settled", no_reload: await page.evaluate(() => performance.timeOrigin) === timeOrigin, message_statuses: [messageResponse.status, terminalResponse] })}\n`);
+  if (destination.href !== bodyUrl) throw new Error("Opening the receiving Inference replaced the mounted conversation owner");
+  process.stdout.write(`${JSON.stringify({ phases, chat_open: await chat.isVisible(), body_url_preserved: bodyUrlPreserved, exact_inference_open: exactInferenceOpen, draft_retained: await input.inputValue() === "A retained draft after execution settled", no_reload: await page.evaluate(() => performance.timeOrigin) === timeOrigin, message_statuses: [messageResponse.status, terminalResponse] })}\n`);
 } finally {
   await browser.close();
 }

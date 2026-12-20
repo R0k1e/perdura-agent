@@ -779,18 +779,7 @@ def test_trajectory_export_completions_jsonl_gains_requested_at() -> None:
     )
 
 
-def test_trajectory_export_workspace_changed_scans_file_events_once_per_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TRAJECTORY-EXPORT-STEP-RECORDS-ARE-LINEAR: `build_trajectory_files` used to
-    call `_recorded_files` (itself a full scan of every Step of this Task and
-    every Operation of the Job) once per Step inside the `step_records` loop,
-    so `step_recorded_file_operations` calls grew with
-    steps_in_task^2 rather than steps_in_task. This reproduces that shape with
-    5 Steps -- only one of which recorded a file write -- and pins both the
-    call count (linear, not quadratic) and the per-Step `workspace_changed`
-    correctness the old quadratic form was also computing."""
-
+def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> None:
     run_id = "run-workspace-changed"
     step_count = 5
     steps = tuple(
@@ -811,27 +800,10 @@ def test_trajectory_export_workspace_changed_scans_file_events_once_per_run(
         run_id, (write_operation,), steps=steps
     )
 
-    scanned_step_ids: list[str] = []
-    real_step_recorded_file_operations = trajectory.step_recorded_file_operations
-
-    def _counting_step_recorded_file_operations(
-        state: object, step_id: object
-    ) -> object:
-        scanned_step_ids.append(str(step_id))
-        return real_step_recorded_file_operations(state, step_id)
-
-    monkeypatch.setattr(
-        trajectory,
-        "step_recorded_file_operations",
-        _counting_step_recorded_file_operations,
-    )
-
     files, _manifest = trajectory.build_trajectory_files(
         state=state,
         context_id="context-1",
     )
-
-    assert scanned_step_ids == [f"step-{index}" for index in range(step_count)]
 
     step_entries = {
         entry["step_id"]: entry

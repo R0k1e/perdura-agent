@@ -6,8 +6,8 @@ import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
 )
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.app.config.host_environment_defaults import HostEnvironmentDefaults
@@ -60,8 +60,8 @@ async def test_context_prompt_uses_the_host_timezone_without_a_local_declaration
             assert run.status is RunOutcomeStatus.RETURNED, run.error
             context_id = ContextId(run.context_id)
             steps = await read_test_context_steps(store_root, context_id)
-            context = await read_test_run_step_context(
-                store_root, context_id, steps[0].run_id, steps[0].step_id
+            context = await read_test_context_step_context(
+                store_root, context_id, steps[0].step_id
             )
             # The effective timezone lives on its own `me` access path inside
             # [Me], because a bare `user_timezone` name resolved to nothing in

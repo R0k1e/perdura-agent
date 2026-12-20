@@ -130,11 +130,9 @@ from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
-    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -160,13 +158,6 @@ from .operation import (
     translate_sqlite_errors,
 )
 from .payload_bytes import encode_payload_bytes
-from .projection import (
-    PROJECTION_BYTE_CAPACITY,
-    ProjectionBasis,
-    StoredProjection,
-    read_projection_basis_on,
-    write_projection_on,
-)
 from .prompt_reference import referencing_payload
 from .receipt_work import (
     ReceiptBucketUpdate,
@@ -794,73 +785,6 @@ class SQLiteMessageLog:
                 await shielded_close_after_failure(connection, failure)
             raise
 
-    async def read_projection_basis(
-        self, position: LogPosition
-    ) -> ProjectionBasis | None:
-        async with self._operation("SQLiteMessageLog.read_projection_basis"):
-            return await run_on_connection_thread(
-                self._connection, partial(read_projection_basis_on, position=position)
-            )
-
-    async def projection_anchor(self, position: LogPosition) -> MessageId | None:
-        async with self._operation("SQLiteMessageLog.projection_anchor"):
-            cursor = await self._connection.execute(
-                "SELECT message_id FROM message_log WHERE seq = ?", (position,)
-            )
-            row = await cursor.fetchone()
-            await cursor.close()
-            return None if row is None else MessageId(row[0])
-
-    async def read_run_projection(
-        self, context_id: ContextId, run_id: RunId
-    ) -> StoredProjection | None:
-        async with self._operation("SQLiteMessageLog.read_run_projection"):
-            cursor = await self._connection.execute(
-                "SELECT provisioning_message_id, payload_json, payload_sha256 FROM run_projection "
-                "WHERE context_id = ? AND run_id = ? AND length(CAST(payload_json AS BLOB)) <= ?",
-                (context_id, run_id, PROJECTION_BYTE_CAPACITY),
-            )
-            row = await cursor.fetchone()
-            await cursor.close()
-            if row is None:
-                return None
-            try:
-                return StoredProjection.model_validate(
-                    {
-                        "context_id": context_id,
-                        "run_id": run_id,
-                        "provisioning_message_id": row[0],
-                        "payload_json": row[1],
-                        "payload_sha256": row[2],
-                    }
-                )
-            except ValidationError:
-                logger.warning(
-                    "Discarding malformed derived Run projection: {} / {}",
-                    context_id,
-                    run_id,
-                )
-                return None
-
-    async def write_run_projection(
-        self, entry: StoredProjection, run_ids: tuple[RunId, ...]
-    ) -> None:
-        async with self._operation("SQLiteMessageLog.write_run_projection"):
-            await self._connection.execute("PRAGMA secure_delete=ON")
-            await self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                await run_on_connection_thread(
-                    self._connection,
-                    partial(write_projection_on, entry=entry, run_ids=run_ids),
-                )
-                await self._connection.commit()
-            except BaseException as failure:
-                await shielded_rollback_after_failure(self._connection, failure)
-                raise
-            finally:
-                with anyio.CancelScope(shield=True):
-                    await self._connection.execute("PRAGMA secure_delete=OFF")
-
     async def read_receipt_work(
         self, through: LogPosition
     ) -> ReceiptWorkHistory | None:
@@ -1141,54 +1065,6 @@ class SQLiteMessageLog:
             raw_rows = await cursor.fetchall()
             await cursor.close()
             return await self._positioned_messages(raw_rows)
-
-    async def read_run_stream_after(
-        self, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        # Page in physical rows. Each command can include the exit before the
-        # page or the resume cursor, so select exit anchors by the tail's
-        # command identity rather than by the anchor's sequence.
-        _require_page_limit(limit)
-        async with self._operation("SQLiteMessageLog.read_run_stream_after"):
-            cursor = await self._connection.execute(
-                "SELECT * FROM message_log WHERE seq > ? ORDER BY seq LIMIT ?",
-                (position, limit),
-            )
-            raw_rows = await cursor.fetchall()
-            await cursor.close()
-            rows = tuple(self._stored_row(raw) for raw in raw_rows)
-            tails = {
-                row.command_id: row.seq
-                for row in rows
-                if row.batch_index + 1 == row.batch_size
-            }
-            idle_by_tail: dict[int, PositionedMessage] = {}
-            if tails:
-                cursor = await self._connection.execute(
-                    "SELECT * FROM message_log WHERE name = ? AND command_id IN "
-                    "(SELECT value FROM json_each(?))",
-                    (STEP_EXIT_RECORDED, json.dumps(tuple(tails))),
-                )
-                raw_anchors = await cursor.fetchall()
-                await cursor.close()
-                for raw in raw_anchors:
-                    anchor = self._stored_row(raw)
-                    if json.loads(anchor.data_json).get("idle") is not None:
-                        idle = _positioned_idle(
-                            anchor, await self._positioned_message(anchor)
-                        )
-                        if idle is not None:
-                            idle_by_tail[tails[anchor.command_id]] = idle
-            page = await self._positioned_messages(raw_rows)
-            return tuple(
-                observation
-                for fact in page
-                for observation in (
-                    (fact, idle_by_tail[int(fact[0])])
-                    if int(fact[0]) in idle_by_tail
-                    else (fact,)
-                )
-            )
 
     async def read_by_name(
         self,
@@ -1790,10 +1666,6 @@ class SQLiteMessageLog:
         tombstones: tuple[MessageTombstone, ...],
     ) -> None:
         for tombstone in tombstones:
-            connection.execute(
-                "DELETE FROM run_projection WHERE provisioning_message_id = ?",
-                (tombstone.message_id,),
-            )
             definition = self._definitions.resolve_current(tombstone.name)
             cursor = connection.execute(
                 "UPDATE message_log SET name = ?, schema_version = ?, data_json = ? "

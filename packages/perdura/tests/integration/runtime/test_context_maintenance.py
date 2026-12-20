@@ -585,8 +585,7 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                 )
                 (delivery,) = original["run_inbox_deliveries"]
                 assert delivery["phase"] == "consumed"
-                assert delivery["inference_operation_id"] is not None
-                assert delivery["step_id"] is None
+                assert delivery["run_failed"] is False
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )
@@ -2915,20 +2914,6 @@ async def test_changed_authority_cancels_an_active_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_goal: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    changed = False
-    original = ContextRuntimeQueries.runtime_file_policy
-
-    async def policy(
-        queries: ContextRuntimeQueries, state: ContextState
-    ) -> CurrentFilePolicy:
-        current = await original(queries, state)
-        if not changed:
-            return current
-        return current.model_copy(
-            update={"lineage": current.lineage.model_copy(update={"network": False})}
-        )
-
-    monkeypatch.setattr(ContextRuntimeQueries, "runtime_file_policy", policy)
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2962,30 +2947,34 @@ async def test_changed_authority_cancels_an_active_code_run(
             assert running.code_runs.running
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            changed = not change_goal
-            await runtime.commands.submit(
-                owner,
-                Command(
-                    command_id=CommandId("supersede-running-invoice"),
-                    name=CHANGE_CONTEXT_METADATA,
-                    data=ChangeContextMetadata(
-                        context_id=owner,
-                        expected_revision=running.record.revision,
-                        instructions="Check the replacement invoice."
-                        if change_goal
-                        else None,
-                        title=None if change_goal else "Invoice review",
-                        message_id=MessageId("replacement-invoice-goal"),
-                        occurred_at=OccurredAt(time()),
-                        source=RuntimeMessageSource(
-                            kind=MessageSourceKind.RUNTIME,
-                            content_authority=MessageAuthority.RUNTIME,
-                            component_id=RuntimeComponentId("test"),
+            if change_goal:
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("supersede-running-invoice"),
+                        name=CHANGE_CONTEXT_METADATA,
+                        data=ChangeContextMetadata(
+                            context_id=owner,
+                            expected_revision=running.record.revision,
+                            instructions="Check the replacement invoice.",
+                            message_id=MessageId("replacement-invoice-goal"),
+                            occurred_at=OccurredAt(time()),
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("test"),
+                            ),
                         ),
                     ),
-                ),
-                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-            )
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            else:
+                narrowed = await host.http.patch(
+                    "/ui-api/v1/settings/instance",
+                    json={"execution": {"network": False}},
+                    headers={"Idempotency-Key": "close-the-network"},
+                )
+                assert narrowed.status_code == 200, narrowed.text
             stopped = await wait_for_context_state(
                 server,
                 context_id=context,

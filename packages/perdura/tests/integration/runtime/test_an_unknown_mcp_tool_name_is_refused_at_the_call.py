@@ -63,7 +63,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
 from perdura.api.http.deps import HostServerState
-from perdura.contracts.dashboard.steps import DashboardRunStepDetailView
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -133,7 +133,7 @@ class _Observed(NamedTuple):
     listings: int
     called: list[str]
     call_operation_tools: set[str]
-    step_details: tuple[DashboardRunStepDetailView, ...]
+    step_details: tuple[DashboardCodeRunDetailView, ...]
 
 
 def _call_operation_tool(arguments: JsonObject) -> str:
@@ -360,9 +360,9 @@ report = {{
     # Each refused call asks the server for one fresh listing.
     assert observed.listings == 2
     uncaught = observed.step_details[uncaught_step]
-    assert uncaught.status == "failed"
-    assert uncaught.terminal_error is not None
-    assert uncaught.terminal_error.category == "input_validation"
+    assert uncaught.code_run.status == "failed"
+    assert uncaught.error is not None
+    assert uncaught.error.category == "input_validation"
 
 
 _CATALOG_START = execute_python_turn(

@@ -1,8 +1,8 @@
 """Settled receipt measures in sparse UTC buckets with exact running totals.
 
 Each occupied bucket keeps its own evidence and, for the whole Context, for
-Steps that served no item and for every item present in it, exact running
-totals through that bucket. A Step that served several items counts in full
+CodeRuns that served no item and for every item present in it, exact running
+totals through that bucket. A CodeRun that served several items counts in full
 toward each of them; the Context totals count it once. A range reads the
 totals at its two inner bucket boundaries and the exact evidence of at most
 two partial edge buckets, so its cost does not grow with the length of the
@@ -19,10 +19,14 @@ from fractions import Fraction
 from math import ceil, floor, inf
 
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
-from perdura.app.receipt_step_facts import ReceiptCharge, ReceiptStepFact
+from perdura.app.receipt_code_run_facts import (
+    ReceiptCharge,
+    ReceiptCodeRunFact,
+    receipt_code_run_facts,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import ModelPriceLookup, price_recorded_usage
-from perdura.primitive.identities import RunId, StepId, StepSeq, WorkItemId
+from perdura.primitive.identities import RunId, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
 # Civil midnights can fall anywhere in a UTC bucket. All calculations keep
@@ -31,7 +35,7 @@ BUCKET_SECONDS = 900
 
 type Span = tuple[float, float]
 type Scope = tuple[WorkItemId, ...]
-type StepRef = tuple[StepSeq, StepId]
+type CodeRunRef = tuple[int, str]
 type UsageKey = tuple[str | None, CostBasis, bool, bool, bool]
 
 _ZERO = Fraction(0)
@@ -232,10 +236,10 @@ class ReceiptTotals(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    steps: int = 0
-    # Started and settled Steps and scheduled shell starts in the Context.
+    code_runs: int = 0
+    # Started and settled CodeRuns and scheduled shell starts in the Context.
     events: int = 0
-    # Evidence of any Step whose Work includes the item.
+    # Evidence of any CodeRun whose Work includes the item.
     markers: int = 0
     active: Fraction = _ZERO
     # Context active time joined with scheduled shell time.
@@ -252,7 +256,7 @@ class ReceiptTotals(BaseModel):
             tally.add_totals(other.usage, sign)
             usage = tally.totals()
         return ReceiptTotals.model_construct(
-            steps=self.steps + sign * other.steps,
+            code_runs=self.code_runs + sign * other.code_runs,
             events=self.events + sign * other.events,
             markers=self.markers + sign * other.markers,
             active=self.active + sign * other.active,
@@ -284,13 +288,15 @@ class ReceiptScopeBucket(BaseModel):
     scope: Scope = ()
     started: tuple[float, ...] = ()
     terminal: tuple[float, ...] = ()
+    # Ends of model calls that submitted no code.
+    answered: tuple[float, ...] = ()
     active: ActiveSpans = ActiveSpans()
     elapsed: ActiveSpans = ActiveSpans()
     unowned_active: ActiveSpans = ActiveSpans()
     charges: tuple[ReceiptCharge, ...] = ()
-    first: StepRef | None = None
-    last: StepRef | None = None
-    # Distinct Runs with Steps in this scope provide naming attribution.
+    first: CodeRunRef | None = None
+    last: CodeRunRef | None = None
+    # Distinct Runs with CodeRuns in this scope provide naming attribution.
     runs: tuple[RunId, ...] = ()
 
 
@@ -329,7 +335,7 @@ def _bucket_totals(
 
     unowned_parts = [part for part in bucket.scopes if not part.scope]
     context = ReceiptTotals.model_construct(
-        steps=sum(len(part.terminal) for part in bucket.scopes),
+        code_runs=sum(len(part.terminal) for part in bucket.scopes),
         events=sum(len(part.started) + len(part.terminal) for part in bucket.scopes)
         + len(bucket.shell_started),
         markers=0,
@@ -341,7 +347,7 @@ def _bucket_totals(
         usage=spent(None),
     )
     unowned = ReceiptTotals.model_construct(
-        steps=sum(len(part.terminal) for part in unowned_parts),
+        code_runs=sum(len(part.terminal) for part in unowned_parts),
         events=0,
         markers=0,
         active=sum(
@@ -351,8 +357,8 @@ def _bucket_totals(
         elapsed=sum((Fraction(part.elapsed.seconds) for part in unowned_parts), _ZERO),
         usage=spent(()),
     )
-    # Each part names the items its Steps served, and each item counts it in
-    # full; the Context totals above count it once. Per item: Steps, evidence
+    # Each part names the items its CodeRuns served, and each item counts it in
+    # full; the Context totals above count it once. Per item: CodeRuns, evidence
     # markers, active and elapsed seconds.
     held: dict[WorkItemId, tuple[int, int, Fraction, Fraction]] = {}
     for part in bucket.scopes:
@@ -381,7 +387,7 @@ def _bucket_totals(
             )
     owners = {
         owner: ReceiptTotals.model_construct(
-            steps=steps,
+            code_runs=code_runs,
             events=0,
             markers=markers,
             active=active,
@@ -389,7 +395,7 @@ def _bucket_totals(
             elapsed=elapsed,
             usage=spent((owner,)),
         )
-        for owner, (steps, markers, active, elapsed) in held.items()
+        for owner, (code_runs, markers, active, elapsed) in held.items()
     }
     return context, unowned, owners
 
@@ -398,11 +404,12 @@ def _bucket_totals(
 class _ScopeChanges:
     started: list[float] = field(default_factory=list)
     terminal: list[float] = field(default_factory=list)
+    answered: list[float] = field(default_factory=list)
     active: list[Span] = field(default_factory=list)
     elapsed: list[Span] = field(default_factory=list)
     unowned_active: list[Span] = field(default_factory=list)
     charges: list[ReceiptCharge] = field(default_factory=list)
-    refs: list[StepRef] = field(default_factory=list)
+    refs: list[CodeRunRef] = field(default_factory=list)
     runs: set[RunId] = field(default_factory=set)
 
     def apply(self, previous: ReceiptScopeBucket) -> ReceiptScopeBucket:
@@ -420,6 +427,7 @@ class _ScopeChanges:
             scope=previous.scope,
             started=tuple(sorted((*previous.started, *self.started))),
             terminal=tuple(sorted((*previous.terminal, *self.terminal))),
+            answered=tuple(sorted((*previous.answered, *self.answered))),
             active=previous.active.adding(self.active),
             elapsed=previous.elapsed.adding(self.elapsed),
             unowned_active=previous.unowned_active.adding(self.unowned_active),
@@ -475,14 +483,15 @@ class ReceiptBuckets:
     starts: tuple[int, ...] = ()
     values: tuple[ReceiptBucket, ...] = ()
     owner_starts: Mapping[WorkItemId, tuple[int, ...]] = field(default_factory=dict)
-    work_bounds: Mapping[WorkItemId, tuple[StepRef, StepRef]] = field(
+    work_bounds: Mapping[WorkItemId, tuple[CodeRunRef, CodeRunRef]] = field(
         default_factory=dict
     )
     run_scopes: Mapping[RunId, Scope] = field(default_factory=dict)
     latest_at: float = 0.0
     latest_terminal_at: float = 0.0
     latest_shell_at: float | None = None
-    last_step: StepSeq | None = None
+    last_number: int | None = None
+    last_settled: tuple[float, int] = (0.0, -1)
     last_scope: Scope = ()
     # One read asks several measures of the same range of this snapshot.
     _ranges: dict[tuple[Scope | None, float, float], ReceiptTotals] = field(
@@ -491,7 +500,7 @@ class ReceiptBuckets:
 
     @property
     def settled_count(self) -> int:
-        return self.values[-1].context.steps if self.values else 0
+        return self.values[-1].context.code_runs if self.values else 0
 
     @property
     def rows(self) -> tuple[tuple[int, ReceiptBucket], ...]:
@@ -499,10 +508,15 @@ class ReceiptBuckets:
 
     @classmethod
     def from_state(cls, state: ContextState) -> ReceiptBuckets:
-        steps = ReceiptStepFact.from_steps(
-            state, (step for step in state.steps if step.terminal_at is not None)
+        return cls.from_rows(
+            cls().adding(
+                tuple(
+                    fact
+                    for fact in receipt_code_run_facts(state)
+                    if fact.terminal_at is not None
+                )
+            )
         )
-        return cls.from_rows(cls().adding(steps))
 
     @classmethod
     def from_rows(cls, rows: Iterable[tuple[int, ReceiptBucket]]) -> ReceiptBuckets:
@@ -531,7 +545,8 @@ class ReceiptBuckets:
         latest_at = self.latest_at
         latest_terminal_at = self.latest_terminal_at
         latest_shell_at = self.latest_shell_at
-        last_step, last_scope = self.last_step, self.last_scope
+        last_number, last_scope = self.last_number, self.last_scope
+        last_settled = self.last_settled
         for start, bucket in changes:
             for entry in bucket.owners:
                 held = owner_starts.get(entry.owner, ())
@@ -550,6 +565,8 @@ class ReceiptBuckets:
                     latest_at = max(latest_at, part.started[-1])
                 if part.terminal:
                     latest_terminal_at = max(latest_terminal_at, part.terminal[-1])
+                if part.answered:
+                    latest_at = max(latest_at, part.answered[-1])
                 if part.first is not None and part.last is not None:
                     for owner in part.scope:
                         first, last = work_bounds.get(owner, (part.first, part.last))
@@ -557,10 +574,13 @@ class ReceiptBuckets:
                             min(first, part.first),
                             max(last, part.last),
                         )
-                    if last_step is None or part.last[0] > last_step:
-                        last_step, last_scope = part.last[0], part.scope
+                    number = part.last[0]
+                    last_number = max(number, last_number or 0)
+                    settled = (part.terminal[-1], number)
+                    if settled > last_settled:
+                        last_settled, last_scope = settled, part.scope
                 for run in part.runs:
-                    # A Run's naming belongs to the items all its Steps served.
+                    # A Run's naming belongs to the items all its CodeRuns served.
                     prior = run_scopes.get(run, part.scope)
                     run_scopes[run] = tuple(
                         owner for owner in prior if owner in part.scope
@@ -574,7 +594,8 @@ class ReceiptBuckets:
             latest_at=max(latest_at, latest_terminal_at),
             latest_terminal_at=latest_terminal_at,
             latest_shell_at=latest_shell_at,
-            last_step=last_step,
+            last_number=last_number,
+            last_settled=last_settled,
             last_scope=last_scope,
         )
 
@@ -584,54 +605,58 @@ class ReceiptBuckets:
         return self._merged(changes) if self.starts else self.from_rows(changes)
 
     def adding(
-        self, steps: tuple[ReceiptStepFact, ...], shells: tuple[Span, ...] = ()
+        self, facts: tuple[ReceiptCodeRunFact, ...], shells: tuple[Span, ...] = ()
     ) -> tuple[tuple[int, ReceiptBucket], ...]:
-        if not steps and not shells:
+        if not facts and not shells:
             return ()
         changes: defaultdict[int, _BucketChanges] = defaultdict(_BucketChanges)
         through = self.latest_at
         previous_scope = self.last_scope
-        for step in steps:
-            terminal = step.terminal_at
+        for fact in facts:
+            terminal = fact.terminal_at
             if terminal is None:
-                raise ValueError("Receipt buckets keep only settled Steps")
-            start = step.started_at
-            scope = step.work_item_ids
+                raise ValueError("Receipt buckets keep only settled CodeRuns")
+            start = fact.started_at
+            scope = fact.work_item_ids
             changes[bucket_start(start)].scopes[scope].started.append(start)
             settled = changes[bucket_start(terminal)].scopes[scope]
-            settled.terminal.append(terminal)
-            settled.refs.append((step.seq, step.step_id))
-            settled.runs.add(step.run_id)
-            for charge in step.charges:
+            if fact.code_run_id is None:
+                settled.answered.append(terminal)
+            else:
+                settled.terminal.append(terminal)
+                settled.refs.append((fact.number, fact.code_run_id))
+            if fact.run_id is not None:
+                settled.runs.add(fact.run_id)
+            for charge in fact.charges:
                 changes[bucket_start(charge.terminal_at)].scopes[scope].charges.append(
                     charge
                 )
-            if step.active_until is not None:
-                for at, span in bucket_spans(start, step.active_until):
+            if fact.active_until is not None:
+                for at, span in bucket_spans(start, fact.active_until):
                     changes[at].active.append(span)
                     changes[at].scopes[scope].active.append(span)
 
-            # The historical elapsed accounting advances in Step sequence
-            # order. A Step's own interval belongs to the items it served and
-            # the gap before it to the items both neighbouring Steps served.
+            # Elapsed accounting advances in the order CodeRuns settled. A
+            # CodeRun's own interval belongs to the items it served and the
+            # gap before it to the items both neighbouring CodeRuns served.
             # Each instant lands in one part, so the parts never overlap;
             # outside every item, elapsed is the remainder.
-            step_start = max(start, through)
-            step_end = max(step_start, terminal)
+            own_start = max(start, through)
+            own_end = max(own_start, terminal)
             if scope:
-                owned_start = step_start
+                owned_start = own_start
                 if scope == previous_scope:
                     owned_start = through
                 elif carried := tuple(o for o in scope if o in previous_scope):
-                    for at, span in bucket_spans(through, step_start):
+                    for at, span in bucket_spans(through, own_start):
                         changes[at].scopes[carried].elapsed.append(span)
-                for at, span in bucket_spans(owned_start, step_end):
+                for at, span in bucket_spans(owned_start, own_end):
                     changes[at].scopes[scope].elapsed.append(span)
             else:
-                active_end = min(step_end, step_start + (step.measured_seconds or 0.0))
-                for at, span in bucket_spans(step_start, active_end):
+                active_end = min(own_end, own_start + (fact.measured_seconds or 0.0))
+                for at, span in bucket_spans(own_start, active_end):
                     changes[at].scopes[scope].unowned_active.append(span)
-            through, previous_scope = step_end, scope
+            through, previous_scope = own_end, scope
         for start, end in shells:
             changes[bucket_start(start)].shell_started.add(start)
             for at, span in bucket_spans(start, end):
@@ -730,8 +755,8 @@ class ReceiptBuckets:
     def cumulative(self, group: Scope | None, before: float) -> ReceiptTotals:
         """Running totals over every bucket that starts before a time.
 
-        The group None is the whole Context, () is the Steps that served no
-        item and a one-item scope is every Step that served that item.
+        The group None is the whole Context, () is the CodeRuns that served
+        no item and a one-item scope is every CodeRun that served that item.
         """
         if not group:
             index = bisect_left(self.starts, before) - 1

@@ -4,9 +4,11 @@ from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationOutcome,
     OperationRecord,
     operation_outcome_certainty,
 )
@@ -34,6 +36,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
     CodeRunClaim,
@@ -41,14 +44,17 @@ from perdura.kernel.context.code_run_state import (
     CodeRunNameCollision,
     CodeRunOperationSummary,
     CodeRunOutcome,
+    CodeRunRecord,
     CodeRunSettlement,
     CodeRunState,
     CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
     InferenceNote,
+    InferenceTurnRecord,
     NamespaceView,
     NamespaceWriter,
+    completion_usages,
 )
 from perdura.kernel.context.code_run_state import (
     SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
@@ -81,6 +87,7 @@ from perdura.kernel.context.source_basis import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
+from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
@@ -108,6 +115,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     SchemaVersion,
+    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -119,7 +127,8 @@ CANCEL_CODE_RUN = CommandName("code_run.cancel")
 # The wire names predate private model text and stay as the retained log
 # records them.
 END_INFERENCE = CommandName("inference.record_reply")
-INFERENCE_ENDED = "inference.reply_recorded"
+CODE_RUN_SUBMITTED = parse_message_name("code_run.submitted")
+INFERENCE_ENDED = parse_message_name("inference.reply_recorded")
 CODE_RUN_NAMESPACE_OBSERVED = parse_message_name("code_run.namespace_observed")
 
 
@@ -139,6 +148,10 @@ class CodeRunSubmitted(CodeRunSubmission):
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
+    # When the model call that submitted this code began.
+    requested_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class InferenceEnded(BaseModel):
@@ -156,6 +169,13 @@ class InferenceEnded(BaseModel):
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ]
+    inference_turn: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    # When the model call that ended the inference began.
+    requested_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EndInference(RecordCodeRunTransition):
@@ -167,6 +187,7 @@ class SubmitCodeRun(RecordCodeRunTransition):
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
+    requested_at: OccurredAt | None = None
 
 
 class ClaimCodeRun(RecordCodeRunTransition):
@@ -275,7 +296,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue
     if isinstance(fact, CodeRunSubmitted):
         fact = CodeRunSubmission.model_validate(
-            fact.model_dump(exclude={"provider_completion"})
+            fact.model_dump(exclude={"provider_completion", "requested_at"})
         )
         if fact.context_id != state.record.context_id:
             raise ContextCommandRefused("Code submission belongs to another Context")
@@ -415,6 +436,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                 )
             }
         )
+    queue = _with_records(state, queue, data, message)
     if isinstance(data, CodeRunSettlement):
         state = _hold_stalled_subscription(state, submission, data)
         state = _with_source_reads(state, data, message.meta)
@@ -474,10 +496,217 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             "settled_at": message.meta.at,
         }
     )
-    return state.with_execution(settled).model_copy(
+    inbox = consume_message_deliveries(state.inbox, origin.input_message_id)
+    for answer in _answers_read_with(state, origin):
+        inbox = consume_message_deliveries(inbox, answer)
+    return state.with_execution(settled).model_copy(update={"inbox": inbox})
+
+
+def settled_answers(
+    state: ContextState, input_message_id: MessageId
+) -> tuple[MessageId, ...]:
+    """The answers a settlement read as input brought for the code that ended."""
+
+    if (
+        not state.inbox.has_frame(input_message_id)
+        or (frame := state.inbox.frame(input_message_id)).meta.name != CODE_RUN_SETTLED
+    ):
+        return ()
+    return CodeRunSettlement.model_validate(frame.payload).unread_answers
+
+
+def _answers_read_with(
+    state: ContextState, origin: ContextInferenceOrigin
+) -> tuple[MessageId, ...]:
+    """The answers an inference read with the settlement of the code they were for."""
+
+    return tuple(
+        answer
+        for answer in settled_answers(state, origin.input_message_id)
+        if (item := state.conversation_input(answer)) is not None
+        and not item.claimed
+        and item.assigned_run_id == origin.run_id
+    )
+
+
+def _with_records(
+    state: ContextState, queue: CodeRunState, data: BaseModel, message: Message
+) -> CodeRunState:
+    """Keep what a person finds this CodeRun or Inference turn by."""
+
+    if isinstance(data, CodeRunSubmitted):
+        origin = data.inference_origin
+        recorded_turn = data.provider_completion is not None and origin is not None
+        queue = queue.model_copy(
+            update={
+                "records": (
+                    *queue.records,
+                    CodeRunRecord(
+                        seq=int(state.next_step_seq()) + len(queue.records),
+                        code_run_id=data.code_run_id,
+                        submitted_message_id=message.meta.id,
+                        submitted_at=message.meta.at,
+                        origin=data.origin,
+                        title=data.title,
+                        run_id=None if origin is None else origin.run_id,
+                        turn_message_id=message.meta.id if recorded_turn else None,
+                        subscription_id=data.subscription_id,
+                        work_item_ids=_answered_work(state, origin),
+                    ),
+                )
+            }
+        )
+        return _with_turn(
+            state,
+            queue,
+            message,
+            origin=origin,
+            turn=data.inference_turn,
+            requested_at=data.requested_at,
+            completion=data.provider_completion,
+            code_run_id=data.code_run_id,
+        )
+    if isinstance(data, InferenceEnded):
+        return _with_turn(
+            state,
+            queue,
+            message,
+            origin=data.inference_origin,
+            turn=data.inference_turn,
+            requested_at=data.requested_at,
+            completion=data.provider_completion,
+            code_run_id=None,
+        )
+    if not isinstance(data, (CodeRunClaim, CodeRunSettlement)):
+        return queue
+    claim = data if isinstance(data, CodeRunClaim) else data.claim
+    record = queue.record(claim.code_run_id)
+    if record is None:
+        # Submitted before CodeRuns kept a record.
+        return queue
+    if isinstance(data, CodeRunClaim):
+        return queue.with_record(
+            record.model_copy(
+                update={"claim_id": claim.claim_id, "started_at": message.meta.at}
+            )
+        )
+    return queue.with_record(
+        record.model_copy(
+            update={
+                "settled_message_id": message.meta.id,
+                "settled_at": message.meta.at,
+                "work_item_ids": tuple(
+                    dict.fromkeys(
+                        (
+                            *record.work_item_ids,
+                            *code_run_work_item_ids(state, claim.claim_id),
+                        )
+                    )
+                ),
+            }
+        )
+    )
+
+
+def _with_turn(
+    state: ContextState,
+    queue: CodeRunState,
+    message: Message,
+    *,
+    origin: ContextInferenceOrigin | None,
+    turn: int | None,
+    requested_at: OccurredAt | None,
+    completion: JsonValue,
+    code_run_id: CodeRunId | None,
+) -> CodeRunState:
+    if origin is None or completion is None:
+        return queue
+    completed = ModelCompletion.model_validate(completion)
+    return queue.model_copy(
         update={
-            "inbox": consume_message_deliveries(state.inbox, origin.input_message_id)
+            "turns": (
+                *queue.turns,
+                InferenceTurnRecord(
+                    seq=len(queue.turns),
+                    message_id=message.meta.id,
+                    run_id=origin.run_id,
+                    inference_id=origin.operation_id,
+                    turn=turn or 0,
+                    requested_at=requested_at,
+                    completed_at=message.meta.at,
+                    model_id=state.run(origin.run_id).effective_model_id,
+                    finish_reason=completed.finish_reason,
+                    usages=completion_usages(completed),
+                    code_run_id=code_run_id,
+                    work_item_ids=()
+                    if code_run_id is not None
+                    else _served_work(state, queue, origin),
+                ),
+            )
         }
+    )
+
+
+def _served_work(
+    state: ContextState, queue: CodeRunState, origin: ContextInferenceOrigin
+) -> tuple[WorkItemId, ...]:
+    """The WorkItems an Inference answered or changed through its CodeRuns."""
+
+    return tuple(
+        dict.fromkeys(
+            (
+                *_answered_work(state, origin),
+                *(
+                    identity
+                    for record in queue.records_of(origin.run_id)
+                    for identity in record.work_item_ids
+                ),
+            )
+        )
+    )
+
+
+def _answered_work(
+    state: ContextState, origin: ContextInferenceOrigin | None
+) -> tuple[WorkItemId, ...]:
+    """The delegated WorkItems whose request this CodeRun's Inference answers."""
+
+    if origin is None:
+        return ()
+    return tuple(
+        item.work_item_id
+        for item in state.work.items
+        if item.delegation is not None
+        and item.delegation.request_message_id == origin.input_message_id
+    )
+
+
+def code_run_work_item_ids(
+    state: ContextState, claim_id: MessageId
+) -> tuple[WorkItemId, ...]:
+    """The WorkItems one CodeRun changed, read from its settled Operations."""
+
+    return tuple(
+        dict.fromkeys(
+            identity
+            for operation in state.operations.of_code_run(claim_id)
+            if (identity := operation_work_item_id(operation)) is not None
+            and state.work.items_by_id().get(identity) is not None
+        )
+    )
+
+
+def served_work_item_ids(
+    state: ContextState, record: CodeRunRecord
+) -> tuple[WorkItemId, ...]:
+    """The WorkItems a CodeRun serves, with what it changed so far while it runs."""
+
+    if record.settled_at is not None or record.claim_id is None:
+        return record.work_item_ids
+    return tuple(
+        dict.fromkeys(
+            (*record.work_item_ids, *code_run_work_item_ids(state, record.claim_id))
+        )
     )
 
 
@@ -670,7 +899,7 @@ def _hold_stalled_subscription(
 
 
 _SPECS = (
-    (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmitted),
+    (SUBMIT_CODE_RUN, SubmitCodeRun, CODE_RUN_SUBMITTED, CodeRunSubmitted),
     (END_INFERENCE, EndInference, INFERENCE_ENDED, InferenceEnded),
     (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
     (RELEASE_CODE_RUN, ReleaseCodeRun, "code_run.released", CodeRunReleased),
@@ -802,6 +1031,11 @@ def _settlement_fact(
         # neither shows in the settlement nor counts as progress.
         if operation.request.name not in {TOOL_OUTCOME_SYSCALL, FILE_READ_OPERATION}
     )
+    lost_waits = {
+        str(operation.operation_id)
+        for operation in operations
+        if operation.outcome is not OperationOutcome.SUCCEEDED
+    }
     fact = data.settlement.model_copy(
         update={
             "conversation_reply_to": anchor,
@@ -819,6 +1053,13 @@ def _settlement_fact(
                 )
                 for operation in operations
             ),
+            "unread_answers": tuple(
+                item.message_id
+                for item in state.conversation_inputs
+                if item.claimed_by is not None
+                and item.claimed_by.kind is InputClaimKind.CODE
+                and item.claimed_by.consumer_id in lost_waits
+            ),
         }
     )
     committed = fact.namespace_commit
@@ -832,7 +1073,10 @@ def _settlement_fact(
                 "outcome": CodeRunOutcome.CANCELLED,
                 "namespace_commit": None,
                 "decision": None,
-                "detail": "The Context changed before its CodeRun namespace could commit",
+                # Code already cancelled keeps the reason it was cancelled for.
+                "detail": fact.detail
+                if fact.outcome is CodeRunOutcome.CANCELLED
+                else "The Context changed before its CodeRun namespace could commit",
             }
         )
     chain, progress = _settled_progress(state, submission, fact, operations)
@@ -978,7 +1222,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     # settlement moves the namespace and appends its own tail entry.
     edited: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
-        name = "code_run.submitted"
+        name = CODE_RUN_SUBMITTED
         submission = data.submission.model_copy(
             update={
                 "name_collisions": _name_collisions(state.code_runs, data.submission)
@@ -987,6 +1231,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = CodeRunSubmitted(
             **submission.model_dump(),
             provider_completion=data.provider_completion,
+            requested_at=data.requested_at,
         )
     elif isinstance(data, EndInference):
         name = INFERENCE_ENDED

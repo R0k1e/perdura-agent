@@ -13,7 +13,6 @@ import {
   fmtPercent,
   fmtTokens,
 } from "./SystemViewPrimitives";
-import { PrefixStabilityPanel } from "./PrefixStabilityPanel";
 import { useUsageQuery } from "./observabilityQueries";
 import type {
   UsageHistoryBucketViewOutput,
@@ -105,40 +104,6 @@ function ModelUsageRows({ rows }: { rows: UsageViewOutput["by_model"] }) {
   </Grid>;
 }
 
-function CacheByStepMode({ rows }: { rows: UsageViewOutput["by_step_mode"] }) {
-  if (!rows?.length) return null;
-  const rate = (value: number | null) =>
-    value === null ? "—" : fmtPercent(value);
-  return (
-    <Grid columns="single" gap="tight" className="observability-subpanel">
-      <Cluster gap="normal" className="panel-title">
-        <Gauge size={16} />
-        <h3>{t("observability.usage.byStepModeTitle")}</h3>
-      </Cluster>
-      <table className="usage-mode-table">
-        <thead>
-          <tr>
-            <th scope="col">{t("observability.usage.stepModeColumn")}</th>
-            <th scope="col">{t("observability.usage.inferenceCountColumn")}</th>
-            <th scope="col">{t("observability.usage.cacheReadColumn")}</th>
-            <th scope="col">{t("observability.usage.cacheWriteColumn")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.mode}>
-              <th scope="row">{t(`observability.usage.stepMode.${row.mode}`)}</th>
-              <td>{fmtNum(row.inference_count)}</td>
-              <td>{rate(row.cache_hit_rate)}</td>
-              <td>{rate(row.cache_write_rate)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Grid>
-  );
-}
-
 function UsageContent({ view }: { view: UsageViewOutput }) {
   const summary = view.summary;
   return (
@@ -149,7 +114,7 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           value={costLabel(summary.cost_basis, summary.total_cost)}
           secondLine={subscriptionLabel(summary)}
           detail={t("observability.usage.costDetail", {
-            steps: fmtNum(summary.step_count),
+            calls: fmtNum(summary.model_call_count),
           })}
         />
         <Metric
@@ -215,8 +180,6 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           />
         )}
       </Grid>
-      <CacheByStepMode rows={view.by_step_mode} />
-      <PrefixStabilityPanel rows={view.unstable_prefixes} />
     </>
   );
 }

@@ -44,14 +44,14 @@ function resultFormat(result: Pick<DashboardContextResultViewOutput, "resources"
 export type Total = Readonly<{ key: string; label: string; value: string; secondValue?: string; secondLine?: string; usage?: readonly string[] }>;
 
 export const RECEIPT_RESULT_LIMIT = 5;
-export const RECEIPT_GOAL_LINES = 4;
+export const RECEIPT_WORK_ITEM_LINES = 4;
 
 /** A row with its own moment: a fact, or a folded group of firings or waits. */
-type ReceiptRow = Exclude<RecordRow, { kind: "steps" | "hidden" }>;
+type ReceiptRow = Exclude<RecordRow, { kind: "code_runs" | "hidden" }>;
 
 export type Receipt = Readonly<{
   workspace: string;
-  goal: string;
+  workItem: string;
   pending: readonly DashboardWorkActivityInteractionRequestOutput[];
   record: readonly ReceiptRow[];
   fullRecord: readonly RecordRow[];
@@ -113,7 +113,7 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
     }
     visible.push(row);
   }
-  const latest = [...rows].reverse().find((row): row is ReceiptRow => row.kind !== "steps" && row.kind !== "hidden");
+  const latest = [...rows].reverse().find((row): row is ReceiptRow => row.kind !== "code_runs" && row.kind !== "hidden");
   return visible.length === 0 && latest !== undefined ? [latest] : visible;
 }
 
@@ -122,12 +122,12 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
  * spent executing, the figure its row lists, so a receipt and its row agree.
  */
 export function workTotals(summary: DashboardContextSummaryViewOutput): Total[] {
-  // Without a measured Step there is nothing to count; say so rather than print zeros.
-  const measured = summary.step_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
+  // Without a measured CodeRun there is nothing to count; say so rather than print zeros.
+  const measured = summary.code_run_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
   const notMeasured = t("personal.receipt.total.notMeasured");
   return [
     { key: "time", label: t("personal.receipt.total.activeTime"), value: formatSpanTotal(summary.active_seconds) },
-    { key: "steps", label: t("personal.receipt.total.steps"), value: measured ? String(summary.step_count) : notMeasured },
+    { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: measured ? String(summary.code_run_count) : notMeasured },
     { key: "usage", label: t("personal.receipt.total.usage"), ...(measured ? {
       value: t("personal.receipt.total.input", { count: formatTokens(summary.input_tokens) }),
       secondValue: t("personal.receipt.total.output", { count: formatTokens(summary.output_tokens) }) } : { value: notMeasured }) },
@@ -151,20 +151,20 @@ export function summaryCost(summary: Pick<DashboardContextSummaryViewOutput, "co
   };
 }
 
-/** A workspace's summary figures: its time, its Steps and its cost with that cost's usage. */
+/** A workspace's summary figures: its time, its CodeRuns and its cost with that cost's usage. */
 export function summaryTotals(summary: DashboardContextSummaryViewOutput): Total[] {
-  const measured = summary.step_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
+  const measured = summary.code_run_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
   return [
     { key: "time", label: t("personal.receipt.total.activeTime"), value: formatSpanTotal(summary.active_seconds) },
-    { key: "steps", label: t("personal.receipt.total.steps"), value: measured ? String(summary.step_count) : t("personal.receipt.total.notMeasured") },
+    { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: measured ? String(summary.code_run_count) : t("personal.receipt.total.notMeasured") },
     { key: "cost", label: t("personal.receipt.total.cost"), ...summaryCost(summary) },
   ];
 }
 
 /** The receipt of one job, as the record, the results and the job summary state it. */
-export function buildReceipt({ workspace, goal, summary, record, stopCause, results, outcome }: {
+export function buildReceipt({ workspace, workItem, summary, record, stopCause, results, outcome }: {
   workspace: string;
-  goal: string;
+  workItem: string;
   summary: DashboardContextSummaryViewOutput;
   record: readonly RecordRow[];
   stopCause: string | null;
@@ -174,7 +174,7 @@ export function buildReceipt({ workspace, goal, summary, record, stopCause, resu
   const facts = receiptRecord(record);
   const pending = facts.flatMap(row => row.kind === "fact" && row.item.kind === "interaction_request" && row.item.current_handling === "awaiting_response" ? [row.item] : []);
   return {
-    workspace, goal, pending, record: facts, fullRecord: shortRecord(record), stopCause, totals: workTotals(summary), outcome,
+    workspace, workItem, pending, record: facts, fullRecord: shortRecord(record), stopCause, totals: workTotals(summary), outcome,
     delivered: latestResults(results),
   };
 }
@@ -184,7 +184,7 @@ export type ReceiptLine =
   | Readonly<{ kind: "title"; brand: string; title: string; stamp: string; tone: StampTone }>
   | Readonly<{ kind: "rule" }>
   | Readonly<{ kind: "label"; text: string }>
-  | Readonly<{ kind: "goal"; text: string }>
+  | Readonly<{ kind: "work_item"; text: string }>
   | Readonly<{ kind: "row"; time: string; parts: ActivityLineParts; tone: "plain" | "stop" | "ask" }>
   | Readonly<{ kind: "item"; title: string; detail: string }>
   | Readonly<{ kind: "figures"; totals: readonly Total[] }>
@@ -229,7 +229,7 @@ export function receiptRowTone(row: RecordRow): "plain" | "stop" | "ask" {
 export function receiptLines(receipt: Receipt): ReceiptLine[] {
   const lines: ReceiptLine[] = [receiptTitle(receipt), { kind: "figures", totals: receipt.totals }];
   if (receipt.outcome.why !== null) lines.push({ kind: "why", text: receipt.outcome.why });
-  lines.push({ kind: "rule" }, { kind: "label", text: t("personal.receipt.goal") }, { kind: "goal", text: receipt.goal });
+  lines.push({ kind: "rule" }, { kind: "label", text: t("personal.receipt.workItem") }, { kind: "work_item", text: receipt.workItem });
   if (receipt.fullRecord.length > 0) {
     lines.push({ kind: "rule" }, { kind: "label", text: t("personal.receipt.record") });
     for (const row of receipt.record) {
@@ -258,7 +258,7 @@ export function receiptText(receipt: Receipt): string {
       case "title": out.push(`${line.brand}  [ ${line.stamp} ]`, line.title); break;
       case "rule": if (out.at(-1) !== "") out.push(""); break;
       case "label": out.push(line.text); break;
-      case "goal": out.push(line.text); break;
+      case "work_item": out.push(line.text); break;
       case "row": out.push(`${line.time.padEnd(timeWidth)}  ${partsText(line.parts)}`); break;
       case "item": out.push(`${line.title} (${line.detail})`); break;
       case "figures":

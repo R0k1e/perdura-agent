@@ -482,7 +482,7 @@ async def _contract_observation(
                 diagnostics.append(
                     {
                         "step_id": str(step.step_id),
-                        "terminal_error": detail.terminal_error,
+                        "terminal_error": detail.error,
                         "variables": tuple(
                             value.public_path for value in context.live_variables or ()
                         ),
@@ -647,7 +647,7 @@ async def _code_gate_observation(
         detail = await read_test_context_step_detail(
             store_root, gate.context_id, steps[0].step_id
         )
-        terminal = detail.terminal_error
+        terminal = detail.error
         report = await read_written_json_object(
             store_root, gate.context_id, context="code gate run output"
         )
@@ -832,7 +832,7 @@ async def test_code_gate_rejects_a_syntax_error(
     report = await _observed_code_gate(module_temp_root, monkeypatch, "syntax_error")
 
     # A syntax error is rejected before execution.
-    assert report["statuses"] == ["failed", "completed"]
+    assert report["statuses"] == ["failed", "succeeded"]
     assert report["category"] == "input_validation"
 
 
@@ -856,13 +856,13 @@ async def test_code_gate_runs_a_syntax_warning_and_reports_it(
         )
 
         # A syntax warning does not refuse the Step: the block runs and delivers.
-        assert [step.status for step in steps] == ["completed"]
-        assert detail.terminal_error is None
+        assert [step.status for step in steps] == ["succeeded"]
+        assert detail.error is None
         assert json_object(result.output, context="syntax warning run output") == {
             "pattern": "LIBC_THRUPUT\\|TRACEFILE"
         }
         # The warning stays visible in the Step's text output.
-        assert detail.text_output is not None
+        assert detail.stdout is not None
 
 
 @pytest.mark.anyio

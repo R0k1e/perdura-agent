@@ -92,6 +92,10 @@ class MessagePosted(BaseModel):
     origin: CommunicationSource | None
     addressing: MessageAddressing = MessageAddressing.DIRECTED
     alert: bool = False
+    # The CodeRun that posted it; absent for every other author.
+    code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ReadCursorAdvanced(BaseModel):

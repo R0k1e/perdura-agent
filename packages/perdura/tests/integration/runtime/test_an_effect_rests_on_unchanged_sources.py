@@ -11,10 +11,14 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     ExecutePythonTurn,
@@ -24,8 +28,16 @@ from helpers.queued_inference import (
 from helpers.versioned_origin import Page, VersionedOrigin
 from perdura.abi.execution.source_version import SourceRead, SourceVersionKind
 from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.plugin.host_egress import http_destination
+from perdura.abi.plugin.network_permission import network_endpoint_requirement
+from perdura.abi.plugin.permission import NetworkNamespace, PermissionLevel
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
@@ -68,7 +80,7 @@ def _attempt(call: str) -> str:
     reason="Sends one fixed text to a Channel, with its ID as quoted data.",
 )
 def _send(channel: str, text: str, based_on: str) -> str:
-    """Send to the Agent's own Channel, which wakes it once more."""
+    """Send to the Agent's own Channel."""
 
     return (
         "from perdura.abi.tool.communication_message import send_to_channel\n"
@@ -182,6 +194,14 @@ def _goals(state: ContextState) -> list[str]:
     return [item.goal for item in state.work.items]
 
 
+def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
+    return [
+        message
+        for message in state.communication.messages
+        if isinstance(message.content, InteractionRequestContent)
+    ]
+
+
 def _texts(state: ContextState) -> list[str]:
     return [
         message.content.text
@@ -211,7 +231,6 @@ async def test_a_message_resting_on_an_updated_file_is_not_sent(
                         + _send(channel, "Pay 120", "['bill.txt']"),
                     ),
                     "Paid.",
-                    "The message is out.",
                 )
             )
             await converse(host, context, "Read the bill")
@@ -239,7 +258,6 @@ async def test_a_message_resting_on_an_updated_file_is_not_sent(
             paid = await _settled(host, context, 3)
             assert "done" in _value(paid.code_runs.settled[-1])
             assert _texts(paid).count("Pay 120") == 1
-            await inference.await_script_consumed()
 
 
 @pytest.mark.anyio
@@ -431,14 +449,11 @@ async def test_code_that_rewrote_its_own_source_may_act_on_it(
                         _correct_and_send(channel),
                     ),
                     "Sent.",
-                    "The messages are out.",
-                    "Nothing is left.",
                 )
             )
             await converse(host, context, "Correct the bill")
             state = await _settled(host, context, 1)
             assert "done done" in _value(state.code_runs.settled[-1])
-            await inference.await_script_consumed()
 
 
 @pytest.mark.anyio
@@ -670,3 +685,152 @@ async def test_a_read_is_recorded_while_another_thread_resolves_a_path(
             state = await _settled(host, context, 1)
             _value(state.code_runs.settled[-1])
             assert [Path(read.source).name for read in _reads(state)] == ["bill.txt"]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Asks for one fixture endpoint, with its requirement as quoted data.",
+)
+def _send_and_ask() -> str:
+    requirement = network_endpoint_requirement(
+        http_destination("https://rates.example/"),
+        instance_id=LOCAL_INSTANCE_ID,
+        namespace=NetworkNamespace.TASK,
+        level=PermissionLevel.READ_WRITE,
+    ).model_dump(mode="json")
+    return (
+        f"asked = [{{'requirements': [{requirement!r}], 'reason': 'Fetch it'}}]\n"
+        "rests = {'based_on': ['bill.txt']}\n"
+        "outcomes = []\n"
+        "for act in (\n"
+        "    lambda: me.dashboard.send('Pay 100', files=['letter.txt'], **rests),\n"
+        "    lambda: me.dashboard.request_approval(asked, **rests),\n"
+        "    lambda: me.dashboard.request_confirmation('Pay?', 'Pay 100', **rests),\n"
+        "):\n"
+        "    try:\n"
+        "        await act()\n"
+        "        outcomes.append('done')\n"
+        "    except StaleSource:\n"
+        "        outcomes.append('stale')\n"
+        "outcomes"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_file_message_and_a_card_rest_on_their_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Write the letter.",
+                _READ_BILL + "\nPath('letter.txt').write_text(total)",
+            ),
+            "Written.",
+            code_tool_turn("Send it and ask.", _send_and_ask()),
+            "Stopped.",
+            code_tool_turn(
+                "Send it from the new bill.",
+                "Path('letter.txt').write_text(bill.read_text())\n"
+                "await me.dashboard.send(\n"
+                "    'Pay 200', files=['letter.txt'], based_on=['bill.txt'])\n"
+                "'sent'",
+            ),
+            "Sent.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            closed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"network": False}},
+                headers={"Idempotency-Key": "close-the-network"},
+            )
+            assert closed.status_code == 200, closed.text
+            await converse(host, context, "Write the letter")
+            _bill(await _settled(host, context, 1)).write_text("total 200")
+
+            await converse(host, context, "Send it")
+            stopped = await _settled(host, context, 2)
+            assert (
+                _value(stopped.code_runs.settled[-1]) == "['stale', 'stale', 'stale']"
+            )
+            assert "Pay 100" not in _texts(stopped)
+            assert _cards(stopped) == []
+            assert stopped.resources.records == ()
+
+            await converse(host, context, "Send the new one")
+            sent = await _settled(host, context, 3)
+            assert "sent" in _value(sent.code_runs.settled[-1])
+            (message,) = (
+                posted
+                for posted in sent.communication.messages
+                if getattr(posted.content, "text", None) == "Pay 200"
+            )
+            assert [item.name for item in message.attachments] == ["letter.txt"]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Opens one workspace on a fixture folder, with its path as quoted data.",
+)
+def _open_folder(folder: Path) -> str:
+    return _attempt(
+        f"workspace.open('Pay the bill', folder={str(folder)!r}, based_on=['bill.txt'])"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_source_that_changes_while_a_person_decides_stops_the_opening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    folder = tmp_path / "project"
+    folder.mkdir()
+    instance = tmp_path / "instance"
+    async with scripted_inference(
+        instance,
+        monkeypatch,
+        (
+            code_tool_turn("Read the bill.", _READ_BILL),
+            "Read.",
+            code_tool_turn("Open the folder.", _open_folder(folder), background=True),
+            "I asked about the folder.",
+            "The bill changed.",
+        ),
+    ):
+        async with open_lane_host(instance) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Read the bill")
+            bill = _bill(await _settled(host, context, 1))
+            await post_directed_message(host, context, "Open my project")
+            asked = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: bool(_cards(state))
+                or len(state.code_runs.settled) > 1,
+                what="the folder card",
+            )
+            (card,) = _cards(asked)
+            bill.write_text("total 200")
+            answered = await host.http.post(
+                f"/api/v1/contexts/{context}/channels/messages/respond",
+                json={
+                    "channel_id": str(card.channel_id),
+                    "reply_to_message_id": str(card.message_id),
+                    "response": {"intent": "approval", "decision": "approve"},
+                },
+                headers=headers("answer-the-card", "answer-the-card"),
+            )
+            assert answered.status_code == 200, answered.text
+            state = await _settled(host, context, 2)
+            assert _value(state.code_runs.settled[-1]).strip("'").startswith("stale")
+            contexts = host_server_state(host.app).services.runtime.state.contexts
+            assert [
+                entry
+                for entry in contexts.entries
+                if entry.intent.workspace_folder is not None
+            ] == []

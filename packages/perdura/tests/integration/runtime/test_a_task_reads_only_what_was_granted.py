@@ -400,13 +400,13 @@ async def test_a_task_reads_its_workspace_and_no_host_secret(
                         "run_id": str(step.run_id),
                         "step_id": str(step.step_id),
                         "step_seq": step.step_seq,
-                        "status": detail.status.value,
-                        "intent": detail.agent_summary,
-                        "canonical_code": detail.canonical_code,
-                        "terminal_error": detail.terminal_error,
+                        "status": detail.code_run.status.value,
+                        "intent": detail.code_run.title,
+                        "canonical_code": detail.code,
+                        "terminal_error": detail.error,
                     }
                 )
-                assert detail.status.value not in {"failed", "error"}, {
+                assert detail.code_run.status.value not in {"failed"}, {
                     "context_id": str(context_id),
                     "completion": completed.unwrap(),
                     "first_unhandled_probe_step": step_evidence[-1],

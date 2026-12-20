@@ -58,7 +58,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import ContextConversationInput
-from perdura.kernel.context.conversation_projection import code_reply_owns_input
 from perdura.kernel.context.delegation import (
     RECEIVE_DELEGATION,
     RECORD_DELEGATION,
@@ -566,7 +565,11 @@ class ContextDelegations:
         outcome: DelegationOutcome,
         at: OccurredAt,
     ) -> None:
-        """Post Personal's receipt of a delegation under the person's request."""
+        """Post what a delegation brought back under the person's request.
+
+        The conversation already lists the task and its state there, so a
+        completion that returned neither words nor files posts nothing.
+        """
 
         personal_id = personal.record.context_id
         anchor = (
@@ -591,7 +594,7 @@ class ContextDelegations:
         if message_by_id(personal.communication, message_id) is not None:
             return
         receiver_id = receiver.record.context_id
-        title = item.goal
+        text = item.goal
         attachments: list[ResourceAttachment] = []
         completion = await self._contexts.get_message(
             receiver_id, outcome.terminal_message_id
@@ -600,7 +603,7 @@ class ContextDelegations:
             None if completion is None else completion[2].data, "publication", None
         )
         if outcome.phase is WorkPhase.COMPLETED and publication is not None:
-            title = publication.title or title
+            text = publication.title or text
             source = self._resources(receiver_id)
             target = self._resources(personal_id)
             for ref in publication.refs:
@@ -627,9 +630,15 @@ class ContextDelegations:
                 if outcome.cancellation is None
                 else outcome.cancellation.value
             )
-            title = f"{title} ({ended})"
+            text = f"{text} ({ended})"
             if item.cancellation_note:
-                title = f"{title}: {item.cancellation_note}"
+                text = f"{text}: {item.cancellation_note}"
+        if outcome.phase is WorkPhase.COMPLETED:
+            said = None if item.returned is None else item.returned.value
+            if isinstance(said, str) and said.strip():
+                text = said
+            elif not attachments:
+                return
         await self._commands.submit_held(
             personal_id,
             Command(
@@ -638,9 +647,7 @@ class ContextDelegations:
                 data=PostCommunicationMessage(
                     channel_id=operator_channel_id(personal_id),
                     sender_endpoint_id=context_endpoint_id(personal_id),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text=title
-                    ),
+                    content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
                     attachments=tuple(attachments),
                     message_id=message_id,
                     occurred_at=at,
@@ -682,18 +689,10 @@ class ContextDelegations:
         operator = operator_channel_id(personal_id)
         person = dashboard_endpoint_id(personal_id)
         for pending in personal.conversation_inputs:
-            if (
-                pending.channel_id != operator
-                or pending.assigned_run_id is not None
-                or pending.claimed
-            ):
+            if pending.channel_id != operator or not pending.unowned:
                 continue
             posted = personal.communication.posted_message(pending.source_message_id)
-            if (
-                posted.sender_endpoint_id != person
-                or posted.reply_to is None
-                or code_reply_owns_input(personal, posted)
-            ):
+            if posted.sender_endpoint_id != person or posted.reply_to is None:
                 continue
             record = self._route_of(personal, posted)
             if record is None:
@@ -871,14 +870,10 @@ class ContextDelegations:
             return
         own = context_endpoint_id(context_id)
         for pending in state.conversation_inputs:
-            if (
-                pending.channel_id is None
-                or pending.assigned_run_id is not None
-                or pending.claimed
-            ):
+            if pending.channel_id is None or not pending.unowned:
                 continue
             posted = state.communication.posted_message(pending.source_message_id)
-            if posted.sender_endpoint_id == own or code_reply_owns_input(state, posted):
+            if posted.sender_endpoint_id == own:
                 continue
             value = MessageEventValue(
                 id=posted.message_id,

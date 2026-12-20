@@ -11,6 +11,7 @@ from perdura.api.http.response_docs import (
     BINARY_RESPONSE_DOCUMENTATION,
 )
 from perdura.app.application_boundary import BoundaryCallContext, BoundarySourcePlane
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
 from perdura.contracts.dashboard.filesystem import (
     DashboardBackendDirectoryLevel,
     DashboardFileLinkRequest,
@@ -19,12 +20,11 @@ from perdura.contracts.dashboard.filesystem import (
     DashboardFilesystemTreeView,
     DashboardLocalFileOpenRequest,
     DashboardResourceUploadView,
-    DashboardWorkspaceEvidenceView,
 )
 from perdura.contracts.public.filesystem.commands import FileUploadRequest
 from perdura.contracts.public.filesystem.root import FilesystemRoot
 from perdura.contracts.public.filesystem.tree import FileContent
-from perdura.primitive.identities import ContextId, ResourceId, RunId, StepId
+from perdura.primitive.identities import ContextId, ResourceId, RunId
 
 router = APIRouter(prefix="/ui-api/v1", responses=APPLICATION_PROBLEM_RESPONSES)
 
@@ -125,7 +125,7 @@ async def context_roots(
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}/files/roots",
+    "/contexts/{context_id}/inferences/{run_id}/files/roots",
     response_model=DashboardFilesystemRootsView,
 )
 async def run_roots(
@@ -164,7 +164,7 @@ async def context_tree(
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}/files/tree",
+    "/contexts/{context_id}/inferences/{run_id}/files/tree",
     response_model=DashboardFilesystemTreeView,
 )
 async def run_tree(
@@ -212,7 +212,7 @@ async def context_content(
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}/files/content",
+    "/contexts/{context_id}/inferences/{run_id}/files/content",
     response_class=Response,
     responses=BINARY_RESPONSE_DOCUMENTATION,
 )
@@ -258,23 +258,19 @@ async def context_resource(
 
 
 @router.get(
-    "/contexts/{context_id}/runs/{run_id}/steps/{step_id}/files/evidence",
-    response_model=DashboardWorkspaceEvidenceView,
+    "/contexts/{context_id}/code-runs/{code_run_id}/files",
+    response_model=DashboardCodeRunFilesView,
 )
-async def evidence(
+async def code_run_files(
     request: Request,
     context_id: str,
-    run_id: str,
-    step_id: str,
+    code_run_id: str,
     services: ApplicationServicesDep,
-) -> DashboardWorkspaceEvidenceView:
+) -> DashboardCodeRunFilesView:
     return await invoke_application(
         request,
-        services.files.workspace_evidence(
-            ContextId(context_id),
-            RunId(run_id),
-            StepId(step_id),
-            call_context=_call(request),
+        services.files.code_run_files(
+            ContextId(context_id), code_run_id, call_context=_call(request)
         ),
     )
 

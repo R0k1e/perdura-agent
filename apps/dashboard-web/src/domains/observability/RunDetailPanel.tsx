@@ -1,6 +1,11 @@
-import { Grid, Inline, Text } from "@/primitives/StyleUtilities";
+import { Grid, Text } from "@/primitives/StyleUtilities";
 import { ListChecks, Pulse } from "@phosphor-icons/react";
+import { useAppServices } from "@/app/providers";
+import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
+import { RunCodeRunRows } from "@/domains/personal/WorkCollections";
+import { useCodeRuns } from "@/domains/workbench/codeRunQueries";
 import { t } from "@/infra/i18n/t";
+import { Button } from "@/primitives/Button";
 import { AttentionList, type AttentionSelection } from "./AttentionPanel";
 import {
   Metric,
@@ -10,180 +15,27 @@ import {
   fmtPercent,
   fmtTokens,
 } from "./SystemViewPrimitives";
-import { StepTranscriptReader } from "./StepTranscriptReader";
-import { StepChannel, RunStepAxis } from "./RunStepAxis";
-import { RunStepDiagnostics } from "./RunStepDiagnostics";
-import { useAttentionQuery, useRunObservabilityQuery } from "./observabilityQueries";
-import type { RunObservabilityViewOutput } from "@/generated/ui/schemas";
-import { stepNumber } from "@/infra/stepNumber";
+import { useAttentionQuery, useObservabilityConnectionId, useRunObservabilityQuery } from "./observabilityQueries";
+import type { InferenceObservabilityViewOutput } from "@/generated/ui/schemas";
 
-type ObservedStep = RunObservabilityViewOutput["steps"][number];
-
-function StepTable({
-  steps,
-  focusedStepIdx,
-  onSelectStep,
-}: {
-  steps: readonly ObservedStep[];
-  focusedStepIdx: number | null;
-  onSelectStep: (stepIdx: number) => void;
-}) {
-  if (steps.length === 0) {
-    return (
-      <Text as="p" role="supporting" className="observability-empty-note">{t("observability.stepAxis.noSteps")}</Text>
-    );
-  }
-  return (
-    <div className="observability-table-scroll">
-      <table className="observability-step-table">
-        <thead>
-          <tr>
-            <th>{t("observability.stepTable.stepColumn")}</th>
-            <th>{t("observability.stepTable.terminalColumn")}</th>
-            <th className="num">{t("observability.stepTable.tokensColumn")}</th>
-            <th className="num">{t("observability.stepTable.cacheColumn")}</th>
-            <th className="num">{t("observability.stepTable.contextColumn")}</th>
-            <th className="num">{t("observability.stepTable.executionColumn")}</th>
-            <th>{t("observability.stepTable.toolsColumn")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {steps.map((step) => (
-            <StepRow
-              focused={focusedStepIdx === step.step_seq}
-              key={step.step_id}
-              onSelect={onSelectStep}
-              step={step}
-            />
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function StepRow({
-  step,
-  focused,
-  onSelect,
-}: {
-  step: ObservedStep;
-  focused: boolean;
-  onSelect: (stepIdx: number) => void;
-}) {
-  const failedTools = step.tools.by_name.filter((tool) => tool.failed_count > 0);
-  const contextTotal =
-    step.context === null
-      ? null
-      : step.context.static_prompt.current.characters +
-        step.context.data_plane.current.characters +
-        step.context.retained_history.current.characters +
-        step.context.current_mailbox.current.characters +
-        step.context.provider_messages.current.characters;
-  const select = () => onSelect(step.step_seq);
-  return (
-    <tr
-      aria-label={t("observability.stepTable.openTranscript", {
-        step: stepNumber(step.step_seq),
-      })}
-      className={`observability-step-row${focused ? " is-focused" : ""}`}
-      onClick={select}
-      onKeyDown={(event) => {
-        if (event.key !== "Enter" && event.key !== " ") {
-          return;
-        }
-        event.preventDefault();
-        select();
-      }}
-      role="button"
-      tabIndex={0}
-    >
-      <td className="name">{stepNumber(step.step_seq)}</td>
-      <td>
-        <Inline as="span" align="center"
-          className={`perdura-text-metadata perdura-text-semibold ${`observability-terminal is-${step.terminal.kind ?? "running"}`}`}
-        >
-          {step.terminal.kind ?? t("observability.stepTable.running")}
-        </Inline>
-        {step.terminal.error_category ? (
-          <code>{step.terminal.error_category}</code>
-        ) : null}
-        {step.terminal.error_summary ? <small>{step.terminal.error_summary}</small> : null}
-        {step.terminal.error_location ? (
-          <small>{step.terminal.error_location}</small>
-        ) : null}
-      </td>
-      <td className={`num${step.usage === null ? " is-absent" : ""}`}>
-        {step.usage === null
-          ? "—"
-          : `${fmtTokens(step.usage.input_tokens)} / ${fmtTokens(step.usage.output_tokens)}`}
-      </td>
-      <td
-        className={`num${
-          step.usage === null
-            ? " is-absent"
-            : step.usage.realized_cache_hit
-              ? ""
-              : " is-danger"
-        }`}
-      >
-        {step.usage === null
-          ? "—"
-          : step.usage.realized_cache_hit
-            ? t("observability.stepTable.cacheHit")
-            : t("observability.stepTable.cacheMiss")}
-      </td>
-      <td className={`num${contextTotal === null ? " is-absent" : ""}`}>
-        {contextTotal === null ? "—" : fmtNum(contextTotal)}
-      </td>
-      <td
-        className={`num${
-          step.timing.execution_ms === null || step.timing.execution_ms === undefined
-            ? " is-absent"
-            : ""
-        }`}
-      >
-        {step.timing.execution_ms === null || step.timing.execution_ms === undefined
-          ? "—"
-          : t("observability.stepAxis.milliseconds", {
-              value: fmtNum(step.timing.execution_ms),
-            })}
-      </td>
-      <td>
-        {failedTools.length > 0 ? (
-          <span className="is-danger">
-            {failedTools
-              .map((tool) => `${tool.name} ×${tool.failed_count}`)
-              .join(", ")}
-          </span>
-        ) : (
-          <span className="is-absent">
-            {step.tools.by_name.map((tool) => tool.name).join(", ") || "—"}
-          </span>
-        )}
-      </td>
-    </tr>
-  );
-}
-
-function ToolStatistics({ run }: { run: RunObservabilityViewOutput }) {
-  const rows = run.summary.tools.by_name;
+function OperationStatistics({ run }: { run: InferenceObservabilityViewOutput }) {
+  const rows = run.summary.operations.by_name;
   if (rows.length === 0) {
     return (
       <Text as="p" role="supporting" className="observability-empty-note">
-        {t("observability.runDetail.noToolCalls")}
+        {t("observability.runDetail.noOperations")}
       </Text>
     );
   }
   return (
     <div className="observability-table-scroll">
       <table
-        aria-label={t("observability.runDetail.toolStatisticsAriaLabel")}
-        className="observability-tool-table"
+        aria-label={t("observability.runDetail.operationStatisticsTitle")}
+        className="observability-operation-table"
       >
         <thead>
           <tr>
-            <th>{t("observability.runDetail.toolColumn")}</th>
+            <th>{t("observability.runDetail.operationColumn")}</th>
             <th className="num">{t("observability.runDetail.callsColumn")}</th>
             <th className="num">{t("observability.runDetail.failedColumn")}</th>
             <th className="num">{t("observability.runDetail.totalColumn")}</th>
@@ -216,23 +68,17 @@ export function RunDetailPanel({
   contextId,
   runId,
   runName,
-  channel,
-  focusedStepIdx,
-  focusedStepId,
-  onSelectChannel,
-  onSelectStep,
   onSelectAttention,
 }: {
   contextId: string;
   runId: string;
   runName: string;
-  channel: StepChannel;
-  focusedStepIdx: number | null;
-  focusedStepId: string | null;
-  onSelectChannel: (channel: StepChannel) => void;
-  onSelectStep: (stepIdx: number) => void;
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
+  const { api } = useAppServices();
+  const { openContext } = useWorkspaceNavigation();
+  const target = { connectionId: useObservabilityConnectionId(), contextId, runId };
+  const codeRunsQuery = useCodeRuns(api, target);
   const runQuery = useRunObservabilityQuery(contextId, runId);
   const attentionQuery = useAttentionQuery({ contextId, runId });
   const runLabels = new Map([[runId, runName]]);
@@ -249,33 +95,26 @@ export function RunDetailPanel({
                   value={run.summary.status}
                 />
                 <Metric
-                  label={t("observability.runDetail.stepsLabel")}
-                  value={fmtNum(run.steps.length)}
-                  detail={t("observability.runDetail.failedStepsDetail", {
-                    count: fmtNum(run.summary.failed_step_count),
+                  label={t("observability.runDetail.codeRunsLabel")}
+                  value={fmtNum(run.summary.code_run_count)}
+                  detail={t("observability.runDetail.failedCodeRunsDetail", {
+                    count: fmtNum(run.summary.failed_code_run_count),
                   })}
                 />
                 <Metric
-                  label={t("observability.runDetail.failedStepsLabel")}
-                  value={fmtNum(run.summary.failed_step_count)}
+                  label={t("observability.runDetail.failedCodeRunsLabel")}
+                  value={fmtNum(run.summary.failed_code_run_count)}
                 />
                 <Metric
-                  label={t("observability.runDetail.toolCallsLabel")}
-                  value={fmtNum(run.summary.tools.call_count)}
-                  detail={t("observability.runDetail.failedToolsDetail", {
-                    count: fmtNum(run.summary.tools.failed_count),
+                  label={t("observability.runDetail.operationsLabel")}
+                  value={fmtNum(run.summary.operations.call_count)}
+                  detail={t("observability.runDetail.failedOperationsDetail", {
+                    count: fmtNum(run.summary.operations.failed_count),
                   })}
                 />
                 <Metric
-                  label={t("observability.runDetail.failedToolsLabel")}
-                  value={fmtNum(run.summary.tools.failed_count)}
-                />
-                <Metric
-                  label={t("observability.runDetail.infoCallsLabel")}
-                  value={fmtNum(
-                    run.summary.tools.by_name.find((row) => row.name === "info")
-                      ?.call_count ?? 0,
-                  )}
+                  label={t("observability.runDetail.failedOperationsLabel")}
+                  value={fmtNum(run.summary.operations.failed_count)}
                 />
                 <Metric
                   label={t("observability.runDetail.tokensLabel")}
@@ -317,44 +156,15 @@ export function RunDetailPanel({
           )}
         </PanelBody>
       </Panel>
-      <Panel icon={<Pulse size={16} />} title={t("observability.stepAxis.title")}>
-        <PanelBody query={runQuery}>
-          {(run) => (
-            <>
-              <RunStepAxis
-                channel={channel}
-                focusedStepIdx={focusedStepIdx}
-                onSelectChannel={onSelectChannel}
-                onSelectStep={onSelectStep}
-                steps={run.steps}
-              />
-              <Grid columns="single" gap="tight" className="observability-subpanel">
-                <h3>{t("observability.stepTable.title")}</h3>
-                <StepTable
-                  focusedStepIdx={focusedStepIdx}
-                  onSelectStep={onSelectStep}
-                  steps={run.steps}
-                />
-              </Grid>
-              <Grid columns="single" gap="tight" className="observability-subpanel">
-                <h3>{t("observability.runDetail.toolStatisticsTitle")}</h3>
-                <ToolStatistics run={run} />
-              </Grid>
-              {focusedStepIdx === null
-                ? null
-                : (() => {
-                    const focusedStep = run.steps.find(
-                      (step) => step.step_seq === focusedStepIdx,
-                    );
-                    return focusedStep === undefined ? null : (
-                      <RunStepDiagnostics step={focusedStep} />
-                    );
-                  })()}
-            </>
-          )}
+      <Panel icon={<Pulse size={16} />} title={t("observability.runDetail.codeRunsLabel")}>
+        <PanelBody query={codeRunsQuery}>
+          {({ pages }) => <RunCodeRunRows observedAt={codeRunsQuery.dataUpdatedAt / 1000} receivedAt={codeRunsQuery.dataUpdatedAt} codeRuns={pages.flatMap((page) => page.items)} onOpenCodeRun={(codeRunId) => openContext(target, "records", { kind: "code_run", codeRunId })} />}
         </PanelBody>
+        {codeRunsQuery.hasNextPage ? <Button variant="secondary" disabled={codeRunsQuery.isFetchingNextPage} onClick={() => { void codeRunsQuery.fetchNextPage(); }}>{t("personal.loadMoreCodeRuns")}</Button> : null}
       </Panel>
-      <StepTranscriptReader contextId={contextId} stepIdx={focusedStepIdx} stepId={focusedStepId ?? runQuery.data?.steps.find((step) => step.step_seq === focusedStepIdx)?.step_id ?? null} runId={runId} />
+      <Panel icon={<ListChecks size={16} />} title={t("observability.runDetail.operationStatisticsTitle")}>
+        <PanelBody query={runQuery}>{(run) => <OperationStatistics run={run} />}</PanelBody>
+      </Panel>
     </>
   );
 }

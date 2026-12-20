@@ -81,6 +81,7 @@ from perdura.kernel.execution.step_sentences import (
     provider_failure_statement,
     step_sentence,
 )
+from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -357,6 +358,7 @@ class RegistryCodeInference:
                 offered = tools_open and turn < self.max_turns
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
+                requested_at = self.clock()
                 result = await service.complete(
                     messages,
                     deadline=deadline(),
@@ -384,6 +386,7 @@ class RegistryCodeInference:
                         inference_origin=inference_origin,
                         maintenance=maintenance,
                         conversation_anchor=conversation_anchor,
+                        requested_at=requested_at,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),
                         turn=turn_key,
@@ -396,6 +399,7 @@ class RegistryCodeInference:
                         goal_revision=goal_revision,
                         completion=completion,
                         inference_origin=inference_origin,
+                        requested_at=requested_at,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),
                         turn=turn_key,
@@ -840,6 +844,19 @@ def recorded_model_request_failure(error: SyscallError) -> ModelRequestFailure |
         else None,
         response_shape=response_shape if isinstance(response_shape, str) else None,
         calls=calls or None,
+    )
+
+
+def inference_request_failed(
+    error: ProviderError, *, model_id: str
+) -> InferenceRequestFailed:
+    """The failure an Inference ends with when its model request failed."""
+
+    recorded = _provider_error(error, model_id=model_id)
+    return InferenceRequestFailed(
+        f"Context inference failed: {error.code}",
+        agent_sentence=recorded.agent_sentence,
+        model_failure=recorded_model_request_failure(recorded),
     )
 
 

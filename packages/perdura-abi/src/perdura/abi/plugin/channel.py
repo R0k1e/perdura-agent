@@ -3,7 +3,10 @@
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.execution.run_inbox_delivery import (
+    InputClaim,
+    RunInboxDeliveryPhase,
+)
 from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
     InteractionRequest,
@@ -197,13 +200,22 @@ class ChannelMessageReplyParentView(BaseModel, frozen=True):
     preview: str = Field(min_length=1, max_length=512)
 
 
+class ChannelMessageOriginView(BaseModel, frozen=True):
+    """The execution that posted a Message."""
+
+    context_id: ContextId
+    # The Inference that submitted the CodeRun; absent for subscription code.
+    run_id: RunId | None
+    code_run_id: str
+
+
 class ChannelMessageMeta(BaseModel, frozen=True):
     name: str
     sender_endpoint_id: str
     sender_name: str
     sender_is_user: bool
     sender_identity: ChannelSenderIdentity
-    origin: CommunicationSource | None
+    origin: ChannelMessageOriginView | None
     reply_parent: ChannelMessageReplyParentView | None = None
     reply_summary: ChannelMessageReplySummaryView | None = None
 
@@ -224,11 +236,21 @@ class AddressableChannelMessageMeta(BaseModel, frozen=True, extra="forbid"):
 
 
 class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
+    """One Inference's delivery of a Message, and what took the Message in.
+
+    A consumed delivery names exactly one receiver: the Inference that read
+    the Message, or the claim of awaiting code, a subscription or the router.
+    """
+
     context_id: ContextId
     run_id: RunId
     phase: RunInboxDeliveryPhase
-    step_id: StepId | None
-    inference_operation_id: OperationId | None = Field(
+    # The Inference that read the Message, which may be a later one than the
+    # Inference it was delivered to.
+    read_by_run_id: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    claimed_by: InputClaim | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # The receiving Run failed and nothing will replace it by itself, so the
@@ -236,18 +258,11 @@ class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
     run_failed: bool
 
     @model_validator(mode="after")
-    def _validate_receiving_execution(self) -> Self:
-        match self.phase:
-            case RunInboxDeliveryPhase.PENDING:
-                valid = self.step_id is None and self.inference_operation_id is None
-            case RunInboxDeliveryPhase.RESERVED:
-                valid = self.step_id is not None and self.inference_operation_id is None
-            case RunInboxDeliveryPhase.CONSUMED:
-                valid = (self.step_id is None) != (self.inference_operation_id is None)
-        if not valid:
-            raise ValueError(
-                "Inbox delivery requires the receiving execution for its phase"
-            )
+    def _validate_receiver(self) -> Self:
+        receivers = (self.read_by_run_id, self.claimed_by).count(None)
+        consumed = self.phase is RunInboxDeliveryPhase.CONSUMED
+        if receivers != (1 if consumed else 2):
+            raise ValueError("Only a consumed delivery names its one receiver")
         return self
 
 
@@ -543,6 +558,7 @@ __all__ = (
     "ChannelMessageData",
     "ChannelMessageDataKind",
     "ChannelMessageMeta",
+    "ChannelMessageOriginView",
     "ChannelMessageReplyParentView",
     "ChannelMessageReplySummaryView",
     "ChannelMessageView",

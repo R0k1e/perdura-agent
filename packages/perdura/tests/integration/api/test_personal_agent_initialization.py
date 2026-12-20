@@ -123,7 +123,7 @@ async def test_personal_manual_and_runtime_share_masked_callable_membership(
                 host, context_id, "Inspect available work ownership"
             )
             steps = await run_steps(host, context_id, run_id)
-            assert all(step["error"] is None for step in steps), steps
+            assert all(step.error is None for step in steps), steps
 
 
 @pytest.mark.anyio
@@ -164,11 +164,11 @@ async def test_own_dashboard_reports_need_no_text_specific_grant(
             context_id = result.unwrap().context_id
             run_id = await _initial_execution(host, context_id)
             steps = await run_steps(host, context_id, run_id)
-            assert all(step["error"] is None for step in steps), steps
+            assert all(step.error is None for step in steps), steps
         async with open_lane_host(store_root) as host:
             later_run = await converse(host, context_id, "Report the next observation")
             later_steps = await run_steps(host, context_id, later_run)
-            assert all(step["error"] is None for step in later_steps), later_steps
+            assert all(step.error is None for step in later_steps), later_steps
             channel_id = operator_channel_id(ContextId(context_id))
             history = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/channels/{channel_id}/messages"
@@ -239,7 +239,7 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
             context_id = created.context_id
             run_id = await _initial_execution(host, context_id)
             steps = await run_steps(host, context_id, run_id)
-            assert all(step["error"] is None for step in steps), steps
+            assert all(step.error is None for step in steps), steps
             history = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/channels/{operator_channel_id(ContextId(context_id))}/messages"
             )
@@ -264,7 +264,7 @@ async def _initial_execution(
         and (not settled or all(run.phase in SETTLED_RUN_PHASES for run in state.runs)),
         what="the first Context execution" + (" ending" if settled else " admission"),
     )
-    page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
     assert len(page.json()["items"]) == 1, page.text
     return str(page.json()["items"][0]["run_id"])
@@ -303,13 +303,13 @@ async def _reported_value(
     host: LaneHost, context_id: str, execution_id: str, history_path: str
 ) -> object:
     steps = await run_steps(host, context_id, execution_id)
-    step_ids = {row["step_id"] for row in steps}
+    step_ids = {str(row.step_id) for row in steps}
     history = await host.http.get(_dashboard_history_path(history_path))
     assert history.status_code == 200, history.text
     reports = [
         row["data"]["text"].removeprefix("answer-report: ")
         for row in history.json()["messages"]
-        if (row["meta"].get("origin") or {}).get("step_id") in step_ids
+        if (row["meta"].get("origin") or {}).get("code_run_id") in step_ids
         and row["data"].get("text", "").startswith("answer-report: ")
     ]
     assert len(reports) == 1, history.text
@@ -364,7 +364,7 @@ async def _await_later_runs_settled(
         predicate=lambda snapshot: _later_runs_settled(snapshot, earlier),
         what=f"settlement of the Runs admitted after {earlier}",
     )
-    page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
     return [row for row in page.json()["items"] if row["run_id"] != earlier]
 
@@ -385,7 +385,7 @@ async def test_personal_role_and_user_metadata_survive_restart(
             role_instructions = initial.json()["instructions"]
             assert role_instructions.strip()
             assert initial.json()["responsible"]["driver"]["description"] == ""
-            runs = await host.http.get(f"{path}/runs")
+            runs = await host.http.get(f"{path}/inferences")
             assert runs.status_code == 200, runs.text
             assert runs.json()["items"] == []
             changed = await host.http.patch(
@@ -404,7 +404,7 @@ async def test_personal_role_and_user_metadata_survive_restart(
                 "My assistant",
                 role_instructions,
             )
-            runs = await restarted.http.get(f"{path}/runs")
+            runs = await restarted.http.get(f"{path}/inferences")
             assert runs.status_code == 200, runs.text
             assert runs.json()["items"] == []
 
@@ -478,18 +478,20 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
                 for run in later:
                     outcome = await _outcome(host, context_id)
                     run_diagnostics.append(repr((outcome.status, outcome.error)))
-                    run_path = f"/ui-api/v1/contexts/{context_id}/runs/{run['run_id']}"
+                    run_path = (
+                        f"/ui-api/v1/contexts/{context_id}/inferences/{run['run_id']}"
+                    )
                     run_detail = await host.http.get(run_path)
-                    steps = await host.http.get(f"{run_path}/steps")
+                    steps = await host.http.get(
+                        f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run['run_id']}"
+                    )
                     run_diagnostics.extend((run_detail.text, steps.text))
                     if steps.status_code == 200:
                         for step in steps.json()["items"]:
                             step_detail = await host.http.get(
-                                f"{run_path}/steps/{step['step_id']}/detail"
+                                f"/ui-api/v1/contexts/{context_id}/code-runs/{step['code_run_id']}"
                             )
-                            run_diagnostics.append(
-                                repr(step_detail.json()["terminal_error"])
-                            )
+                            run_diagnostics.append(repr(step_detail.json()["error"]))
                 pytest.fail(
                     f"Follow-up did not succeed: runs={later!r}; "
                     f"messages={history.text}; requests={inference.request_count}; "
@@ -577,8 +579,8 @@ async def test_a_second_message_continues_the_first_conversation(
     )
     assert len(second_request) > len(first_request)
     assert second_request[: len(first_request)] == first_request
-    assert [step["step_seq"] for step in first_steps] == [0]
-    assert [step["step_seq"] for step in second_steps] == [1]
+    assert [step.step_seq for step in first_steps] == [0]
+    assert [step.step_seq for step in second_steps] == [1]
     assert [
         row["data"]["text"]
         for row in history["messages"]
@@ -816,7 +818,7 @@ async def _inline_file_approval_case(
                 )
                 later_steps = await run_steps(host, owner, later)
                 assert len(later_steps) == 1, later_steps
-                assert all(step["error"] is None for step in later_steps), later_steps
+                assert all(step.error is None for step in later_steps), later_steps
             for marker in private_markers:
                 assert marker not in json.dumps(inference.received_payloads)
 
@@ -1039,7 +1041,9 @@ async def _late_answer_case(
                     ),
                     what=f"the Run admitted by {facet} finishing its explicit turn",
                 )
-                runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+                runs = await host.http.get(
+                    f"/ui-api/v1/contexts/{context_id}/inferences"
+                )
                 assert runs.status_code == 200, runs.text
                 later = [
                     row
@@ -1052,22 +1056,22 @@ async def _late_answer_case(
                     "succeeded" if index == len(responses) - 1 else "waiting"
                 )
                 if later[0]["phase"] != expected_phase:
-                    run_path = (
-                        f"/ui-api/v1/contexts/{context_id}/runs/{later[0]['run_id']}"
+                    run_path = f"/ui-api/v1/contexts/{context_id}/code-runs"
+                    step_page = await host.http.get(
+                        f"{run_path}?run_id={later[0]['run_id']}"
                     )
-                    step_page = await host.http.get(f"{run_path}/steps")
                     assert step_page.status_code == 200, step_page.text
                     failures = []
                     for step in step_page.json()["items"]:
                         detail = await host.http.get(
-                            f"{run_path}/steps/{step['step_id']}/detail"
+                            f"/ui-api/v1/contexts/{context_id}/code-runs/{step['code_run_id']}"
                         )
                         assert detail.status_code == 200, detail.text
                         failures.append(
                             {
-                                "step_id": step["step_id"],
-                                "canonical_code": detail.json()["canonical_code"],
-                                "terminal_error": detail.json()["terminal_error"],
+                                "code_run_id": step["code_run_id"],
+                                "code": detail.json()["code"],
+                                "error": detail.json()["error"],
                             }
                         )
                     pytest.fail(f"Later invocation of {facet} failed: {failures!r}")
@@ -1155,7 +1159,7 @@ async def _late_answer_case(
                     == answer["run_inbox_deliveries"]
                 )
                 restored_runs = await host.http.get(
-                    f"/ui-api/v1/contexts/{context_id}/runs"
+                    f"/ui-api/v1/contexts/{context_id}/inferences"
                 )
                 assert restored_runs.status_code == 200, restored_runs.text
                 assert {row["run_id"] for row in restored_runs.json()["items"]} == {
@@ -1345,7 +1349,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                 (answer_run["run_id"], "consumed"),
             ]
             old_steps = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/runs/{old_run}/steps"
+                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={old_run}"
             )
             assert old_steps.status_code == 200, old_steps.text
             assert inference.request_count == 3
@@ -1446,24 +1450,24 @@ async def _late_approval_receiver_case(
                 predicate=receivers_settled,
                 what="settlement of both receiving Runs",
             )
-            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert page.status_code == 200, page.text
             later = [row for row in page.json()["items"] if row["run_id"] != old_run_id]
             assert all(row["phase"] == "succeeded" for row in later), page.text
             assert inference.request_count == 3
             for run in later:
                 step_page = await host.http.get(
-                    f"/ui-api/v1/contexts/{context_id}/runs/{run['run_id']}/steps"
+                    f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run['run_id']}"
                 )
                 assert step_page.status_code == 200, step_page.text
                 if len(step_page.json()["items"]) != 1:
                     first_step = step_page.json()["items"][0]
                     detail = await host.http.get(
-                        f"/ui-api/v1/contexts/{context_id}/runs/{run['run_id']}/steps/{first_step['step_id']}/detail"
+                        f"/ui-api/v1/contexts/{context_id}/code-runs/{first_step['code_run_id']}"
                     )
                     assert detail.status_code == 200, detail.text
                     pytest.fail(
-                        f"Unexpected first Step failure: {detail.json()['terminal_error']!r}; code={detail.json()['canonical_code']!r}"
+                        f"Unexpected first Step failure: {detail.json()['error']!r}; code={detail.json()['code']!r}"
                     )
             assert len(later) == 2, page.text
             plugins = await host.http.get(f"/ui-api/v1/contexts/{context_id}/plugins")
@@ -1733,17 +1737,19 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
                 ContextId(context_id)
             )
             assert run_outcome(pending).status is RunOutcomeStatus.PENDING
-            run_path = f"/ui-api/v1/contexts/{context_id}/runs/{run_id}"
+            run_path = f"/ui-api/v1/contexts/{context_id}/inferences/{run_id}"
             parked = await host.http.get(run_path)
             assert parked.status_code == 200, parked.text
-            parked_steps = await host.http.get(f"{run_path}/steps")
+            parked_steps = await host.http.get(
+                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run_id}"
+            )
             assert parked_steps.status_code == 200, parked_steps.text
             parked_items = parked_steps.json()["items"]
             if parked.json()["run"]["phase"] != "waiting":
                 detail_text = parked_steps.text
                 if parked_items:
                     detail = await host.http.get(
-                        f"{run_path}/steps/{parked_items[0]['step_id']}/detail"
+                        f"/ui-api/v1/contexts/{context_id}/code-runs/{parked_items[0]['code_run_id']}"
                     )
                     detail_text = detail.text
                 pytest.fail(
@@ -2305,7 +2311,7 @@ async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
                 if run.invocation.communication_origin is not None
                 and str(run.invocation.communication_origin.message_id) == message_id
             ]
-            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert page.status_code == 200, page.text
             phases = {row["run_id"]: row["phase"] for row in page.json()["items"]}
             assert phases[receiver_id] == receiver_phase, page.text
@@ -2558,7 +2564,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 ),
                 what="the failed answer receiver",
             )
-            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert page.status_code == 200, page.text
             receivers = [
                 row for row in page.json()["items"] if row["run_id"] != initial_run_id
@@ -2567,7 +2573,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             failed_id = receivers[0]["run_id"]
             assert failed_receivers == [failed_id]
             failed_steps = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/runs/{failed_id}/steps"
+                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={failed_id}"
             )
             assert failed_steps.status_code == 200, failed_steps.text
             assert failed_steps.json()["items"] == []

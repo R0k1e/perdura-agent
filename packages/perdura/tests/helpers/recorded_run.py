@@ -2,8 +2,7 @@
 
 The real Public creation boundary drives the work; committed state shows
 when it stopped. Canonical
-Context snapshots retain every execution and Step; recorded prompts are read
-through Dashboard evidence before the owning Host closes.
+Context snapshots retain every execution, Step and recorded prompt.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.contracts.dashboard.steps import DashboardStepFullContextView
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.run.projections import StepProjection
@@ -36,7 +34,7 @@ from helpers.context_completion import (
     wait_for_outcome,
 )
 from helpers.host_state import host_server_state
-from helpers.http_app import read_test_context_state, read_test_run_step_context
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
@@ -45,6 +43,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     scripted_inference,
 )
+from helpers.recorded_step import RecordedStepPrompt, step_decision_prompt
 from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
@@ -58,7 +57,6 @@ class RecordedRun:
     state: ContextState
     execution: tuple[ContextState, ...]
     inference: QueuedInferenceServer
-    step_contexts: tuple[DashboardStepFullContextView, ...]
     written_report: JsonObject | None = None
 
     @property
@@ -82,14 +80,8 @@ class RecordedRun:
             for operation in member.operations.operations
         )
 
-    async def step_context(self, step_id: StepId) -> DashboardStepFullContextView:
-        step = self.state.step(step_id)
-        if step.context_id != self.context_id:
-            raise ValueError("Recorded prompt belongs to another Context or Run")
-        for context in self.step_contexts:
-            if context.step_id == step_id:
-                return context
-        raise ValueError(f"No recorded prompt for Step {step_id}")
+    async def step_context(self, step_id: StepId) -> RecordedStepPrompt:
+        return step_decision_prompt(self.state, step_id)
 
     async def call_results(self, step_id: StepId) -> tuple[str, ...]:
         """The exact recorded Provider call results of one opaque Step identity."""
@@ -199,17 +191,6 @@ async def _record(
     )
     execution = context_family(states, context_id)
     state = execution[0]
-    step_contexts = tuple(
-        [
-            await host.read(
-                read_test_run_step_context,
-                state.record.context_id,
-                step.run_id,
-                step.step_id,
-            )
-            for step in state.steps
-        ]
-    )
     written_report = (
         await host.read(
             read_written_json_object,
@@ -225,7 +206,6 @@ async def _record(
         state=state,
         execution=execution,
         inference=inference,
-        step_contexts=step_contexts,
         written_report=written_report,
     )
 

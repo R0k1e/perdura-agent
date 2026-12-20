@@ -253,9 +253,9 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
             steps = await read_test_context_steps(store_root, context_id)
             assert [step.status for step in steps] == [
                 "failed",
-                "completed",
-                "completed",
-                "completed",
+                "succeeded",
+                "succeeded",
+                "succeeded",
             ]
 
             assert steps[0].error is not None

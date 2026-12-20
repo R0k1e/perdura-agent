@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
@@ -99,6 +100,7 @@ from perdura.kernel.communication.reducer import (
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.email_identity import canonical_email_mailbox
@@ -355,52 +357,12 @@ class RunCommunicationOperations:
         intent = prepared.intent
         state = self.context.snapshot()
         self.require_member(intent.channel_id)
-        before = MessageId(intent.cursor) if intent.cursor else None
-        if prepared.operation is ChannelOperation.MESSAGES:
-            page = messages_for_channel(
-                state.communication,
-                intent.channel_id,
-                limit=intent.limit,
-                before_message_id=before,
-            )
-            return {
-                "messages": [
-                    agent_channel_message_view(
-                        message,
-                        state=state,
-                        private_root=self.filesystem_projection.shared_root,
-                    ).model_dump(mode="json")
-                    for message in page.messages
-                ],
-                "has_more": page.has_more,
-                "next_cursor": page.next_before_message_id,
-            }
-        if not intent.reply_to_message_id:
-            raise ValueError("Channel thread requires its exact reply anchor")
-        page = reply_thread_for_channel(
-            state.communication,
-            intent.channel_id,
-            MessageId(intent.reply_to_message_id),
-            limit=intent.limit,
-            cursor=before,
+        return channel_history_page(
+            state,
+            prepared.operation,
+            intent,
+            private_root=self.filesystem_projection.shared_root,
         )
-        return {
-            "root": agent_channel_message_view(
-                page.root,
-                state=state,
-                private_root=self.filesystem_projection.shared_root,
-            ).model_dump(mode="json"),
-            "replies": [
-                agent_channel_message_view(
-                    message,
-                    state=state,
-                    private_root=self.filesystem_projection.shared_root,
-                ).model_dump(mode="json")
-                for message in page.replies
-            ],
-            "has_more": page.has_more,
-            "next_cursor": page.next_cursor,
-        }
 
     async def activation_binding(
         self,
@@ -1072,6 +1034,63 @@ class RunCommunicationOperations:
             message_id=message_id,
             delivery_id=deliveries[0].delivery_id,
         )
+
+
+def channel_history_page(
+    state: ContextState,
+    operation: ChannelOperation,
+    intent: ChannelHistoryIntent,
+    *,
+    private_root: Path,
+) -> JsonObject:
+    """One page of a Channel's messages, or of one reply thread in it."""
+
+    before = MessageId(intent.cursor) if intent.cursor else None
+    if operation is ChannelOperation.MESSAGES:
+        page = messages_for_channel(
+            state.communication,
+            intent.channel_id,
+            limit=intent.limit,
+            before_message_id=before,
+        )
+        return {
+            "messages": [
+                agent_channel_message_view(
+                    message,
+                    state=state,
+                    private_root=private_root,
+                ).model_dump(mode="json")
+                for message in page.messages
+            ],
+            "has_more": page.has_more,
+            "next_cursor": page.next_before_message_id,
+        }
+    if not intent.reply_to_message_id:
+        raise ValueError("Channel thread requires its exact reply anchor")
+    page = reply_thread_for_channel(
+        state.communication,
+        intent.channel_id,
+        MessageId(intent.reply_to_message_id),
+        limit=intent.limit,
+        cursor=before,
+    )
+    return {
+        "root": agent_channel_message_view(
+            page.root,
+            state=state,
+            private_root=private_root,
+        ).model_dump(mode="json"),
+        "replies": [
+            agent_channel_message_view(
+                message,
+                state=state,
+                private_root=private_root,
+            ).model_dump(mode="json")
+            for message in page.replies
+        ],
+        "has_more": page.has_more,
+        "next_cursor": page.next_cursor,
+    }
 
 
 def required_text(arguments: JsonObject, field: str) -> str:

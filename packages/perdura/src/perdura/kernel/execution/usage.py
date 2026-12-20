@@ -30,6 +30,7 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_pricing import estimate_usage_cost
 from perdura.abi.tool.results import ToolCallRecord
+from perdura.kernel.context.code_run_state import InferenceTurnRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.operation_history_index import (
     characters_per_token_pair,
@@ -401,13 +402,45 @@ def job_spend(
     """
 
     records = tuple(iter_inference_usage(state, context_id))
-    requests = tuple(
-        usage for record in records for usage in record.spend_usages(resolve_price)
-    ) + run_naming_spend_usages(state, resolve_price)
-    includes_subscription = any(
-        record.provider_calls and record.model_id in subscriptions for record in records
-    ) or run_naming_uses_subscription(state, subscriptions)
+    requests = (
+        tuple(
+            usage for record in records for usage in record.spend_usages(resolve_price)
+        )
+        + tuple(
+            usage
+            for turn in state.code_runs.turns
+            for usage in turn_spend_usages(turn, resolve_price)
+        )
+        + run_naming_spend_usages(state, resolve_price)
+    )
+    includes_subscription = (
+        any(
+            record.provider_calls and record.model_id in subscriptions
+            for record in records
+        )
+        or any(turn.model_id in subscriptions for turn in state.code_runs.turns)
+        or run_naming_uses_subscription(state, subscriptions)
+    )
     return summarize_spend(requests, includes_subscription=includes_subscription)
+
+
+def turn_spend_usages(
+    turn: InferenceTurnRecord, resolve_price: ModelPriceLookup
+) -> tuple[UsageMetrics, ...]:
+    """The cost evidence of each provider call one Inference turn made."""
+
+    return tuple(
+        UsageMetrics()
+        if usage is None
+        else price_recorded_usage(usage, turn.model_id, resolve_price)
+        for usage in turn.usages
+    )
+
+
+def turn_duration_ms(turn: InferenceTurnRecord) -> int | None:
+    if turn.requested_at is None:
+        return None
+    return max(0, round((turn.completed_at - turn.requested_at) * 1000))
 
 
 def run_naming_uses_subscription(
@@ -678,13 +711,20 @@ def step_execution_ms(step: StepProjection) -> int | None:
 
 
 def run_compute_ms(state: ContextState, run_id: RunId) -> int | None:
-    """Return the wall clock one Task spent inferring and executing.
+    """Return the time one Task spent inferring and executing.
 
-    None means no Step of the Task measured anything. A Step that measured zero
-    contributes zero, so an all-zero Task answers 0 rather than None: zero is a
-    measurement and absence is not.
+    CodeRuns that ran side by side each count in full. None means nothing of
+    the Task measured anything, which differs from measuring zero.
     """
-    measured = tuple(
+    native = (
+        *(turn_duration_ms(turn) for turn in state.code_runs.turns_of(run_id)),
+        *(
+            round((record.settled_at - record.started_at) * 1000)
+            for record in state.code_runs.records_of(run_id)
+            if record.started_at is not None and record.settled_at is not None
+        ),
+    )
+    measured = tuple(duration for duration in native if duration is not None) + tuple(
         duration
         for step in state.steps_of(run_id)
         for duration in (
@@ -741,4 +781,6 @@ __all__ = [
     "step_inference_ms",
     "summarize_spend",
     "total_usage",
+    "turn_duration_ms",
+    "turn_spend_usages",
 ]

@@ -55,10 +55,15 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
         Reads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
     )
     assert {
-        (item.context_id, item.run_id, item.latest_step_id, item.latest_step_seq)
+        (
+            item.context_id,
+            item.run_id,
+            item.latest_code_run_id,
+            item.latest_code_run_number,
+        )
         for item in view
     } == {
-        (ContextId(owner), RunId("same-run"), StepId("same-step"), None)
+        (ContextId(owner), RunId("same-run"), "same-step", None)
         for owner in ("one", "two", "temporarily-unavailable")
     }
     assert all(item.occurrence_count == 1 for item in view)

@@ -8,6 +8,7 @@ public HTTP application and the generated Remote SDK are the only surfaces used.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -151,6 +152,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -621,7 +623,7 @@ async def test_provider_decline_preserves_the_answer_without_a_permission_grant(
             access.state.communication,
             context_id=access.state.record.context_id,
             goal_epoch=access.state.record.permission_goal_epoch,
-            ended_at=access.state.record.refusals_ended_at,
+            stands=partial(refusal_stands, access.state),
             requirement=requirement,
         )
         is not None
@@ -1377,7 +1379,7 @@ def test_canonical_step_identity_survives_independently_of_interaction_metadata(
     text_view = _view(_communication_state(), _TEXT_MESSAGE_ID)
 
     assert text_view.meta.origin is not None
-    assert text_view.meta.origin.step_id == _RUN_STEP
+    assert text_view.meta.origin.code_run_id == _RUN_STEP
     assert isinstance(text_view.data, ChannelTextMessageData)
 
 

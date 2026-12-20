@@ -205,7 +205,7 @@ async def _global_activity(
     later_owner = created.json()["context_id"]
     mismatched = await host.http.post(
         "/ui-api/v1/activity/query",
-        json={"filter": "steps", "cursor": continuation},
+        json={"filter": "code_runs", "cursor": continuation},
     )
     assert mismatched.status_code == 400, mismatched.text
     earlier = await host.http.post(
@@ -349,17 +349,15 @@ async def _work_changes(host: LaneHost) -> JsonObject:
         "work.started",
         "work.created",
     ]
-    step = next(row for row in rows if row["kind"] == "step")
+    step = next(row for row in rows if row["kind"] == "code_run")
     # The Step that returned ended the Run: the job finished, and says so.
-    returned = [row for row in rows if row["kind"] == "run_returned"]
-    assert [(row["run_id"], row["step_id"]) for row in returned] == [
-        (step["run_id"], step["step_id"])
-    ]
+    returned = [row for row in rows if row["kind"] == "inference_returned"]
+    assert [row["run_id"] for row in returned] == [step["run_id"]]
     identities = {identity for row in changes for identity in row["work_item_ids"]}
     assert len(identities) == 1
     for row in changes:
         assert row["execution"]["run_id"] == step["run_id"]
-        assert row["execution"]["step_id"] == step["step_id"]
+        assert row["execution"]["code_run_id"] == step["code_run_id"]
         assert row["detail"]["message_id"] == row["message_id"]
         assert {
             reference["work_item_id"]
@@ -369,7 +367,7 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     dynamics = await host.http.get(path, params={"filter": "work"})
     assert dynamics.status_code == 200, dynamics.text
     assert [row["kind"] for row in dynamics.json()["items"]] == [
-        "run_returned",
+        "inference_returned",
         "work_change",
         "work_change",
         "work_change",
@@ -393,10 +391,12 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     )
     assert changed_scope.status_code == 400, changed_scope.text
     steps = await host.http.get(
-        path, params={"filter": "steps", "work_item_id": identity}
+        path, params={"filter": "code_runs", "work_item_id": identity}
     )
     assert steps.status_code == 200, steps.text
-    assert [row["step_id"] for row in steps.json()["items"]] == [step["step_id"]]
+    assert [row["code_run_id"] for row in steps.json()["items"]] == [
+        step["code_run_id"]
+    ]
     unrelated = await host.http.get(
         path, params={"filter": "work", "work_item_id": "unrelated"}
     )
@@ -450,7 +450,10 @@ async def _frozen_cursor(host: LaneHost) -> JsonObject:
     first_response = await host.http.get(path, params={"filter": "all", "limit": 2})
     assert first_response.status_code == 200, first_response.text
     first = first_response.json()
-    assert [item["kind"] for item in first["items"]] == ["run_returned", "step"]
+    assert [item["kind"] for item in first["items"]] == [
+        "inference_returned",
+        "code_run",
+    ]
     continuation = first["next_cursor"]
     assert continuation is not None
     personal = await host.http.get("/ui-api/v1/personal-context")
@@ -487,8 +490,8 @@ async def _frozen_cursor(host: LaneHost) -> JsonObject:
     assert newest.status_code == 200, newest.text
     assert newest.json()["source_high_water"] > first["source_high_water"]
     assert [item["kind"] for item in newest.json()["items"]] == [
-        "run_returned",
-        "step",
+        "inference_returned",
+        "code_run",
         "creation",
     ]
     return {"path": path}
@@ -652,7 +655,7 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             )
             assert ordinary.status_code == 200, ordinary.text
             ordinary_rows = ordinary.json()["items"]
-            assert sum(row["kind"] == "step" for row in ordinary_rows) > 1
+            assert sum(row["kind"] == "code_run" for row in ordinary_rows) > 1
             first = await host.http.post(
                 "/ui-api/v1/activity/query", json={"filter": "briefing", "limit": 1}
             )
@@ -692,13 +695,13 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
                 rows.extend(page["items"])
                 continuation = page["next_cursor"]
             assert {(row["kind"], row.get("message_name")) for row in rows} == {
-                ("run_returned", None),
+                ("inference_returned", None),
                 ("result_submission", None),
                 ("work_change", "work.completed"),
             }
-            assert all(row["kind"] != "step" for row in rows)
-            returned = next(row for row in rows if row["kind"] == "run_returned")
-            assert returned["run_title"]
+            assert all(row["kind"] != "code_run" for row in rows)
+            returned = next(row for row in rows if row["kind"] == "inference_returned")
+            assert returned["inference_title"]
             assert returned["produced"] is True
             assert returned["result_count"] == 2
             submissions = sorted(
@@ -741,7 +744,9 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             assert {row["context_id"] for row in rows} == {str(owner)}
             assert len({row["message_id"] for row in rows}) == len(rows)
             returned_at = next(
-                row["recorded_at"] for row in rows if row["kind"] == "run_returned"
+                row["recorded_at"]
+                for row in rows
+                if row["kind"] == "inference_returned"
             )
             bounded = await host.http.post(
                 "/ui-api/v1/activity/query",
@@ -1037,7 +1042,7 @@ initial = await tracked.complete(
                 event_response = await host.http.get(f"{context_path}/events")
                 assert event_response.status_code == 200, event_response.text
                 executions = await host.http.get(
-                    f"/ui-api/v1/contexts/{completed.context_id}/runs"
+                    f"/ui-api/v1/contexts/{completed.context_id}/inferences"
                 )
                 assert executions.status_code == 200, executions.text
                 (execution,) = executions.json()["items"]

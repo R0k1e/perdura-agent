@@ -53,7 +53,7 @@ async def served_run_phases(
     """The Context's Run phases, newest first."""
 
     runs = await served_dashboard_get(
-        origin, instance_dir, f"/ui-api/v1/contexts/{context_id}/runs"
+        origin, instance_dir, f"/ui-api/v1/contexts/{context_id}/inferences"
     )
     items = runs["items"]
     assert isinstance(items, list)

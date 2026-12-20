@@ -142,7 +142,7 @@ async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
                         working = await streamed_until(
                             lambda item: item["message_id"] == message_id
                             and any(
-                                row["step_id"] is not None and not row["run_failed"]
+                                row["phase"] == "consumed" and not row["run_failed"]
                                 for row in item["run_inbox_deliveries"]
                             )
                         )

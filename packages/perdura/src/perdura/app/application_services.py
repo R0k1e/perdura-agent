@@ -12,6 +12,7 @@ from perdura.app.backend_dashboard import (
     BackendServerState,
 )
 from perdura.app.channel_use_cases import ChannelApplicationService
+from perdura.app.code_run_queries import CodeRunApplicationService
 from perdura.app.context_activity_use_cases import ContextActivityApplicationService
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_creation import ContextCreation
@@ -22,7 +23,6 @@ from perdura.app.context_lifecycle_use_cases import (
 )
 from perdura.app.context_plugin_use_cases import ContextPluginApplicationService
 from perdura.app.context_settings_use_cases import ContextSettingsApplicationService
-from perdura.app.context_step_queries import ContextStepApplicationService
 from perdura.app.context_use_cases import ContextApplicationService
 from perdura.app.dashboard_search import DashboardSearchApplicationService
 from perdura.app.diagnostics_queries import DiagnosticsApplicationService
@@ -72,7 +72,7 @@ class ApplicationServices:
     context_lifecycle: ContextLifecycleApplicationService
     context_deletion: ContextDeletionApplicationService
     context_exports: ContextExportsApplicationService
-    steps: ContextStepApplicationService
+    code_runs: CodeRunApplicationService
     diagnostics: DiagnosticsApplicationService
     history: MessageHistoryApplicationService
     search: DashboardSearchApplicationService

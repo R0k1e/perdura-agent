@@ -40,7 +40,6 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
 )
-from perdura.infra.persistence.message_log.projection import StoredProjection
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import (
@@ -93,11 +92,9 @@ from perdura.kernel.resource.models import (
 )
 from perdura.primitive.identities import (
     CommandId,
-    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
 )
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from perdura.primitive.setup_phase import SetupPhase
@@ -265,18 +262,6 @@ class InstanceLifecycle:
         """Allocate the explicit timestamp carried by one boundary Command."""
 
         return OccurredAt(time())
-
-    async def read_run_projection(
-        self, context_id: ContextId, run_id: RunId
-    ) -> StoredProjection | None:
-        self.root_lease.require()
-        return await self._message_log.read_run_projection(context_id, run_id)
-
-    async def write_run_projection(
-        self, entry: StoredProjection, run_ids: tuple[RunId, ...]
-    ) -> None:
-        self.root_lease.require()
-        await self._message_log.write_run_projection(entry, run_ids)
 
     async def read_instance_command_receipt(
         self,

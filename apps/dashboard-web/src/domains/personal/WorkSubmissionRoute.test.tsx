@@ -18,7 +18,7 @@ describe("committed submission review", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const submission = { context_id: "receiving-owner", result_id: "submission", source_context_id: "source-owner", source_run_id: "source-run", title: "Reviewed report", resources: [{ resource_id: "immutable-report", name: "report.pdf", media_type: "application/pdf" }], primary_resource_id: null, work_item_id: "review-item", version: 1, committed_at: 1 };
     const titles = new Map([["review-item", "Review the evidence"]]);
-    const progress = { context_id: "receiving-owner", cursor: "progress-cursor", observed_at: 1, pending_requests: [], runs: [], plan_counts: null, attention_run_id: null, continuation_conditions: [], work_items: [...titles].map(([work_item_id, goal]) => ({ context_id: "receiving-owner", work_item_id, goal, phase: "active", done_when: null, result_ids: [], refs: [], wait: null, steps: [] })) };
+    const progress = { context_id: "receiving-owner", cursor: "progress-cursor", observed_at: 1, pending_requests: [], runs: [], plan_counts: null, attention_run_id: null, continuation_conditions: [], work_items: [...titles].map(([work_item_id, goal]) => ({ context_id: "receiving-owner", work_item_id, goal, phase: "active", done_when: null, result_ids: [], refs: [], wait: null, codeRuns: [] })) };
     URL.createObjectURL = vi.fn(() => "blob:report");
     URL.revokeObjectURL = vi.fn();
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => String(input).includes("/resources/") ? new Response("PDF", { headers: { "Content-Type": "application/pdf" } }) : Response.json(String(input).endsWith("/progress") ? progress : { context_id: "receiving-owner", cursor: "cursor", observed_at: 1, submission, versions: [] }));

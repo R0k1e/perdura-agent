@@ -129,6 +129,8 @@ class ContextCreateOptions(ContextRequest):
     # directory, and a configured model id for the workspace.
     folder: str | None = Field(default=None, min_length=1)
     model_id: str | None = Field(default=None, min_length=1)
+    # The answered card a CodeRun asked for this folder.
+    folder_approval_id: MessageId | None = Field(default=None, min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -139,6 +141,8 @@ class ContextCreateOptions(ContextRequest):
     def valid_invocation(self) -> Self:
         if self.instructions and not self.instructions.strip():
             raise ValueError("Context instructions require non-whitespace text")
+        if self.folder_approval_id is not None and self.folder is None:
+            raise ValueError("A folder approval belongs to its folder")
         return self
 
 
@@ -147,6 +151,14 @@ class ContextCreateReceipt(BaseModel):
 
     context_id: ContextId
     operation_id: OperationId
+
+
+class ContextFolderApprovalPending(BaseModel):
+    """Nothing opened: the person has yet to answer this card about the folder."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    folder_approval_id: MessageId
 
 
 class ContextTargetRequest(ContextRequest):

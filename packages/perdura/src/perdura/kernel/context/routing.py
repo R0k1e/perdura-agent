@@ -132,7 +132,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         None,
     )
     # The claim is decided here, against the state it commits on.
-    if pending is None or pending.assigned_run_id is not None or pending.claimed:
+    if pending is None or not pending.unowned:
         raise ContextCommandRefused("The input has already been taken")
     return (
         Message(
@@ -212,7 +212,7 @@ def _decide_claim(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         ),
         None,
     )
-    if pending is None or pending.assigned_run_id is not None or pending.claimed:
+    if pending is None or not pending.unowned:
         raise ContextCommandRefused("The input has already been taken")
     record = context.events.require(command.subscription_id)
     source = record.subscription.source

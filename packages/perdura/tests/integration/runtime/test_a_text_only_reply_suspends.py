@@ -166,8 +166,8 @@ async def test_text_then_whitespace_code_keeps_the_run_alive(
     detail = await host.read(
         read_test_context_step_detail, context_id, steps[0].step_id
     )
-    assert detail.terminal_error is not None
-    assert detail.terminal_error.summary.strip()
+    assert detail.error is not None
+    assert detail.error.summary.strip()
 
 
 @pytest.mark.asyncio(loop_scope="session")

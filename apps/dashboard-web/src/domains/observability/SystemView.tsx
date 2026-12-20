@@ -1,12 +1,12 @@
 import { Grid, Stack } from "@/primitives/StyleUtilities";
 import { interactionTitle } from "@/infra/i18n/systemLabels";
+import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { t } from "@/infra/i18n/t";
 import { SplitSurfacePane, SplitSurface } from "@/primitives/SplitSurface";
 import { AttentionPanel, type AttentionSelection } from "./AttentionPanel";
 import { ContextDetailPanel } from "./ContextDetailPanel";
 import { ContextsRailPane } from "./ContextsRailPane";
 import { RuntimePanel } from "./RuntimePanel";
-import { StepChannel } from "./RunStepAxis";
 import { RunDetailPanel } from "./RunDetailPanel";
 import { RunsRailPane } from "./RunsRailPane";
 import { TracesPanel } from "./TracesPanel";
@@ -14,6 +14,7 @@ import { UsagePanel } from "./UsagePanel";
 import { displayContext } from "./SystemViewPrimitives";
 import {
   useAttentionQuery,
+  useObservabilityConnectionId,
   useObservabilityContextRunsQuery,
   useObservabilityContextsQuery,
   useRuntimeHealthQuery,
@@ -21,16 +22,22 @@ import {
 } from "./observabilityQueries";
 import type { ObservabilityScope } from "./observabilityScope";
 
+/** Activating an attention group lands on its Inference and opens the CodeRun that failed, in one movement. */
+export function useSelectAttention(onSelectScope: (next: ObservabilityScope) => void) {
+  const connectionId = useObservabilityConnectionId();
+  const { openContext } = useWorkspaceNavigation();
+  return (selection: AttentionSelection) => {
+    onSelectScope({ contextId: selection.contextId, runId: selection.runId });
+    if (selection.codeRunId !== null) openContext({ connectionId, contextId: selection.contextId, runId: selection.runId }, "records", { kind: "code_run", codeRunId: selection.codeRunId });
+  };
+}
+
 export function SystemView({
   scope,
-  channel,
   onSelectScope,
-  onSelectChannel,
 }: {
   scope: ObservabilityScope;
-  channel: StepChannel;
   onSelectScope: (next: ObservabilityScope) => void;
-  onSelectChannel: (next: StepChannel) => void;
 }) {
   const contextsQuery = useObservabilityContextsQuery();
   const runsQuery = useObservabilityContextRunsQuery(scope.contextId);
@@ -46,19 +53,13 @@ export function SystemView({
     runs.map((entry) => [entry.run_id, interactionTitle(entry.name) || entry.run_id]),
   );
 
-  const selectAttention = (selection: AttentionSelection) =>
-    onSelectScope({
-      contextId: selection.contextId,
-      runId: selection.runId,
-      stepIdx: selection.stepIdx,
-      stepId: selection.stepId,
-    });
+  const selectAttention = useSelectAttention(onSelectScope);
 
   return (
     <Stack gap="normal" className="observability-page">
       {scope.contextId === null ? <>
         <BackendScope onSelectAttention={selectAttention} runLabels={runLabels} />
-        <ContextsRailPane attention={backendAttention.data ?? []} onSelectContext={(contextId) => onSelectScope({ contextId, runId: null, stepIdx: null })} query={contextsQuery} selectedContextId={null} />
+        <ContextsRailPane attention={backendAttention.data ?? []} onSelectContext={(contextId) => onSelectScope({ contextId, runId: null })} query={contextsQuery} selectedContextId={null} />
       </> : <SplitSurface
         className="observability-rail-detail"
         compactMode="master-detail"
@@ -78,7 +79,7 @@ export function SystemView({
           <RunsRailPane
             attention={backendAttention.data ?? []}
             contextLabel={contextLabel ?? scope.contextId}
-            onSelectRun={(runId) => onSelectScope({ contextId: scope.contextId, runId, stepIdx: null })}
+            onSelectRun={(runId) => onSelectScope({ contextId: scope.contextId, runId })}
             query={runsQuery}
             selectedRunId={scope.runId}
           />
@@ -94,25 +95,14 @@ export function SystemView({
                 contextId={scope.contextId}
                 onSelectAttention={selectAttention}
                 onSelectRun={(runId) =>
-                  onSelectScope({ contextId: scope.contextId, runId, stepIdx: null })
+                  onSelectScope({ contextId: scope.contextId, runId })
                 }
                 runLabels={runs}
               />
             ) : (
               <RunDetailPanel
-                channel={channel}
-                focusedStepIdx={scope.stepIdx}
-                focusedStepId={scope.stepId ?? null}
                 contextId={scope.contextId}
                 onSelectAttention={selectAttention}
-                onSelectChannel={onSelectChannel}
-                onSelectStep={(stepIdx) =>
-                  onSelectScope({
-                    contextId: scope.contextId,
-                    runId: scope.runId,
-                    stepIdx,
-                  })
-                }
                 runId={scope.runId}
                 runName={runLabel ?? scope.runId}
               />

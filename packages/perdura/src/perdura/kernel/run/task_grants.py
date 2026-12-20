@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.permission import PermissionRuleLifetime
+from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
@@ -25,6 +27,36 @@ def ends_refusals(run: RunRecord) -> bool:
 
     return not is_idle_maintenance(run.invocation) and (
         run.phase is RunPhase.SUCCEEDED or run_finally_failed(run)
+    )
+
+
+def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> bool:
+    """Whether a refused card still answers for the work that asked.
+
+    A refusal of a CodeRun's card lasts until that code settled and an
+    Inference that could read its result has ended: the one that submitted it,
+    or one admitted after it settled. Any other refusal lasts until the Run it
+    answered ended.
+    """
+
+    record = (
+        None
+        if card.code_run_id is None
+        else state.code_runs.record(CodeRunId(card.code_run_id))
+    )
+    if record is None:
+        ended_at = state.record.refusals_ended_at
+        return ended_at is None or card.occurred_at > ended_at
+    settled_at = record.settled_at
+    return settled_at is None or not any(
+        ends_refusals(run)
+        and run.settled_at is not None
+        and run.settled_at >= settled_at
+        and (
+            run.invocation.run_id == record.run_id
+            or (run.admitted_at is not None and run.admitted_at >= settled_at)
+        )
+        for run in state.runs
     )
 
 

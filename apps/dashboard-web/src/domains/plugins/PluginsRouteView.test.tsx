@@ -61,8 +61,10 @@ vi.mock("@/shell/DocumentCenterSurface", () => ({
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useMutation: () => ({ error: null, isPending: false, mutate: vi.fn() }),
 }));
 vi.mock("./pluginRouteQueries", () => ({
+  usePluginDependencyQuery: () => ({ data: undefined }),
   pluginCatalogQueryKey: (...parts: unknown[]) => parts,
   usePluginCatalogQuery: (...args: unknown[]) => mockUsePluginCatalogQuery(...args),
   usePluginConfigurationQuery: () => ({

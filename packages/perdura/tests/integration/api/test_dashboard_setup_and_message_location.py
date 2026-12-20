@@ -624,8 +624,8 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                         work_detail.json()["created_by_run_id"] == receiving["run_id"]
                     )
                     assert (
-                        work_detail.json()["created_from_step_id"]
-                        == receiving["step_id"]
+                        work_detail.json()["created_from"]["run_id"]
+                        == receiving["run_id"]
                     )
 
                 observation = await _browser_observation(

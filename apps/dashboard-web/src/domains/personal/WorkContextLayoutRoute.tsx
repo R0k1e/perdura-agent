@@ -50,12 +50,12 @@ export function WorkContextLayoutRoute({ target, page, onNavigate, children }: {
 
 function workspaceTotals(root: DashboardContextSummaryViewOutput, totals: readonly DashboardContextSummaryViewOutput[]): DashboardContextSummaryViewOutput {
   // A Context with nothing measured has an unknown cost but adds no spend.
-  const measured = totals.filter(item => item.step_count > 0 || item.input_tokens > 0 || item.output_tokens > 0);
+  const measured = totals.filter(item => item.code_run_count > 0 || item.input_tokens > 0 || item.output_tokens > 0);
   const unknown = measured.length === 0 || measured.some(item => item.cost == null);
   return {
     ...root,
     active_seconds: totals.reduce((seconds, item) => seconds + item.active_seconds, 0),
-    step_count: totals.reduce((count, item) => count + item.step_count, 0),
+    code_run_count: totals.reduce((count, item) => count + item.code_run_count, 0),
     input_tokens: totals.reduce((count, item) => count + item.input_tokens, 0),
     output_tokens: totals.reduce((count, item) => count + item.output_tokens, 0),
     cost: unknown ? null : measured.reduce((cost, item) => cost + (item.cost ?? 0), 0),

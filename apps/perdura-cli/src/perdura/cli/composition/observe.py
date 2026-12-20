@@ -57,5 +57,4 @@ async def open_recorded_diagnostics(
             ),
         )
         provider = ObservabilityQueryProvider(reads)
-        resources.push_async_callback(provider.aclose)
         yield RecordedDiagnosticServices(DiagnosticsQueries(provider))

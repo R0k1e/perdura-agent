@@ -236,7 +236,7 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
                 and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
                 what="the follow-up run settling",
             )
-            runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+            runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert [row["phase"] for row in runs.json()["items"]] == [
                 "succeeded",
                 "succeeded",

@@ -47,7 +47,7 @@ describe("buildWaterfall", () => {
 
   it("nests spans by their parent chain", () => {
     const rows = buildWaterfall([
-      span({ span_id: "root", name: "step", start_ns: 0, end_ns: 4_000_000 }),
+      span({ span_id: "root", name: "code_run", start_ns: 0, end_ns: 4_000_000 }),
       span({
         span_id: "child",
         name: "llm.complete",
@@ -65,7 +65,7 @@ describe("buildWaterfall", () => {
     ]);
 
     expect(rows.map((row) => [row.span.name, row.depth])).toEqual([
-      ["step", 0],
+      ["code_run", 0],
       ["llm.complete", 1],
       ["sandbox.syscall", 2],
     ]);

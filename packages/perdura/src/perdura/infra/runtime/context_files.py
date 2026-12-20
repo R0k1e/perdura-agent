@@ -177,13 +177,6 @@ class LocalContextFileRuntime:
     ) -> MessageLogPage:
         return await self._contexts.read_after(context_id, position, limit=limit)
 
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        return await self._contexts.read_run_stream_after(
-            context_id, position, limit=limit
-        )
-
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:

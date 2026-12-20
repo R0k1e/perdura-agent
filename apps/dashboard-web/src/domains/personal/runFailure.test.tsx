@@ -21,7 +21,7 @@ async function render(run: { run_id: string; failure: string | null; failure_cau
     const path = new URL(String(input)).pathname;
     if (init?.method === "POST") { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "personal", control_revision: 4, status: "working", goal_status: "pending" }); }
     if (path.endsWith("/state")) return Response.json({ context_id: "personal", control_revision: 3, status: "failed", goal_status: "pending" });
-    if (path.endsWith("/steps")) return Response.json({ context_id: "personal", run_id: run.run_id, observed_at: 1, items: [], next_cursor: null });
+    if (path.endsWith("/codeRuns")) return Response.json({ context_id: "personal", run_id: run.run_id, observed_at: 1, items: [], next_cursor: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -57,7 +57,7 @@ it("states a failure with no recorded cause as an error, still with its details"
 it.each([Locale.EN, Locale.ZH_CN])("states a limit-stopped run by its typed cause in %s, with the runtime's sentence only in technical details", async locale => {
   const previous = getLocale();
   setLocale(locale);
-  const recorded = "No progress in Steps 2..6: no new input, no state change and no new observation";
+  const recorded = "No progress in CodeRuns 2..6: no new input, no state change and no new observation";
   try {
     const view = await render({ run_id: "failed", failure: recorded, failure_cause: "limit_reached" });
     expect(view.container.querySelector(".run-failure-cause")?.textContent).toBe(t("personal.runFailure.cause.limit_reached"));

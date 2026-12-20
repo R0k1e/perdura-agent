@@ -421,7 +421,7 @@ async def test_no_calling_surface_creates_or_returns_an_execution(
         operation["operationId"]
         for path, methods in schema["paths"].items()
         for operation in methods.values()
-        if "/runs" in path or "/executions" in path
+        if "/inferences" in path or "/code-runs" in path
     }
     assert execution_operations == set()
     async with Client.connect(

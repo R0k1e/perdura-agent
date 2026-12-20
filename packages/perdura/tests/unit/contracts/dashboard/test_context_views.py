@@ -16,15 +16,15 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextResultListView,
     DashboardContextResultView,
 )
-from perdura.contracts.dashboard.run_configuration import (
-    DashboardRunConfigurationView,
-    DashboardRunPermissionSnapshotView,
-    DashboardRunSettingOriginView,
+from perdura.contracts.dashboard.inference_configuration import (
+    DashboardInferenceConfigurationView,
+    DashboardInferencePermissionSnapshotView,
+    DashboardInferenceSettingOriginView,
 )
-from perdura.contracts.dashboard.runs import (
-    DashboardRunDetailView,
-    DashboardRunSummaryView,
-    DashboardStepRef,
+from perdura.contracts.dashboard.inferences import (
+    DashboardCodeRunRef,
+    DashboardInferenceDetailView,
+    DashboardInferenceSummaryView,
 )
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import (
@@ -39,19 +39,19 @@ from perdura.primitive.identities import (
 from pydantic import ValidationError
 
 
-def configuration() -> DashboardRunConfigurationView:
+def configuration() -> DashboardInferenceConfigurationView:
     origin = ContextRevision(context_id=ContextId("research"), revision=0)
-    return DashboardRunConfigurationView(
+    return DashboardInferenceConfigurationView(
         lineage=(origin,),
         settings=ExecutionSettings(),
         setting_origins=tuple(
-            DashboardRunSettingOriginView(name=name, scope=None, origin=None)
+            DashboardInferenceSettingOriginView(name=name, scope=None, origin=None)
             for name in ExecutionSettings.model_fields
         ),
         plugins=(),
         secrets=(),
         permission_scopes=(
-            DashboardRunPermissionSnapshotView(
+            DashboardInferencePermissionSnapshotView(
                 origin=origin,
                 permissions=PermissionConfiguration(),
             ),
@@ -100,7 +100,7 @@ def test_result_list_refuses_content_from_another_context() -> None:
 
 
 def test_run_evidence_cannot_silently_point_to_another_run() -> None:
-    run = DashboardRunSummaryView(
+    run = DashboardInferenceSummaryView(
         context_id=ContextId("research"),
         run_id=RunId("one"),
         name="Read",
@@ -108,7 +108,7 @@ def test_run_evidence_cannot_silently_point_to_another_run() -> None:
         admitted_at=OccurredAt(1),
     )
     with pytest.raises(ValueError):
-        DashboardRunDetailView(
+        DashboardInferenceDetailView(
             context_id=ContextId("research"),
             run_id=RunId("one"),
             cursor=MessageLogCursor("ml1.MQ"),
@@ -118,7 +118,7 @@ def test_run_evidence_cannot_silently_point_to_another_run() -> None:
             observed_namespace_step=None,
             step_count=1,
             steps=(
-                DashboardStepRef(
+                DashboardCodeRunRef(
                     context_id=ContextId("research"),
                     run_id=RunId("two"),
                     step_id=StepId("step"),

@@ -3,7 +3,7 @@ import { useAppServices } from "@/app/providers";
 import {
   readInstanceScopedSettingsEndpointUiApiV1SettingsInstanceGet,
   readContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsGet,
-  readRunScopedSettingsEndpointUiApiV1ContextsContextIdRunsRunIdSettingsGet,
+  readRunScopedSettingsEndpointUiApiV1ContextsContextIdInferencesRunIdSettingsGet,
 } from "@/generated/ui/client";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import type { ScopedSettingsTarget } from "@/domains/settings/scopedSettingsTarget";
@@ -18,7 +18,7 @@ export function scopedSettingsDocumentQueryOptions(api: ApiClient, connectionId:
     queryKey: scopedSettingsDocumentQueryKey(connectionId, target),
     queryFn: ({ signal }: { signal: AbortSignal }) => {
       if (target.scope === "instance") return readInstanceScopedSettingsEndpointUiApiV1SettingsInstanceGet({ signal }, api.fetch);
-      return target.runId === null ? readContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsGet(target.contextId, { signal }, api.fetch) : readRunScopedSettingsEndpointUiApiV1ContextsContextIdRunsRunIdSettingsGet(target.contextId, target.runId, { signal }, api.fetch);
+      return target.runId === null ? readContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsGet(target.contextId, { signal }, api.fetch) : readRunScopedSettingsEndpointUiApiV1ContextsContextIdInferencesRunIdSettingsGet(target.contextId, target.runId, { signal }, api.fetch);
     },
   };
 }

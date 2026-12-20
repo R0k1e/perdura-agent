@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { buildWorkspaceSearch, readWorkspaceUrlSnapshot } from "./workspaceUrlState";
 
 describe("native Context navigation URLs", () => {
-  it("round-trips Context pages and exact Run Step evidence", () => {
+  it("round-trips Context pages and exact Run CodeRun evidence", () => {
     const snapshot = {
       ...readWorkspaceUrlSnapshot("", "work"),
       contextTarget: { connectionId: "local", contextId: "ctx:research", runId: "run:one" },
       contextPage: "records" as const,
-      contextFocus: { kind: "step" as const, stepId: "step:opaque" },
+      contextFocus: { kind: "code_run" as const, codeRunId: "code-run:opaque" },
     };
     const restored = readWorkspaceUrlSnapshot(buildWorkspaceSearch(snapshot), "home");
     expect(restored.contextTarget).toEqual(snapshot.contextTarget);
@@ -31,9 +31,9 @@ describe("native Context navigation URLs", () => {
     const orphan = readWorkspaceUrlSnapshot("?center=work&context=one&run=two&page=unknown", "home");
     expect(orphan.contextTarget).toBeNull();
     expect(orphan.contextPage).toBe("progress");
-    const missingRun = readWorkspaceUrlSnapshot("?center=work&connection=local&context=one&item=" + encodeURIComponent(JSON.stringify({ kind: "step", stepId: "step" })), "home");
-    expect(missingRun.contextTarget?.runId).toBeNull();
-    expect(missingRun.contextFocus).toBeNull();
+    const withoutInference = readWorkspaceUrlSnapshot("?center=work&connection=local&context=one&item=" + encodeURIComponent(JSON.stringify({ kind: "code_run", codeRunId: "code_run" })), "home");
+    expect(withoutInference.contextTarget?.runId).toBeNull();
+    expect(withoutInference.contextFocus).toEqual({ kind: "code_run", codeRunId: "code_run" });
   });
 
   it("keeps global destinations free of a stale work owner", () => {

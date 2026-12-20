@@ -467,11 +467,11 @@ def normalize_data_plane_section_kind(value: object) -> object:
 class SectionPlacement(StrEnum):
     """Which of the prompt's two Data Plane segments a section travels in.
 
-    The criterion is whether the section's body changes with the Step. A
-    definition section is byte-identical across the Steps of one Task, so it
+    The criterion is whether the section's body changes between requests. A
+    definition section is byte-identical across the requests of one Task, so it
     rides with the oldest retained turn and stays inside the cached leading
-    text; a state section is re-derived every Step, so it rides with the
-    current mailbox, immediately before the Step it describes.
+    text; a state section is re-derived for every request, so it rides with the
+    current mailbox, immediately before the request it describes.
     """
 
     DEFINITION = "definition"
@@ -481,7 +481,7 @@ class SectionPlacement(StrEnum):
 class AgentDataPlaneSection(DeferredBoundaryModel):
     """One ordered semantic section rendered for Provider and Dashboard.
 
-    Identity within one Step is position in the ordered section tuple, not
+    Identity within one prompt is position in the ordered section tuple, not
     `kind`: a kind states what a section is, and two declarations may both
     contribute one.
     """

@@ -19,7 +19,7 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_turn,
 )
-from perdura.contracts.dashboard.steps import DashboardStepResultStatus
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
@@ -89,23 +89,25 @@ async def test_a_step_holds_while_its_code_blocks_and_a_refused_sleep_is_stated(
             steps = await read_test_context_steps(store_root, ContextId(run.context_id))
 
         assert [step.status for step in steps] == [
-            DashboardStepResultStatus.COMPLETED,
-            DashboardStepResultStatus.FAILED,
-            DashboardStepResultStatus.COMPLETED,
+            DashboardCodeRunStatus.SUCCEEDED,
+            DashboardCodeRunStatus.FAILED,
+            DashboardCodeRunStatus.SUCCEEDED,
         ]
 
         waited, refused, _ = steps
-        assert waited.settled_at is not None
-        assert waited.settled_at - waited.admitted_at >= _WAIT_SECONDS
-        assert waited.exec_ms is not None
-        assert waited.exec_ms >= _WAIT_SECONDS * 1000
+        assert waited.code_run.settled_at is not None
+        assert (
+            waited.code_run.settled_at - waited.code_run.submitted_at >= _WAIT_SECONDS
+        )
+        assert waited.code_run.execution_ms is not None
+        assert waited.code_run.execution_ms >= _WAIT_SECONDS * 1000
 
         # The refused Step ends at the sleep, and both its record and the
         # model's next request name the member that was refused.
         assert refused.error is not None
         assert "time.sleep" in refused.error
-        assert refused.exec_ms is not None
-        assert refused.exec_ms < _WAIT_SECONDS * 1000
+        assert refused.code_run.execution_ms is not None
+        assert refused.code_run.execution_ms < _WAIT_SECONDS * 1000
         after_refusal = _tool_results(inference.received_payloads[2])
         assert any("time.sleep" in result for result in after_refusal), after_refusal
 
