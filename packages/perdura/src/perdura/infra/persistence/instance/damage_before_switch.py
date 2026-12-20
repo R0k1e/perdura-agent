@@ -1,0 +1,145 @@
+"""Whether a Context that does not open was unreadable before a version switch.
+
+The upgrade snapshot holds the Instance as the version before the switch left
+it, so it answers this without a record of its own:
+
+- It leaves out a Context store that version could not read, or did not find.
+- It holds a copy of every other store. Damage to stored bytes shows in that
+  copy as it does in the store, whichever version reads it.
+
+Any other refusal, such as a record the installed version does not understand,
+counts as caused by the switch.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.persistence.instance.upgrade_snapshot import (
+    read_upgrade_snapshot,
+    upgrade_snapshot_store,
+)
+from perdura.infra.persistence.message_log.current_state_record import (
+    CURRENT_STATE_RECORD_QUERY,
+    stored_record,
+)
+from perdura.infra.persistence.message_log.schema import readonly_uri
+from perdura.kernel.actor.instance_state_contracts import INSTANCE_CONTEXT_PROVISIONING
+from perdura.kernel.instance.context_provisioning import (
+    ContextDirectoryEntry,
+    ContextProvisioningPhase,
+)
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateRecordKey,
+    ActorStateStoredRecord,
+    StoredPayloadDamaged,
+    actor_state_record_key,
+)
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.primitive.identities import ContextId
+from pydantic import ValidationError
+
+_PRIMARY_RESULT_CODE = 0xFF
+
+
+def unreadable_before_switch(
+    instance_root: Path, context_id: ContextId, refusal: BaseException
+) -> bool:
+    """Whether the retained snapshot shows the damage that refused this Context.
+
+    Without a snapshot no switch is in progress and nothing shows it.
+    """
+
+    manifest = read_upgrade_snapshot(instance_root)
+    if manifest is None:
+        return False
+    store = context_store_path(instance_root, context_id).relative_to(instance_root)
+    if store not in manifest.stores:
+        return _was_ready(instance_root, context_id)
+    copy = upgrade_snapshot_store(instance_root, store)
+    return any(_holds(copy, damage) for damage in _damages(refusal))
+
+
+def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
+    """Whether the Instance before the switch had this Context, with a store."""
+
+    store = instance_message_log_path(instance_root).relative_to(instance_root)
+    try:
+        record = _record(
+            upgrade_snapshot_store(instance_root, store),
+            INSTANCE_CONTEXT_PROVISIONING.partition,
+            actor_state_record_key(str(context_id)),
+        )
+        entry = (
+            None
+            if record is None
+            else INSTANCE_CONTEXT_PROVISIONING.decode_record(record)
+        )
+    except (ValueError, sqlite3.DatabaseError):
+        return False
+    return (
+        isinstance(entry, ContextDirectoryEntry)
+        and entry.phase is ContextProvisioningPhase.READY
+    )
+
+
+def _record(
+    store: Path, partition: ActorStatePartition, key: ActorStateRecordKey
+) -> ActorStateStoredRecord | None:
+    with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
+        row = connection.execute(
+            CURRENT_STATE_RECORD_QUERY, (partition.value, str(key))
+        ).fetchone()
+    return None if row is None else stored_record(tuple(row))
+
+
+def _damages(
+    error: BaseException,
+) -> Iterator[StoredPayloadDamaged | sqlite3.DatabaseError]:
+    """The damage to stored bytes that a refusal states as its cause."""
+
+    if isinstance(error, StoredPayloadDamaged):
+        yield error
+    elif isinstance(error, sqlite3.DatabaseError):
+        if _is_corruption(error):
+            yield error
+    elif isinstance(error, ValidationError):
+        for item in error.errors():
+            stated = item.get("ctx", {}).get("error")
+            if isinstance(stated, StoredPayloadDamaged):
+                yield stated
+    elif isinstance(error, BaseExceptionGroup):
+        for member in error.exceptions:
+            yield from _damages(member)
+    if error.__cause__ is not None:
+        yield from _damages(error.__cause__)
+
+
+def _is_corruption(error: sqlite3.DatabaseError) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(code, int) and code & _PRIMARY_RESULT_CODE in {
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_NOTADB,
+    }
+
+
+def _holds(store: Path, damage: StoredPayloadDamaged | sqlite3.DatabaseError) -> bool:
+    """Whether the store of the snapshot has this damage too."""
+
+    try:
+        if isinstance(damage, StoredPayloadDamaged):
+            _record(store, damage.partition, damage.record_key)
+            return False
+        with closing(sqlite3.connect(readonly_uri(store), uri=True)) as connection:
+            checked = connection.execute("PRAGMA quick_check(1)").fetchone()
+        return checked != ("ok",)
+    except (ValueError, sqlite3.DatabaseError) as error:
+        return any(True for _ in _damages(error))
+
+
+__all__ = ["unreadable_before_switch"]

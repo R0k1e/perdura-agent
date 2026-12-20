@@ -484,7 +484,16 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    whole-Instance inspection, every registered store upgrade and the
    validation of every Instance and Context store, it opens every ready
    Context owner, prints the opened and refused Contexts as one JSON object
-   and stops; it exits 1 when a Context cannot open. The switch is confirmed
+   and stops; it exits 1 when a Context cannot open. A Context that was already
+   unreadable before the switch does not fail the check: the report lists it as
+   `already_unreadable`, and the command prints a warning with its identity and
+   cause.
+   [`damage_before_switch`](../../packages/perdura/src/perdura/infra/persistence/instance/damage_before_switch.py)
+   reads this from the snapshot, which leaves out a store the version before
+   could not read and holds a copy of every other one: the bytes that refuse the
+   Context, a record that does not match its digest or a corrupt SQLite page,
+   are damaged there too. Every other refusal fails the check, also a record
+   the installed version does not understand. The switch is confirmed
    only when it exits 0. Every later version keeps this option, because the
    version that runs a switch confirms the version it installs through it.
 4. When a step fails or the person interrupts it, the snapshot is restored
