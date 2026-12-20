@@ -296,6 +296,43 @@ async def test_the_files_and_work_of_a_code_run_name_it(
     assert code_run["work_item_ids"] == [work_item["work_item_id"]]
 
 
+async def test_a_file_written_from_a_thread_of_code_names_its_code_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(_NATIVE, "1")
+    root = tmp_path / "instance"
+    code = (
+        "import asyncio, threading\n"
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "def write(name):\n"
+        "    with open(name, 'w') as note:\n"
+        "        note.write(name)\n"
+        "thread = threading.Thread(target=write, args=('thread.txt',))\n"
+        "thread.start()\n"
+        "thread.join()\n"
+        "await asyncio.get_running_loop().run_in_executor(None, write, 'loop.txt')\n"
+        "with ThreadPoolExecutor(1) as pool:\n"
+        "    pool.submit(write, 'pool.txt').result()"
+    )
+    script = (code_tool_turn("Write them.", code), "Written.")
+    async with scripted_inference(root, monkeypatch, script):
+        async with open_lane_host(root) as host:
+            context_id = await permitted_workspace_context(host)
+            await converse(host, context_id, "Write the notes")
+    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+
+    (code_run,) = _rows(files, "code_runs.jsonl")
+    assert code_run["outcome"] == "succeeded"
+    written = {
+        Path(str(row["path"])).name: row["code_run_id"]
+        for row in _rows(files, "file_events.jsonl")
+        if row["op"] == "write"
+    }
+    assert written == dict.fromkeys(
+        ("thread.txt", "loop.txt", "pool.txt"), code_run["code_run_id"]
+    )
+
+
 def _request_name(row: Row) -> object:
     request = row["request"]
     assert isinstance(request, dict)
