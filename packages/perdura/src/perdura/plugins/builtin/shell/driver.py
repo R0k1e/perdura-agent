@@ -1270,7 +1270,9 @@ class ShellNewSessionTool(Tool):
             "terminal is not this session, and a nested ['bash', '-lc', ...] command "
             "does not persist its child shell's cd/export state. If the persistent "
             "bash process dies, the session is terminally failed; create a new "
-            "session rather than assuming the old state was restored."
+            "session rather than assuming the old state was restored. When this "
+            "Agent's code has been idle past its limit, its sessions close, and "
+            "with them every process started in them."
         ),
         signature="await shell.new_session() -> ShellSessionHandle",
         tier=ToolTier.SIGNED,
