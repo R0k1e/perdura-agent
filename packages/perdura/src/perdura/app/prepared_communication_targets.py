@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
@@ -13,7 +12,6 @@ from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_own
 from perdura.abi.plugin.messaging_identity import (
     owns_setup_counterpart,
     resolve_bound_im_account,
-    setup_counterpart_is_owned,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -44,7 +42,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
-from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ChannelId,
@@ -57,7 +54,7 @@ from perdura.primitive.identities import (
 )
 
 if TYPE_CHECKING:
-    from perdura.app.plugin_host.registry import PluginRegistry
+    pass
 
 
 class ChannelTargetAuthority(Protocol):
@@ -96,49 +93,6 @@ class StepChannelTargetAuthority:
         self, account: MessagingAccountPermissionObject, counterpart_id: str
     ) -> bool:
         return await owns_setup_counterpart(self.ctx, account, counterpart_id)
-
-
-@dataclass(frozen=True)
-class ContextChannelTargetAuthority:
-    """The sender is the Context itself, read from its current state."""
-
-    state: ContextState
-    configuration: ResolvedContext
-    registry: PluginRegistry
-    secret_backend: SecretOperationPort
-    im_operations: IMOperationPort
-    instance_id: InstanceId = LOCAL_INSTANCE_ID
-
-    def bound_account(
-        self, *, owner: IMProfileOwner, platform: str, name: str
-    ) -> MessagingAccountPermissionObject:
-        return resolve_bound_im_account(self, owner=owner, platform=platform, name=name)
-
-    async def owns_counterpart(
-        self, account: MessagingAccountPermissionObject, counterpart_id: str
-    ) -> bool:
-        context_id = self.state.record.context_id
-        if account.owner != IMProfileOwner.context(context_id):
-            return False
-        service = project_context_runtime_config(
-            PluginName(account.platform),
-            configuration=self.configuration,
-            registry=self.registry,
-            secret_backend=self.secret_backend,
-        )
-        return setup_counterpart_is_owned(
-            account,
-            counterpart_id,
-            owner_context_id=context_id,
-            service=service,
-            config=IMPluginConfig.model_validate(
-                service.read_plugin_config_payload(account.platform)
-            ),
-            current_revisions=partial(context_secret_revisions, self.state),
-            setup_person_for_conversation=partial(
-                setup_person_for_conversation, self.state
-            ),
-        )
 
 
 def context_secret_revisions(state: ContextState) -> dict[str, SecretRevision]:
