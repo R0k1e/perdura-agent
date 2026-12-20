@@ -586,15 +586,18 @@ async def test_an_approval_does_not_restore_a_withdrawn_account(
             {chat.chat.account: "none"},
             key="withdraw-the-account",
         )
-        # Code that still runs under the wider authority is stopped.
-        await chat.settled(1)
         assert await chat.card_state(card) == "awaiting_response"
         await chat.decide(card, "approve")
         call = await chat.call_ended()
         assert call.outcome is OperationOutcome.FAILED
         assert call.error is not None
         assert call.error.category is SyscallErrorCategory.POLICY
-        await chat.expect_the_model_was_told(call)
+        if code_ended:
+            await chat.expect_the_model_was_told(call)
+        else:
+            # The Host refuses the call; the code goes on and reads why.
+            ended = await chat.settled(1)
+            assert ended.value_excerpt == "'refused'", ended.traceback
         assert await chat.card_state(card) == "answered"
         state = await chat.wait(lambda _: True, "the cards")
         assert len(_cards(state)) == 1

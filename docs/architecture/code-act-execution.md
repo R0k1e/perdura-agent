@@ -144,6 +144,16 @@ is answered while background code runs. One process runs all of an Agent's code:
 Running code is never cancelled or widened for either case. A CodeRun with
 other sandbox flags gets a process of its own once nothing runs.
 
+A change of the Context or the Instance while code runs stops the code only when
+it takes back something its process holds in itself and no later check can take
+back: a narrower sandbox mode, changed file roots, the network switched off, or a
+revoked grant of a file or an endpoint. It does not matter who made the change.
+Every call to the Host is checked under the permissions of that moment, so a
+changed time zone, model, Plugin, secret, account grant or approval policy stops
+nothing. The code goes on with the Tools its process started with, and a call to
+one that is gone fails and says so. The next code gets a process with the new
+Tools and time zone, unless other code still runs in the old one.
+
 A killed coroutine cannot report where it stopped, so the Runtime records it.
 A monitor thread in the process periodically records the line each CodeRun's
 coroutine is suspended at and what it awaits (a suspended coroutine's stack is
