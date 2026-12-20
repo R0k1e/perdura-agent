@@ -20,12 +20,16 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_definitions import inference_reply_input
+from perdura.kernel.context.code_run_definitions import (
+    continued_inference,
+    inference_reply_input,
+)
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
     CodeRunSettlement,
     ContextInferenceOrigin,
+    InferenceContextFull,
 )
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.context_sections import ContextEntry
@@ -385,6 +389,8 @@ def _current_input(
     elif state.is_opening_input(origin.input_message_id):
         # The Context was just opened: its instructions, above, are the input.
         current = {"opening": {"message_id": str(origin.input_message_id)}}
+    elif (continued := continued_inference(state, origin.input_message_id)) is not None:
+        current = _continued_input(state, origin, continued)
     else:
         current = _wake_input(state, origin)
     if (
@@ -397,6 +403,38 @@ def _current_input(
             "message_id": str(original.message_id),
         }
     return json.dumps(current, ensure_ascii=False)
+
+
+def _continued_input(
+    state: ContextState,
+    origin: ContextInferenceOrigin,
+    continued: InferenceContextFull,
+) -> dict[str, object]:
+    """The input whose work an inference that ran full left unfinished."""
+
+    message_id = continued.input_message_id
+    work: dict[str, object]
+    if (original := inference_reply_input(state, message_id)) is not None:
+        work = {
+            "message_id": str(original.message_id),
+            "channel_id": str(original.channel_id),
+        }
+    elif state.is_opening_input(message_id):
+        work = {"opening": {"message_id": str(message_id)}}
+    elif message_by_id(state.communication, message_id) is not None:
+        work = {"message": _inbox_input(state, message_id)}
+    else:
+        work = _wake_input(
+            state, origin.model_copy(update={"input_message_id": message_id})
+        )
+    return {
+        "continue": work,
+        "note": (
+            "You were working on this input when your context became full. What "
+            "your code did is recorded in your context; go on from there and do "
+            "not do it again."
+        ),
+    }
 
 
 def _wake_input(

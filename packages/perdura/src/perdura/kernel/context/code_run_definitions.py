@@ -1,6 +1,6 @@
 """Commit code admission, exclusive claim, and terminal outcomes in the Context."""
 
-from typing import Annotated
+from typing import Annotated, Self
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
@@ -24,7 +24,12 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import SubscriptionHoldReason
-from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider import (
+    ModelCompletion,
+    ProviderAttempt,
+    ProviderErrorCode,
+    UsageMetrics,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -38,6 +43,7 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     CODE_RUN_SETTLED,
+    INFERENCE_CONTEXT_FULL,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
     CodeRunClaim,
@@ -51,6 +57,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceContextFull,
     InferenceNote,
     InferenceTurnRecord,
     NamespaceView,
@@ -118,7 +125,7 @@ from perdura.primitive.identities import (
     SchemaVersion,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 CLAIM_CODE_RUN = CommandName("code_run.claim")
 SETTLE_CODE_RUN = CommandName("code_run.settle")
@@ -128,8 +135,11 @@ CANCEL_CODE_RUN = CommandName("code_run.cancel")
 # The wire names predate private model text and stay as the retained log
 # records them.
 END_INFERENCE = CommandName("inference.record_reply")
+RECORD_INFERENCE_REQUEST = CommandName("inference.record_request")
+END_FULL_INFERENCE = CommandName("inference.end_full")
 CODE_RUN_SUBMITTED = parse_message_name("code_run.submitted")
 INFERENCE_ENDED = parse_message_name("inference.reply_recorded")
+INFERENCE_REQUEST_RECORDED = parse_message_name("inference.request_recorded")
 CODE_RUN_NAMESPACE_OBSERVED = parse_message_name("code_run.namespace_observed")
 
 
@@ -179,8 +189,65 @@ class InferenceEnded(BaseModel):
     )
 
 
+class InferenceRequestRecorded(BaseModel):
+    """A model request that neither submitted code nor ended its inference.
+
+    Either the provider answered with something that cannot run, kept with
+    what the model is told about it, or the request failed.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    inference_origin: ContextInferenceOrigin
+    inference_turn: int = Field(ge=0)
+    requested_at: OccurredAt
+    provider_completion: Annotated[
+        JsonValue, ExternalProtocolData(protocol="provider.model-completion")
+    ] = None
+    problem: str | None = Field(default=None, min_length=1)
+    failure: ProviderErrorCode | None = None
+    # Every provider call of a failed request, the failing one last.
+    calls: tuple[ProviderAttempt, ...] = ()
+    progress_chain: str | None = None
+    progress: StepProgress | None = None
+    # The consecutive answers and CodeRuns without progress reached the limit.
+    progress_limited: bool = False
+
+    @model_validator(mode="after")
+    def _require_one_outcome(self) -> Self:
+        answered = self.provider_completion is not None and self.problem is not None
+        failed = self.failure is not None and bool(self.calls)
+        if answered == failed:
+            raise ValueError(
+                "A recorded request was answered with a problem or failed in a call"
+            )
+        return self
+
+    def finish(self) -> tuple[str, tuple[UsageMetrics | None, ...]]:
+        """How the request finished and what each of its provider calls spent."""
+
+        if self.provider_completion is None:
+            return "error", tuple(call.usage for call in self.calls)
+        completion = ModelCompletion.model_validate(self.provider_completion)
+        return completion.finish_reason, completion_usages(completion)
+
+
 class EndInference(RecordCodeRunTransition):
     ended: InferenceEnded
+
+
+class RecordInferenceRequest(RecordCodeRunTransition):
+    request: InferenceRequestRecorded
+    # The consecutive no-progress limit a rejected answer is judged against.
+    progress_limit: int = Field(default=5, ge=1)
+
+
+class EndFullInference(RecordCodeRunTransition):
+    context_id: ContextId
+    inference_origin: ContextInferenceOrigin
+    conversation_reply_to: MessageId | None = None
+    reason: str = Field(min_length=1)
 
 
 class SubmitCodeRun(RecordCodeRunTransition):
@@ -294,6 +361,21 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused(
                 "Inference end requires its current open Context and goal"
             )
+        return queue
+    if isinstance(fact, InferenceContextFull):
+        if (
+            fact.context_id != state.record.context_id
+            or state.record.lifecycle is not ContextLifecycle.OPEN
+        ):
+            raise ContextCommandRefused("A full inference requires its open Context")
+        return queue
+    if isinstance(fact, InferenceRequestRecorded):
+        # The provider answered whatever became of the execution meanwhile.
+        if (
+            fact.context_id != state.record.context_id
+            or state.run_position(fact.inference_origin.run_id) is None
+        ):
+            raise ContextCommandRefused("A model request requires its own execution")
         return queue
     if isinstance(fact, CodeRunSubmitted):
         fact = CodeRunSubmission.model_validate(
@@ -487,6 +569,11 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                 "Inference result requires its exact queued execution and input"
             )
         run = _require_open_inference(state, origin)
+    elif isinstance(data, InferenceContextFull):
+        origin = data.inference_origin
+        run = _require_open_inference(state, origin)
+        if is_idle_maintenance(run.invocation):
+            raise ContextCommandRefused("Maintenance does not wait for Maintenance")
     else:
         return state
     settled = run.model_copy(
@@ -501,6 +588,27 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     for answer in _answers_read_with(state, origin):
         inbox = consume_message_deliveries(inbox, answer)
     return state.with_execution(settled).model_copy(update={"inbox": inbox})
+
+
+def continued_inference(
+    state: ContextState, input_message_id: MessageId
+) -> InferenceContextFull | None:
+    """The full inference whose work an input hands on, when it does."""
+
+    if (
+        not state.inbox.has_frame(input_message_id)
+        or (frame := state.inbox.frame(input_message_id)).meta.name
+        != INFERENCE_CONTEXT_FULL
+    ):
+        return None
+    return InferenceContextFull.model_validate(frame.payload)
+
+
+def _work_input(state: ContextState, input_message_id: MessageId) -> MessageId:
+    """The input an inference's work answers, behind any that ran full."""
+
+    continued = continued_inference(state, input_message_id)
+    return input_message_id if continued is None else continued.input_message_id
 
 
 def settled_answers(
@@ -564,7 +672,7 @@ def _with_records(
             origin=origin,
             turn=data.inference_turn,
             requested_at=data.requested_at,
-            completion=data.provider_completion,
+            finished=_completion_finish(data.provider_completion),
             code_run_id=data.code_run_id,
         )
     if isinstance(data, InferenceEnded):
@@ -575,8 +683,19 @@ def _with_records(
             origin=data.inference_origin,
             turn=data.inference_turn,
             requested_at=data.requested_at,
-            completion=data.provider_completion,
-            code_run_id=None,
+            finished=_completion_finish(data.provider_completion),
+        )
+    if isinstance(data, InferenceRequestRecorded):
+        return _with_turn(
+            state,
+            queue,
+            message,
+            origin=data.inference_origin,
+            turn=data.inference_turn,
+            requested_at=data.requested_at,
+            finished=data.finish(),
+            progress_chain=data.progress_chain,
+            progress=data.progress,
         )
     if not isinstance(data, (CodeRunClaim, CodeRunSettlement)):
         return queue
@@ -609,6 +728,15 @@ def _with_records(
     )
 
 
+def _completion_finish(
+    recorded: JsonValue,
+) -> tuple[str, tuple[UsageMetrics | None, ...]] | None:
+    if recorded is None:
+        return None
+    completion = ModelCompletion.model_validate(recorded)
+    return completion.finish_reason, completion_usages(completion)
+
+
 def _with_turn(
     state: ContextState,
     queue: CodeRunState,
@@ -617,12 +745,14 @@ def _with_turn(
     origin: ContextInferenceOrigin | None,
     turn: int | None,
     requested_at: OccurredAt | None,
-    completion: JsonValue,
-    code_run_id: CodeRunId | None,
+    finished: tuple[str, tuple[UsageMetrics | None, ...]] | None,
+    code_run_id: CodeRunId | None = None,
+    progress_chain: str | None = None,
+    progress: StepProgress | None = None,
 ) -> CodeRunState:
-    if origin is None or completion is None:
+    if origin is None or finished is None:
         return queue
-    completed = ModelCompletion.model_validate(completion)
+    finish_reason, usages = finished
     return queue.model_copy(
         update={
             "turns": (
@@ -636,12 +766,14 @@ def _with_turn(
                     requested_at=requested_at,
                     completed_at=message.meta.at,
                     model_id=state.run(origin.run_id).effective_model_id,
-                    finish_reason=completed.finish_reason,
-                    usages=completion_usages(completed),
+                    finish_reason=finish_reason,
+                    usages=usages,
                     code_run_id=code_run_id,
                     work_item_ids=()
                     if code_run_id is not None
                     else _served_work(state, queue, origin),
+                    progress_chain=progress_chain,
+                    progress=progress,
                 ),
             )
         }
@@ -674,11 +806,12 @@ def _answered_work(
 
     if origin is None:
         return ()
+    answered = _work_input(state, origin.input_message_id)
     return tuple(
         item.work_item_id
         for item in state.work.items
         if item.delegation is not None
-        and item.delegation.request_message_id == origin.input_message_id
+        and item.delegation.request_message_id == answered
     )
 
 
@@ -897,6 +1030,18 @@ def _hold_stalled_subscription(
 _SPECS = (
     (SUBMIT_CODE_RUN, SubmitCodeRun, CODE_RUN_SUBMITTED, CodeRunSubmitted),
     (END_INFERENCE, EndInference, INFERENCE_ENDED, InferenceEnded),
+    (
+        RECORD_INFERENCE_REQUEST,
+        RecordInferenceRequest,
+        INFERENCE_REQUEST_RECORDED,
+        InferenceRequestRecorded,
+    ),
+    (
+        END_FULL_INFERENCE,
+        EndFullInference,
+        INFERENCE_CONTEXT_FULL,
+        InferenceContextFull,
+    ),
     (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
     (RELEASE_CODE_RUN, ReleaseCodeRun, "code_run.released", CodeRunReleased),
     (
@@ -952,14 +1097,82 @@ def _name_collisions(
     )
 
 
-def _progress_chain(submission: CodeRunSubmission | None) -> str | None:
+def _inference_chain(state: ContextState, origin: ContextInferenceOrigin) -> str:
+    """What an inference counts progress on: its own chain, or its predecessor's."""
+
+    continued = continued_inference(state, origin.input_message_id)
+    return (
+        f"inference:{origin.operation_id}"
+        if continued is None
+        else continued.progress_chain
+    )
+
+
+def _progress_chain(
+    state: ContextState, submission: CodeRunSubmission | None
+) -> str | None:
     if submission is None:
         return None
     if submission.subscription_id is not None:
         return f"subscription:{submission.subscription_id}"
     if submission.inference_origin is not None:
-        return f"inference:{submission.inference_origin.operation_id}"
+        return _inference_chain(state, submission.inference_origin)
     return None
+
+
+def _chain_progress(state: ContextState, chain: str) -> tuple[StepProgress | None, ...]:
+    """The verdicts of one chain's CodeRuns and rejected answers, newest first."""
+
+    queue = state.code_runs
+    settled = tuple(
+        item for item in reversed(queue.settled) if item.progress_chain == chain
+    )
+    rejected = tuple(
+        turn for turn in reversed(queue.turns) if turn.progress_chain == chain
+    )
+    if not rejected:
+        return tuple(item.progress for item in settled)
+    verdicts = [
+        (record.settled_at or 0.0, item.progress)
+        for item in settled
+        if (record := queue.record(item.claim.code_run_id)) is not None
+    ]
+    verdicts.extend((turn.completed_at, turn.progress) for turn in rejected)
+    return tuple(
+        progress
+        for _, progress in sorted(verdicts, key=lambda entry: entry[0], reverse=True)
+    )
+
+
+def _judged_request(
+    state: ContextState, data: RecordInferenceRequest
+) -> InferenceRequestRecorded:
+    """A recorded request with its no-progress verdict.
+
+    An answer that cannot run did nothing, however it differs from the one
+    before, so each one adds to the streak. A failed request says nothing
+    about the model's progress.
+    """
+
+    request = data.request
+    if request.problem is None:
+        return request
+    chain = _inference_chain(state, request.inference_origin)
+    earlier = _chain_progress(state, chain)
+    previous = earlier[0] if earlier else None
+    streak = 1 if previous is None else previous.streak + 1
+    return request.model_copy(
+        update={
+            "progress_chain": chain,
+            "progress": StepProgress(
+                observation_digest=text_sha256(request.problem),
+                new_input=False,
+                state_changed=False,
+                streak=streak,
+            ),
+            "progress_limited": streak >= data.progress_limit,
+        }
+    )
 
 
 def _settled_progress(
@@ -968,7 +1181,7 @@ def _settled_progress(
     settlement: CodeRunSettlement,
     operations: tuple[OperationRecord, ...],
 ) -> tuple[str | None, StepProgress | None]:
-    chain = _progress_chain(submission)
+    chain = _progress_chain(state, submission)
     if (
         submission is None
         or chain is None
@@ -992,11 +1205,6 @@ def _settled_progress(
         inputs_digest=text_sha256(submission.inputs.model_dump_json()),
         operations=operations,
     )
-    earlier = tuple(
-        item.progress
-        for item in reversed(state.code_runs.settled)
-        if item.progress_chain == chain
-    )
     return chain, step_progress(
         new_input=False,
         state_changed=code_run_state_changed(
@@ -1006,7 +1214,7 @@ def _settled_progress(
             operations=operations,
         ),
         observation_digest=digest,
-        earlier=earlier,
+        earlier=_chain_progress(state, chain),
     )
 
 
@@ -1248,6 +1456,23 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     elif isinstance(data, EndInference):
         name = INFERENCE_ENDED
         fact = data.ended
+    elif isinstance(data, RecordInferenceRequest):
+        name = INFERENCE_REQUEST_RECORDED
+        fact = _judged_request(state, data)
+    elif isinstance(data, EndFullInference):
+        name = INFERENCE_CONTEXT_FULL
+        turns = state.code_runs.turns_of(data.inference_origin.run_id)
+        if not turns:
+            raise ContextCommandRefused("A full inference has made a model request")
+        fact = InferenceContextFull(
+            context_id=data.context_id,
+            inference_origin=data.inference_origin,
+            input_message_id=_work_input(state, data.inference_origin.input_message_id),
+            conversation_reply_to=data.conversation_reply_to,
+            progress_chain=_inference_chain(state, data.inference_origin),
+            maintenance_request_id=turns[-1].message_id,
+            reason=data.reason,
+        )
     elif isinstance(data, ClaimCodeRun):
         name = "code_run.claimed"
         fact = data.claim

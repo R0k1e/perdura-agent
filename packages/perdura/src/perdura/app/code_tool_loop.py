@@ -20,6 +20,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.provider import ModelCompletion
 from perdura.app.code_run_submission import CodeSubmissionReceipt, CodeSubmissionWriter
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.kernel.context.code_run_definitions import (
@@ -34,6 +35,11 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_provider_message import (
+    AgentProviderMessage,
+    AgentProviderRole,
+    required_reasoning,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -149,10 +155,63 @@ def _collision_notice(
     }
 
 
+def _unrun_calls_notice(calls_not_run: int) -> dict[str, object]:
+    if not calls_not_run:
+        return {}
+    return {
+        "calls_not_run": calls_not_run,
+        "calls_not_run_note": (
+            "Only the first call of an answer runs. Make the others again, one "
+            "per answer."
+        ),
+    }
+
+
+def answer_messages(
+    completion: ModelCompletion, result: str
+) -> tuple[AgentProviderMessage, ...]:
+    """One answer and what it is told: its call's result, or the next message.
+
+    An answer whose call could not be read has no call to answer, and one that
+    also holds no text is not replayed: providers refuse an empty message.
+    """
+
+    call = completion.tool_calls[:1]
+    told = AgentProviderMessage(
+        role=AgentProviderRole.TOOL if call else AgentProviderRole.USER,
+        content=result,
+        tool_call_id=call[0].call_id if call else None,
+    )
+    if not call and not completion.content.strip():
+        return (told,)
+    return (
+        AgentProviderMessage(
+            role=AgentProviderRole.ASSISTANT,
+            content=completion.content,
+            reasoning_continuity=required_reasoning(completion, replay_call=bool(call)),
+            tool_calls=call,
+        ),
+        told,
+    )
+
+
+def render_rejected_answer(problem: str, *, closed: bool) -> str:
+    """What the model is told about an answer that could not run."""
+
+    body: dict[str, object] = {"outcome": "not run", "error": problem}
+    if closed:
+        body["note"] = (
+            "Several consecutive answers made no progress; the code tool is "
+            "unavailable for the rest of this turn."
+        )
+    return json.dumps(body, ensure_ascii=False)
+
+
 def render_code_tool_result(
     receipt: CodeSubmissionReceipt,
     settlement: CodeRunSettlement | None,
     collisions: tuple[CodeRunNameCollision, ...] = (),
+    calls_not_run: int = 0,
 ) -> str:
     """The code tool's result text: the outcome, or that it runs on."""
 
@@ -166,6 +225,7 @@ def render_code_tool_result(
                     "input when it ends. Nothing was interrupted."
                 ),
                 **_collision_notice(collisions),
+                **_unrun_calls_notice(calls_not_run),
             },
             ensure_ascii=False,
         )
@@ -173,6 +233,7 @@ def render_code_tool_result(
         "code_run_id": str(receipt.code_run_id),
         "outcome": settlement.outcome.value,
         **_collision_notice(collisions),
+        **_unrun_calls_notice(calls_not_run),
     }
     if settlement.value_excerpt is not None:
         body["value"] = settlement.value_excerpt
@@ -212,7 +273,9 @@ def render_code_tool_result(
 
 __all__ = [
     "CodeRunStateAccess",
+    "answer_messages",
     "await_code_result",
     "code_run_name_collisions",
     "render_code_tool_result",
+    "render_rejected_answer",
 ]

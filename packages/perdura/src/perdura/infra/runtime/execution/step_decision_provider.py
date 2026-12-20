@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from typing import Protocol
 
 import anyio
@@ -11,7 +9,6 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     SyscallError,
@@ -34,28 +31,12 @@ from perdura.abi.plugin.provider import (
     derive_prompt_session_id,
 )
 from perdura.abi.plugin.upstream_error import UPSTREAM_ERROR_KEY, UpstreamErrorText
-from perdura.app.code_run_submission import (
-    CODE_TOOL_NAME,
-    CodeSubmissionReader,
-    CodeSubmissionReceipt,
-    CodeSubmissionWriter,
-    read_model_inference,
-    record_inference_end,
-    submit_model_code,
-)
-from perdura.app.code_tool_loop import (
-    CodeRunStateAccess,
-    await_code_result,
-    code_run_name_collisions,
-    render_code_tool_result,
-)
 from perdura.app.recorded_step_decision import UncommittedStepInputProvider
 from perdura.infra.runtime.execution.output_limit_code import (
     salvage_output_limit_code,
 )
 from perdura.infra.runtime.inference.retry import _inference_deadline_error
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,
@@ -84,9 +65,6 @@ from perdura.kernel.execution.step_sentences import (
 from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
-    OccurredAt,
-    OperationId,
     RunId,
     StepId,
 )
@@ -127,61 +105,6 @@ def _python_tool(*, name: str, description: str) -> dict[str, object]:
     }
 
 
-CODE_TOOL_MAX_TURNS = 64
-
-
-def _code_tool() -> dict[str, object]:
-    """The code tool: run Python like a shell command, inside a wait window."""
-
-    return {
-        "type": "function",
-        "name": CODE_TOOL_NAME,
-        "description": (
-            "Run Python in this Agent's resident interpreter. CodeRuns run "
-            "concurrently and share one global namespace; top-level await "
-            "works and the last expression is the result. The call waits up "
-            "to `wait` seconds (default 30) for the result; a CodeRun still "
-            "running then continues in the background, uninterrupted, and "
-            "its result arrives later as a new input."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "string",
-                    "description": "The complete executable Python body.",
-                },
-                "title": {
-                    "type": "string",
-                    "description": "A short name for this CodeRun.",
-                },
-                "wait": {
-                    "type": "number",
-                    "description": "Seconds to wait for the result inline (0-600).",
-                },
-                "background": {
-                    "type": "boolean",
-                    "description": "Return at once and run in the background.",
-                },
-                "notify": {
-                    "type": "string",
-                    "enum": ["always", "on_failure", "never"],
-                    "description": "When a background result becomes a new input.",
-                },
-                "progress_reminder": {
-                    "type": "number",
-                    "description": (
-                        "Seconds until the first still-running reminder; each "
-                        "next one doubles. 0 turns reminders off."
-                    ),
-                },
-            },
-            "required": ["code"],
-            "additionalProperties": False,
-        },
-    }
-
-
 def step_tool_request_kwargs() -> dict[str, object]:
     """The tool and tool-choice request kwargs every Step decision sends.
 
@@ -217,7 +140,7 @@ def _llm_message_content(
     return [{str(key): value for key, value in block.items()} for block in content]
 
 
-def _to_llm_message(message: AgentProviderMessage) -> LLMMessage:
+def to_llm_message(message: AgentProviderMessage) -> LLMMessage:
     """Cross one rendered `AgentProviderMessage` into the `LLMMessage` ABI shape.
 
     `reasoning_continuity` is threaded through unchanged when the message
@@ -266,7 +189,7 @@ class StepLlmPort(Protocol):
     ) -> Result[ModelCompletion, ProviderError]: ...
 
 
-def _snapshot_request_kwargs(
+def snapshot_request_kwargs(
     snapshot: AgentPromptSnapshot,
     *,
     context_id: ContextId,
@@ -284,175 +207,6 @@ def _snapshot_request_kwargs(
     ) is not None:
         request_kwargs[MEDIA_HISTORY_KEY] = settled_media
     return request_kwargs
-
-
-@dataclass(frozen=True)
-class CodeInferenceCompletion:
-    completion: ModelCompletion
-    receipt: CodeSubmissionReceipt | None
-
-
-@dataclass(frozen=True)
-class RegistryCodeInference:
-    """One Context-bound inference: a tool loop that ends on a turn without a call.
-
-    Each turn either calls the code tool or, calling none, ends the
-    inference; the text of that turn is the model's own and reaches nobody. A code call commits a CodeRun and waits for it inside the call's
-    window; the result, or the note that it runs on in the background, is the
-    tool result of the next turn. Every turn is committed under its own
-    identity, so a Host that restarts the inference replays the turns it
-    already took.
-    """
-
-    registry: LLMRegistryPort
-    context_id: ContextId
-    chain: ContributionOwnerChain
-    writer: CodeSubmissionWriter
-    reader: CodeSubmissionReader
-    clock: Callable[[], OccurredAt]
-    retry: RetryConfig = field(default_factory=RetryConfig)
-    # Reads the CodeRun queue for the tool window; absent, a code call ends
-    # the inference.
-    state_access: CodeRunStateAccess | None = None
-    max_turns: int = CODE_TOOL_MAX_TURNS
-
-    async def complete(
-        self,
-        *,
-        model_id: str,
-        snapshot: AgentPromptSnapshot,
-        inference_id: OperationId,
-        goal_revision: int,
-        deadline: Callable[[], LocalDeadline],
-        admission_deadline: Callable[[], LocalDeadline],
-        conversation_anchor: MessageId | None = None,
-        inference_origin: ContextInferenceOrigin | None = None,
-        maintenance: bool = False,
-    ) -> Result[CodeInferenceCompletion, ProviderError]:
-        looping = self.state_access is not None
-        messages = [_to_llm_message(message) for message in snapshot.provider_messages]
-        code_tool = _code_tool()
-        service = None
-        tools_open = True
-        turn = 0
-        while True:
-            turn_key = turn if looping else None
-            recorded = await read_model_inference(
-                self.reader,
-                context_id=self.context_id,
-                inference_id=inference_id,
-                turn=turn_key,
-            )
-            if recorded is not None:
-                completion, receipt = recorded.completion, recorded.receipt
-            else:
-                if turn and inference_origin is not None and self.state_access:
-                    current = await self.state_access.current(self.context_id)
-                    if (
-                        current.run(inference_origin.run_id).phase
-                        is not RunPhase.QUEUED
-                    ):
-                        # Cancelled or paused while a CodeRun ran: the result
-                        # reaches the model as an Inbox input instead.
-                        raise InferenceRunEnded(inference_origin.run_id)
-                offered = tools_open and turn < self.max_turns
-                if service is None:
-                    service = self.registry.get(model_id, chain=self.chain)
-                requested_at = self.clock()
-                result = await service.complete(
-                    messages,
-                    deadline=deadline(),
-                    stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
-                    model_name=model_id,
-                    request_kwargs=_snapshot_request_kwargs(
-                        snapshot,
-                        context_id=self.context_id,
-                        model_id=model_id,
-                        tool_options={"tools": [code_tool]} if offered else {},
-                    ),
-                    context_id=self.context_id,
-                )
-                if isinstance(result, Failure):
-                    return Failure(result.failure())
-                completion = result.unwrap()
-                receipt = None
-                if completion.tool_calls or completion.malformed_call is not None:
-                    receipt = await submit_model_code(
-                        self.writer,
-                        context_id=self.context_id,
-                        inference_id=inference_id,
-                        goal_revision=goal_revision,
-                        completion=completion,
-                        inference_origin=inference_origin,
-                        maintenance=maintenance,
-                        conversation_anchor=conversation_anchor,
-                        requested_at=requested_at,
-                        occurred_at=self.clock(),
-                        admission_deadline=admission_deadline(),
-                        turn=turn_key,
-                    )
-                else:
-                    await record_inference_end(
-                        self.writer,
-                        context_id=self.context_id,
-                        inference_id=inference_id,
-                        goal_revision=goal_revision,
-                        completion=completion,
-                        inference_origin=inference_origin,
-                        requested_at=requested_at,
-                        occurred_at=self.clock(),
-                        admission_deadline=admission_deadline(),
-                        turn=turn_key,
-                    )
-            if receipt is None or not looping or self.state_access is None:
-                return Success(
-                    CodeInferenceCompletion(completion=completion, receipt=receipt)
-                )
-            settlement = await await_code_result(
-                self.state_access,
-                self.writer,
-                context_id=self.context_id,
-                receipt=receipt,
-                occurred_at=self.clock(),
-                admission_deadline=admission_deadline(),
-            )
-            collisions = await code_run_name_collisions(
-                self.state_access, self.context_id, receipt
-            )
-            messages.append(
-                _to_llm_message(
-                    AgentProviderMessage(
-                        role=AgentProviderRole.ASSISTANT,
-                        content=completion.content,
-                        reasoning_continuity=required_reasoning(
-                            completion, replay_call=True
-                        ),
-                        tool_calls=completion.tool_calls[:1],
-                    )
-                )
-            )
-            messages.append(
-                _to_llm_message(
-                    AgentProviderMessage(
-                        role=AgentProviderRole.TOOL,
-                        content=render_code_tool_result(
-                            receipt, settlement, collisions
-                        ),
-                        tool_call_id=receipt.call_id,
-                    )
-                )
-            )
-            if settlement is not None and settlement.progress_limited:
-                tools_open = False
-            turn += 1
-
-
-class InferenceRunEnded(Exception):
-    """The Run an inference answers ended before its next turn."""
-
-    def __init__(self, run_id: RunId) -> None:
-        super().__init__(f"The Run ended before the inference's next turn: {run_id}")
-        self.run_id = run_id
 
 
 class RegistryStepLlm:
@@ -494,15 +248,15 @@ class RegistryStepLlm:
         if (context_id, run_id) != (self._context_id, self._run_id):
             raise ValueError("Step inference belongs to another Context or Run")
         service = self._registry.get(model_id, chain=self._chain)
-        request_kwargs = _snapshot_request_kwargs(
+        request_kwargs = snapshot_request_kwargs(
             snapshot,
             context_id=context_id,
             model_id=model_id,
             tool_options=step_tool_request_kwargs(),
         )
-        messages = [_to_llm_message(message) for message in snapshot.provider_messages]
+        messages = [to_llm_message(message) for message in snapshot.provider_messages]
         if appended_messages:
-            messages.extend(_to_llm_message(message) for message in appended_messages)
+            messages.extend(to_llm_message(message) for message in appended_messages)
         return await service.complete(
             messages,
             deadline=deadline,
@@ -955,7 +709,6 @@ def _provider_error(
 __all__ = [
     "ITEM_CEILING_TEXT_KEY",
     "OUTPUT_LIMIT_CODE_KEY",
-    "InferenceRunEnded",
     "LiveStepInputProvider",
     "RegistryStepLlm",
     "StepLlmPort",
@@ -963,5 +716,7 @@ __all__ = [
     "is_missing_native_tool_call",
     "is_output_limit_stop",
     "recorded_model_request_failure",
+    "snapshot_request_kwargs",
     "step_tool_request_kwargs",
+    "to_llm_message",
 ]

@@ -98,7 +98,8 @@ and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.
 
 A CodeRun runs under the security flags of the Run whose inference submitted
-it. Code that no inference submitted has no such flags.
+it. A Run that goes on with the work of a full inference keeps the flags of that
+inference's Run. Code that no inference submitted has no such flags.
 
 A killed coroutine cannot report where it stopped, so the Runtime records it.
 A monitor thread in the process periodically records the line each CodeRun's

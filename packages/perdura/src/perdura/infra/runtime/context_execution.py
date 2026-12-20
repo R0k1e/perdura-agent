@@ -725,6 +725,7 @@ class ContextRunLoop:
         if current.attempt is None:
             command_id = derive_downstream_command_id(self._anchor(current), FAIL_RUN)
             request = error if isinstance(error, InferenceRequestFailed) else None
+            limit = None if request is None else request.limit
             await self._submit_retry(
                 Command(
                     command_id=command_id,
@@ -747,8 +748,11 @@ class ContextRunLoop:
                             model_failure=None
                             if request is None
                             else request.model_failure,
+                            limit=limit,
                         ),
-                        origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
+                        origin=RunFailureClaimOrigin.SYSTEM_TERMINAL
+                        if limit is None
+                        else RunFailureClaimOrigin.SYSTEM_LIMIT,
                         execution_evidence=evidence,
                         message_id=derive_message_id(command_id, 0),
                         occurred_at=self._clock(),

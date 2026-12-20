@@ -69,6 +69,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
@@ -155,6 +156,23 @@ def _needs_history(
     except ContextHistoryNotLoaded:
         return True
     return False
+
+
+def _waits_for_maintenance(state: ContextState) -> frozenset[MessageId]:
+    """The unfinished work of full inferences whose Maintenance has not ended.
+
+    Maintenance answers the request each of them made or, failing, drops it;
+    the work goes on either way.
+    """
+
+    requested = {request.request_id for request in state.context_sections.head.requests}
+    return frozenset(
+        item.message_id
+        for item in state.conversation_inputs
+        if item.unowned
+        and (full := continued_inference(state, item.message_id)) is not None
+        and full.maintenance_request_id in requested
+    )
 
 
 def _send_command_id(
@@ -277,6 +295,7 @@ class ContextConversationDispatcher:
                     if item.channel_id is not None
                 }
                 triggered = {run.invocation.wake_message_id for run in state.runs}
+                waiting = _waits_for_maintenance(state)
                 eligible = {
                     item.message_id: item
                     for item in pending_context_wake_deliveries(
@@ -285,7 +304,7 @@ class ContextConversationDispatcher:
                         readiness=readiness,
                     )
                     if not state.inbox.has_consumed(item.message_id)
-                    and item.message_id not in conversations | triggered
+                    and item.message_id not in conversations | triggered | waiting
                 }
                 wake = min(
                     eligible.values(), key=lambda item: int(item.position), default=None
@@ -362,10 +381,12 @@ class ContextConversationDispatcher:
                     )
                 elif (
                     event_input := next(
-                        iter(
-                            pending_context_event_origins(
+                        (
+                            item
+                            for item in pending_context_event_origins(
                                 state, self._definitions(context_id)
                             )
+                            if item.message_id not in waiting
                         ),
                         None,
                     )
@@ -398,6 +419,7 @@ class ContextConversationDispatcher:
                     )
                 elif (
                     not pending_conversation
+                    and not waiting
                     and (reminder := idle_work_reminder(state)) is not None
                 ):
                     await self._commands.submit_held(
@@ -1122,6 +1144,7 @@ class ContextConversationDispatcher:
         no Run is queued or active, whatever the context's size: Maintenance
         reads its tail page by page. A failed Maintenance is not retried for
         the same request; a new request or a new idle period starts another.
+        Code still running delays it, unless work waits for this Maintenance.
         """
 
         async with self._coordinator.hold():
@@ -1130,7 +1153,7 @@ class ContextConversationDispatcher:
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
                 or not state.runs
-                or state.code_runs.pending
+                or (state.code_runs.pending and not _waits_for_maintenance(state))
                 or steps_ended(state)
                 or any(
                     run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
@@ -1244,7 +1267,7 @@ class ContextConversationDispatcher:
             raise ContextCommandRefused("Context responsibility is not Context-owned")
         lineage = await self._configurations.lineage_for_held(state)
         configuration = await self._configurations.configuration_for_admission_held(
-            state, recovery_of=recovery_of
+            state, recovery_of=recovery_of, wake_message_id=message_id
         )
         context_id = state.record.context_id
         if idle_maintenance_fits is None:
