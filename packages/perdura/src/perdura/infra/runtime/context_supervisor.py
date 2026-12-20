@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -135,6 +136,7 @@ from perdura.kernel.messaging.message_log import (
     ActorCurrentStateInvalid,
     AppendReceipt,
     CommandCommitReceipt,
+    LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
     MessageLogOperationFailed,
     MessageLogPage,
@@ -642,8 +644,34 @@ class ContextSupervisor:
     async def read_builtin_snapshot(
         self, context_id: ContextId
     ) -> ContextBuiltinSnapshot:
+        """What Host start reads of a Context before any owner opens.
+
+        The owner reads the same records when it opens, so a Context whose
+        records do not read is unavailable from here on.
+        """
+
         self._group()
         entry = self._entry(context_id)
+        opening = self._open_locks.setdefault(context_id, anyio.Lock())
+        async with opening:
+            if context_id in self._unavailable:
+                raise self._unavailable_error(context_id) from self._unavailable[
+                    context_id
+                ]
+            try:
+                return await self._stored_builtin_snapshot(context_id, entry)
+            except Exception as error:
+                self._opening_steps[context_id] = (
+                    _OpeningStep.STORE
+                    if isinstance(error, (LegacyRuntimeStateDetected, sqlite3.Error))
+                    else _OpeningStep.RECORDS
+                )
+                self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
+                raise self._unavailable_error(context_id) from error
+
+    async def _stored_builtin_snapshot(
+        self, context_id: ContextId, entry: ContextDirectoryEntry
+    ) -> ContextBuiltinSnapshot:
         materialization = await to_thread.run_sync(
             partial(
                 read_current_state_partitions,

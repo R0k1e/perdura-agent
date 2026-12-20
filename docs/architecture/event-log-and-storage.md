@@ -196,8 +196,9 @@ records fail that check is unavailable by itself. Instance state is decoded
 whole at start.
 
 Missing partitions, duplicate identities or ordinals, digest mismatches,
-unknown versions, and root/high-water divergence are readiness failures. There
-is no whole-Actor snapshot fallback.
+and root/high-water divergence in the Instance store are readiness failures; in
+a Context store they make only that Context unavailable. An unknown version in
+any store is a readiness failure. There is no whole-Actor snapshot fallback.
 
 The Instance directory records Context provisioning and opening acknowledgments.
 Each Context stores its metadata, declarations, Inference and CodeRun records, Inbox,

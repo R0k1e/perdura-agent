@@ -176,7 +176,10 @@ gone, otherwise `owner_failed` with the kind of its first failure:
 `other`. The refusal detail names the Context whose owner
 cannot open, which for a lineage read is the ancestor. The Dashboard directory
 and the attention query report such a Context, and a Context waiting on an
-unavailable ancestor as `parent_unavailable`, instead of failing their reads. The
+unavailable ancestor as `parent_unavailable`, instead of failing their reads.
+When Personal is the unavailable one, the Host still starts and Instance
+settings work; its workspaces stay readable, and new work in them is refused
+with Personal's cause until a restart opens it. No other Personal is created. The
 directory names an unavailable Context by the title its store records, read
 without opening its owner, and by no title when that store is unreadable too.
 Another Context's execution does not depend on it: memory resolution skips it, a held
