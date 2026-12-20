@@ -1064,7 +1064,7 @@ class ContextRunLoop:
             return None
         if (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(input_id)
+            and not state.inbox.has_frame(state.inbox_id(input_id))
             and not state.is_opening_input(input_id)
         ):
             return None

@@ -224,6 +224,18 @@ def _failed_run(message: Message) -> RunId | None:
     return None
 
 
+def _source_messages(
+    state: ContextState, inputs: tuple[MessageId, ...]
+) -> set[MessageId]:
+    """The messages of a channel that these inputs brought."""
+
+    return {
+        item.source_message_id
+        for identity in inputs
+        if (item := state.conversation_input(identity)) is not None
+    }
+
+
 def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
     """The inputs whose consumer this Message changed.
 
@@ -254,12 +266,14 @@ def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
             == anchor
         }
     if isinstance(payload, CodeRunSettlement):
-        return set(payload.unread_answers)
+        return _source_messages(state, payload.unread_answers)
     if (
         isinstance(payload, (InferenceEnded, InferenceContextFull))
         and payload.inference_origin is not None
     ):
-        return set(settled_answers(state, payload.inference_origin.input_message_id))
+        return _source_messages(
+            state, settled_answers(state, payload.inference_origin.input_message_id)
+        )
     return set()
 
 
