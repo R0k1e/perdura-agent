@@ -412,7 +412,8 @@ recorded policy failure and the effect never runs, while `tool.post_use`
 observes an outcome it cannot change. A refusal from `tool.post_use` is a
 contract violation: the sandbox still receives the operation's recorded
 terminal outcome, and the CodeRun then fails naming the offending plugin and
-hook. A syscall without a Tool name is a Kernel operation and consults no hook.
+hook, while other code of the Agent runs on. The hook input of a Step's call
+names its Run and Step, and that of a call of native code its `code_run_id`. A syscall without a Tool name is a Kernel operation and consults no hook.
 A repeated matching settled operation short-circuits before any hook.
 
 Each selected hook invocation runs in its own AnyIO cancellation scope, bounded

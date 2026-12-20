@@ -91,7 +91,6 @@ from perdura.app.context_delegation import (
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.plugin_host.code_run_tool_surface import code_run_tools
-from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.app.work_result_files import SubmissionFile
@@ -1525,7 +1524,7 @@ class ContextCodeRuntimeFactory:
                 registry.resolve_visible_tool_result_owner(tool_name)
             ),
             result_authority=registry.resolve_callable_result_authority,
-            hook_registry=RuntimeHookRegistry(),
+            hook_registry=registry.hook_registry,
             clock=runtime.clock,
             origin_resolver=step_operation_origin,
             value_repository=values,

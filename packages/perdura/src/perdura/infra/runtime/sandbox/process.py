@@ -18,7 +18,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 from itertools import count as _count
@@ -137,6 +137,7 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_CANCEL,
     CODE_RUN_START,
+    CodeRunExit,
     CodeRunFileLimit,
     SandboxCodeRunResult,
     read_code_run_positions,
@@ -1088,6 +1089,7 @@ class SandboxProcess:
         # The host calls each running CodeRun made, which its end follows.
         self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
         self._code_run_ends: dict[str, anyio.Event] = {}
+        self._code_run_aborts: dict[str, SyscallHandlerStepAbort] = {}
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
             launch.environment_root
@@ -3115,13 +3117,23 @@ class SandboxProcess:
                     deadline_at=None,
                     writes=result.file_writes,
                 )
+            abort = self._code_run_aborts.get(token)
+            if abort is not None:
+                return replace(result, exit=CodeRunExit.FAILED, detail=str(abort))
             return result
         finally:
+            self._code_run_aborts.pop(token, None)
             self._code_run_submissions.pop(token, None)
             self._code_run_futures.pop(token, None)
             self._code_run_syscalls.pop(token, None)
             self._code_run_ends.pop(token, None)
             self._namespace_ipc_store.delete(preparation_uid)
+
+    async def abort_code(self, token: str, error: SyscallHandlerStepAbort) -> None:
+        """End the CodeRun whose call ended it, as a failure of that code alone."""
+
+        self._code_run_aborts[token] = error
+        await self.cancel_code(token)
 
     async def cancel_code(self, token: str) -> None:
         """Raise CancelledError inside one running CodeRun only."""
