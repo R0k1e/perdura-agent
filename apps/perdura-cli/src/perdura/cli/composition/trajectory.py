@@ -998,6 +998,7 @@ def build_trajectory_files(
     files: dict[str, bytes] = {
         "canonical/operations.jsonl": _jsonl(exported_operations),
         "canonical/inferences.jsonl": _jsonl(inferences),
+        "canonical/inference_prompts.jsonl": _jsonl(native.prompts),
         "canonical/context_full.jsonl": _jsonl(context_full_rows(native)),
         "canonical/code_runs.jsonl": _jsonl(code_runs),
         "canonical/work_items.jsonl": _jsonl(work_item_rows(state)),
@@ -1055,6 +1056,8 @@ def build_trajectory_files(
             "OperationRecord",
             "Inference model requests (canonical/inferences.jsonl, "
             "canonical/context_full.jsonl)",
+            "Inference prompts as sent, configured secrets masked "
+            "(canonical/inference_prompts.jsonl)",
             "CodeRun submissions and settlements (canonical/code_runs.jsonl)",
             "WorkItems and their result versions (canonical/work_items.jsonl)",
             "StepExecutionRecord",
@@ -1073,10 +1076,18 @@ def build_trajectory_files(
             "MIME is unavailable for persisted file operations",
             *(
                 (
-                    "the prompt an Inference rendered and its section versions "
+                    "the section versions of the prompt an Inference rendered "
                     "were not persisted",
                 )
                 if inferences
+                else ()
+            ),
+            *(
+                (
+                    "the prompt of a model request whose prompt_message_id is null "
+                    "was not persisted",
+                )
+                if any(row["prompt_message_id"] is None for row in inferences)
                 else ()
             ),
         ],

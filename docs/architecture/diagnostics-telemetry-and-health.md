@@ -335,7 +335,8 @@ lifecycle, pause state and log position. Its native work is in these members:
 
 | Member of `canonical/` | One line holds |
 | --- | --- |
-| `inferences.jsonl` | One model request of an Inference: its turn, the input it answers, what the provider answered, every provider call with its usage, and its `outcome` |
+| `inferences.jsonl` | One model request of an Inference: its turn, the input it answers, what the provider answered, every provider call with its usage, its `outcome`, and the `prompt_message_id` of its prompt |
+| `inference_prompts.jsonl` | One prompt as it was sent: its messages, tools, purpose and `revision`. A line with an `extends_message_id` holds only the messages it adds to those of that earlier line |
 | `context_full.jsonl` | One Inference that ended because its context was full; the Inference that continues names this line's `message_id` as its input |
 | `code_runs.jsonl` | One CodeRun: its code, who submitted it, and its whole settlement, null until it settles |
 | `work_items.jsonl` | One WorkItem with every result version published for it |
@@ -344,8 +345,14 @@ An `outcome` is `code` when the answer ran a CodeRun, `ended` when it called
 no tool, `rejected` when it could not run, with the `problem` the model was
 told, and `failed` when no provider call answered, with the `failure`.
 `operations.jsonl`, `file_events.jsonl` and `chat.jsonl` name the CodeRun or
-the Step an Operation belongs to. No native member embeds a prompt, and
-`known_missing` states that the prompt an Inference rendered is not persisted.
+the Step an Operation belongs to.
+
+A prompt is there for every sending: a turn a restart sent again has one for
+each, and its line in `inferences.jsonl` names the one that was answered. A
+naming request has a prompt and no line in `inferences.jsonl`. Prompts are the
+masked records the Context keeps, with media by path and digest. A request
+made before Perdura recorded prompts has a null `prompt_message_id`, and
+`known_missing` then says so.
 
 Work recorded as Steps adds `steps.jsonl`, `completions.jsonl`,
 `prompts.jsonl`, `step_prompts.jsonl` and `prompt_definitions.jsonl`. Without
@@ -479,7 +486,8 @@ another record or counter.
 An Inference is opened here as its exact rendered prompt revision, and structured
 presentation stays with the Workbench CodeRun and Inference detail.
 `perdura export trajectory` and `perdura export diagnose` form the one export
-command group. The trajectory's native members embed no prompt copy.
+command group. The trajectory holds a native prompt in
+`inference_prompts.jsonl` only.
 
 ## Validation entrypoints
 

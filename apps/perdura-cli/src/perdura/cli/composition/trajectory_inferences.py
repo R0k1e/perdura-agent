@@ -2,7 +2,8 @@
 
 The current state holds one index record per model request and per CodeRun.
 What the model answered and the code it submitted stay in the Messages those
-records name, which the export reads from the Context's log.
+records name, and what each request said in the Message recorded before it was
+sent. The export reads both from the Context's log.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.provider import ModelCompletion, ProviderAttempt
+from perdura.app.inference_prompt_record import inference_prompt_message_id
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
@@ -26,13 +28,20 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
     InferenceTurnRecord,
 )
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    InferencePromptRecorded,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
+from pydantic import JsonValue
 
 type Row = dict[str, object]
 
 _MESSAGE_PAGE = 200
+# A prompt can fill a model's context, so few are held whole at once.
+_PROMPT_PAGE = 10
 REJECTED_ANSWER = "rejected_answer"
 
 
@@ -44,6 +53,8 @@ class NativeMessages:
     by_id: Mapping[MessageId, Message] = field(default_factory=dict)
     # Each inference that ended because its context was full, oldest first.
     context_full: tuple[Message, ...] = ()
+    # One line per recorded prompt, in the order they were sent.
+    prompts: tuple[Row, ...] = ()
 
 
 async def read_native_messages(
@@ -70,7 +81,56 @@ async def read_native_messages(
     return NativeMessages(
         by_id={identity: positioned[2] for identity, positioned in found.items()},
         context_full=tuple(full),
+        prompts=tuple(await _prompt_rows(log)),
     )
+
+
+async def _prompt_rows(log: SQLiteMessageLog) -> list[Row]:
+    """One line per recorded prompt; a turn's line extends the turn before it.
+
+    The conversation of one inference only grows, so a line that names an
+    earlier one holds only the messages it adds to it.
+    """
+
+    rows: list[Row] = []
+    earlier: tuple[MessageId, OperationId, list[JsonValue]] | None = None
+    after = LogPosition(0)
+    while True:
+        page = await log.read_by_name(
+            INFERENCE_PROMPT_RECORDED, after=after, limit=_PROMPT_PAGE
+        )
+        for position, _version, message in page:
+            after = position
+            fact = message.data
+            if not isinstance(fact, InferencePromptRecorded) or not isinstance(
+                fact.messages, list
+            ):
+                raise ValueError(
+                    "A prompt record holds no conversation; "
+                    f"message_id={message.meta.id!r}"
+                )
+            sent = fact.messages
+            extended = (
+                earlier
+                if earlier is not None
+                and earlier[1] == fact.inference_id
+                and sent[: len(earlier[2])] == earlier[2]
+                else None
+            )
+            rows.append(
+                {
+                    "message_id": str(message.meta.id),
+                    **fact.model_dump(mode="json", exclude={"messages"}),
+                    "extends_message_id": None
+                    if extended is None
+                    else str(extended[0]),
+                    "messages": sent if extended is None else sent[len(extended[2]) :],
+                }
+            )
+            if fact.inference_id is not None:
+                earlier = (message.meta.id, fact.inference_id, sent)
+        if len(page) < _PROMPT_PAGE:
+            return rows
 
 
 def operation_code_runs(state: ContextState) -> dict[OperationId, CodeRunRecord]:
@@ -145,11 +205,29 @@ def _model_request(
     return _ModelRequest(fact, completion, completion.prior_attempts)
 
 
+def _prompt_id(state: ContextState, turn: InferenceTurnRecord) -> str | None:
+    """The prompt of the sending that was answered, not of one before it."""
+
+    if turn.requested_at is None:
+        return None
+    return str(
+        inference_prompt_message_id(
+            context_id=state.record.context_id,
+            run_id=turn.run_id,
+            inference_id=turn.inference_id,
+            turn=turn.turn,
+            requested_at=turn.requested_at,
+        )
+    )
+
+
 def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
     """One line per model request, in the order they completed."""
 
     rows: list[Row] = []
+    prompts = {row["message_id"] for row in messages.prompts}
     for turn in state.code_runs.turns:
+        prompt = _prompt_id(state, turn)
         request = _model_request(messages, turn)
         recorded, completion = request.recorded, request.completion
         origin = request.fact.inference_origin
@@ -164,6 +242,7 @@ def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
                 "input_message_id": None
                 if origin is None
                 else str(origin.input_message_id),
+                "prompt_message_id": prompt if prompt in prompts else None,
                 "maintenance": is_idle_maintenance(state.run(turn.run_id).invocation),
                 "model_id": turn.model_id,
                 "requested_at": turn.requested_at,

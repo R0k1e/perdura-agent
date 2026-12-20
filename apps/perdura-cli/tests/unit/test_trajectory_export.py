@@ -210,6 +210,7 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
         "manifest.json",
         "canonical/operations.jsonl",
         "canonical/inferences.jsonl",
+        "canonical/inference_prompts.jsonl",
         "canonical/context_full.jsonl",
         "canonical/code_runs.jsonl",
         "canonical/work_items.jsonl",

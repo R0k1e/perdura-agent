@@ -18,12 +18,14 @@ from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
     personal_context_id,
+    post_directed_message,
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
+    SCRIPTED_PROVIDER_API_KEY,
     ExecutePythonTurn,
     NamingAnswer,
     ProviderRefusal,
@@ -31,9 +33,15 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
+from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.runtime.execution import code_inference
+from perdura.kernel.context.inference_prompt_record import prompt_revision
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
+from pydantic import JsonValue, TypeAdapter
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
 
@@ -45,7 +53,11 @@ _STEP_MEMBERS = {
     "canonical/step_prompts.jsonl",
     "canonical/prompt_definitions.jsonl",
 }
+_NO_PROMPT = (
+    "the prompt of a model request whose prompt_message_id is null was not persisted"
+)
 type Row = dict[str, object]
+_JSON_LIST: TypeAdapter[list[JsonValue]] = TypeAdapter(list[JsonValue])
 
 
 async def _retry_at_once(root: Path) -> None:
@@ -91,6 +103,37 @@ async def _dashboard_tokens(host: LaneHost, context_id: str) -> tuple[int, int]:
 def _items(value: object) -> list[Row]:
     assert isinstance(value, list)
     return value
+
+
+def _prompts(files: dict[str, bytes]) -> dict[object, Row]:
+    """Each recorded prompt by its identity, with its whole conversation."""
+
+    prompts: dict[object, Row] = {}
+    for row in _rows(files, "inference_prompts.jsonl"):
+        messages = _JSON_LIST.validate_python(row["messages"])
+        if row["extends_message_id"] is not None:
+            earlier = prompts[row["extends_message_id"]]["messages"]
+            messages = [*_JSON_LIST.validate_python(earlier), *messages]
+        tools = _JSON_LIST.validate_python(row["tools"])
+        assert row["revision"] == prompt_revision(messages, tools)
+        prompts[row["message_id"]] = {**row, "messages": messages}
+    return prompts
+
+
+def _said(request: object) -> list[tuple[object, str, object]]:
+    """Who said what in one request, as sent to the provider or as recorded."""
+
+    assert isinstance(request, dict)
+    return [
+        (
+            message["role"],
+            content
+            if isinstance(content := message.get("content") or "", str)
+            else "\n".join(str(block.get("text")) for block in content),
+            message.get("tool_call_id"),
+        )
+        for message in request["messages"]
+    ]
 
 
 async def test_every_model_request_is_one_line_and_is_counted_once(
@@ -148,6 +191,28 @@ async def test_every_model_request_is_one_line_and_is_counted_once(
     assert settlement["value_excerpt"] == "3"
     assert settlement["stdout_tail"] == "adding\n"
 
+    prompts = _prompts(files)
+    asked = [prompts[row["prompt_message_id"]] for row in (rejected, coded, ended)]
+    # The answered request was sent twice with one prompt.
+    assert [_said(prompt) for prompt in asked] == [
+        _said(inference.received_payloads[index]) for index in (0, 2, 3)
+    ]
+    assert "SyntaxError" not in json.dumps(asked[0]["messages"])
+    assert "SyntaxError" in json.dumps(asked[1]["messages"])
+    assert asked[0]["tools"]
+    # A turn's line holds what it adds to the turn before it.
+    lines = [
+        row
+        for row in _rows(files, "inference_prompts.jsonl")
+        if row["purpose"] == "reply"
+    ]
+    assert [row["extends_message_id"] for row in lines] == [
+        None,
+        rejected["prompt_message_id"],
+        coded["prompt_message_id"],
+    ]
+    assert [len(_items(row["messages"])) for row in lines[1:]] == [2, 2]
+
     usage = _object(files, "canonical/usage.json")
     assert usage["request_count"] == received
     assert (usage["input_tokens"], usage["output_tokens"]) == (sent, 15)
@@ -161,6 +226,7 @@ async def test_every_model_request_is_one_line_and_is_counted_once(
     assert manifest["schema_version"] == 3
     assert manifest["complete"] is True
     assert manifest["run_manifests"]
+    assert _NO_PROMPT not in _items(manifest["known_missing"])
     assert not _STEP_MEMBERS & set(files)
     spoken = [row for row in _rows(files, "chat.jsonl") if row["source"] == "assistant"]
     assert [row["turn"] for row in spoken] == [0, 1, 2]
@@ -291,7 +357,7 @@ async def test_an_inference_that_ran_full_is_named_by_the_one_that_continues(
         "Nothing to tidy.",
         "Three.",
     )
-    async with scripted_inference(root, monkeypatch, script):
+    async with scripted_inference(root, monkeypatch, script) as inference:
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             await converse(host, context_id, "Add one and two")
@@ -309,6 +375,118 @@ async def test_an_inference_that_ran_full_is_named_by_the_one_that_continues(
     assert [row["maintenance"] for row in lines] == [False, False, True, False]
     assert full["inference_id"] == lines[1]["inference_id"]
     assert lines[3]["input_message_id"] == full["message_id"]
+    prompts = _prompts(files)
+    asked = [prompts[row["prompt_message_id"]] for row in lines]
+    assert [_said(prompt) for prompt in asked] == [
+        _said(payload) for payload in inference.received_payloads
+    ]
+    assert [prompt["purpose"] for prompt in asked] == [
+        "reply",
+        "reply",
+        "maintenance",
+        "reply",
+    ]
+    assert len({row["inference_id"] for row in asked}) == 3
+
+
+async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Host stops before any answer and sends the same turn again."""
+
+    monkeypatch.setenv(_NATIVE, "1")
+    root = tmp_path / "instance"
+    script = ("Never read.", "In yen.")
+    async with scripted_inference(root, monkeypatch, script) as inference:
+        inference.hold_first_response()
+        async with open_lane_host(root) as host:
+            context_id = await personal_context_id(host)
+            rules = context_workspace_root(root, ContextId(context_id)) / "AGENTS.md"
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text("Quote every price in kroner.\n", encoding="utf-8")
+            await post_directed_message(host, context_id, "What does it cost?")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not inference.received_payloads:
+                    await anyio.sleep(0.02)
+        inference.release_first_response()
+        rules.write_text("Quote every price in yen.\n", encoding="utf-8")
+        async with open_lane_host(root) as host:
+            await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context_id)
+            )
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: bool(state.runs)
+                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                what="the request asked again to be answered",
+            )
+    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+
+    (answered,) = _rows(files, "inferences.jsonl")
+    unanswered, again = [
+        prompt for prompt in _prompts(files).values() if prompt["purpose"] == "reply"
+    ]
+    assert (unanswered["inference_id"], unanswered["turn"]) == (
+        again["inference_id"],
+        again["turn"],
+    )
+    assert answered["prompt_message_id"] == again["message_id"]
+    assert [_said(unanswered), _said(again)] == [
+        _said(payload) for payload in inference.received_payloads
+    ]
+    assert "in kroner" in json.dumps(unanswered["messages"])
+    assert "in kroner" not in json.dumps(again["messages"])
+    assert "in yen" in json.dumps(again["messages"])
+
+
+async def test_a_request_recorded_without_its_prompt_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native work from before Perdura recorded prompts still exports."""
+
+    async def unrecorded(*_args: object, **_request: object) -> None:
+        return None
+
+    monkeypatch.setenv(_NATIVE, "1")
+    monkeypatch.setattr(code_inference, "record_inference_prompt", unrecorded)
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ("Three.",)):
+        async with open_lane_host(root) as host:
+            context_id = await personal_context_id(host)
+            await converse(host, context_id, "Add one and two")
+    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+
+    (ended,) = _rows(files, "inferences.jsonl")
+    assert ended["prompt_message_id"] is None
+    assert _NO_PROMPT in _items(_object(files, "manifest.json")["known_missing"])
+
+
+async def test_a_secret_masked_in_the_prompt_record_stays_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(_NATIVE, "1")
+    root = tmp_path / "instance"
+    script = (code_tool_turn("Add.", "1 + 2"), "Noted.")
+    async with scripted_inference(root, monkeypatch, script) as inference:
+        async with open_lane_host(root) as host:
+            context_id = await personal_context_id(host)
+            await converse(
+                host, context_id, f"The key is {SCRIPTED_PROVIDER_API_KEY} today"
+            )
+    assert SCRIPTED_PROVIDER_API_KEY in json.dumps(inference.received_payloads)
+    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+
+    secret = SCRIPTED_PROVIDER_API_KEY.encode()
+    assert secret not in files["canonical/inference_prompts.jsonl"]
+    assert (
+        b"The key is <secret:agent-input> today"
+        in (files["canonical/inference_prompts.jsonl"])
+    )
+    # What the person wrote is kept once, as the message it was.
+    assert {name for name, body in files.items() if secret in body} == {
+        "canonical/chat.jsonl"
+    }
 
 
 async def test_old_steps_and_native_work_are_both_exported(
