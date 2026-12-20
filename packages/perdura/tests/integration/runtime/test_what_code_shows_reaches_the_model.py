@@ -264,16 +264,20 @@ def _show_many_program(times: int) -> str:
     )
 
 
-async def test_images_count_against_the_context_and_end_a_full_inference(
+async def test_images_that_do_not_fit_are_carried_on_after_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each shown image takes room in the request; too many end it as full."""
+    """Images take room in a request; those it cannot hold reach the next one.
 
-    many = _show_many_program(12)
+    Twelve images do not fit the context, so the inference that called the
+    code ends full without sending them. The inference that goes on after
+    Maintenance carries as many as fit and names the rest.
+    """
+
     script: tuple[ScriptedTurn, ...] = (
-        code_tool_turn("Show the photos.", many),
+        code_tool_turn("Show the photos.", _show_many_program(12)),
         "Maintained.",
-        "Done.",
+        "I see them.",
     )
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     with QueuedInferenceServer(script) as inference:
@@ -288,9 +292,59 @@ async def test_images_count_against_the_context_and_end_a_full_inference(
             state = await _all_settled(host, context, 3)
     assert {run.phase for run in state.runs} == {RunPhase.SUCCEEDED}, state.runs
     assert any(is_idle_maintenance(run.invocation) for run in state.runs)
-    # The request the twelve images would have filled was never sent.
-    assert [len(_images(payload)) for payload in inference.received_payloads] == [
-        0,
-        0,
-        0,
-    ]
+    submitted, maintained, continued = inference.received_payloads
+    assert _images(submitted) == []
+    assert _images(maintained) == []
+    carried = _images(continued)
+    assert carried and set(carried) == {_PHOTO_DATA}, json.dumps(continued)[-3000:]
+    assert len(carried) < 12
+    left_out = _left_out(continued)
+    assert left_out["left_out"] == 12 - len(carried)
+    items = left_out["items"]
+    assert isinstance(items, list)
+    assert all(str(item).endswith("photo.png") for item in items)
+
+
+async def test_one_code_run_gives_at_most_twenty_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script: tuple[ScriptedTurn, ...] = (
+        code_tool_turn("Show the photos.", _show_many_program(25)),
+        "I see them.",
+    )
+    async with scripted_inference(
+        tmp_path, monkeypatch, script, model_name=_MODEL
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Show me the photos")
+            state = await _state(host, context)
+    (record,) = state.code_runs.records
+    assert len(record.shown) == 25
+    answered = inference.received_payloads[1]
+    assert _images(answered) == [_PHOTO_DATA] * 20
+    left_out = _left_out(answered)
+    assert left_out["left_out"] == 5
+    items = left_out["items"]
+    assert isinstance(items, list) and len(items) == 5
+
+
+def _left_out(payload: object) -> dict[str, object]:
+    """The note a request carries for shown items it left out."""
+
+    def strings(value: object) -> list[str]:
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, dict):
+            return [text for item in value.values() for text in strings(item)]
+        if isinstance(value, list):
+            return [text for item in value for text in strings(item)]
+        return []
+
+    for text in strings(payload):
+        start = text.find('{"left_out"')
+        if start >= 0:
+            note, _ = json.JSONDecoder().raw_decode(text, start)
+            assert isinstance(note, dict)
+            return note
+    raise AssertionError("no shown item was left out")

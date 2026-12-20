@@ -41,7 +41,7 @@ from perdura.kernel.context.code_run_definitions import (
     continued_inference,
     inference_reply_input,
 )
-from perdura.kernel.context.code_run_shown import code_run_shown, shown_lines
+from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
@@ -222,6 +222,8 @@ _NO_NAMESPACE = AgentDataPlaneNamespaceObservation(
 )
 # What one image takes of the request's budget, in characters.
 MEDIA_CHARS = 4_800
+# Room kept for naming what code showed that did not fit.
+_LEFT_OUT_RESERVE_CHARS = 2_000
 
 
 @dataclass(frozen=True)
@@ -431,6 +433,23 @@ def render_inference_prompt(
         sum(len(part) for part in (system, agent, standing, history, *changing))
         + len(facts.media) * MEDIA_CHARS
     )
+    # What code showed that the input brings and no answered request carried
+    # goes before the tail: as much as fits, in order, and the rest named so
+    # the model can show it again.
+    undelivered = (
+        () if maintenance else undelivered_shown(state, origin.input_message_id)
+    )
+    delivery = shown_delivery(
+        undelivered,
+        media_chars=MEDIA_CHARS,
+        room=None
+        if budget_chars is None
+        else budget_chars - fixed - 400 - _LEFT_OUT_RESERVE_CHARS,
+    )
+    if undelivered:
+        shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
+        changing = (*changing, shown_text)
+        fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
     shown, omitted = _fit_tail(
         tail, fixed=fixed + 400, budget_chars=budget_chars, maintenance=maintenance
     )
@@ -448,7 +467,7 @@ def render_inference_prompt(
         standing=standing,
         history=history,
         volatile=SEGMENT_SEPARATOR.join((tail_text, *changing)),
-        media=facts.media,
+        media=(*facts.media, *delivery.media),
     )
     snapshot = AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
@@ -640,8 +659,6 @@ def _wake_input(
                 "message_id": str(claimed.message_id),
                 "channel_id": str(claimed.channel_id),
             }
-        if shown := code_run_shown(state, settlement):
-            decision["shown"] = shown_lines(shown)
         return decision
     code_run = str(settlement.claim.code_run_id)
     current: dict[str, object] = {
@@ -649,9 +666,6 @@ def _wake_input(
         "outcome": settlement.outcome.value,
         "tail_entry": fact_entry_id(SETTLEMENT_KIND, code_run),
     }
-    if shown := code_run_shown(state, settlement):
-        # Its images and PDF pages follow this input.
-        current["shown"] = shown_lines(shown)
     if settlement.outcome in {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED}:
         current["recent_operations"] = [
             {

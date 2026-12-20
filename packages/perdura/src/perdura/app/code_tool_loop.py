@@ -30,11 +30,7 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunReleased,
     ReleaseCodeRun,
 )
-from perdura.kernel.context.code_run_shown import (
-    code_run_shown,
-    shown_lines,
-    shown_media,
-)
+from perdura.kernel.context.code_run_shown import code_run_shown, shown_delivery
 from perdura.kernel.context.code_run_state import (
     CodeRunNameCollision,
     CodeRunOutcome,
@@ -48,6 +44,7 @@ from perdura.kernel.execution.agent_provider_message import (
     AgentProviderRole,
     required_reasoning,
 )
+from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -284,15 +281,18 @@ def render_code_tool_result(
             }
             for item in settlement.operations
         ]
+    # At most a limit of images; the request that carries this result decides
+    # whether they fit, and an inference that ran full hands them on.
+    delivery = shown_delivery(shown, media_chars=MEDIA_CHARS)
     if shown:
-        body["shown"] = shown_lines(shown)
+        body["shown"] = delivery.view()
     if settlement.progress_limited:
         body["note"] = (
             "Several consecutive CodeRuns made no progress; the code tool is "
             "unavailable for the rest of this turn."
         )
     text = json.dumps(body, ensure_ascii=False)
-    media = shown_media(shown)
+    media = delivery.media
     if not media:
         return text
     return (

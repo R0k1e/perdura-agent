@@ -249,6 +249,8 @@ class CodeRunShown(BaseModel):
     # What was shown, as the model reads it: a file and its media type, or the
     # name of a shown value.
     shown: str = Field(min_length=1)
+    # The shown file, for a file; what to show again to see it.
+    path: str | None = None
     media: MediaRefBlock | None = None
     text: str | None = None
     # Where the next page of a text that did not fit starts.
