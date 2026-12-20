@@ -597,6 +597,8 @@ def _mark_message(
     system_content: str,
     transcript_presentation: str | None,
     marker_budget: int,
+    routing_one_hour: bool,
+    allow_short_ttl: bool,
 ) -> tuple[LLMMessage, int]:
     role = message.get("role")
     content = message["content"]
@@ -612,7 +614,7 @@ def _mark_message(
     if text is None:
         return message, 0
 
-    marked_offsets: set[int] = set()
+    marked_offsets: dict[int, bool] = {}
     for marker in markers:
         if marker.content_characters > len(text):
             if isinstance(content, list):
@@ -647,10 +649,21 @@ def _mark_message(
                 f"kind={marker.kind.value} message_index={marker.message_index} "
                 f"content_characters={marker.content_characters}"
             )
-        marked_offsets.add(marker.content_characters)
+        long_lived = (
+            routing_one_hour and marker.kind is AnthropicCacheBoundaryKind.ROUTING
+        )
+        if allow_short_ttl or long_lived:
+            offset = marker.content_characters
+            marked_offsets[offset] = long_lived or marked_offsets.get(offset, False)
 
     if not marked_offsets or not marker_budget:
         return message, 0
+
+    def control_at(offset: int) -> dict[str, str]:
+        if marked_offsets[offset]:
+            return {"type": "ephemeral", "ttl": "1h"}
+        return {"type": "ephemeral"}
+
     marked = message.copy()
     if isinstance(content, list):
         first_block = content[0]
@@ -660,7 +673,7 @@ def _mark_message(
                 and len(text) in marked_offsets
                 and "cache_control" not in message
             ):
-                marked["cache_control"] = {"type": "ephemeral"}
+                marked["cache_control"] = control_at(len(text))
                 return marked, 1
             return message, 0
         if "cache_control" in first_block:
@@ -669,7 +682,7 @@ def _mark_message(
             if len(text) not in marked_offsets:
                 return message, 0
             marked["content"] = [
-                {**first_block, "cache_control": {"type": "ephemeral"}},
+                {**first_block, "cache_control": control_at(len(text))},
                 *content[1:],
             ]
             return marked, 1
@@ -682,7 +695,7 @@ def _mark_message(
             {
                 "type": "text",
                 "text": text[start:offset],
-                "cache_control": {"type": "ephemeral"},
+                "cache_control": control_at(offset),
             }
         )
         start = offset
@@ -700,6 +713,7 @@ def apply_anthropic_prompt_cache_directive(
     directive: PromptCacheDirective,
     *,
     realize: frozenset[AnthropicCacheBoundaryKind],
+    routing_one_hour: bool = False,
 ) -> tuple[LLMMessage, ...]:
     """Realize the requested, verifiable boundaries at exact Anthropic breakpoints.
 
@@ -717,7 +731,8 @@ def apply_anthropic_prompt_cache_directive(
     Fingerprint mismatches and invalid text-only offsets remain errors.
     `realize` states the caller's route capability. A requested
     `BEFORE_LATEST_ASSISTANT` marker is positional and placed last, into
-    whatever budget the directive boundaries leave.
+    whatever budget the directive boundaries leave. The optional long TTL
+    belongs to the routing marker alone and must precede any short marker.
     """
 
     markers = _requested_cache_markers(directive, realize)
@@ -758,17 +773,23 @@ def apply_anthropic_prompt_cache_directive(
 
     budget = _ANTHROPIC_CACHE_MARKER_LIMIT
     last_long_ttl = -1
-    if any(isinstance(message["content"], list) for message in messages):
-        for index, message in enumerate(messages):
-            content = message["content"]
-            controls: list[object] = [message.get("cache_control")]
-            if isinstance(content, list):
-                controls.extend(block.get("cache_control") for block in content)
-            for control in controls:
-                if isinstance(control, dict):
-                    budget = max(0, budget - 1)
-                    if control.get("ttl") == "1h":
-                        last_long_ttl = index
+    first_short_ttl = len(messages)
+    for index, message in enumerate(messages):
+        ttls = _cache_control_ttls(message)
+        budget = max(0, budget - len(ttls))
+        if "1h" in ttls:
+            last_long_ttl = index
+        if any(ttl != "1h" for ttl in ttls):
+            first_short_ttl = min(first_short_ttl, index)
+    routing_location = (directive.message_index, directive.content_characters)
+    routing_one_hour = (
+        routing_one_hour
+        and directive.message_index < first_short_ttl
+        and all(
+            (marker.message_index, marker.content_characters) >= routing_location
+            for marker in markers
+        )
+    )
 
     recorded_presentation = directive.transcript_presentation
     presentation = (
@@ -787,7 +808,9 @@ def apply_anthropic_prompt_cache_directive(
             system_role=system_role,
             system_content=system_content,
             transcript_presentation=presentation,
-            marker_budget=budget if index > last_long_ttl else 0,
+            marker_budget=budget,
+            routing_one_hour=routing_one_hour,
+            allow_short_ttl=index > last_long_ttl,
         )
         budget -= used
         transformed.append(marked)
@@ -842,9 +865,11 @@ def _mark_before_latest_assistant(
         if "1h" in ttls:
             last_long_ttl = index
     target_index = latest - 1
-    if used >= _ANTHROPIC_CACHE_MARKER_LIMIT or target_index <= last_long_ttl:
+    if used >= _ANTHROPIC_CACHE_MARKER_LIMIT or target_index < last_long_ttl:
         return tuple(messages)
     target = messages[target_index]
+    if target_index == last_long_ttl and target.get("cache_control") is not None:
+        return tuple(messages)
     content = target["content"]
     marked = target.copy()
     ephemeral = {"type": "ephemeral"}
