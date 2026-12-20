@@ -1753,8 +1753,9 @@ class RecordedSandboxSyscallDispatcher:
         Domain grants are already durable rules. An Allow once answer admits
         the resumed call and spends its card; a task answer holds for the
         goal. A resumed call reads them from the card instead of asking
-        again. ``later`` keeps an Allow once for the next call when this one
-        cannot continue. The entries cannot authorize an account.
+        again. ``later`` keeps an Allow once for the Step's next call when
+        this one cannot continue; one a call of code asked for ends with that
+        call. The entries cannot authorize an account.
         """
 
         authorization = operation.authorization
@@ -1789,6 +1790,10 @@ class RecordedSandboxSyscallDispatcher:
                 continue
             entries = body.sandbox_entries_for(answer)
             if later:
+                if answer.decision is ApprovalDecision.APPROVE and isinstance(
+                    operation.origin, CodeRunOperationOrigin
+                ):
+                    continue
                 record_answer_grants(
                     self._approval_grants,
                     str(self._context_id),

@@ -73,6 +73,7 @@ from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
     approval_answer_is_current,
+    code_waits_on_card,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -1101,7 +1102,10 @@ class CommunicationIngressService:
                     str(error),
                     request_reference=_request_reference(envelope),
                 ) from error
-            if sandbox_entries:
+            if sandbox_entries and not (
+                response.decision is ApprovalDecision.APPROVE
+                and code_waits_on_card(context_state, request_message.message_id)
+            ):
                 grants = self._approval_grants
                 if grants is None:
                     raise RuntimeError(

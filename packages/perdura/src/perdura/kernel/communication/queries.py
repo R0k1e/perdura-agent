@@ -444,6 +444,7 @@ def pending_permission_request(
     waits_for_decision: bool | None = None,
     subscription_id: SubscriptionId | None = None,
     without_run: bool = False,
+    among: tuple[MessageId, ...] | None = None,
 ) -> PostedCommunicationMessage | None:
     """Find retained pending authority for exactly one object and level.
 
@@ -453,6 +454,7 @@ def pending_permission_request(
     ``subscription_id`` selects the cards that subscription raised; without
     it, only the cards a Run or code raised. ``without_run`` leaves out a
     Run's cards: code may outlive that Run, and nobody can allow one then.
+    ``among`` limits the search to cards one call already waits on.
     """
     for posted in state.messages:
         content = posted.content
@@ -461,6 +463,7 @@ def pending_permission_request(
             and content.context_id == context_id
             and content.subscription_id == subscription_id
             and not (without_run and content.run_id is not None)
+            and (among is None or posted.message_id in among)
             and isinstance(content.request, ApprovalRequest)
             and content.request.goal_epoch == goal_epoch
             and any(

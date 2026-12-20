@@ -83,6 +83,7 @@ from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     AdmitPermissionApproval,
     ResolveInteraction,
+    cards_of_one_code_call,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -912,6 +913,14 @@ class RunInteractionOperations:
             )
         return ""
 
+    def _own_cards(self, state: ContextState) -> tuple[MessageId, ...] | None:
+        """The cards this call of code waits on; None for a Run, which shares."""
+
+        origin = self.communication.operation_origin
+        if not isinstance(origin, CodeRunOperationSource):
+            return None
+        return cards_of_one_code_call(state, origin.operation_id)
+
     async def _post_authorization(
         self,
         permission: PermissionRequest,
@@ -932,6 +941,9 @@ class RunInteractionOperations:
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             without_run=self.communication.submission is not None,
+            among=self._own_cards(state)
+            if waits_for_decision and always_allow
+            else None,
         )
         if retained is not None and not _authorization_note_missing(
             state,
@@ -977,6 +989,9 @@ class RunInteractionOperations:
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             without_run=submission is not None,
+            among=self._own_cards(self.context.snapshot())
+            if waits_for_decision and always_allow
+            else None,
         )
         if retained is None:
             raise RuntimeError("Permission admission did not retain its requirement")
@@ -1212,6 +1227,7 @@ def _pending_ids(
     blocks: tuple[AuthorizationBlock, ...],
     waits_for_decision: bool,
     without_run: bool,
+    among: tuple[MessageId, ...] | None = None,
 ) -> tuple[MessageId, ...] | None:
     identities: list[MessageId] = []
     for requirement in requirements:
@@ -1223,6 +1239,7 @@ def _pending_ids(
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             without_run=without_run,
+            among=among,
         )
         if posted is None:
             return None
