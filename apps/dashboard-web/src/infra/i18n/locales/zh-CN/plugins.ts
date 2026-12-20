@@ -221,6 +221,8 @@ export const zhCNPlugins = {
     refusedTitle: "这个版本无法使用",
     refusedBody: "当前的 Perdura 版本不再接受它保存的这个插件包，所以它不会在任何地方加载或启用。删除它，然后重新构建或安装。",
     refusedReason: "原因",
+    configurationRefusedTitle: "已保存的配置没有生效",
+    configurationRefusedBody: "当前的 Perdura 版本不接受为这个插件保存的配置。原来的值保留在下面，重新配置后插件才能使用。",
     refusedStatus: "无法使用",
     packageDetails: "插件包详情",
     technicalDetails: "技术详情",

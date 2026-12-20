@@ -335,6 +335,19 @@ class DashboardPluginConfigFieldView(BaseModel):
     configured: bool
 
 
+class DashboardRefusedPluginConfigView(BaseModel):
+    """The configuration a person saved and the shipped Plugin does not accept.
+
+    Its values are in effect nowhere. They stay readable, with the reason, until
+    the Plugin is configured again or a later version accepts them.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    refusal: str
+    values: JsonObject
+
+
 class DashboardPluginConfigViewBase(BaseModel):
     """One owner's configuration, in the one shape every scope answers with.
 
@@ -365,6 +378,7 @@ class DashboardPluginConfigViewBase(BaseModel):
     inherited_sources: tuple[PluginConfigValueSource, ...] = ()
     inheritance_units: tuple[PluginConfigInheritanceUnit, ...] = ()
     removals: tuple[PluginConfigEntryRemoval, ...] = ()
+    refused_configuration: DashboardRefusedPluginConfigView | None = None
 
 
 class DashboardBrowserConfigValuesView(BaseModel):

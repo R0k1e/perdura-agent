@@ -108,12 +108,18 @@ class IMAdapterConfigPort(Protocol):
         self, profile: GatewayProfile
     ) -> IMAccountPermissionIdentity | None: ...
 
+    def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool: ...
 
     def credential_fingerprint(self, profile: GatewayProfile) -> str: ...
 
     @property
     def secret_resolver(self) -> SecretResolverPort: ...
+
+
+class IMAccountNotConfigured(ValueError):
+    """An account is recorded, but no accepted configuration connects it."""
 
 
 class IMIngressPort(Protocol):
@@ -154,6 +160,13 @@ class GatewayProfileCredentialPort(Protocol):
     """
 
     def credential_fingerprint(self, profile: GatewayProfile) -> str: ...
+
+
+@runtime_checkable
+class GatewayProfileConfigurationPort(Protocol):
+    """Optional builder capability: why a profile has nothing to connect with."""
+
+    def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
 
 
 @runtime_checkable
@@ -273,6 +286,9 @@ class RestoredIMAdapterBuilder(IMAdapterBuilder):
             public_base_url=self.public_base_url,
             connection_name=profile.connection_name,
         )
+
+    def missing_configuration(self, profile: GatewayProfile) -> str | None:
+        return self.config.missing_configuration(profile)
 
     def is_enabled(self, profile: GatewayProfile) -> bool:
         return self.config.is_profile_enabled(profile)
@@ -412,6 +428,16 @@ class IMAdapterRuntime(IMTransportControlPort):
     async def _connect_serialized(
         self, profile: GatewayProfile, *, attempts: int
     ) -> None:
+        missing = (
+            self._builder.missing_configuration(profile)
+            if isinstance(self._builder, GatewayProfileConfigurationPort)
+            else None
+        )
+        if missing is not None:
+            # Only a person can configure the account again, so this is stated
+            # on the account and holds back neither the Host nor other accounts.
+            await self._state_not_configured(profile, missing)
+            return
         credentials = (
             self._builder.credential_fingerprint(profile)
             if isinstance(self._builder, GatewayProfileCredentialPort)
@@ -543,6 +569,27 @@ class IMAdapterRuntime(IMTransportControlPort):
                     ),
                 )
             raise
+
+    async def _state_not_configured(
+        self, profile: GatewayProfile, missing: str
+    ) -> None:
+        running = self._live.get(profile.profile_id)
+        if running is not None:
+            await self._close_live(running)
+        self._statuses[profile.profile_id] = GatewayProfileRuntimeStatus.FAILED
+        logger.warning(
+            "[gateway-runtime] profile not configured; skip connect "
+            "platform={!r} profile={!r} cause={!r}",
+            profile.platform,
+            profile.connection_name,
+            missing,
+        )
+        await self._report_failure_safely(
+            profile=profile,
+            generation_id=RuntimeGenerationId(uuid4().hex),
+            stage=GatewayProfileFailureStage.CONNECT,
+            error=IMAccountNotConfigured(missing),
+        )
 
     async def disconnect(self, *, platform: str, name: str) -> JsonObject:
         async with self._profile_lock(platform, name):

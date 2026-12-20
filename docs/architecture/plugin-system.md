@@ -89,13 +89,22 @@ Instance activation, Catalog detail, `man()`, Message metadata, Skill resolution
 guides and UI inventories read those values without executing Plugin modules
 or `register(ctx)`. Editing Builtin source cannot change a running Host; one
 restart adopts a coherent snapshot and persists any changed binding digest
-before recovered Contexts can admit executions. The same start re-pins Context
+before recovered Contexts can admit executions. A Builtin name bound to other
+content keeps the Instance configuration saved for it, with its secret
+references, its credential admissions and the Message that set it, once the
+shipped content accepts every saved value. A saved value that content would
+drop, change or reject is a refusal: the binding still moves, the saved values
+move to `refused_configurations` with the cause, and the Plugin is shown as
+needing configuration. They return to effect when a later release accepts them
+and are dropped when the Plugin is configured again or unbound. Only a Builtin
+hands its configuration on: an installed package keeps its exact digest, and
+other content of it inherits nothing. The same start re-pins Context
 Builtin bindings and revalidates their saved configuration through one canonical
 Context Command before any owner opens. A Context that inherits a re-pinned
 binding keeps its own declaration and credential admission under the new
 digest, including while its workspace is reclaimed. Closing and closed
-Contexts retain the revision that identifies their close cascade. Definition
-loading resolves a Builtin pin by name. The same
+Contexts retain the revision that identifies their close cascade.
+Definition loading resolves a Builtin pin by name. The same
 Command releases a local binding nothing in the running Host answers, a removed
 Builtin or a refused package, as a recorded fact. Old
 Builtins never enter the Catalog and history is not rewritten.
