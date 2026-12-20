@@ -2408,8 +2408,9 @@ class SubscriptionAction(BaseModel):
 
     A file watch asks at registration. A scheduled command asks when one of
     its firings is refused, and the card's items name the refused access.
-    Allow once on it covers that subscription's observations and actions
-    until it is cancelled or the current goal settles.
+    Allow once on a file watch covers that watch's own observations until it
+    is cancelled, also after a restart, and no other read. Allow once on a
+    scheduled command covers the one firing that asked.
     """
 
     model_config = ConfigDict(

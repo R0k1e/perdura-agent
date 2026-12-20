@@ -90,12 +90,21 @@ class _CurrentFilesystem(CurrentRunFilesystem):
         state = await self.runtime.snapshot(run.invocation.context_id)
         if state.run(run.invocation.run_id) != run:
             raise PermissionError("Watch fixture requires its actual Run")
-        roots = self.runtime.filesystem_roots(
-            run.invocation.context_id, run.invocation.run_id
-        )
+        return self._roots(run.invocation.context_id, run.invocation.run_id)
+
+    def context_projection_held(
+        self, configuration: ResolvedContext
+    ) -> ContextFilesystemProjection:
+        self.coordinator.require_held()
+        return self._roots(configuration.lineage[-1].context_id, None)
+
+    def _roots(
+        self, context_id: ContextId, run_id: RunId | None
+    ) -> ContextFilesystemProjection:
+        roots = self.runtime.filesystem_roots(context_id, run_id)
         return ContextFilesystemProjection(
-            context_id=run.invocation.context_id,
-            run_id=run.invocation.run_id,
+            context_id=context_id,
+            run_id=run_id,
             workdir=roots.workspace,
             shared_root=roots.shared,
             user_root=roots.workspace,

@@ -196,7 +196,7 @@ found = [name for name in names["tools"] if resolved(name)]
 _EVERY_ACCOUNT = """\
 documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
 said = {}
-for name in ("browser.create", "suspend", "shell.new_session", "events.webhook"):
+for name in ("browser.create", "suspend", "shell.new_session", "comms.email"):
     first, *rest = name.split(".")
     try:
         target = globals()[first]

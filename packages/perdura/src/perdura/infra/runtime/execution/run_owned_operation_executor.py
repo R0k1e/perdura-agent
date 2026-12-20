@@ -235,7 +235,6 @@ from perdura.infra.runtime.execution.run_event_operations import (
     ContextWebhookSecrets,
     RunEventOperations,
     RunWebhookOperations,
-    WebhookNetworkAdmission,
 )
 from perdura.infra.runtime.execution.run_interaction_operations import (
     InteractionSupportPort,
@@ -432,7 +431,6 @@ class RunOperationServices:
     im_admission: RunIMAdmission
     instance_state: Callable[[], InstanceState]
     settings: SettingsUseCases
-    webhook_network: WebhookNetworkAdmission
     public_base_url: str
     endpoint_limit: int
     deliveries_per_minute: int
@@ -1395,7 +1393,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     settings=self.services.settings,
                     bindings=bindings,
                 ),
-                network=self.services.webhook_network,
                 public_base_url=self.services.public_base_url,
                 endpoint_limit=self.services.endpoint_limit,
                 deliveries_per_minute=self.services.deliveries_per_minute,

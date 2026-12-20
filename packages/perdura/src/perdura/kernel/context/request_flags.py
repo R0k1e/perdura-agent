@@ -67,6 +67,7 @@ from perdura.kernel.run.runtime_projection import (
     narrowest_flags,
     requesting_run,
     run_flags,
+    subscription_flags,
 )
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import (
@@ -251,14 +252,20 @@ def _message(state: ContextState, posted: PostedCommunicationMessage) -> _Source
     return request or (_OWN,)
 
 
-def _code(state: ContextState, code_run_id: CodeRunId | None) -> tuple[RunId, ...]:
+def _code(state: ContextState, code_run_id: CodeRunId | None) -> _Sources:
     record = None if code_run_id is None else state.code_runs.record(code_run_id)
     if record is None:
         return ()
-    return _known(state, requesting_run(state, record.run_id, record.subscription_id))
+    if record.run_id is None and record.subscription_id is not None:
+        return _subscription(state, record.subscription_id)
+    return _known(state, record.run_id)
 
 
-def _call(state: ContextState, operation: OperationRecord | None) -> tuple[RunId, ...]:
+def _runs(sources: _Sources) -> tuple[RunId, ...]:
+    return tuple(item for item in sources if not isinstance(item, RequestFlags))
+
+
+def _call(state: ContextState, operation: OperationRecord | None) -> _Sources:
     if operation is None:
         return ()
     if not isinstance(origin := operation.origin, CodeRunOperationOrigin):
@@ -273,9 +280,12 @@ def _call(state: ContextState, operation: OperationRecord | None) -> tuple[RunId
     )
 
 
-def _subscription(
-    state: ContextState, subscription_id: SubscriptionId
-) -> tuple[RunId, ...]:
+def _subscription(state: ContextState, subscription_id: SubscriptionId) -> _Sources:
+    """The flags the subscription recorded, else those of the Run that registered it."""
+
+    recorded = subscription_flags(state, subscription_id)
+    if recorded is not None:
+        return (recorded,)
     return _known(state, requesting_run(state, None, subscription_id))
 
 
@@ -300,7 +310,7 @@ def _author(state: ContextState, message_id: MessageId) -> RunId | None:
         if posted.sender_endpoint_id != context_endpoint_id(state.record.context_id):
             return None
         if posted.code_run_id is not None:
-            return next(iter(_code(state, CodeRunId(posted.code_run_id))), None)
+            return next(iter(_runs(_code(state, CodeRunId(posted.code_run_id)))), None)
         if isinstance(posted.content, InteractionRequestContent):
             return posted.content.run_id
         return None if posted.origin is None else posted.origin.run_id
@@ -309,7 +319,7 @@ def _author(state: ContextState, message_id: MessageId) -> RunId | None:
         None,
     )
     if delegation is not None:
-        return next(iter(_code(state, delegation.code_run_id)), None)
+        return next(iter(_runs(_code(state, delegation.code_run_id))), None)
     # The receiver alone keeps a message sent to an Agent below; the call that
     # sent it names it in its result.
     return next(
@@ -319,7 +329,7 @@ def _author(state: ContextState, message_id: MessageId) -> RunId | None:
             if operation.result is not None
             and isinstance(value := operation.result.value, dict)
             and value.get("message_id") == str(message_id)
-            for source in _call(state, operation)
+            for source in _runs(_call(state, operation))
         ),
         None,
     )

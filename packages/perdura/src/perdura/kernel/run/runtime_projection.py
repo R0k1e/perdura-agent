@@ -101,6 +101,31 @@ def requesting_run(
     )
 
 
+def subscription_flags(
+    state: ContextState, subscription_id: SubscriptionId
+) -> RequestFlags | None:
+    """The flags a subscription recorded when it was registered, if it did."""
+
+    record = state.events.get(subscription_id)
+    return None if record is None else record.subscription.request_flags
+
+
+def work_flags(
+    state: ContextState,
+    run_id: RunId | None,
+    subscription_id: SubscriptionId | None,
+) -> RequestFlags:
+    """The flags of the request code works for: its submitter's, or those its
+    subscription recorded; the Instance's when it names neither."""
+
+    if run_id is None and subscription_id is not None:
+        recorded = subscription_flags(state, subscription_id)
+        if recorded is not None:
+            return recorded
+    requested = requesting_run(state, run_id, subscription_id)
+    return RequestFlags() if requested is None else run_flags(state.run(requested))
+
+
 def submitting_request(
     state: ContextState, submission: CodeRunSubmission
 ) -> RunId | None:
@@ -120,10 +145,10 @@ def code_run_security(
     record = state.code_runs.record(submission.code_run_id)
     if record is not None and record.limit is not None:
         return record.limit.flags
-    run_id = submitting_request(state, submission)
-    if run_id is None:
-        return RequestFlags()
-    return run_flags(state.run(run_id))
+    origin = submission.inference_origin
+    return work_flags(
+        state, None if origin is None else origin.run_id, submission.subscription_id
+    )
 
 
 def submitted_now_security(
@@ -145,10 +170,7 @@ def code_call_security(state: ContextState, operation: OperationRecord) -> Reque
     record = _calling_record(state, origin)
     if record.limit is not None:
         return record.limit.flags
-    run_id = requesting_run(state, record.run_id, record.subscription_id)
-    if run_id is None:
-        return RequestFlags()
-    return run_flags(state.run(run_id))
+    return work_flags(state, record.run_id, record.subscription_id)
 
 
 def narrower_sandbox(

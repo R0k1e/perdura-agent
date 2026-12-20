@@ -199,15 +199,16 @@ def permission_action_lines(
             (
                 f"Scheduled command: {action.subscription or action.target}",
                 f"Command: {action.target}",
-                "Allow once covers this scheduled command until it is cancelled "
-                "or the task ends.",
+                "Allow once covers this firing of the scheduled command and no "
+                "later one.",
             )
         )
     if isinstance(action, SubscriptionAction):
         return "\n".join(
             (
                 f"Watch: {action.target}",
-                "Allow once covers this watch until it is cancelled or the task ends.",
+                "Allow once covers the firings of this watch until it is cancelled, "
+                "and no other read.",
             )
         )
     runs_as = (
