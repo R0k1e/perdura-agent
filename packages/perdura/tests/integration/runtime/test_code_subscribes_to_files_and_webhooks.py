@@ -7,10 +7,12 @@ webhook delivery reaches its function. A watch on a protected folder asks, and
 Allow once covers that watch's firings, also after a restart, and nothing else.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
 from collections.abc import Iterator
+from multiprocessing.connection import Connection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,12 +21,14 @@ import pytest
 from helpers.config_service import build_test_secret_backend
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.sandbox_policy import EscalationKind
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
+    OperationOutcome,
     OperationPhase,
 )
 from perdura.abi.plugin.events import EventSubscriptionOrigin, EventSubscriptionStatus
@@ -32,6 +36,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import SubscriptionAction
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.runtime.execution import run_event_operations
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
@@ -246,6 +251,73 @@ async def test_a_webhook_code_registered_runs_its_function(
     assert json.loads((workspace / "order.json").read_text()) == {"order": "42"}
 
 
+_REGISTER_REFUNDS = """import json
+
+try:
+    endpoint = await events.webhook.register("refunds")
+    said = {"registered": endpoint["endpoint_id"]}
+except Exception as failure:
+    said = {"refused": type(failure).__name__, "why": str(failure)}
+(me.workspace / "refunds.json").write_text(json.dumps(said))
+said"""
+
+
+async def _turn_the_network_off(host: LaneHost) -> None:
+    closed = await host.http.patch(
+        "/ui-api/v1/settings/instance",
+        json={"execution": {"network": False}},
+        headers=headers("network-off", "network-off"),
+    )
+    assert closed.status_code == 200, closed.text
+
+
+async def test_a_webhook_registered_after_the_network_is_turned_off_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registration checks the network when it runs, not only once."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    (tmp_path / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
+    turns = (
+        code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS),
+        "Listening.",
+        code_tool_turn("Listen for refunds.", _REGISTER_REFUNDS),
+        "Tried.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Listen for orders")
+            state, _asked = await _settled_code(host, context, 1)
+            assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+
+            await _turn_the_network_off(host)
+            await post_directed_message(host, context, "Listen for refunds")
+            state, asked = await _settled_code(host, context, 2, allow=False)
+            workspace = context_workspace_root(tmp_path, ContextId(context))
+            said = json.loads((workspace / "refunds.json").read_text())
+            endpoints = [
+                record.config.name
+                for record in host_server_state(
+                    host.app
+                ).services.runtime.state.webhooks.endpoints
+            ]
+    assert "registered" not in said, said
+    assert endpoints == ["orders"]
+    # The record states why: the network, refused or declined on its card.
+    refused = [
+        operation
+        for operation in state.operations.operations
+        if str(operation.request.name) == "webhook.register"
+        and operation.outcome is not OperationOutcome.SUCCEEDED
+    ]
+    assert len(refused) == 1, said
+    assert (
+        "network" in json.dumps(refused[0].model_dump(mode="json"), default=str).lower()
+    ), refused[0]
+    assert len(asked) <= 1
+
+
 @pytest.fixture
 def protected_folder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A folder under a protected home directory, which a watch asks to read."""
@@ -342,13 +414,15 @@ async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
             )
             assert dropped["path"] == "one.txt"
 
-            # Another read of the folder is not the watch: it is refused.
+            # Another read of the folder is not the watch: this grant does not
+            # admit it. Whether the read is refused at once or asks on its own
+            # card (declined here), it reads nothing.
             await post_directed_message(host, context, "Read the drop")
             state, asked = await _settled_code(host, context, 2, allow=False)
-            assert asked == {}
-            assert repr("PermissionError") in [
-                item.value_excerpt for item in state.code_runs.settled
-            ]
+            assert not set(asked) & set(_watch_cards(state, protected_folder))
+            values = [item.value_excerpt for item in state.code_runs.settled]
+            assert repr("dropped while the Host is down") not in values
+            assert repr("PermissionError") in values
 
             # A cancelled watch takes its approval with it: a new one asks.
             await post_directed_message(host, context, "Watch the drops again")
@@ -359,3 +433,92 @@ async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
                 for record in state.events.subscriptions
                 if record.subscription.origin is EventSubscriptionOrigin.AGENT
             ) == [EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.CANCELLED]
+
+
+def _hold_after_the_watch_is_recorded(
+    root: Path, connection: Connection, cut: str
+) -> None:
+    """Register an allowed-once watch, and hold once its record is written.
+
+    The cut stands between the committed registration and the reply to the
+    code, where a Host that dies leaves the call without its outcome.
+    """
+
+    folder = Path(cut)
+
+    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+        turns = (code_tool_turn("Watch the drops.", _watch_the_drops(folder)),)
+        async with scripted_inference(root, monkeypatch, (*turns, "Watching.")):
+            async with open_lane_host(root) as host:
+                context = await permitted_workspace_context(host)
+
+                def hold(_subscription: object) -> object:
+                    hold_host_at_cut(connection, context.encode())
+                    raise AssertionError("The Host is killed at its cut")
+
+                monkeypatch.setattr(run_event_operations, "subscription_row", hold)
+                await post_directed_message(host, context, "Watch the drops")
+                await _settled_code(host, context, 1)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        asyncio.run(run(monkeypatch))
+
+
+async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
+) -> None:
+    """Recovery neither fails on the record, nor asks again, nor grants twice."""
+
+    store = tmp_path / "instance"
+    context = (
+        await kill_host_at_cut(
+            _hold_after_the_watch_is_recorded, store, str(protected_folder)
+        )
+    ).decode()
+    (protected_folder / "one.txt").write_text("dropped after the kill")
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(store, monkeypatch, ("Noted.",) * 8):
+        async with open_lane_host(store) as host:
+            state = await _subscription_ran(host, context, 1, "the drop to fire")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda current: not [
+                    operation
+                    for operation in current.current_operations.operations
+                    if str(operation.request.name) == "event.register_subscription"
+                ],
+                what="the registration to settle",
+            )
+    workspace = context_workspace_root(store, ContextId(context))
+    assert json.loads((workspace / "dropped.json").read_text())["path"] == "one.txt"
+    # One card was asked, before the kill, and no other since.
+    cards = _watch_cards(state, protected_folder)
+    assert len(cards) == 1
+    assert not _asking(state)
+    # The watch holds the one grant its card gave, once.
+    [watch] = [
+        record
+        for record in state.events.subscriptions
+        if record.subscription.origin is EventSubscriptionOrigin.AGENT
+    ]
+    assert watch.status is EventSubscriptionStatus.ACTIVE
+    assert [(item.kind, item.target) for item in watch.subscription.allowed_once] == [
+        (EscalationKind.READ_PROTECTED, str(protected_folder))
+    ]
+    # Recovery settled the call that lost its reply.
+    [registration] = [
+        operation
+        for operation in state.operations.operations
+        if str(operation.request.name) == "event.register_subscription"
+    ]
+    assert registration.phase is OperationPhase.SETTLED
+    # The call that lost its reply is told so; its command is not submitted
+    # again, so no second record can differ from the first.
+    assert registration.outcome is OperationOutcome.OUTCOME_UNKNOWN
+    assert (
+        "fingerprint"
+        not in json.dumps(registration.model_dump(mode="json"), default=str).lower()
+    )
