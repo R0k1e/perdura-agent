@@ -35,7 +35,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId
 
 
@@ -188,13 +188,7 @@ class ContextResidencyCoordinator:
                 await self._secrets.recover_context(context_id)
                 for run in state.runs:
                     if run.phase not in SETTLED_RUN_PHASES:
-                        await self._configurations.prepare_configuration(
-                            run.configuration
-                        )
-                        await self._open_view(
-                            context_id,
-                            self._configurations.runtime_for(run.configuration),
-                        )
+                        await self._prepare_run(context_id, run)
                 if context_id not in self._observers_started:
                     await self._observers.start(context_id)
                     self._observers_started.add(context_id)
@@ -217,6 +211,33 @@ class ContextResidencyCoordinator:
                         summary=f"Context residency could not reconcile ({type(error).__name__})",
                     )
                 )
+
+    async def _prepare_run(self, context_id: ContextId, run: RunRecord) -> None:
+        """Open the view an unfinished Run needs.
+
+        A Run whose Plugins cannot be loaded does not hold its Context back:
+        the Run loop starts and ends that Run with the cause.
+        """
+
+        try:
+            await self._configurations.prepare_configuration(run.configuration)
+        except Exception as error:
+            self._diagnostics.publish(
+                RuntimeDiagnosticDraft(
+                    severity=RuntimeDiagnosticSeverity.ERROR,
+                    code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
+                    occurred_at=time(),
+                    context_id=context_id,
+                    summary=(
+                        "An unfinished Run's Plugins could not be loaded "
+                        f"({type(error).__name__})"
+                    ),
+                )
+            )
+            return
+        await self._open_view(
+            context_id, self._configurations.runtime_for(run.configuration)
+        )
 
     async def _evict_closed_environment(self, context_id: ContextId) -> None:
         """Evict a CLOSED Context's venv once; its install record stays as state.

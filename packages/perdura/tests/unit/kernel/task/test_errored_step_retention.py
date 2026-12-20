@@ -424,7 +424,7 @@ def test_native_error_fact_without_optional_execution_evidence_validates() -> No
     assert decoded.terminal.namespace_manifest_sha256 is None
     registry = _closed_registry()
     assert registry.resolve_current(STEP_EXIT_RECORDED).schema_version == SchemaVersion(
-        1
+        2
     )
     assert (
         registry.decode_payload(STEP_EXIT_RECORDED, SchemaVersion(1), payload)

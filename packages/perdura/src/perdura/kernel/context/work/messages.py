@@ -37,17 +37,6 @@ WORK_MESSAGE_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
     (WORK_CANCELLED, WorkCancelled),
 )
 
-WORK_MESSAGE_DEFINITION_HISTORY: tuple[
-    tuple[MessageName, int, type[BaseModel]],
-    ...,
-] = (
-    (WORK_CREATED, 1, WorkCreated),
-    (WORK_STARTED, 1, WorkStarted),
-    (WORK_UPDATED, 1, WorkUpdated),
-    (WORK_COMPLETED, 1, WorkCompleted),
-    (WORK_CANCELLED, 1, WorkCancelled),
-)
-
 
 def reduce_work_message(state: BaseModel, message: Message) -> WorkState:
     current = require_closed_frozen_model_instance(
@@ -93,7 +82,6 @@ __all__ = [
     "WORK_CANCELLED",
     "WORK_COMPLETED",
     "WORK_CREATED",
-    "WORK_MESSAGE_DEFINITION_HISTORY",
     "WORK_MESSAGE_PAYLOADS",
     "WORK_STARTED",
     "WORK_UPDATED",

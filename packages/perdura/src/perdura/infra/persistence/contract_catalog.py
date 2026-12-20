@@ -517,6 +517,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             contract_patterns=_MESSAGE_LOG_CONTRACT_PATTERNS,
             fixture_patterns=(
                 "packages/perdura/tests/fixtures/persisted/message_log_generation_1/**",
+                "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
             ),
             fixture_versions=(1,),
             schemas=(
@@ -1306,6 +1307,31 @@ MESSAGE_MIGRATION_FIXTURE_VERSIONS: dict[MessageName, tuple[SchemaVersion, ...]]
         SchemaVersion(1),
         SchemaVersion(2),
     ),
+    # One payload of each, in fixtures/persisted/context_messages_1.
+    **{
+        parse_message_name(name): (SchemaVersion(1),)
+        for name in (
+            "context.changed",
+            "event.fired",
+            "event.subscription_registered",
+            "event.subscription_updated",
+            "run.admitted",
+            "run.cancel_requested",
+            "run.failed",
+            "run.pause_requested",
+            "step.exit_recorded",
+            "step.report",
+            "step.started",
+            "syscall.cancelled",
+            "syscall.failed",
+            "syscall.outcome_unknown",
+            "syscall.succeeded",
+            "syscall.timed_out",
+            "work.completed",
+            "work.created",
+            "work.started",
+        )
+    },
 }
 
 

@@ -88,6 +88,8 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_RUN,
+    CONTEXT_RUN_CONFIGURATION,
     CONTEXT_STEP,
 )
 from perdura.kernel.context.definitions import OPEN_CONTEXT
@@ -142,6 +144,8 @@ from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadli
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
@@ -640,6 +644,7 @@ class ContextSupervisor:
                     CONTEXT_PLUGIN_CONFIGURATION.partition,
                     CONTEXT_PLUGIN_DISABLEMENT.partition,
                     CONTEXT_DEFINITION_PIN.partition,
+                    CONTEXT_RUN.partition,
                 ),
             )
         )
@@ -648,6 +653,11 @@ class ContextSupervisor:
         root = materialization.root
         if root is None:
             raise ValueError("Builtin snapshot requires a Context current-state root")
+        unfinished = tuple(
+            run
+            for run in CONTEXT_RUN.payloads(materialization)
+            if run.phase not in SETTLED_RUN_PHASES
+        )
         return ContextBuiltinSnapshot(
             metadata=metadata,
             log_position=root.position,
@@ -658,6 +668,28 @@ class ContextSupervisor:
                 for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
             ),
             definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
+            unfinished_runs=await self._hydrated_runs(context_id, unfinished),
+        )
+
+    async def _hydrated_runs(
+        self, context_id: ContextId, runs: tuple[StoredRun, ...]
+    ) -> tuple[RunRecord, ...]:
+        if not runs:
+            return ()
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(CONTEXT_RUN_CONFIGURATION.partition,),
+            )
+        )
+        configurations = {
+            configuration_ref(item).sha256: item
+            for item in CONTEXT_RUN_CONFIGURATION.payloads(materialization)
+        }
+        return tuple(
+            run.hydrate(configurations[run.configuration_ref.sha256]) for run in runs
         )
 
     async def read_stored_permission_rules(

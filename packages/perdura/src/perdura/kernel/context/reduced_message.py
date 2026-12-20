@@ -12,6 +12,7 @@ from perdura.kernel.context.conversation_projection import (
     settle_awaited_inputs,
 )
 from perdura.kernel.context.execution_input import release_ended_run_carries
+from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.waits import clear_ended_work_waits
 from perdura.kernel.messaging.definition_installation import (
@@ -84,7 +85,7 @@ def finish_context_message(
         current = finish_context_message(
             current,
             position=position,
-            schema_version=SchemaVersion(1),
+            schema_version=context_message_version(view.meta.name),
             message=view,
             definitions=definitions,
         )

@@ -429,9 +429,14 @@ class ContextConversationDispatcher:
                 if is_completed_blocking_approval_reply(current, posted):
                     continue
                 candidates = conversation_candidate_runs(current, posted)
+                # A Context admits one execution at a time: an input that does
+                # not join the admitted one, such as a Maintenance, follows it.
                 if len(candidates) > 1 or (
                     not candidates
-                    and any(run.phase in MUTATING_RUN_PHASES for run in current.runs)
+                    and any(
+                        run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                        for run in current.runs
+                    )
                 ):
                     continue
                 origin = RunCommunicationOrigin(

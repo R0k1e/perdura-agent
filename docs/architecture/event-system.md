@@ -6,9 +6,12 @@ One primitive registers continuing work: a source plus a piece of code.
 await events.subscribe(source, action=None, *, notify="on_failure", name=None) -> EventSubscriptionHandle
 ```
 
-`source` is a timer, a file, a webhook, the end of a WorkItem, or a message
-this Agent receives: `messages(channel=..., sender=..., reply_to=...)` matches
-by equality. `action` is a top-level `async def` taking the occurrence or
+`source` is a timer, the end of a WorkItem, or a message this Agent receives:
+`messages(channel=..., sender=..., reply_to=...)` matches by equality. Code on
+the CodeRun path has no file source, no webhook source and no
+`events.webhook` calls; only a Step registers those. A file or webhook
+subscription a Step or an earlier release registered keeps firing on both
+paths. `action` is a top-level `async def` taking the occurrence or
 message; a lambda, a plain function, a nested function or one whose source
 cannot be read is refused before anything is registered. On a match the Runtime
 submits one CodeRun with `origin=subscription` whose body is
@@ -20,7 +23,13 @@ and the wake table decides whether the model wakes. `notify` sets when the
 action's settlement wakes the model, by default only on failure,
 `needs_decision` or an unknown outcome; the action's return value is written to
 that settlement. There is no message or spawn action: an action that runs a
-program calls `shell` like any other code. The occurrence supplies data; the
+program calls `shell` like any other code. A Host that runs Steps runs actions
+the same way, except that an action's names end with its CodeRun: the Steps own
+the Agent's namespace there, and one may be running. A subscription recorded
+without a goal revision belongs to no goal and goes on after the instructions
+change. A subscription CodeRun that its process did not finish settles as
+`interrupted` with its code in the detail, so the model still reads what the
+firing was to do. The occurrence supplies data; the
 Operations the action calls own validation, permissions, recording and
 results.
 
@@ -29,8 +38,8 @@ A message source claims a received message in the second place of the
 awaiting it and before the wake table. A message an action claimed does not
 wake the model; an action that raises `NeedsDecision` hands the message and its
 reason to the model. Personal subscribes only to messages it receives, which is
-how it routes them by rule, and to the end of its own WorkItems; timer, file
-and webhook sources belong to workspaces and their children. A wait that must resume by itself after a Host
+how it routes them by rule; timer and WorkItem sources belong to workspaces and
+their children, as do the file and webhook subscriptions they hold. A wait that must resume by itself after a Host
 restart subscribes to its answer, such as
 `messages(reply_to=card.id)`, instead of awaiting it in a coroutine.
 
@@ -39,7 +48,9 @@ delivery is reconciled from the existing schedule service. File delivery is
 edge-triggered by at most one watcher per active Context -- the Host's own
 FSEvents stream on macOS and its own inotify watches on Linux -- over the
 Context shared roots, workspaces and named directories requested by
-active Events. Agent Events remain Context-owned after the CodeRun that registered them settles;
+active Events. Agent Events remain Context-owned after the CodeRun that registered them settles,
+and are then observed under the Context's current configuration, so a release that
+changes a Builtin does not end them;
 runtime instruction Events hold a watcher only while the Agent's resident process is live. A Context with
 no active file Event holds no OS watch, and no database, environment,
 step-output, python-values, or memory directory is watched. Generated and vendored trees inside a watched workspace
@@ -48,10 +59,18 @@ of Context state before submitting `record.external_event_fire`. Webhook deliver
 is reconciled through the Instance webhook target state. None of these adapters
 owns a second event envelope, poller, or result store.
 
-A webhook subscription names an endpoint the Instance has registered. An Agent
-registers an endpoint owned by its Context with `events.webhook.register`, lists
-that Context's endpoints with `events.webhook.list`, and removes one with
-`events.webhook.remove`. The register Operation reads the Instance webhook
+An upgraded store can hold two kinds of action the Agent did not write. A
+subscription that used to deliver a text has a function that prints the
+occurrence and raises `NeedsDecision` with that text. A subscription that used
+to run a command is cancelled, and its action prints its schedule and the
+original command; the Context submits one CodeRun, once, that calls these and
+raises `NeedsDecision`, so the Agent can subscribe again or tell the person.
+
+A webhook subscription names an endpoint the Instance has registered. Agent code
+in a Step registers an endpoint owned by its Context with
+`events.webhook.register`, lists that Context's endpoints with
+`events.webhook.list`, and removes one with `events.webhook.remove`; the
+CodeRun path has none of the three. The register Operation reads the Instance webhook
 state before it submits the Context Command and refuses an endpoint id that
 state does not hold, or that another Context owns, as the expected failure
 `WebhookEndpointNotRegistered`, whose error details carry the `endpoint_id`;
@@ -61,9 +80,11 @@ in Instance state until explicitly removed after its active Event subscriptions
 are removed. A webhook firing's `event.fired`
 item states the authority `external`.
 
-The Context retains one default subscription per declared resident-content root,
-reused for the Context's lifetime. The resident process binds that subscription to
-its current paths. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
+On the Step path the Context retains one default subscription per declared
+resident-content root, reused for the Context's lifetime. The resident process
+binds that subscription to its current paths. The CodeRun path registers none
+and does not bind one an earlier Step left, so a change of `AGENTS.md` does not
+reach its Agent. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
 depend on a notification arriving, because macOS FSEvents can drop one under
 filesystem load without saying so. For them the binding compares each declared
 path's own entry, `(st_size, st_mtime_ns)` or absent, on every trigger it

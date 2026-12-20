@@ -11,9 +11,10 @@ from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscription,
     RuntimeEventSourceSpec,
+    SubscriptionId,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
 
 # The one source Personal watches: the messages it receives. Timer, file,
 # webhook and WorkItem sources are continuing work, which belongs to a
@@ -73,9 +74,48 @@ def action_program(action: EventFunctionAction) -> str:
     )
 
 
+# The action a storage upgrade leaves on a subscription it cancelled, because
+# nothing runs what the subscription ran. Calling it prints what that was.
+CANCELLED_COMMAND_ACTION = "perdura_cancelled_command"
+
+
+def cancelled_commands_program(
+    events: EventState,
+) -> tuple[tuple[SubscriptionId, ...], str] | None:
+    """The subscriptions an upgrade cancelled, and code that names them once."""
+
+    cancelled = tuple(
+        (record.subscription.subscription_id, record.subscription.action.code)
+        for record in events.subscriptions
+        if record.cancelled
+        and record.subscription.action is not None
+        and record.subscription.action.name == CANCELLED_COMMAND_ACTION
+    )
+    if not cancelled:
+        return None
+    stated = "".join(
+        f"{code.rstrip()}\nawait {CANCELLED_COMMAND_ACTION}(None)\n"
+        for _, code in cancelled
+    )
+    request = (
+        f"An update cancelled {len(cancelled)} event subscription(s) of yours, "
+        "because a subscription no longer runs a command by itself. The output "
+        "of this code names each one with its schedule and its original "
+        "command; events.list_subscriptions() keeps them under status "
+        "'cancelled'. Subscribe again, with an async action function that runs "
+        "the command, for each one still wanted, or tell the person."
+    )
+    return (
+        tuple(subscription_id for subscription_id, _ in cancelled),
+        f"{stated}raise NeedsDecision({request!r})\n",
+    )
+
+
 __all__ = [
+    "CANCELLED_COMMAND_ACTION",
     "PERSONAL_EVENT_SOURCES",
     "action_program",
+    "cancelled_commands_program",
     "refuse_personal_source",
     "subscription_list_row",
     "subscription_row",

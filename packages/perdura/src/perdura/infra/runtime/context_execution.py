@@ -35,7 +35,10 @@ from perdura.abi.plugin.events import (
     MessageEventValue,
     event_task_argument,
 )
-from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    provider_stop_marked,
+)
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -83,6 +86,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     CodeRunClaim,
+    CodeRunOrigin,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunStillRunning,
@@ -96,7 +100,10 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.events.registration import action_program
+from perdura.kernel.context.events.registration import (
+    action_program,
+    cancelled_commands_program,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
@@ -107,6 +114,7 @@ from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
@@ -184,6 +192,7 @@ from perdura.kernel.run.failure import (
     InferenceRequestFailed,
     RunFailure,
     RunFailureClaimOrigin,
+    RunPluginsUnavailable,
 )
 from perdura.kernel.run.fault_policy import (
     RunChildFaultStage,
@@ -268,6 +277,8 @@ class ExecutionConfigurations(Protocol):
     async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy: ...
 
     async def require_context_access(self, context_id: ContextId) -> None: ...
+
+    async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
 
 
 class RunRuntimeFactory(Protocol):
@@ -858,6 +869,16 @@ class ContextRunLoop:
                 self._admission_scope = None
         return not self._stopping
 
+    async def _prepare_plugins(self, run: RunRecord) -> None:
+        """Load the Plugins this Run is pinned to, or state why it cannot go on."""
+
+        try:
+            await self._configurations.prepare_configuration(run.configuration)
+        except (LookupError, ValueError) as error:
+            raise RunPluginsUnavailable(
+                f"The Plugins of this Run could not be loaded: {error}"
+            ) from error
+
     async def _start(self, run: RunRecord) -> None:
         if not await self._require_admission():
             return
@@ -1019,16 +1040,12 @@ class ContextRunLoop:
         """The Inbox input one queued Run answers; every wake is one.
 
         A message, a CodeRun settlement, a handle or child result and a
-        cross-Agent message all reach the model the same way.
+        cross-Agent message all reach the model the same way. A Run that
+        recovers another one answers the input that one was started for.
         """
 
         invocation = run.invocation
-        communication = invocation.communication_origin
-        input_id = (
-            invocation.wake_message_id
-            if communication is None
-            else communication.message_id
-        )
+        input_id = state.original_invocation(run).input_message_id
         if input_id is None:
             return None
         if (
@@ -1078,6 +1095,15 @@ class ContextRunLoop:
                 raise ValueError(
                     "Inference returned without settling its queued execution"
                 )
+        except ProviderRequestStopped:
+            # The Host stop ended the model request. The Run stays queued, and
+            # the next start asks the model again.
+            logger.info(
+                "[context-execution] host stop left a queued inference "
+                "context_id={} run_id={}",
+                self.context_id,
+                run.invocation.run_id,
+            )
         except Exception as error:
             current = await self._contexts.current(self.context_id)
             if current.run(run.invocation.run_id).phase in SETTLED_RUN_PHASES:
@@ -1137,6 +1163,7 @@ class ContextRunLoop:
             # is being prepared. Its File policy is frozen from the same
             # snapshot as the Step, so a concurrent edit is prepared again from
             # the current record instead of failing the Run.
+            await self._prepare_plugins(run)
             for preparation in range(_STEP_PREPARATION_ATTEMPTS):
                 filesystem = await self._filesystem(run)
                 current = await self._snapshot()
@@ -1460,6 +1487,11 @@ class ContextRunLoop:
                 if len(queued) != 1:
                     raise ValueError("A Context admits one execution at a time")
                 selected = queued[0]
+                try:
+                    await self._prepare_plugins(selected)
+                except RunPluginsUnavailable as error:
+                    await self._fail(selected, error)
+                    return None
                 execute = self._execute_inference
                 origin = (
                     None if execute is None else self._inference_origin(state, selected)
@@ -1498,6 +1530,7 @@ class ContextRunLoop:
         if run.phase is RunPhase.PAUSING:
             return None
         try:
+            await self._prepare_plugins(run)
             await self._admit_step(state, run)
         except Exception as error:
             await self._fail(run, error)
@@ -1685,6 +1718,21 @@ class ContextRunLoop:
         *,
         namespace: AgentDataPlaneNamespaceObservation | None = None,
     ) -> None:
+        if settlement.outcome is CodeRunOutcome.INTERRUPTED:
+            state = await self._contexts.current(self.context_id)
+            submission = state.code_runs.submission(settlement.claim.code_run_id)
+            if (
+                submission is not None
+                and submission.origin is CodeRunOrigin.SUBSCRIPTION
+            ):
+                # The model submitted no such code in its work, so only this
+                # says what the firing was to do.
+                settlement = settlement.model_copy(
+                    update={
+                        "detail": f"{settlement.detail}. Its code was:\n"
+                        f"{submission.canonical_code}"
+                    }
+                )
         command_id = code_run_settlement_command_id(settlement.claim.claim_id)
         message_id = derive_message_id(command_id, 0)
         await self._submit_retry(
@@ -1747,6 +1795,50 @@ class ContextRunLoop:
         )
         return True
 
+    async def _name_cancelled_commands(self, state: ContextState) -> None:
+        """Tell the Agent once which subscriptions a storage upgrade cancelled."""
+
+        cancelled = cancelled_commands_program(state.events)
+        if cancelled is None:
+            return
+        subscription_ids, program = cancelled
+        command_id = CommandId(
+            derive_intent_digest(
+                "event.cancelled-commands",
+                str(self.context_id),
+                *map(str, subscription_ids),
+            )
+        )
+        code_run_id, _ = code_run_id_forms(command_id)
+        if (
+            state.code_runs.submission(code_run_id) is not None
+            or state.code_runs.settlement(code_run_id) is not None
+        ):
+            return
+        message_id = derive_message_id(CommandId(str(code_run_id)), 0)
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=SUBMIT_CODE_RUN,
+                data=SubmitCodeRun(
+                    message_id=message_id,
+                    occurred_at=self._clock(),
+                    source=_SOURCE,
+                    submission=CodeRunSubmission(
+                        code_run_id=code_run_id,
+                        context_id=self.context_id,
+                        canonical_code=program,
+                        inputs=CodeRuntimePreparation(
+                            args=PythonValueGraph(payload=dump_namespace({}))
+                        ),
+                        goal_revision=state.code_runs.goal_revision.value,
+                        title="Name the event subscriptions an update cancelled",
+                    ),
+                ),
+            ),
+            required_message_id=message_id,
+        )
+
     async def enqueue_event_code(
         self, state: ContextState, *, after: LogPosition
     ) -> LogPosition:
@@ -1755,12 +1847,15 @@ class ContextRunLoop:
             for record in state.events.subscriptions
             if not record.cancelled
             and record.hold is None
-            and (record.code_goal_revision or 0) == state.code_runs.goal_revision.value
+            and record.code_goal_revision in {None, state.code_runs.goal_revision.value}
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.owner_context_id == self.context_id
             and record.subscription.action is not None
         }
-        if not subscriptions or state.record.paused:
+        if state.record.paused:
+            return after
+        await self._name_cancelled_commands(state)
+        if not subscriptions:
             return after
         admitted = {item.code_run_id for item in state.code_runs.pending} | {
             item.claim.code_run_id for item in state.code_runs.settled
@@ -1995,6 +2090,12 @@ class ContextRunLoop:
                 settlement = settlement.model_copy(
                     update={"detail": active.cancellation_detail}
                 )
+            if self._execute_inference is None:
+                # Steps own the Agent's namespace on this Host, and one may be
+                # running: this CodeRun's names end with it, and the next
+                # process starts from the namespace the Steps left.
+                settlement = settlement.model_copy(update={"namespace_commit": None})
+                self._code_residency_broken = True
             with anyio.CancelScope(shield=True):
                 if settlement.outcome in {
                     CodeRunOutcome.FAILED,

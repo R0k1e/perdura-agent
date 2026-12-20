@@ -368,11 +368,12 @@ def _current_input(
     """The input this inference took, shaped by what kind of input it is."""
 
     current: dict[str, object]
+    answered = state.original_invocation(run)
     original = inference_reply_input(
         state,
         origin.input_message_id if conversation_anchor is None else conversation_anchor,
     )
-    if run.invocation.communication_origin is not None:
+    if answered.communication_origin is not None:
         if original is not None:
             # Its text is in the tail, under the same message id.
             current = {
@@ -388,7 +389,7 @@ def _current_input(
         current = _wake_input(state, origin)
     if (
         conversation_anchor is not None
-        and run.invocation.communication_origin is None
+        and answered.communication_origin is None
         and original is not None
     ):
         current["conversation"] = {

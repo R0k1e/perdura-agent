@@ -306,9 +306,14 @@ untouched. The writer packs a payload as it stores it. The third
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
 timeouts and wait-boundary refusals lose those fields; work and suspend
 deadline schedules and Operations started by an event `spawn` action are
-removed; a subscription's `msg` action is removed, so each firing wakes the
-owner's model, and a subscription with a `spawn` or `code` action is kept
-cancelled without its action. It reads each payload unpacked and writes it back
+removed. The `msg` action of an Agent's subscription becomes a function that
+raises `NeedsDecision` with the text, and the Runtime's own watches lose
+theirs. A live subscription with a `spawn` or `code` action is cancelled with
+its pending timer; its action becomes a function that prints the original, from
+which the Context tells its Agent once. An Inbox
+frame takes the current shape of its Message; a frame about a removed wait goes
+with its deliveries, and the settlement of an event `spawn` command is no longer
+a conversation input. The step reads each payload unpacked and writes it back
 packed, and the log is again untouched. Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
@@ -320,7 +325,15 @@ Each Host-produced asynchronous Handle retains its exact Host invoking operation
 Agent requests explicitly have no such source fact; public
 operation projections exclude it. File subscriptions retain their canonical filesystem
 source, and permission rules retain canonical objects and levels.
-Apart from the adjacent revision steps there is no old-shape reader or backfill. The one value
+The log keeps its rows, so the adjacent revision steps and the migration chain of
+each `MessageDefinition` are the only readers of an old shape. A Message whose
+first version could state a removed mechanism has schema version 2, and its chain
+(`kernel/context/message_migrations.py`) reads a version 1 payload as version 2.
+A fact about a removed mechanism and nothing else, such as a registered WorkItem
+wait, has no current form: typed readers pass over it and fill their page with
+the rows after it, and the raw-history contract still returns it. The payload
+tags of Steps that settled a WorkItem wait and the base64 Operation result codec
+are also read and never written. The one value
 judged per record is a Catalog package's stored manifest, which is portable
 Agent Plugins JSON: a manifest the running build's model rejects refuses only
 that package, and the store opens (see [Plugin system](plugin-system.md)).
@@ -359,7 +372,7 @@ page owns when a snapshot is taken, restored and removed.
 Message history is immutable evidence. A Context owner first assembles current
 state, installs definitions for its current live bindings and nonterminal executions,
 then validates history before publishing its Actor. Rows with an installed
-definition receive typed validation; a Plugin row whose package is no longer
+definition receive typed validation in their own schema version; a Plugin row whose package is no longer
 installed receives envelope and JSON validation through the raw-history
 contract. That check does not reduce history into state. A CodeRun record,
 including its canonical code, belongs to its CodeRun partition. Current-state

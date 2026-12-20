@@ -494,15 +494,15 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
             pin.name == PluginName("email") and pin.content_digest == first_digest
             for pin in historical_pins
         )
-        # The Run keeps the configuration it was admitted with, an older email
-        # digest; the Builtin resolves by name, so the Context still opens.
+        # The facts recorded before the restart name a configuration with the
+        # older email digest, and it stays readable beside the Run's current one.
         reopened = await second.runtime.snapshot(context_id)
         assert any(
             item.binding is not None
             and item.binding.name == PluginName("email")
             and item.binding.content_digest == first_digest
-            for run in reopened.runs
-            for item in run.configuration.plugins
+            for configuration in reopened.run_configurations()
+            for item in configuration.plugins
         )
         assert set(historical_pins) <= set(reopened.definition_pins)
         second_plugins = second.runtime.state.plugins

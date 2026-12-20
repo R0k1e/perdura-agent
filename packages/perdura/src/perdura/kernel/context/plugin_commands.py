@@ -32,6 +32,7 @@ from perdura.kernel.context.models import (
     ContextPluginConfiguration,
     retain_definition_pins,
 )
+from perdura.kernel.context.resolution import ResolvedContext, with_builtin_bindings
 from perdura.kernel.context.security_commands import (
     ContextSecretChanged,
     apply_context_secret_declaration,
@@ -47,6 +48,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.commands import RecordSyscallSuccess, decide_record_success
 from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
 from perdura.primitive.identities import (
@@ -56,6 +58,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
+    RunId,
     SchemaVersion,
 )
 from perdura.primitive.json import canonical_json
@@ -109,6 +112,32 @@ class ContextBuiltinPluginUpgrade(BaseModel):
     configuration: ContextPluginConfiguration | None = None
 
 
+class RunBuiltinReplacement(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    old_binding: PluginBinding
+    new_binding: PluginBinding
+
+
+class RunBuiltinPluginUpgrade(BaseModel):
+    """The Builtins one unfinished Run uses from the running release on.
+
+    The Run keeps its other Plugins at the exact packages it was admitted with.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: RunId
+    upgrades: tuple[RunBuiltinReplacement, ...] = ()
+    releases: tuple[PluginBinding, ...] = ()
+
+    @model_validator(mode="after")
+    def _require_a_change(self) -> Self:
+        if not (self.upgrades or self.releases):
+            raise ValueError("Run Builtin upgrade changes no binding")
+        return self
+
+
 class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
     expected_log_position: int = Field(ge=0)
     upgrades: tuple[ContextBuiltinPluginUpgrade, ...] = ()
@@ -117,11 +146,16 @@ class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
     # configuration.
     releases: tuple[PluginBinding, ...] = ()
     inherited_configurations: tuple[ContextPluginConfiguration, ...] = ()
+    runs: tuple[RunBuiltinPluginUpgrade, ...] = ()
+
+    @property
+    def changes_declarations(self) -> bool:
+        return bool(self.upgrades or self.releases or self.inherited_configurations)
 
     @model_validator(mode="after")
     def _require_a_change(self) -> Self:
-        if not (self.upgrades or self.releases or self.inherited_configurations):
-            raise ValueError("Builtin Plugin upgrade changes no declaration")
+        if not (self.changes_declarations or self.runs):
+            raise ValueError("Builtin Plugin upgrade changes no binding")
         return self
 
 
@@ -206,7 +240,9 @@ def apply_context_plugin_edit(
     ):
         raise ContextCommandRefused("Context is not open for Plugin edits")
     declarations = record.declarations
+    changes_declarations = True
     if isinstance(payload, ContextBuiltinPluginsUpgraded):
+        changes_declarations = payload.changes_declarations
         if payload.expected_log_position != context.log_position:
             raise ContextCommandRefused("Builtin Plugin upgrade log position is stale")
         changed = _upgraded_builtin_declarations(context, payload, message_id)
@@ -312,11 +348,20 @@ def apply_context_plugin_edit(
         model_type=ContextDeclarations,
         location="context.plugin.declarations",
     )
+    if isinstance(payload, ContextBuiltinPluginsUpgraded):
+        context = _with_run_builtins(context, payload.runs, message_id)
     return context.model_copy(
         update={
             "definition_pins": retain_definition_pins(
                 context.definition_pins,
-                tuple(item.new_binding for item in payload.upgrades)
+                tuple(
+                    item.new_binding
+                    for upgrades in (
+                        payload.upgrades,
+                        *(run.upgrades for run in payload.runs),
+                    )
+                    for item in upgrades
+                )
                 if isinstance(payload, ContextBuiltinPluginsUpgraded)
                 else (payload.binding,)
                 if isinstance(payload, ContextPluginBound)
@@ -327,12 +372,62 @@ def apply_context_plugin_edit(
                     # Closing and closed revisions identify the archive cascade
                     # and its reclaim receipt until the Context is reopened.
                     "revision": record.revision
-                    + (record.lifecycle is ContextLifecycle.OPEN),
+                    + (
+                        changes_declarations
+                        and record.lifecycle is ContextLifecycle.OPEN
+                    ),
                     "declarations": validated,
                 }
             ),
         }
     )
+
+
+def _with_run_builtins(
+    context: ContextState,
+    upgrades: tuple[RunBuiltinPluginUpgrade, ...],
+    message_id: MessageId,
+) -> ContextState:
+    """Give each named unfinished Run the reviewed Builtin bindings."""
+
+    if not upgrades:
+        return context
+    by_run = {item.run_id: item for item in upgrades}
+    if len(by_run) != len(upgrades) or any(
+        context.run(run_id).phase in SETTLED_RUN_PHASES for run_id in by_run
+    ):
+        raise ContextCommandRefused(
+            "Builtin Plugin upgrade requires distinct unfinished Runs"
+        )
+    changed: dict[RunId, ResolvedContext] = {}
+    for run_id, item in by_run.items():
+        configuration = context.run(run_id).configuration
+        bound = {
+            plugin.name: plugin.binding
+            for plugin in configuration.plugins
+            if plugin.binding is not None
+        }
+        replaced = (*(entry.old_binding for entry in item.upgrades), *item.releases)
+        if (
+            len({binding.name for binding in replaced}) != len(replaced)
+            or any(bound.get(binding.name) != binding for binding in replaced)
+            or any(
+                entry.new_binding.name != entry.old_binding.name
+                or entry.new_binding.binding_message_id != message_id
+                for entry in item.upgrades
+            )
+        ):
+            raise ContextCommandRefused(
+                "Run Builtin upgrade does not match its exact bindings"
+            )
+        changed[run_id] = with_builtin_bindings(
+            configuration,
+            replacements={
+                entry.old_binding: entry.new_binding for entry in item.upgrades
+            },
+            released=frozenset(binding.name for binding in item.releases),
+        )
+    return context.with_run_configurations(changed)
 
 
 def _upgraded_builtin_declarations(

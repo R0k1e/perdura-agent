@@ -83,6 +83,7 @@ from perdura.kernel.context.models import (
     ContextMetadata,
     ContextRecord,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.work.publications import ResultStore
@@ -713,6 +714,7 @@ class _CurrentFields(TypedDict):
     workspace_grants: tuple[AlwaysAllowEntry, ...]
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
+    superseded_run_configurations: tuple[ResolvedContext, ...]
     namespace_head: NamespaceLineageEntry | None
     conversation: ConversationLineage
     run_names: tuple[RunNameEntry, ...]
@@ -772,7 +774,8 @@ def _current_fields(
         for config in CONTEXT_RUN_CONFIGURATION.payloads(materialization)
     }
     stored_runs = CONTEXT_RUN.payloads(materialization)
-    if configurations.keys() != {run.configuration_ref.sha256 for run in stored_runs}:
+    named = {run.configuration_ref.sha256 for run in stored_runs}
+    if not named <= configurations.keys():
         raise ValueError("Persisted Run configurations must match their Run references")
     claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
     return {
@@ -792,6 +795,9 @@ def _current_fields(
         "runs": tuple(
             run.hydrate(configurations[run.configuration_ref.sha256])
             for run in stored_runs
+        ),
+        "superseded_run_configurations": tuple(
+            config for digest, config in configurations.items() if digest not in named
         ),
         "namespace_head": _namespace_head(materialization),
         "conversation": _conversation(materialization),

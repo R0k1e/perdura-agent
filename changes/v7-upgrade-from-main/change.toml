@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-upgrade-from-main"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member makes an Instance written by main open and continue on the new Runtime."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "f349d123d712699bef1eca0d38745c60322680ee" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Agent of an Instance written by main opens on the new Runtime, including one stopped while a Run was executing and one with an event subscription in the retired message form."
+acceptance = ["A store written by main in each stop state opens, keeps its records readable and answers a new message.", "An old subscription still reaches its Agent when its event occurs."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Run that was queued or executing when the Host stopped goes on or settles with a stated cause after the builtin Plugins changed, and never stays open in silence."
+acceptance = ["After a restart with changed builtin Plugins the queued message is answered, on both execution paths."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing storage migration, subscription and Plugin pin owners"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Write stores with an unmodified main build in each stop state and open them on this branch, then convert the retired forms at the existing migration owner."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Reproduce the silent queued Run with changed builtin Plugins and resolve its definitions at the existing pin owner."

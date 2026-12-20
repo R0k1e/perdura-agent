@@ -111,6 +111,10 @@ from perdura.kernel.context.lifecycle_commands import (
 from perdura.kernel.context.maintenance_history import (
     maintained_history_message,
 )
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     CONVERSATION_INPUT_ASSIGNED,
@@ -966,7 +970,8 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
             name=RUN_ADMITTED,
             scope=MessageScope.CONTEXT,
             payload=RunAdmitted,
-            schema_version=SchemaVersion(1),
+            schema_version=context_message_version(RUN_ADMITTED),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(RUN_ADMITTED),
             reducer=reduce_context_message,
         ),
     )

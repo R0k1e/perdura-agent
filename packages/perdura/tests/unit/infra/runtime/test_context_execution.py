@@ -3187,6 +3187,62 @@ async def test_code_that_settles_after_a_goal_revision_names_the_revision(
     assert (settled.outcome, settled.detail) == (CodeRunOutcome.CANCELLED, cause)
 
 
+async def test_an_event_whose_process_cannot_start_still_tells_the_model_its_code(
+    tmp_path: Path,
+) -> None:
+    code = "raise NeedsDecision('Summarize the mail')"
+
+    @asynccontextmanager
+    async def refuse(
+        submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[CallbackCodeRuns]:
+        del submission, file_policy
+        raise OSError("No process can start")
+        yield  # pragma: no cover
+
+    async with _context(tmp_path) as contexts:
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("submit-event-code"),
+                name=SUBMIT_CODE_RUN,
+                data=SubmitCodeRun(
+                    message_id=MessageId("event-code-submitted"),
+                    occurred_at=_now(),
+                    source=_SOURCE,
+                    submission=CodeRunSubmission(
+                        code_run_id=CodeRunId("event-code"),
+                        context_id=_OWNER,
+                        canonical_code=code,
+                        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                    ),
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            code_runtime_factory=refuse,
+        ) as supervisor:
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await supervisor.start(_OWNER)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not (await contexts.current(_OWNER)).code_runs.settled:
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+        (settlement,) = (await contexts.current(_OWNER)).code_runs.settled
+    assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+    assert settlement.wakes
+    assert code in settlement.detail
+
+
 @pytest.mark.parametrize("revise_during_startup", [False, True])
 async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     tmp_path: Path,

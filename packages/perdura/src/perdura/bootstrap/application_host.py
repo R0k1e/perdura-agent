@@ -1842,20 +1842,17 @@ async def _open_instance_runtime_capabilities(
                     bootstrap=bootstrap,
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     directory=lambda: runtime.state.contexts,
-                    code_runtime_factory=(
-                        ContextCodeRuntimeFactory(
-                            python_runtime,
-                            context.runtime.conversations,
-                            ContextCapabilitiesQuery(
-                                python_runtime.configurations,
-                                dashboard_url=dashboard_url,
-                            ),
-                            context.execution_authorities.creation,
-                            CodeRunDownloads(),
-                        )
-                        if code_runtime
-                        else None
+                    code_runtime_factory=ContextCodeRuntimeFactory(
+                        python_runtime,
+                        context.runtime.conversations,
+                        ContextCapabilitiesQuery(
+                            python_runtime.configurations,
+                            dashboard_url=dashboard_url,
+                        ),
+                        context.execution_authorities.creation,
+                        CodeRunDownloads(),
                     ),
+                    runs_inferences=code_runtime,
                 )
                 context_shell = ContextShellExecutor(
                     runtime=context.runtime,

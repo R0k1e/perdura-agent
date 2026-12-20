@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from enum import StrEnum, unique
 from hashlib import sha256
 
@@ -25,6 +26,8 @@ class HistoryBlob(BaseModel):
 
 @unique
 class ResultValueCodec(StrEnum):
+    # Read only: the body is the raw bytes an `entropy.bytes` result returned.
+    ENTROPY_BASE64 = "entropy_base64"
     JSON = "json"
     WRAPPED_RESULT_JSON = "wrapped_result_json"
 
@@ -52,6 +55,8 @@ class ResultValueRef(BaseModel):
         return body
 
     def decode(self, body: bytes) -> JsonValue:
+        if self.codec is ResultValueCodec.ENTROPY_BASE64:
+            return {"data_b64": base64.b64encode(body).decode("ascii")}
         value = _JSON_VALUE.validate_json(body)
         if self.codec is ResultValueCodec.WRAPPED_RESULT_JSON:
             return {

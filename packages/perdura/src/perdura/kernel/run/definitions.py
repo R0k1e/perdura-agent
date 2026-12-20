@@ -7,6 +7,10 @@ from functools import partial
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.change import CONTEXT_CHANGED
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_CANCELLED,
     SCHEDULE_REGISTERED,
@@ -51,7 +55,7 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.reducer import reduce_run_message
-from perdura.primitive.identities import CommandName, SchemaVersion
+from perdura.primitive.identities import CommandName
 from pydantic import BaseModel
 
 START_RUN = CommandName("run.start")
@@ -78,7 +82,8 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
             name=name,
             scope=MessageScope.CONTEXT,
             payload=payload,
-            schema_version=SchemaVersion(1),
+            schema_version=context_message_version(name),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
             reducer=reduce_run_message,
         )
         for name, payload in (
