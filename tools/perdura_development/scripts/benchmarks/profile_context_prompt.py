@@ -43,6 +43,12 @@ EDITS_CONTEXT = (
 # What a cached prefix character costs against an uncached one.
 CACHED_PRICE = 0.1
 _SECTIONS = {
+    "[Capabilities]": "catalog",
+    "[Me]": "me",
+    "[Permissions]": "permissions",
+    "[Instructions]": "instructions",
+    "[Memory]": "memory",
+    "[Now]": "now",
     "[Standing context]": "standing",
     "[Work history]": "history",
     "[Tail]": "tail",
@@ -230,7 +236,11 @@ def _segments_before(text: str) -> dict[str, int]:
 def segments(messages: list[dict[str, object]]) -> dict[str, int]:
     """The characters each segment of one request holds."""
 
-    sizes = {"system": len(_message_text(messages[0]))}
+    system = _message_text(messages[0])
+    protocol, catalog, _ = system.partition("\n\n[Capabilities]\n")
+    sizes = {"system": len(protocol)}
+    if catalog:
+        sizes["catalog"] = len(system) - len(protocol)
     first_turn = next(
         (i for i, item in enumerate(messages) if item["role"] == "assistant"),
         len(messages),

@@ -16,6 +16,12 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
+from perdura.kernel.context.skill.commands import (
+    RUN_SKILL_ACTIVATED,
+    RUN_SKILL_DEACTIVATED,
+    RunSkillActivated,
+    RunSkillDeactivated,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.messaging.definition_installation import (
@@ -71,6 +77,16 @@ def context_input_wakes(
         # read with the next input. A connection that keeps failing would
         # otherwise start a Run for every failure.
         return False
+    if name in (RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED):
+        # A Run's admission activates the Skills it carries on, and that Run
+        # reads them in its prompt. Only a change inside a running Step chain
+        # is news to it.
+        _, change = frame.framed_message(definitions)
+        if (
+            not isinstance(change.data, RunSkillActivated | RunSkillDeactivated)
+            or not state.run(change.data.run_id).step_ids
+        ):
+            return False
     if name == CODE_RUN_SETTLED:
         settlement = CodeRunSettlement.model_validate(frame.payload)
         if (

@@ -157,6 +157,18 @@ async def _search_hits(
     return _ranked_hits(hits, policy=policy, now=now)
 
 
+async def recall_text_memory(
+    text: str,
+    *,
+    runtimes: Mapping[ContextId, MemoryRuntime],
+    policy: MemoryRecallPolicy,
+    now: datetime,
+) -> tuple[AgentVisibleMessageMemoryHit, ...]:
+    """Search what one input says and return its bounded, ranked hits."""
+
+    return await _search_hits(text, runtimes=runtimes, policy=policy, now=now)
+
+
 async def recall_message_memory(
     message: AgentVisibleMessage,
     *,
@@ -242,5 +254,6 @@ __all__ = [
     "MemoryRecallPolicy",
     "recall_agent_visible_message_memory",
     "recall_message_memory",
+    "recall_text_memory",
     "recall_visible_messages_memory",
 ]

@@ -54,6 +54,7 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_provider_message import (
     replayed_call_text,
 )
+from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.profile_config import RetryConfig
 from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
@@ -122,13 +123,16 @@ def _code_tool() -> dict[str, object]:
 
 
 def _sent_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
-    """The characters messages add to a request: their text and call arguments."""
+    """The characters messages add to a request: text, images and call arguments."""
 
     return sum(
         (
             len(message.content)
             if isinstance(message.content, str)
-            else sum(len(str(block.get("text", ""))) for block in message.content)
+            else sum(
+                len(str(block["text"])) if "text" in block else MEDIA_CHARS
+                for block in message.content
+            )
         )
         + sum(len(replayed_call_text(call)) for call in message.tool_calls)
         for message in messages

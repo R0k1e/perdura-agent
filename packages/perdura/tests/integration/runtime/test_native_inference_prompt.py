@@ -112,8 +112,7 @@ async def test_model_text_stays_with_the_agent_and_reaches_no_one(
 )
 def _reply_program(channel_id: str, question_id: str) -> str:
     return (
-        "from perdura.abi.tool.communication_message import send_to_channel\n"
-        f"await send_to_channel({channel_id!r}, 'Forty-two.', "
+        f"await me.get({channel_id!r}).send('Forty-two.', "
         f"reply_to={question_id!r})\n"
         "None"
     )
