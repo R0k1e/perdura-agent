@@ -260,7 +260,9 @@ entry that covers the leaving permits it under both policies. Allow once
 admits the pending call after its card is answered; the awaiting code
 continues in the same call without retrying it. The waiting call occupies no
 inference, and other CodeRuns and inferences proceed. Allow once covers that
-one Operation. A workspace grant is durable state of the requesting
+one Operation. A download or a workspace folder that waits for its card is still
+carried out when the answer arrives after its code ended or the Host restarted.
+A workspace grant is durable state of the requesting
 Context, recorded through its normal records and read from its snapshot. It
 covers the Context's later calls, CodeRuns and subscription firings across
 Host restarts and ends when the Context closes. A child Agent starts with its
