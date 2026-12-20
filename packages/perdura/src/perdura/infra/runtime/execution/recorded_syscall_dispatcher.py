@@ -612,7 +612,7 @@ def syscall_guard_error(
         category=SyscallErrorCategory.TIMEOUT,
         code=SyscallErrorCode(
             "syscall_refused_before_start"
-            if expiry.refused
+            if expiry.budget.refused
             else "syscall_ceiling_expired"
         ),
         summary=expiry.summary,

@@ -292,6 +292,7 @@ async def test_read_returns_bootstrap_and_run_context_values(
     assert "locale" not in values
     assert report["agent_writable"] == [
         "default_model_id",
+        "operation_timeout",
         "user_timezone",
     ]
 

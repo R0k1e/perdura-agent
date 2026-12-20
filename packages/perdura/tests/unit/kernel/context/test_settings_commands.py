@@ -455,6 +455,7 @@ def test_explicit_host_mode_reaches_a_context_that_states_nothing() -> None:
 _EVERY_FIELD_INHERITED = ExecutionSettings(
     default_model_id="host-model",
     user_timezone="UTC",
+    operation_timeout=12.0,
     # access_level and sandbox_mode collapsed into sandbox.
     sandbox=SandboxMode.READ_ONLY,
     approval=ApprovalPolicy.ON_REQUEST,

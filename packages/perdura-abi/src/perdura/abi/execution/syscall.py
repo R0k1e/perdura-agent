@@ -462,8 +462,12 @@ class OperationCancelled(OperationFailure):
     """The operation was cancelled before it produced a value."""
 
 
-class OperationTimedOut(OperationFailure):
-    """The operation exceeded its deadline before producing a value."""
+class OperationTimedOut(OperationFailure, TimeoutError):
+    """The operation reached its limit before it started, so nothing ran.
+
+    It is the standard ``TimeoutError`` too, so code that catches a timeout
+    catches it. One stopped while it ran is ``OperationOutcomeUnknown``.
+    """
 
 
 class OperationOutcomeUnknown(OperationFailure):

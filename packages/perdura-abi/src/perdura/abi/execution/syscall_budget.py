@@ -78,6 +78,32 @@ _CEILING_SECONDS: dict[SyscallCeiling, float | None] = {
 }
 
 
+def operation_limit_seconds(
+    ceiling: SyscallCeiling,
+    *,
+    stated: float | None = None,
+    setting: float | None = None,
+) -> float | None:
+    """How long one call may run: the first stated of three limits.
+
+    The call's own `timeout=` comes first, then the Agent's
+    `operation_timeout` setting, then the default the tool declares with its
+    class. A class without a number of its own -- `LOCAL` and `STEP` -- carries
+    no wall clock, so only the call's own `timeout=` bounds it. The Runtime
+    sets a floor and no ceiling: a stated limit below `MIN_SECONDS` is raised
+    to it.
+    """
+
+    if stated is not None:
+        return max(MIN_SECONDS, stated)
+    default = ceiling.seconds
+    if default is None:
+        return None
+    if setting is not None:
+        return max(MIN_SECONDS, setting)
+    return default
+
+
 @unique
 class SyscallEnforcement(StrEnum):
     """Who stops a syscall that outlives its budget."""
@@ -94,10 +120,22 @@ class SyscallBudget:
     remaining_seconds: float
     available_seconds: float
     allowed_seconds: float
+    # The limit `operation_limit_seconds` chose, or None when the class's own
+    # number, or none, applies.
+    limit_seconds: float | None = None
 
     @classmethod
-    def of(cls, deadline: LocalDeadline, ceiling: SyscallCeiling) -> SyscallBudget:
-        return cls.at(deadline, ceiling, anyio.current_time())
+    def of(
+        cls,
+        deadline: LocalDeadline,
+        ceiling: SyscallCeiling,
+        *,
+        stated: float | None = None,
+        setting: float | None = None,
+    ) -> SyscallBudget:
+        return cls.at(
+            deadline, ceiling, anyio.current_time(), stated=stated, setting=setting
+        )
 
     @classmethod
     def at(
@@ -105,6 +143,9 @@ class SyscallBudget:
         deadline: LocalDeadline,
         ceiling: SyscallCeiling,
         monotonic_now: float,
+        *,
+        stated: float | None = None,
+        setting: float | None = None,
     ) -> SyscallBudget:
         remaining_seconds = deadline.remaining_seconds(monotonic_now)
         # An idle-only deadline imposes no total wall clock, and Step-admission
@@ -117,7 +158,7 @@ class SyscallBudget:
             if math.isinf(remaining_seconds)
             else remaining_seconds - RESERVE_SECONDS
         )
-        cap = ceiling.seconds
+        cap = operation_limit_seconds(ceiling, stated=stated, setting=setting)
         allowed_seconds = (
             available_seconds if cap is None else min(cap, available_seconds)
         )
@@ -126,6 +167,7 @@ class SyscallBudget:
             remaining_seconds=remaining_seconds,
             available_seconds=available_seconds,
             allowed_seconds=allowed_seconds,
+            limit_seconds=None if cap == ceiling.seconds else cap,
         )
 
     @property
@@ -157,13 +199,13 @@ class SyscallBudget:
     def stated_ceiling_seconds(self) -> int:
         """The ceiling as the Agent is told it, in whole seconds.
 
-        A declared class states its own number, which is the same in every Step,
-        so two uncaught timeouts of one call carry one signature. The `LOCAL`
-        and `STEP` classes have no number of their own: what they state is what
-        this Step allowed.
+        A declared class states its own number, and a stated limit its own,
+        which is the same in every Step, so two uncaught timeouts of one call
+        carry one signature. The `LOCAL` and `STEP` classes have no number of
+        their own: what they state is what this Step allowed.
         """
 
-        cap = self.ceiling.seconds
+        cap = self.ceiling.seconds if self.limit_seconds is None else self.limit_seconds
         if cap is None:
             return max(0, math.floor(self.allowed_seconds))
         return math.floor(cap)
@@ -177,7 +219,9 @@ class SyscallCeilingScope:
     alone can outlive a one-second ceiling. While such a wait is
     in flight the scope is bounded by what the Step has available instead, and
     when the last overlapping wait ends the ceiling resumes with the time the
-    waits took added back.
+    waits took added back. A wait for a person's decision is not bounded at
+    all: neither the ceiling nor what the Step has available counts it, so a
+    call approved late still has its whole limit.
     """
 
     def __init__(
@@ -191,6 +235,8 @@ class SyscallCeilingScope:
         self._available_deadline = available_deadline
         self._waits = 0
         self._wait_started_at = 0.0
+        self._person_waits = 0
+        self._person_started_at = 0.0
         self._open = True
 
     def close(self) -> None:
@@ -200,22 +246,49 @@ class SyscallCeilingScope:
 
     @contextmanager
     def runtime_record(self) -> Iterator[None]:
+        with self._excluded(person=False):
+            yield
+
+    @contextmanager
+    def person_decision(self) -> Iterator[None]:
+        with self._excluded(person=True):
+            yield
+
+    @contextmanager
+    def _excluded(self, *, person: bool) -> Iterator[None]:
         if not self._open:
             yield
             return
+        now = anyio.current_time()
         if self._waits == 0:
-            self._wait_started_at = anyio.current_time()
-            self._scope.deadline = self._available_deadline
+            self._wait_started_at = now
         self._waits += 1
+        if person:
+            if self._person_waits == 0:
+                self._person_started_at = now
+            self._person_waits += 1
+        self._arm()
         try:
             yield
         finally:
+            now = anyio.current_time()
             self._waits -= 1
-            if self._waits == 0 and self._open:
-                self._ceiling_deadline += anyio.current_time() - self._wait_started_at
-                self._scope.deadline = min(
-                    self._ceiling_deadline, self._available_deadline
-                )
+            if person:
+                self._person_waits -= 1
+                if self._person_waits == 0:
+                    self._available_deadline += now - self._person_started_at
+            if self._waits == 0:
+                self._ceiling_deadline += now - self._wait_started_at
+            if self._open:
+                self._arm()
+
+    def _arm(self) -> None:
+        if self._person_waits:
+            self._scope.deadline = math.inf
+        elif self._waits:
+            self._scope.deadline = self._available_deadline
+        else:
+            self._scope.deadline = min(self._ceiling_deadline, self._available_deadline)
 
 
 _ACTIVE_CEILING: ContextVar[SyscallCeilingScope | None] = ContextVar(
@@ -248,6 +321,18 @@ def syscall_ceiling(
 
 
 @contextmanager
+def outside_the_syscall_ceiling_for_a_person() -> Iterator[None]:
+    """Wait for a person's decision without counting it against the call."""
+
+    ceiling = _ACTIVE_CEILING.get()
+    if ceiling is None:
+        yield
+        return
+    with ceiling.person_decision():
+        yield
+
+
+@contextmanager
 def outside_the_syscall_ceiling() -> Iterator[None]:
     """Run a runtime admission or Actor reply wait outside a provider's ceiling."""
 
@@ -267,6 +352,8 @@ __all__ = [
     "SyscallCeiling",
     "SyscallCeilingScope",
     "SyscallEnforcement",
+    "operation_limit_seconds",
     "outside_the_syscall_ceiling",
+    "outside_the_syscall_ceiling_for_a_person",
     "syscall_ceiling",
 ]

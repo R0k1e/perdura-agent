@@ -16273,6 +16273,18 @@
             ],
             "title": "Network"
           },
+          "operation_timeout": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Timeout"
+          },
           "sandbox": {
             "anyOf": [
               {
