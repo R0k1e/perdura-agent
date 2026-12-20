@@ -131,9 +131,14 @@ from perdura.kernel.communication.transform import (
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
+    InferenceRequestRecorded,
     settled_answers,
 )
-from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunSettlement,
+    InferenceContextFull,
+)
 from perdura.kernel.context.conversation_projection import awaited_message_id
 from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
@@ -203,6 +208,8 @@ def _message_run(message: Message) -> RunId | None:
         return payload.step.run_id
     if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
         return payload.inference_origin.run_id
+    if isinstance(payload, (InferenceRequestRecorded, InferenceContextFull)):
+        return payload.inference_origin.run_id
     return None
 
 
@@ -248,7 +255,10 @@ def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
         }
     if isinstance(payload, CodeRunSettlement):
         return set(payload.unread_answers)
-    if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
+    if (
+        isinstance(payload, (InferenceEnded, InferenceContextFull))
+        and payload.inference_origin is not None
+    ):
         return set(settled_answers(state, payload.inference_origin.input_message_id))
     return set()
 
@@ -280,8 +290,8 @@ def _channel_delivery_updates(
         origin = payload.run.invocation.communication_origin
         if origin is not None:
             affected.add(origin.message_id)
-    if isinstance(payload, (CodeRunSubmitted, InferenceEnded)):
-        # Either can end an Inference, which takes its input in.
+    if isinstance(payload, (CodeRunSubmitted, InferenceEnded, InferenceContextFull)):
+        # Each can end an Inference, which takes its input in.
         if payload.inference_origin is not None:
             affected.add(payload.inference_origin.input_message_id)
     affected.update(_reconsumed_inputs(state, message))

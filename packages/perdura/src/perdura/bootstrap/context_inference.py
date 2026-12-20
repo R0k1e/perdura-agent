@@ -26,6 +26,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
+    continued_inference,
     inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
@@ -213,8 +214,11 @@ class ContextCodeInferenceExecutor:
         )
         goal_revision = state.code_runs.goal_revision.value
         maintenance = is_idle_maintenance(run.invocation)
+        continued = continued_inference(state, origin.input_message_id)
         if maintenance:
             anchor = None
+        elif continued is not None:
+            anchor = continued.conversation_reply_to
         elif state.original_invocation(run).communication_origin is not None:
             # Only the owner's Dashboard and a parent handoff anchor the code
             # this inference submits; any other message is an input like the rest.
@@ -279,6 +283,9 @@ class ContextCodeInferenceExecutor:
             conversation_anchor=anchor,
             inference_origin=origin,
             maintenance=maintenance,
+            budget_chars=_budget_chars(configured, model_id),
+            progress_limit=self.execution.max_steps_without_progress,
+            continues=continued is not None,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

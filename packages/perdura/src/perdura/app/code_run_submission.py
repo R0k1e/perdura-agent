@@ -12,13 +12,18 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider import ModelCompletion, ProviderError
 from perdura.kernel.context.code_run_definitions import (
+    END_FULL_INFERENCE,
     END_INFERENCE,
+    RECORD_INFERENCE_REQUEST,
     SUBMIT_CODE_RUN,
     CodeRunSubmitted,
+    EndFullInference,
     EndInference,
     InferenceEnded,
+    InferenceRequestRecorded,
+    RecordInferenceRequest,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
@@ -48,7 +53,7 @@ from perdura.primitive.identities import (
     OperationId,
     RuntimeComponentId,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 CODE_TOOL_NAME = "code"
 _SOURCE = RuntimeMessageSource(
@@ -91,6 +96,86 @@ class CodeToolArguments(BaseModel):
         if self.progress_reminder == 0:
             return None
         return max(MIN_PROGRESS_REMINDER_SECONDS, self.progress_reminder)
+
+
+class ModelAnswerRejected(ValueError):
+    """An answer that cannot run. Its text is what the model is told."""
+
+
+@dataclass(frozen=True)
+class CodeCall:
+    """The code call an answer makes: its first, with how many more it carried."""
+
+    call_id: str
+    arguments: CodeToolArguments
+    canonical_code: str
+    tree: ast.Module
+    calls_not_run: int
+
+
+_UNFINISHED_ANSWERS = {
+    "length": (
+        "Your answer was cut at the output limit, so nothing in it ran. Do the "
+        "same work in smaller code calls."
+    ),
+    "max_messages": (
+        "Your answer stopped at the provider's item limit, so nothing in it ran. "
+        "Make one code call per answer."
+    ),
+    "content_filter": "The provider withheld this answer, so nothing in it ran.",
+}
+
+
+def require_finished_answer(completion: ModelCompletion) -> None:
+    """Refuse an answer the provider did not finish, with or without a call."""
+
+    problem = _UNFINISHED_ANSWERS.get(completion.finish_reason)
+    if problem is not None:
+        raise ModelAnswerRejected(problem)
+
+
+def calls_not_run(completion: ModelCompletion) -> int:
+    """How many calls follow the one an answer's CodeRun runs."""
+
+    return max(0, len(completion.tool_calls) + len(completion.additional_calls) - 1)
+
+
+def read_code_call(completion: ModelCompletion) -> CodeCall:
+    """The code call an answer makes, or `ModelAnswerRejected` with its error."""
+
+    require_finished_answer(completion)
+    if completion.malformed_call is not None or not completion.tool_calls:
+        raise ModelAnswerRejected(
+            "The arguments of your code call are not valid JSON, so nothing ran."
+        )
+    call = completion.tool_calls[0]
+    if call.name != CODE_TOOL_NAME:
+        raise ModelAnswerRejected(
+            f"There is no tool named {call.name}, so nothing ran. Call "
+            f"{CODE_TOOL_NAME}."
+        )
+    try:
+        arguments = CodeToolArguments.model_validate(call.arguments)
+    except ValidationError as error:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+            for item in error.errors(include_url=False)
+        )
+        raise ModelAnswerRejected(
+            f"The arguments of your code call are invalid, so nothing ran: {problems}"
+        ) from error
+    parsed = parse_agent_code(arguments.code)
+    if parsed.error is not None:
+        raise ModelAnswerRejected(f"Nothing ran: {parsed.error}")
+    if parsed.tree is None or not parsed.tree.body:
+        raise ModelAnswerRejected("Nothing ran: the code holds no statement.")
+    return CodeCall(
+        call_id=call.call_id,
+        arguments=arguments,
+        canonical_code=parsed.canonical_code,
+        tree=parsed.tree,
+        calls_not_run=calls_not_run(completion),
+    )
 
 
 def top_level_write_names(tree: ast.Module) -> tuple[str, ...]:
@@ -187,14 +272,19 @@ class CodeSubmissionReader(Protocol):
 
 @dataclass(frozen=True)
 class RecordedInference:
-    completion: ModelCompletion
+    """What one turn recorded: code it submitted, the end, or a request that
+    did neither. A failed request has no completion."""
+
+    completion: ModelCompletion | None
     receipt: CodeSubmissionReceipt | None
+    request: InferenceRequestRecorded | None = None
 
 
 def _inference_submission_id(
     context_id: ContextId, inference_id: OperationId, turn: int | None = None
 ) -> CommandId:
-    """The one command an inference's turn commits: its end or its code call.
+    """The one command an inference's turn commits: its end, its code call or a
+    request that led to neither.
 
     Turn 0 keeps the identity every single-turn inference used.
     """
@@ -218,7 +308,7 @@ async def read_model_inference(
     turn: int | None = None,
 ) -> RecordedInference | None:
     command_id = _inference_submission_id(context_id, inference_id, turn)
-    # An end record keys its Message by the command slot; a code submission by
+    # An end or a request keys its Message by the command slot; a code submission by
     # its CodeRun identity. Each is stored in the short form or, when recorded
     # before it, in the long one.
     message_id: MessageId | None = None
@@ -241,6 +331,19 @@ async def read_model_inference(
             completion=ModelCompletion.model_validate(fact.provider_completion),
             receipt=None,
         )
+    if isinstance(fact, InferenceRequestRecorded):
+        if (fact.context_id, fact.inference_origin.operation_id) != (
+            context_id,
+            inference_id,
+        ):
+            raise ValueError("Recorded model request does not match the inference")
+        return RecordedInference(
+            completion=None
+            if fact.provider_completion is None
+            else ModelCompletion.model_validate(fact.provider_completion),
+            receipt=None,
+            request=fact,
+        )
     if (
         not isinstance(fact, CodeRunSubmitted)
         or fact.provider_completion is None
@@ -249,8 +352,8 @@ async def read_model_inference(
     ):
         raise ValueError("Recorded code submission does not match the inference")
     completion = ModelCompletion.model_validate(fact.provider_completion)
-    if len(completion.tool_calls) != 1:
-        raise ValueError("Recorded code submission requires one provider call")
+    if not completion.tool_calls:
+        raise ValueError("Recorded code submission requires its provider call")
     arguments = CodeToolArguments.model_validate(completion.tool_calls[0].arguments)
     return RecordedInference(
         completion=completion,
@@ -317,6 +420,105 @@ async def record_inference_end(
         raise ValueError("Inference end returned another command's receipt")
 
 
+async def record_inference_request(
+    writer: CodeSubmissionWriter,
+    *,
+    context_id: ContextId,
+    inference_origin: ContextInferenceOrigin,
+    turn: int,
+    outcome: tuple[ModelCompletion, str] | ProviderError,
+    progress_limit: int,
+    requested_at: OccurredAt,
+    occurred_at: OccurredAt,
+    admission_deadline: LocalDeadline,
+) -> None:
+    """Record a model request that led to no code and no end.
+
+    ``outcome`` is the answer with why it cannot run, or the failure. A
+    request that reached no provider has nothing to record.
+    """
+
+    if isinstance(outcome, ProviderError):
+        if not outcome.calls():
+            return
+        request = InferenceRequestRecorded(
+            context_id=context_id,
+            inference_origin=inference_origin,
+            inference_turn=turn,
+            requested_at=requested_at,
+            failure=outcome.code,
+            calls=outcome.calls(),
+        )
+    else:
+        completion, problem = outcome
+        request = InferenceRequestRecorded(
+            context_id=context_id,
+            inference_origin=inference_origin,
+            inference_turn=turn,
+            requested_at=requested_at,
+            provider_completion=completion.model_dump(mode="json"),
+            problem=problem,
+        )
+    command_id = _inference_submission_id(
+        context_id, inference_origin.operation_id, turn
+    )
+    await writer.submit(
+        context_id,
+        Command(
+            command_id=command_id,
+            name=RECORD_INFERENCE_REQUEST,
+            data=RecordInferenceRequest(
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=occurred_at,
+                source=_SOURCE,
+                request=request,
+                progress_limit=progress_limit,
+            ),
+        ),
+        deadline=admission_deadline,
+    )
+
+
+async def end_full_inference(
+    writer: CodeSubmissionWriter,
+    *,
+    context_id: ContextId,
+    inference_origin: ContextInferenceOrigin,
+    conversation_anchor: MessageId | None,
+    reason: str,
+    occurred_at: OccurredAt,
+    admission_deadline: LocalDeadline,
+) -> None:
+    """End an inference whose context is full and ask for Maintenance.
+
+    Its work is unfinished: the fact is the input of the inference that goes
+    on with it after Maintenance.
+    """
+
+    command_id = CommandId(
+        derive_intent_digest(
+            "inference.end-full", str(context_id), str(inference_origin.operation_id)
+        )
+    )
+    await writer.submit(
+        context_id,
+        Command(
+            command_id=command_id,
+            name=END_FULL_INFERENCE,
+            data=EndFullInference(
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=occurred_at,
+                source=_SOURCE,
+                context_id=context_id,
+                inference_origin=inference_origin,
+                conversation_reply_to=conversation_anchor,
+                reason=reason,
+            ),
+        ),
+        deadline=admission_deadline,
+    )
+
+
 async def submit_model_code(
     writer: CodeSubmissionWriter,
     *,
@@ -334,25 +536,14 @@ async def submit_model_code(
 ) -> CodeSubmissionReceipt:
     """Acknowledge an accepted native call as soon as the Context commits it.
 
+    Raises ``ModelAnswerRejected`` for an answer that cannot run.
     ``conversation_anchor`` is the conversation input the submitting inference
     answers; a handoff from this CodeRun is routed under it.
     """
-    if (
-        completion.finish_reason in {"length", "content_filter", "max_messages"}
-        or completion.malformed_call is not None
-        or completion.additional_calls
-        or len(completion.tool_calls) != 1
-    ):
-        raise ValueError("Code submission requires one complete native tool call")
+    call = read_code_call(completion)
+    args = call.arguments
     if inference_origin is not None and inference_origin.operation_id != inference_id:
         raise ValueError("Code submission must use its originating inference identity")
-    call = completion.tool_calls[0]
-    if call.name != CODE_TOOL_NAME:
-        raise ValueError("Expected the code submission tool")
-    args = CodeToolArguments.model_validate(call.arguments)
-    parsed = parse_agent_code(args.code)
-    if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
-        raise ValueError(parsed.error or "Code submission requires executable Python")
 
     arguments: dict[str, object] = {}
     command_id = _inference_submission_id(context_id, inference_id, turn)
@@ -373,7 +564,7 @@ async def submit_model_code(
                 submission=CodeRunSubmission(
                     code_run_id=code_run_id,
                     context_id=context_id,
-                    canonical_code=parsed.canonical_code,
+                    canonical_code=call.canonical_code,
                     inputs=CodeRuntimePreparation(
                         args=PythonValueGraph(payload=dump_namespace(arguments))
                     ),
@@ -381,7 +572,7 @@ async def submit_model_code(
                     title=args.title,
                     notify=args.notify,
                     progress_reminder_seconds=args.reminder_seconds,
-                    write_names=top_level_write_names(parsed.tree),
+                    write_names=top_level_write_names(call.tree),
                     awaited_inline=awaited_inline,
                     inference_turn=turn,
                     inference_origin=inference_origin,

@@ -28,7 +28,10 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    CodeRunSettlement,
+)
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -442,9 +445,10 @@ def project_conversation_input(
         DELEGATION_SETTLED,
         WORK_CANCEL_REQUESTED,
         WORK_IDLE_REMINDED,
+        INFERENCE_CONTEXT_FULL,
     }:
-        # A delegated result, a cancel request and an idle reminder reach
-        # this Agent as inputs.
+        # A delegated result, a cancel request, an idle reminder and an
+        # inference that ran full reach this Agent as inputs.
         return _own_input(state, position=position, message=message)
     if message.meta.name == INPUT_ROUTED:
         routed = require_closed_frozen_model_instance(

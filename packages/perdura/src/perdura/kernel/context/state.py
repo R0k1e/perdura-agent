@@ -30,9 +30,11 @@ from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
     CodeRunSettlement,
     CodeRunState,
     CodeRunStillRunning,
+    InferenceContextFull,
 )
 from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.conversation import (
@@ -1003,6 +1005,10 @@ class ContextState(BaseModel):
                 reminder = CodeRunStillRunning.model_validate(frame.payload)
                 if reminder.context_id != self.record.context_id:
                     raise ValueError("Code reminder input requires its owning Context")
+            elif frame.meta.name == INFERENCE_CONTEXT_FULL:
+                full = InferenceContextFull.model_validate(frame.payload)
+                if full.context_id != self.record.context_id:
+                    raise ValueError("Full inference input requires its owning Context")
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(
                     "owner_context_id"

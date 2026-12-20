@@ -11,6 +11,7 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
@@ -39,15 +40,23 @@ from perdura.app.code_run_submission import (
     CodeSubmissionReader,
     CodeSubmissionReceipt,
     CodeSubmissionWriter,
+    ModelAnswerRejected,
+    RecordedInference,
+    calls_not_run,
+    end_full_inference,
     read_model_inference,
     record_inference_end,
+    record_inference_request,
+    require_finished_answer,
     submit_model_code,
 )
 from perdura.app.code_tool_loop import (
     CodeRunStateAccess,
+    answer_messages,
     await_code_result,
     code_run_name_collisions,
     render_code_tool_result,
+    render_rejected_answer,
 )
 from perdura.app.recorded_step_decision import UncommittedStepInputProvider
 from perdura.infra.runtime.execution.output_limit_code import (
@@ -56,6 +65,7 @@ from perdura.infra.runtime.execution.output_limit_code import (
 from perdura.infra.runtime.inference.retry import _inference_deadline_error
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,
@@ -128,6 +138,7 @@ def _python_tool(*, name: str, description: str) -> dict[str, object]:
 
 
 CODE_TOOL_MAX_TURNS = 64
+_REFUSED_FOR_SIZE = "the model provider refused the request for its size"
 
 
 def _code_tool() -> dict[str, object]:
@@ -286,9 +297,25 @@ def _snapshot_request_kwargs(
     return request_kwargs
 
 
+def _sent_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
+    """The characters messages add to a request: their text and call arguments."""
+
+    return sum(
+        (
+            len(message.content)
+            if isinstance(message.content, str)
+            else sum(len(str(block.get("text", ""))) for block in message.content)
+        )
+        + sum(len(replayed_call_text(call)) for call in message.tool_calls)
+        for message in messages
+    )
+
+
 @dataclass(frozen=True)
 class CodeInferenceCompletion:
-    completion: ModelCompletion
+    """The answer an inference ended with; none when its context was full."""
+
+    completion: ModelCompletion | None
     receipt: CodeSubmissionReceipt | None
 
 
@@ -297,11 +324,16 @@ class RegistryCodeInference:
     """One Context-bound inference: a tool loop that ends on a turn without a call.
 
     Each turn either calls the code tool or, calling none, ends the
-    inference; the text of that turn is the model's own and reaches nobody. A code call commits a CodeRun and waits for it inside the call's
-    window; the result, or the note that it runs on in the background, is the
-    tool result of the next turn. Every turn is committed under its own
-    identity, so a Host that restarts the inference replays the turns it
-    already took.
+    inference; the text of that turn is the model's own and reaches nobody. A
+    code call commits a CodeRun and waits for it inside the call's window; the result, or the note that it runs on in the background, is the
+    tool result of the next turn. An answer that cannot run is told why the
+    same way. Every turn is committed under its own identity, a rejected
+    answer and a failed request included, so a Host that restarts the
+    inference replays the turns it already took.
+
+    The conversation of one inference only grows. Once it no longer fits the
+    context budget, or the provider refuses it for its size, the inference
+    ends as full and the work goes on in another one after Maintenance.
     """
 
     registry: LLMRegistryPort
@@ -328,24 +360,32 @@ class RegistryCodeInference:
         conversation_anchor: MessageId | None = None,
         inference_origin: ContextInferenceOrigin | None = None,
         maintenance: bool = False,
+        budget_chars: int | None = None,
+        progress_limit: int = 5,
+        continues: bool = False,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         looping = self.state_access is not None
         messages = [_to_llm_message(message) for message in snapshot.provider_messages]
+        # Maintenance is what a full context waits for, so it never waits itself.
+        full_origin = None if maintenance or not looping else inference_origin
+        # A prompt already over budget gains nothing from starting again.
+        sent_chars = _sent_chars(snapshot.provider_messages)
+        if budget_chars is not None and sent_chars > budget_chars:
+            budget_chars = None
         code_tool = _code_tool()
         service = None
         tools_open = True
         turn = 0
         while True:
             turn_key = turn if looping else None
+            offered = tools_open and turn < self.max_turns
             recorded = await read_model_inference(
                 self.reader,
                 context_id=self.context_id,
                 inference_id=inference_id,
                 turn=turn_key,
             )
-            if recorded is not None:
-                completion, receipt = recorded.completion, recorded.receipt
-            else:
+            if recorded is None:
                 if turn and inference_origin is not None and self.state_access:
                     current = await self.state_access.current(self.context_id)
                     if (
@@ -355,7 +395,18 @@ class RegistryCodeInference:
                         # Cancelled or paused while a CodeRun ran: the result
                         # reaches the model as an Inbox input instead.
                         raise InferenceRunEnded(inference_origin.run_id)
-                offered = tools_open and turn < self.max_turns
+                if (
+                    turn
+                    and full_origin is not None
+                    and budget_chars is not None
+                    and sent_chars > budget_chars
+                ):
+                    return await self._end_full(
+                        full_origin,
+                        conversation_anchor,
+                        "the inference's results no longer fit",
+                        admission_deadline(),
+                    )
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
                 requested_at = self.clock()
@@ -372,39 +423,104 @@ class RegistryCodeInference:
                     ),
                     context_id=self.context_id,
                 )
+                outcome: tuple[ModelCompletion, str] | ProviderError
+                refused: ContextCommandRefused | None = None
                 if isinstance(result, Failure):
-                    return Failure(result.failure())
-                completion = result.unwrap()
-                receipt = None
-                if completion.tool_calls or completion.malformed_call is not None:
-                    receipt = await submit_model_code(
-                        self.writer,
-                        context_id=self.context_id,
-                        inference_id=inference_id,
-                        goal_revision=goal_revision,
-                        completion=completion,
-                        inference_origin=inference_origin,
-                        maintenance=maintenance,
-                        conversation_anchor=conversation_anchor,
-                        requested_at=requested_at,
-                        occurred_at=self.clock(),
-                        admission_deadline=admission_deadline(),
-                        turn=turn_key,
-                    )
+                    outcome = result.failure()
                 else:
-                    await record_inference_end(
-                        self.writer,
+                    completion = result.unwrap()
+                    try:
+                        receipt = await self._commit_answer(
+                            completion,
+                            offered=offered,
+                            inference_id=inference_id,
+                            goal_revision=goal_revision,
+                            inference_origin=inference_origin,
+                            maintenance=maintenance,
+                            conversation_anchor=conversation_anchor,
+                            requested_at=requested_at,
+                            admission_deadline=admission_deadline(),
+                            turn=turn_key,
+                        )
+                        recorded = RecordedInference(completion, receipt)
+                    except ModelAnswerRejected as rejected:
+                        if not looping or inference_origin is None:
+                            raise
+                        outcome = (completion, str(rejected))
+                    except ContextCommandRefused as error:
+                        # The execution ended while the provider answered: the
+                        # answer changes nothing, and its cost is still recorded.
+                        refused = error
+                        outcome = (completion, str(error))
+                if recorded is None:
+                    if looping and inference_origin is not None:
+                        await record_inference_request(
+                            self.writer,
+                            context_id=self.context_id,
+                            inference_origin=inference_origin,
+                            turn=turn,
+                            outcome=outcome,
+                            progress_limit=progress_limit,
+                            requested_at=requested_at,
+                            occurred_at=self.clock(),
+                            admission_deadline=admission_deadline(),
+                        )
+                    if refused is not None:
+                        raise refused
+                    if isinstance(outcome, ProviderError):
+                        if (
+                            full_origin is not None
+                            and outcome.calls()
+                            and _ran_full(outcome.code, continues=continues, turn=turn)
+                        ):
+                            return await self._end_full(
+                                full_origin,
+                                conversation_anchor,
+                                _REFUSED_FOR_SIZE,
+                                admission_deadline(),
+                            )
+                        return Failure(outcome)
+                    recorded = await read_model_inference(
+                        self.reader,
                         context_id=self.context_id,
                         inference_id=inference_id,
-                        goal_revision=goal_revision,
-                        completion=completion,
-                        inference_origin=inference_origin,
-                        requested_at=requested_at,
-                        occurred_at=self.clock(),
-                        admission_deadline=admission_deadline(),
                         turn=turn_key,
                     )
-            if receipt is None or not looping or self.state_access is None:
+                    if recorded is None:
+                        raise ValueError("A model request was not recorded")
+            if recorded.request is not None:
+                request = recorded.request
+                if request.failure is not None:
+                    if full_origin is not None and _ran_full(
+                        request.failure, continues=continues, turn=turn
+                    ):
+                        return await self._end_full(
+                            full_origin,
+                            conversation_anchor,
+                            _REFUSED_FOR_SIZE,
+                            admission_deadline(),
+                        )
+                elif recorded.completion is not None:
+                    if not offered:
+                        raise _answer_after_close(limited=not tools_open)
+                    tools_open = not request.progress_limited
+                    told = answer_messages(
+                        recorded.completion,
+                        render_rejected_answer(
+                            request.problem or "", closed=not tools_open
+                        ),
+                    )
+                    messages.extend(_to_llm_message(message) for message in told)
+                    sent_chars += _sent_chars(told)
+                turn += 1
+                continue
+            completion, receipt = recorded.completion, recorded.receipt
+            if (
+                receipt is None
+                or completion is None
+                or not looping
+                or self.state_access is None
+            ):
                 return Success(
                     CodeInferenceCompletion(completion=completion, receipt=receipt)
                 )
@@ -419,32 +535,114 @@ class RegistryCodeInference:
             collisions = await code_run_name_collisions(
                 self.state_access, self.context_id, receipt
             )
-            messages.append(
-                _to_llm_message(
-                    AgentProviderMessage(
-                        role=AgentProviderRole.ASSISTANT,
-                        content=completion.content,
-                        reasoning_continuity=required_reasoning(
-                            completion, replay_call=True
-                        ),
-                        tool_calls=completion.tool_calls[:1],
-                    )
-                )
+            told = answer_messages(
+                completion,
+                render_code_tool_result(
+                    receipt, settlement, collisions, calls_not_run(completion)
+                ),
             )
-            messages.append(
-                _to_llm_message(
-                    AgentProviderMessage(
-                        role=AgentProviderRole.TOOL,
-                        content=render_code_tool_result(
-                            receipt, settlement, collisions
-                        ),
-                        tool_call_id=receipt.call_id,
-                    )
-                )
-            )
+            messages.extend(_to_llm_message(message) for message in told)
+            sent_chars += _sent_chars(told)
             if settlement is not None and settlement.progress_limited:
                 tools_open = False
             turn += 1
+
+    async def _commit_answer(
+        self,
+        completion: ModelCompletion,
+        *,
+        offered: bool,
+        inference_id: OperationId,
+        goal_revision: int,
+        inference_origin: ContextInferenceOrigin | None,
+        maintenance: bool,
+        conversation_anchor: MessageId | None,
+        requested_at: OccurredAt,
+        admission_deadline: LocalDeadline,
+        turn: int | None,
+    ) -> CodeSubmissionReceipt | None:
+        """Commit the answer's code, or the end of an inference that calls none."""
+
+        calls = bool(completion.tool_calls) or completion.malformed_call is not None
+        if offered:
+            require_finished_answer(completion)
+        elif calls:
+            raise ModelAnswerRejected("The code tool is closed, so nothing ran.")
+        if calls:
+            return await submit_model_code(
+                self.writer,
+                context_id=self.context_id,
+                inference_id=inference_id,
+                goal_revision=goal_revision,
+                completion=completion,
+                inference_origin=inference_origin,
+                maintenance=maintenance,
+                conversation_anchor=conversation_anchor,
+                requested_at=requested_at,
+                occurred_at=self.clock(),
+                admission_deadline=admission_deadline,
+                turn=turn,
+            )
+        await record_inference_end(
+            self.writer,
+            context_id=self.context_id,
+            inference_id=inference_id,
+            goal_revision=goal_revision,
+            completion=completion,
+            inference_origin=inference_origin,
+            requested_at=requested_at,
+            occurred_at=self.clock(),
+            admission_deadline=admission_deadline,
+            turn=turn,
+        )
+        return None
+
+    async def _end_full(
+        self,
+        origin: ContextInferenceOrigin,
+        conversation_anchor: MessageId | None,
+        reason: str,
+        admission_deadline: LocalDeadline,
+    ) -> Result[CodeInferenceCompletion, ProviderError]:
+        await end_full_inference(
+            self.writer,
+            context_id=self.context_id,
+            inference_origin=origin,
+            conversation_anchor=conversation_anchor,
+            reason=reason,
+            occurred_at=self.clock(),
+            admission_deadline=admission_deadline,
+        )
+        return Success(CodeInferenceCompletion(completion=None, receipt=None))
+
+
+def _ran_full(code: ProviderErrorCode, *, continues: bool, turn: int) -> bool:
+    """Whether a failed request ends its inference as full.
+
+    A continued inference refused at its first request has had its
+    Maintenance: the refusal is then its failure.
+    """
+
+    return code is ProviderErrorCode.CONTEXT_OVERFLOW and (turn > 0 or not continues)
+
+
+def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
+    """The failure of an inference that still calls the code tool once closed."""
+
+    summary = (
+        "No progress in consecutive CodeRuns and answers, and the model went on "
+        "calling the code tool after it was closed"
+        if limited
+        else "The model went on calling the code tool after its last turn"
+    )
+    return InferenceRequestFailed(
+        summary,
+        agent_sentence=stated_text_sentence(
+            None, summary, FailureClause.DID_NOT_COMPLETE, subject="This Agent"
+        ),
+        model_failure=None,
+        limit=RunLimit.NO_PROGRESS if limited else None,
+    )
 
 
 class InferenceRunEnded(Exception):

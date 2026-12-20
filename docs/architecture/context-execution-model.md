@@ -145,6 +145,7 @@ input passes to the next consumer and is never dropped.
 | A delegated result nobody awaits | Wakes the delegator once |
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a Maintenance inference |
+| An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
 
 An inference claims every pending input atomically when it starts; input
 arriving during it waits for the next inference. A settlement returned inline
@@ -273,6 +274,31 @@ consumes its input and keeps the turn's text as one of the Context's latest
 inference notes, which later prompts show and no Channel receives. A turn
 that calls the code tool commits a `CodeRunSubmitted` carrying its turn and
 keeps the Run queued. Code speaks through `communication.channel.send`.
+
+An answer that cannot run is told why as the call's result, and the model
+corrects it in the next turn: code that does not parse or is empty, invalid or
+malformed arguments, an unknown tool, and an answer the provider cut. An answer
+with several calls runs its first; the result says how many did not run. Each
+answer that cannot run adds one to the inference's no-progress streak, whatever
+its error. At the ceiling the code tool closes and the model ends the
+inference in text; if it still calls the tool, the Run fails with the
+no-progress limit as its cause.
+
+Every model request is recorded once, with the usage of each provider call it
+made. A request that neither submitted code nor ended the inference, because
+its answer could not run or it failed, commits `inference.request_recorded`
+under its turn. A Host that restarts the inference replays these turns like the
+others.
+
+The messages of one inference only grow. Before each later request the Runtime
+compares them with the context budget. When they no longer fit, or the provider
+refuses a request for its size, the inference commits `inference.context_full`:
+it settles the Run, consumes its input and asks for Maintenance. That fact is
+also the input of a new inference, which starts once this Maintenance ended,
+successfully or not, answers the same original input and counts progress on the
+same chain. It reads what the code did from the context and never runs it
+again. A continuing inference whose first request is refused for its size
+fails with the provider's error.
 
 The code tool behaves like a shell command. It waits for the CodeRun up to a
 window (30 seconds by default, `wait=` up to 600, `background=True` for none).
