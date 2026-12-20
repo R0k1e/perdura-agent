@@ -79,14 +79,8 @@ def validate_native_source(
 ) -> None:
     """Keep native source linkage inseparable from its closed admission facts."""
     if handle_source_operation_id is not None:
-        code_download = (
-            isinstance(admission, WebTransferAdmission)
-            and admission.transfer_kind is WebTransferKind.DOWNLOAD
-            and admission.code_run_claim_id is not None
-            and handle_source_operation_id == source_operation_id
-        )
         if handle_source_operation_id == operation_id or (
-            run_id is None and not code_download
+            run_id is None and not isinstance(origin, CodeRunOperationOrigin)
         ):
             raise ValueError(
                 "Host Handle requires a distinct invoking execution operation"
