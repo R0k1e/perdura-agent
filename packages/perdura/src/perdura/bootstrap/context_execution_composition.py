@@ -259,7 +259,8 @@ def compose_context_execution_supervisor(
     bootstrap: FinalBootstrapConfig,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     directory: Callable[[], ContextDirectory],
-    code_runtime_factory: ContextCodeRuntimeFactory | None = None,
+    code_runtime_factory: ContextCodeRuntimeFactory,
+    runs_inferences: bool,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
@@ -282,7 +283,7 @@ def compose_context_execution_supervisor(
                 changed_sources=code_runtime_factory.changed_sources,
                 state_access=context_actors,
             )
-            if code_runtime_factory is not None
+            if runs_inferences
             else None
         ),
         projection_factory=projection,

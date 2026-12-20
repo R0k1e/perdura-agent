@@ -85,6 +85,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
+    CodeRunOrigin,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunStillRunning,
@@ -98,7 +99,10 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.events.registration import action_program
+from perdura.kernel.context.events.registration import (
+    action_program,
+    cancelled_commands_program,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.python_value_retention import (
@@ -1613,6 +1617,21 @@ class ContextRunLoop:
         *,
         namespace: AgentDataPlaneNamespaceObservation | None = None,
     ) -> None:
+        if settlement.outcome is CodeRunOutcome.INTERRUPTED:
+            state = await self._contexts.current(self.context_id)
+            submission = state.code_runs.submission(settlement.claim.code_run_id)
+            if (
+                submission is not None
+                and submission.origin is CodeRunOrigin.SUBSCRIPTION
+            ):
+                # The model submitted no such code in its work, so only this
+                # says what the firing was to do.
+                settlement = settlement.model_copy(
+                    update={
+                        "detail": f"{settlement.detail}. Its code was:\n"
+                        f"{submission.canonical_code}"
+                    }
+                )
         command_id = code_run_settlement_command_id(settlement.claim.claim_id)
         message_id = derive_message_id(command_id, 0)
         await self._submit_retry(
@@ -1675,6 +1694,50 @@ class ContextRunLoop:
         )
         return True
 
+    async def _name_cancelled_commands(self, state: ContextState) -> None:
+        """Tell the Agent once which subscriptions a storage upgrade cancelled."""
+
+        cancelled = cancelled_commands_program(state.events)
+        if cancelled is None:
+            return
+        subscription_ids, program = cancelled
+        command_id = CommandId(
+            derive_intent_digest(
+                "event.cancelled-commands",
+                str(self.context_id),
+                *map(str, subscription_ids),
+            )
+        )
+        code_run_id, _ = code_run_id_forms(command_id)
+        if (
+            state.code_runs.submission(code_run_id) is not None
+            or state.code_runs.settlement(code_run_id) is not None
+        ):
+            return
+        message_id = derive_message_id(CommandId(str(code_run_id)), 0)
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=SUBMIT_CODE_RUN,
+                data=SubmitCodeRun(
+                    message_id=message_id,
+                    occurred_at=self._clock(),
+                    source=_SOURCE,
+                    submission=CodeRunSubmission(
+                        code_run_id=code_run_id,
+                        context_id=self.context_id,
+                        canonical_code=program,
+                        inputs=CodeRuntimePreparation(
+                            args=PythonValueGraph(payload=dump_namespace({}))
+                        ),
+                        goal_revision=state.code_runs.goal_revision.value,
+                        title="Name the event subscriptions an update cancelled",
+                    ),
+                ),
+            ),
+            required_message_id=message_id,
+        )
+
     async def enqueue_event_code(
         self, state: ContextState, *, after: LogPosition
     ) -> LogPosition:
@@ -1683,12 +1746,15 @@ class ContextRunLoop:
             for record in state.events.subscriptions
             if not record.cancelled
             and record.hold is None
-            and (record.code_goal_revision or 0) == state.code_runs.goal_revision.value
+            and record.code_goal_revision in {None, state.code_runs.goal_revision.value}
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.owner_context_id == self.context_id
             and record.subscription.action is not None
         }
-        if not subscriptions or state.record.paused:
+        if state.record.paused:
+            return after
+        await self._name_cancelled_commands(state)
+        if not subscriptions:
             return after
         admitted = {item.code_run_id for item in state.code_runs.pending} | {
             item.claim.code_run_id for item in state.code_runs.settled
@@ -1908,6 +1974,12 @@ class ContextRunLoop:
                 settlement = settlement.model_copy(
                     update={"detail": active.cancellation_detail}
                 )
+            if self._execute_inference is None:
+                # Steps own the Agent's namespace on this Host, and one may be
+                # running: this CodeRun's names end with it, and the next
+                # process starts from the namespace the Steps left.
+                settlement = settlement.model_copy(update={"namespace_commit": None})
+                self._code_residency_broken = True
             with anyio.CancelScope(shield=True):
                 if settlement.outcome in {
                     CodeRunOutcome.FAILED,
