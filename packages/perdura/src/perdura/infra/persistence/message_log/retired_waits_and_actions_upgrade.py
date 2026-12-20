@@ -11,7 +11,11 @@ now, or removes them where nothing replaces them:
   action started, are removed;
 - an event subscription with a `msg` action becomes one without an action,
   so each firing wakes its owner's model; a subscription with a `spawn` or
-  `code` action has no current form and is kept cancelled, without its action.
+  `code` action has no current form and is kept cancelled, without its action
+  and with its pending timer cancelled;
+- an inbox frame's payload takes the current shape of its Message. A frame
+  about a retired wait is removed with its deliveries, and the settlement of
+  an event `spawn` command is no longer a conversation input.
 
 Record payloads are read unpacked and written back packed as revision 3
 stores them, with the digest of the unpacked canonical text. The log is
@@ -23,26 +27,34 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from functools import partial
 from hashlib import sha256
 
+from perdura.abi.json import JsonObject
+from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    RETIRED_SCHEDULE_PURPOSES,
+    is_retired_fact,
+    without_retired_boundary,
+)
 from perdura.kernel.messaging.actor_current_state import (
     ActorStatePartitionDescriptor,
     digest_partition_descriptors,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.primitive.identities import LogPosition
+from perdura.primitive.identities import LogPosition, SchemaVersion
 from perdura.primitive.json import canonical_json
 
 from .generation_upgrade import register_generation_migrator
 from .record_payload import pack_record_payload, unpack_record_payload
 
-type _Payload = dict[str, object]
+type _Payload = JsonObject
 # Returns the rewritten payload, the same object when nothing changed, or None
 # to remove the record.
 type _Rewrite = Callable[[_Payload], _Payload | None]
 
 _RETIRED_INDEX = "idx_message_log_admission_wait_time"
-_RETIRED_SCHEDULE_PURPOSES = frozenset({"work_deadline", "suspend_deadline"})
 _RETIRED_ACTION_KINDS = frozenset({"spawn", "code"})
 _RETIRED_SUBSCRIPTION_FIELDS = (
     "pending_spawn_fire_id",
@@ -62,15 +74,27 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
     if scope is not None and scope[0] == "context":
+        # Read before the rewrite takes the actions away.
+        cancelled = _cancelled_subscriptions(connection)
+        retired_frames, spawn_inputs = _retired_inputs(connection)
         rewrites: tuple[tuple[ActorStatePartition, _Rewrite], ...] = (
             (ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION, _subscription),
             (ActorStatePartition.CONTEXT_WORK_ITEM, _work_item),
             (ActorStatePartition.CONTEXT_RUN, _run),
             (ActorStatePartition.CONTEXT_STEP, _step),
             (ActorStatePartition.CONTEXT_CURRENT_STEP, _step),
-            (ActorStatePartition.CONTEXT_SCHEDULE, _schedule),
+            (ActorStatePartition.CONTEXT_SCHEDULE, partial(_schedule, cancelled)),
             (ActorStatePartition.CONTEXT_OPERATION, _operation),
             (ActorStatePartition.CONTEXT_CURRENT_OPERATION, _operation),
+            (ActorStatePartition.CONTEXT_RUN_INBOX_FRAME, _inbox_frame),
+            (
+                ActorStatePartition.CONTEXT_RUN_INBOX_DELIVERY,
+                _without_messages(retired_frames),
+            ),
+            (
+                ActorStatePartition.CONTEXT_CONVERSATION_INPUT,
+                _without_messages(retired_frames | spawn_inputs),
+            ),
         )
         removed = False
         for partition, rewrite in rewrites:
@@ -134,36 +158,38 @@ def _step(record: _Payload) -> _Payload | None:
     error = terminal.get("error")
     if not isinstance(error, dict):
         return record
-    refusal = error.get("boundary_refusal")
-    if not isinstance(refusal, dict):
+    current = without_retired_boundary(error)
+    if current is error:
         return record
-    held_by = refusal.get("held_by")
-    holders = held_by if isinstance(held_by, list) else []
-    if refusal.get("boundary") != "succeed" or any(
-        isinstance(holder, dict) and holder.get("next_action") == "active_with_no_waker"
-        for holder in holders
+    return {**record, "terminal": {**terminal, "error": current}}
+
+
+def _cancelled_subscriptions(connection: sqlite3.Connection) -> frozenset[str]:
+    """Name the subscriptions whose action has no current form."""
+
+    names: set[str] = set()
+    for (payload_json,) in connection.execute(
+        "SELECT payload_json FROM actor_state_record WHERE partition = ?",
+        (ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION.value,),
     ):
-        kept: object = None
-    elif any(isinstance(holder, dict) and "wait_kind" in holder for holder in holders):
-        kept = {
-            **refusal,
-            "held_by": [
-                {key: value for key, value in holder.items() if key != "wait_kind"}
-                if isinstance(holder, dict)
-                else holder
-                for holder in holders
-            ],
-        }
-    else:
-        return record
-    return {
-        **record,
-        "terminal": {**terminal, "error": {**error, "boundary_refusal": kept}},
-    }
+        subscription = json.loads(unpack_record_payload(payload_json))["subscription"]
+        action = subscription.get("action")
+        if isinstance(action, dict) and action.get("kind") in _RETIRED_ACTION_KINDS:
+            names.add(subscription["subscription_id"])
+    return frozenset(names)
 
 
-def _schedule(record: _Payload) -> _Payload | None:
-    return None if record.get("purpose") in _RETIRED_SCHEDULE_PURPOSES else record
+def _schedule(cancelled: frozenset[str], record: _Payload) -> _Payload | None:
+    if record.get("purpose") in RETIRED_SCHEDULE_PURPOSES:
+        return None
+    target = record.get("target")
+    if (
+        record.get("phase") == "pending"
+        and isinstance(target, dict)
+        and target.get("subscription_id") in cancelled
+    ):
+        return {**record, "phase": "cancelled", "cancel_reason": "owner_cancelled"}
+    return record
 
 
 def _operation(record: _Payload) -> _Payload | None:
@@ -171,6 +197,56 @@ def _operation(record: _Payload) -> _Payload | None:
     if isinstance(origin, dict) and origin.get("kind") == "event":
         return None
     return record
+
+
+def _retired_inputs(
+    connection: sqlite3.Connection,
+) -> tuple[frozenset[object], frozenset[object]]:
+    """Name the frames about a retired wait, and those a spawned command left."""
+
+    retired: set[object] = set()
+    spawned: set[object] = set()
+    for (payload_json,) in connection.execute(
+        "SELECT payload_json FROM actor_state_record WHERE partition = ?",
+        (ActorStatePartition.CONTEXT_RUN_INBOX_FRAME.value,),
+    ):
+        frame = json.loads(unpack_record_payload(payload_json))
+        if is_retired_fact(frame["meta"]["name"], frame["payload"]):
+            retired.add(frame["message_id"])
+        elif frame["payload"].get("spawn_notice") is not None:
+            spawned.add(frame["message_id"])
+    return frozenset(retired), frozenset(spawned)
+
+
+def _without_messages(message_ids: frozenset[object]) -> _Rewrite:
+    def rewrite(record: _Payload) -> _Payload | None:
+        return None if record.get("message_id") in message_ids else record
+
+    return rewrite
+
+
+def _inbox_frame(record: _Payload) -> _Payload | None:
+    meta = record.get("meta")
+    payload = record.get("payload")
+    version = record.get("schema_version")
+    if not (
+        isinstance(meta, dict)
+        and isinstance(name := meta.get("name"), str)
+        and isinstance(payload, dict)
+        and isinstance(version, int)
+    ):
+        return record
+    if is_retired_fact(name, payload):
+        return None
+    chain = CONTEXT_MESSAGE_MIGRATIONS.get(parse_message_name(name))
+    if chain is None or version == chain.current:
+        return record
+    migrated = chain.migrate_from(payload, from_version=SchemaVersion(version))
+    return {
+        **record,
+        "schema_version": int(chain.current),
+        "payload": migrated.payload,
+    }
 
 
 def _rewrite_partition(

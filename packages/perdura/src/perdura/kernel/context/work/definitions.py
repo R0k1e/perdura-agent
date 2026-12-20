@@ -11,6 +11,10 @@ from perdura.abi.plugin.events import WorkItemEventPhase, WorkItemEventValue
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.events.commands import work_item_event_fires
 from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
@@ -29,7 +33,7 @@ from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
     WORK_COMPLETED,
     WORK_CREATED,
-    WORK_MESSAGE_DEFINITION_HISTORY,
+    WORK_MESSAGE_PAYLOADS,
     WORK_STARTED,
     WORK_UPDATED,
 )
@@ -50,9 +54,6 @@ from perdura.kernel.messaging.command import (
     default_fingerprint_projector,
 )
 from perdura.kernel.operation.records import NativeOperationState
-from perdura.primitive.identities import (
-    SchemaVersion,
-)
 from pydantic import BaseModel
 
 _VISIBLE_NAMES = frozenset(
@@ -187,10 +188,11 @@ def work_message_definitions(
             name=name,
             scope=MessageScope.CONTEXT,
             payload=payload,
-            schema_version=SchemaVersion(version),
+            schema_version=context_message_version(name),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
             reducer=reducer,
         )
-        for name, version, payload in WORK_MESSAGE_DEFINITION_HISTORY
+        for name, payload in WORK_MESSAGE_PAYLOADS
     )
 
 

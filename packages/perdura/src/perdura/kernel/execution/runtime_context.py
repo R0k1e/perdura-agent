@@ -30,6 +30,9 @@ from pydantic import (
 )
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
+_RETIRED_GOAL_KEYS = frozenset(
+    {"goal", "arguments_ref", "return_contract_ref", "return_contract_excerpt"}
+)
 
 
 class StepContextBinding(BaseModel):
@@ -39,6 +42,23 @@ class StepContextBinding(BaseModel):
     instructions: str
     opened_message_id: MessageId | None = None
     reference_inputs: tuple[StepReferenceInput, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # A Step recorded while a Context had a goal names it, its arguments
+        # and its return contract. The goal text is the instructions.
+        if not isinstance(data, dict) or not _RETIRED_GOAL_KEYS & data.keys():
+            return data
+        recorded = {str(key): value for key, value in data.items()}
+        current = {
+            key: value
+            for key, value in recorded.items()
+            if key not in _RETIRED_GOAL_KEYS
+        }
+        if "goal" in recorded:
+            current.setdefault("instructions", recorded["goal"])
+        return current
 
 
 class StepSettingsBinding(BaseModel):

@@ -50,6 +50,10 @@ from perdura.kernel.context.events.source_failure import (
     RecordSourceFailure,
     decide_record_source_failure,
 )
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_CANCELLED,
@@ -61,7 +65,7 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.primitive.identities import ContextId, SchemaVersion
+from perdura.primitive.identities import ContextId
 from pydantic import BaseModel
 
 type EventDecisionFields = tuple[EventState, ScheduleState, ContextRecord]
@@ -147,7 +151,8 @@ def event_message_definitions(
                 name=name,
                 scope=MessageScope.CONTEXT,
                 payload=payload,
-                schema_version=SchemaVersion(1),
+                schema_version=context_message_version(name),
+                migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
                 reducer=reducer,
             )
         )

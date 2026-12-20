@@ -139,7 +139,8 @@ def decode_stored_message(
         name = parse_message_name(row.name)
         if name in EXIT_RECEIPT_FIELDS:
             raise ValueError("Step receipts must be read through their Step exit")
-        definition = definitions.resolve(name, SchemaVersion(row.schema_version))
+        version = SchemaVersion(row.schema_version)
+        definition = definitions.resolve(name, version)
         if definition.scope != scope:
             raise ValueError(
                 "stored Message scope does not match opened log scope; "
@@ -153,23 +154,24 @@ def decode_stored_message(
         if name in RUN_CONFIGURATION_MESSAGE_NAMES:
             if run_configuration is None:
                 raise ValueError("Run history requires its owning configuration store")
-            stored = StoredRunMessage.model_validate(raw_payload).run
+            stored = StoredRunMessage.model_validate(
+                definition.current_json(raw_payload, from_version=version)
+            ).run
             run = stored.hydrate(run_configuration(stored.configuration_ref))
             payload = (
                 RunAdmitted(run=run) if name == RUN_ADMITTED else RunChanged(run=run)
             )
         elif name == STEP_EXIT_RECORDED:
-            exit_wire = StoredStepExit.model_validate(raw_payload)
+            exit_wire = StoredStepExit.model_validate(
+                definition.current_json(raw_payload, from_version=version)
+            )
             payload = (
                 exit_wire.hydrate(_missing_step_observation)
                 if step_exit is None
                 else step_exit(exit_wire)
             )
         else:
-            payload = definition.decode_payload(
-                raw_payload,
-                from_version=SchemaVersion(row.schema_version),
-            )
+            payload = definition.decode_payload(raw_payload, from_version=version)
         return Message(
             meta=MessageMeta(
                 id=MessageId(row.message_id),

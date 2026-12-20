@@ -63,6 +63,11 @@ from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
 )
+from perdura.kernel.context.message_migrations import (
+    context_message_version,
+    is_retired_fact,
+    may_be_retired_fact,
+)
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
@@ -295,16 +300,23 @@ def _named_views(
 ) -> MessageLogPage:
     if fact[2].meta.name == name:
         return (fact,)
-    position, version, message = fact
+    position, _, message = fact
     if name == CONTEXT_CHANGED:
         return tuple(
-            (position, version, notice) for notice in context_change_views(message)
+            _positioned_view(position, notice)
+            for notice in context_change_views(message)
         )
     if name == HANDLE_READY:
         ready = terminal_readiness(message)
-        return () if ready is None else ((position, version, ready),)
+        return () if ready is None else (_positioned_view(position, ready),)
     view = _positioned_exit_view(name, row, fact)
     return () if view is None else (view,)
+
+
+def _positioned_view(position: LogPosition, view: Message) -> PositionedMessage:
+    """A view is built in its own current shape, whatever its anchor's version."""
+
+    return position, context_message_version(view.meta.name), view
 
 
 def _stored_projection_exists(row: StoredRow, kind: str, ordinal: int) -> bool:
@@ -365,7 +377,7 @@ def _positioned_idle(
     if idle is None:
         return None
     tail = LogPosition(anchor.seq + anchor.batch_size - anchor.batch_index - 1)
-    return tail, positioned[1], idle
+    return _positioned_view(tail, idle)
 
 
 class SQLiteMessageLog:
@@ -950,6 +962,8 @@ class SQLiteMessageLog:
             if raw_row is None:
                 return None
             row = self._stored_row(raw_row)
+            if _holds_retired_fact(row):
+                return None
             positioned = await self._positioned_message(row)
             return _requested_message(message_id, row, positioned)
 
@@ -977,6 +991,8 @@ class SQLiteMessageLog:
             configuration_cache: dict[str, tuple[ResolvedContext, int]] = {}
             step_cache: dict[MessageId, RetainedStepCapture] = {}
             for row in rows:
+                if _holds_retired_fact(row):
+                    continue
                 positioned = await self._positioned_message(
                     row, configuration_cache=configuration_cache, step_cache=step_cache
                 )
@@ -1058,13 +1074,12 @@ class SQLiteMessageLog:
     ) -> MessageLogPage:
         _require_page_limit(limit)
         async with self._operation("SQLiteMessageLog.read_after"):
-            cursor = await self._connection.execute(
+            return await self._current_page(
                 "SELECT * FROM message_log WHERE seq > ? ORDER BY seq LIMIT ?",
-                (position, limit),
+                lambda after, count: (after, count),
+                after=position,
+                limit=limit,
             )
-            raw_rows = await cursor.fetchall()
-            await cursor.close()
-            return await self._positioned_messages(raw_rows)
 
     async def read_by_name(
         self,
@@ -1080,18 +1095,42 @@ class SQLiteMessageLog:
                 return await self._read_named_views(
                     name, limit=limit, after=after, after_subposition=after_subposition
                 )
-            cursor = await self._connection.execute(
+            return await self._current_page(
                 """
                 SELECT * FROM message_log
                 WHERE name = ? AND seq > ?
                 ORDER BY seq
                 LIMIT ?
                 """,
-                (name, after, limit),
+                lambda position, count: (name, position, count),
+                after=after,
+                limit=limit,
             )
-            raw_rows = await cursor.fetchall()
+
+    async def _current_page(
+        self,
+        sql: str,
+        parameters: Callable[[LogPosition, int], tuple[object, ...]],
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage:
+        """Fill one page in log order, passing over retired facts.
+
+        A page shorter than its limit means the log has no more rows, so rows
+        with no current form are replaced by the ones after them.
+        """
+
+        page: list[PositionedMessage] = []
+        while True:
+            wanted = limit - len(page)
+            cursor = await self._connection.execute(sql, parameters(after, wanted))
+            raw_rows = tuple(await cursor.fetchall())
             await cursor.close()
-            return await self._positioned_messages(raw_rows)
+            page.extend(await self._positioned_messages(raw_rows))
+            if len(page) == limit or len(raw_rows) < wanted:
+                return tuple(page)
+            after = LogPosition(self._stored_row(raw_rows[-1]).seq)
 
     async def _read_named_views(
         self,
@@ -1138,7 +1177,7 @@ class SQLiteMessageLog:
         try:
             async for raw in cursor:
                 row = self._stored_row(raw)
-                if not _may_hold_named_view(row, name):
+                if not _may_hold_named_view(row, name) or _holds_retired_fact(row):
                     continue
                 fact = await self._positioned_message(row, step_cache=step_cache)
                 views = _named_views(name, row, fact)
@@ -2362,7 +2401,9 @@ class SQLiteMessageLog:
         try:
             async for raw_row in cursor:
                 row = self._stored_row(raw_row)
-                if self._has_current_plugin_definition(row):
+                if self._has_current_plugin_definition(row) and not (
+                    _holds_retired_fact(row)
+                ):
                     await self._decode_message(
                         row,
                         configuration_cache=configuration_cache,
@@ -2388,7 +2429,7 @@ class SQLiteMessageLog:
                             supported_versions=(),
                             actual_generation=CURRENT_MESSAGE_LOG_GENERATION,
                             expected_generation=CURRENT_MESSAGE_LOG_GENERATION,
-                            reason=f"retained Plugin history envelope is invalid: {error}",
+                            reason=f"retained raw history envelope is invalid: {error}",
                         ) from error
                 through = LogPosition(row.seq)
         finally:
@@ -2490,9 +2531,12 @@ class SQLiteMessageLog:
         step_cache: dict[MessageId, RetainedStepCapture] = {}
         page: list[PositionedMessage] = []
         for raw_row in raw_rows:
+            row = self._stored_row(raw_row)
+            if _holds_retired_fact(row):
+                continue
             page.append(
                 await self._positioned_message(
-                    self._stored_row(raw_row),
+                    row,
                     definitions=definitions,
                     configuration_cache=configuration_cache,
                     step_cache=step_cache,
@@ -2798,6 +2842,14 @@ def _require_page_limit(limit: int) -> None:
         )
 
 
+def _holds_retired_fact(row: StoredRow) -> bool:
+    """Whether a row states only a retired mechanism, so only raw history reads it."""
+
+    return may_be_retired_fact(row.name) and is_retired_fact(
+        row.name, json.loads(row.data_json)
+    )
+
+
 def _physical_message_id(message_id: MessageId) -> MessageId:
     slot = projected_slot(message_id)
     return slot[0] if slot is not None else message_id
@@ -2812,12 +2864,12 @@ def _requested_message(
     _, kind, ordinal = slot
     if kind == "context_change":
         notice = context_change_slot(fact[2], ordinal)
-        return None if notice is None else (fact[0], fact[1], notice)
+        return None if notice is None else _positioned_view(fact[0], notice)
     if ordinal != 0:
         return None
     if kind == "handle_ready":
         readiness = terminal_readiness(fact[2])
-        return None if readiness is None else (fact[0], fact[1], readiness)
+        return None if readiness is None else _positioned_view(fact[0], readiness)
     if kind == "idle":
         return _positioned_idle(row, fact)
     for name, field in EXIT_RECEIPT_FIELDS.items():
@@ -2831,9 +2883,8 @@ def _positioned_exit_view(
 ) -> PositionedMessage | None:
     if name == RUN_IDLE:
         return _positioned_idle(row, fact)
-    position, version, anchor = fact
-    view = step_exit_receipt(anchor, name)
-    return None if view is None else (position, version, view)
+    view = step_exit_receipt(fact[2], name)
+    return None if view is None else _positioned_view(fact[0], view)
 
 
 __all__ = [

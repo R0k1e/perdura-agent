@@ -6,6 +6,10 @@ import zlib
 _MAX_DECODED_BYTES = 256 * 1024 * 1024
 _RAW = b"\x00"
 _ZLIB = b"\x01"
+# Rows of a Step that settled a WorkItem wait carried their own two tags. No
+# writer uses them now, but the log keeps its bytes, so both stay readable.
+_RETIRED_RAW = b"\x02"
+_RETIRED_ZLIB = b"\x03"
 
 
 def encode_payload_bytes(payload: str) -> bytes:
@@ -23,11 +27,11 @@ def decode_payload_bytes(frame: object) -> str:
     if not isinstance(frame, bytes) or not frame:
         raise ValueError("Message payload requires a tagged BLOB")
     tag = frame[:1]
-    if tag == _RAW:
+    if tag in (_RAW, _RETIRED_RAW):
         if len(frame) - 1 > _MAX_DECODED_BYTES:
             raise ValueError("Message payload exceeds the decoded byte limit")
         return frame[1:].decode("utf-8")
-    if tag != _ZLIB:
+    if tag not in (_ZLIB, _RETIRED_ZLIB):
         raise ValueError("Unknown Message payload codec")
     decoder = zlib.decompressobj()
     try:

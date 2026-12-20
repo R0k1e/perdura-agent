@@ -1,0 +1,234 @@
+"""Read Context Messages recorded before the retired waits and event actions.
+
+Schema version 1 of these Messages could state mechanisms that no longer
+exist: a WorkItem wait, a timed suspend, an event subscription's `msg`,
+`spawn` or `code` action, and the notice a spawned command left. Version 2 is
+the current shape, and each chain reads version 1 as version 2. The stored
+bytes never change, so raw history still shows what was recorded.
+
+Some version 1 facts are about a retired mechanism and nothing else, so they
+have no current form. `is_retired_fact` names them. They stay readable as raw
+history, and typed readers pass over them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from types import MappingProxyType
+
+from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.notice.json_migration import (
+    JsonFieldPath,
+    JsonMigrationChain,
+    JsonMigrationStep,
+    JsonObjectMigration,
+    SequenceWalk,
+)
+from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.primitive.identities import SchemaVersion
+
+_FIRST = SchemaVersion(1)
+_CURRENT = SchemaVersion(2)
+_RETIRED_WORK_TRANSITIONS = frozenset({"wait_resolved", "wait_deadline_noticed"})
+_RETIRED_LINE_FIELDS = (
+    "wake_reason",
+    "work_item_id",
+    "registration_id",
+    "resolution_ids",
+)
+_RETIRED_FACTS = frozenset(
+    {
+        "run.suspend_deadline_reached",
+        "work.wait.condition_failed",
+        "work.wait.deadline_noticed",
+        "work.wait.registered",
+        "work.wait.reply_refused",
+        "work.wait.resolved",
+        "work.wait.withdrawn",
+    }
+)
+RETIRED_SCHEDULE_PURPOSES = frozenset({"work_deadline", "suspend_deadline"})
+# Names whose version 1 payload decides whether the fact is a retired one.
+_PAYLOAD_DECIDES = frozenset(
+    {"context.changed", "schedule.registered", "syscall.requested"}
+)
+
+
+def without_retired_action(holder: JsonObject) -> JsonObject:
+    """`holder` with a retired event action read as no action."""
+
+    action = holder.get("action")
+    if not isinstance(action, dict) or "kind" not in action:
+        return holder
+    return {**holder, "action": None}
+
+
+def without_retired_boundary(error: JsonObject) -> JsonObject:
+    """`error` with no mention of a WorkItem wait in its boundary refusal."""
+
+    refusal = error.get("boundary_refusal")
+    if not isinstance(refusal, dict):
+        return error
+    held_by = refusal.get("held_by")
+    holders = held_by if isinstance(held_by, list) else []
+    if refusal.get("boundary") != "succeed" or any(
+        isinstance(holder, dict) and holder.get("next_action") == "active_with_no_waker"
+        for holder in holders
+    ):
+        return {**error, "boundary_refusal": None}
+    if not any(
+        isinstance(holder, dict) and "wait_kind" in holder for holder in holders
+    ):
+        return error
+    kept: list[JsonValue] = [
+        {key: value for key, value in holder.items() if key != "wait_kind"}
+        if isinstance(holder, dict)
+        else holder
+        for holder in holders
+    ]
+    return {**error, "boundary_refusal": {**refusal, "held_by": kept}}
+
+
+def is_retired_fact(name: str, payload: object) -> bool:
+    """Whether a recorded fact is about a retired mechanism and nothing else."""
+
+    if name in _RETIRED_FACTS:
+        return True
+    if not isinstance(payload, dict):
+        return False
+    if name == "schedule.registered":
+        return payload.get("purpose") in RETIRED_SCHEDULE_PURPOSES
+    if name == "syscall.requested":
+        origin = payload.get("origin")
+        return isinstance(origin, dict) and origin.get("kind") == "event"
+    if name == "context.changed":
+        lines = payload.get("lines")
+        return isinstance(lines, list) and all(_is_wait_line(line) for line in lines)
+    return False
+
+
+def may_be_retired_fact(name: str) -> bool:
+    """Whether `is_retired_fact` can hold for a Message of this name."""
+
+    return name in _RETIRED_FACTS or name in _PAYLOAD_DECIDES
+
+
+def _is_wait_line(line: object) -> bool:
+    return (
+        isinstance(line, dict) and line.get("transition") in _RETIRED_WORK_TRANSITIONS
+    )
+
+
+def _current_lines(payload: JsonObject) -> JsonObject:
+    lines = payload.get("lines")
+    if not isinstance(lines, list):
+        return payload
+    kept: list[JsonValue] = [
+        {key: value for key, value in line.items() if key not in _RETIRED_LINE_FIELDS}
+        if isinstance(line, dict)
+        else line
+        for line in lines
+        if not _is_wait_line(line)
+    ]
+    return {**payload, "lines": kept}
+
+
+def _subscription(payload: JsonObject) -> JsonObject:
+    subscription = payload.get("subscription")
+    if not isinstance(subscription, dict):
+        return payload
+    return {**payload, "subscription": without_retired_action(subscription)}
+
+
+def _step_report(payload: JsonObject) -> JsonObject:
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return payload
+    return {**payload, "error": without_retired_boundary(error)}
+
+
+def _step_exit(payload: JsonObject) -> JsonObject:
+    migrated = dict(payload)
+    for field in ("report", "terminal"):
+        holder = payload.get(field)
+        if isinstance(holder, dict):
+            migrated[field] = _step_report(holder)
+    return migrated
+
+
+def _chain(
+    name: str,
+    *removes: JsonFieldPath,
+    migrate: JsonObjectMigration | None = None,
+) -> tuple[MessageName, JsonMigrationChain]:
+    return parse_message_name(name), JsonMigrationChain(
+        owner=name,
+        version_field=None,
+        baseline=_FIRST,
+        current=_CURRENT,
+        steps=(
+            JsonMigrationStep(
+                from_version=_FIRST,
+                to_version=_CURRENT,
+                removes=frozenset(removes),
+                introduces=frozenset(),
+                migrate=migrate,
+            ),
+        ),
+    )
+
+
+_CHANGE_LINE_FIELDS: tuple[JsonFieldPath, ...] = tuple(
+    ("context_change", "lines", SequenceWalk.EACH_ELEMENT, field)
+    for field in _RETIRED_LINE_FIELDS
+)
+_RUN_WAIT_TIMEOUT: JsonFieldPath = ("run", "wait_reason", "timeout_seconds")
+_SPAWN_NOTICE: JsonFieldPath = ("spawn_notice",)
+
+CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingProxyType(
+    dict(
+        (
+            _chain("context.changed", migrate=_current_lines),
+            _chain("event.fired", migrate=without_retired_action),
+            _chain("event.subscription_registered", migrate=_subscription),
+            _chain("event.subscription_updated", migrate=_subscription),
+            _chain("run.admitted", _RUN_WAIT_TIMEOUT),
+            _chain("run.cancel_requested", _RUN_WAIT_TIMEOUT),
+            _chain("run.failed", _RUN_WAIT_TIMEOUT),
+            _chain("run.pause_requested", _RUN_WAIT_TIMEOUT),
+            _chain("step.started", ("wait_resolutions",)),
+            _chain(
+                "step.exit_recorded",
+                ("transition", "reason", "timeout_seconds"),
+                migrate=_step_exit,
+            ),
+            _chain("step.report", migrate=_step_report),
+            _chain("syscall.cancelled", _SPAWN_NOTICE),
+            _chain("syscall.failed", _SPAWN_NOTICE),
+            _chain("syscall.outcome_unknown", _SPAWN_NOTICE),
+            _chain("syscall.succeeded", _SPAWN_NOTICE),
+            _chain("syscall.timed_out", _SPAWN_NOTICE),
+            _chain("work.completed", *_CHANGE_LINE_FIELDS),
+            _chain("work.created", *_CHANGE_LINE_FIELDS),
+            _chain("work.started", *_CHANGE_LINE_FIELDS),
+        )
+    )
+)
+"""The version 1 to 2 chain of every Context Message that has one."""
+
+
+def context_message_version(name: MessageName) -> SchemaVersion:
+    """The schema version the running Context writes for one Message name."""
+
+    return _CURRENT if name in CONTEXT_MESSAGE_MIGRATIONS else _FIRST
+
+
+__all__ = [
+    "CONTEXT_MESSAGE_MIGRATIONS",
+    "RETIRED_SCHEDULE_PURPOSES",
+    "context_message_version",
+    "is_retired_fact",
+    "may_be_retired_fact",
+    "without_retired_action",
+    "without_retired_boundary",
+]
