@@ -15,7 +15,6 @@ from perdura.abi.execution.context import (
     FilesystemSourcePort,
     FilesystemTargetPort,
     StepKernelCtx,
-    originating_run,
 )
 from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
@@ -36,7 +35,7 @@ from perdura.primitive.identities import ContextId, InstanceId, RunId
 class HeldFile:
     descriptor: int | None
     path: str
-    owner: tuple[InstanceId, ContextId, RunId]
+    owner: tuple[InstanceId, ContextId, RunId | None]
     writable: bool
     identity: FilesystemIdentity
     native_identity: tuple[int, int] | None
@@ -243,7 +242,8 @@ class HostFileIO:
     async def prepare(
         self, request: FileIORequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        owner = (ctx.instance_id, ctx.context_id, originating_run(ctx))
+        # Code has no Run: what it opens is its process's, until that ends.
+        owner = (ctx.instance_id, ctx.context_id, ctx.run_id)
         held = None
         if request.descriptor is not None:
             held = self._files.get(request.descriptor)
@@ -483,7 +483,7 @@ class HostFileIO:
     def _execute(
         self,
         request: FileIORequest,
-        owner: tuple[InstanceId, ContextId, RunId],
+        owner: tuple[InstanceId, ContextId, RunId | None],
         held: HeldFile | None,
         target: FilesystemSourcePort,
         existing: FilesystemTargetPort | None,
@@ -720,6 +720,11 @@ class HostFileIO:
             if held.owner[1] == context_id and (
                 run_id is None or held.owner[2] == run_id
             ):
+                self._close(ticket, held)
+
+    def release_code(self, context_id: ContextId) -> None:
+        for ticket, held in tuple(self._files.items()):
+            if held.owner[1] == context_id and held.owner[2] is None:
                 self._close(ticket, held)
 
     def close(self) -> None:
