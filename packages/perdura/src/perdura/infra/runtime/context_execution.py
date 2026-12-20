@@ -35,7 +35,10 @@ from perdura.abi.plugin.events import (
     MessageEventValue,
     event_task_argument,
 )
-from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    provider_stop_marked,
+)
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -1058,6 +1061,15 @@ class ContextRunLoop:
         finally:
             self._dispatching = None
             self._wake()
+        except ProviderRequestStopped:
+            # The Host stop ended the model request. The Run stays queued, and
+            # the next start asks the model again.
+            logger.info(
+                "[context-execution] host stop left a queued inference "
+                "context_id={} run_id={}",
+                self.context_id,
+                run.invocation.run_id,
+            )
 
     async def _dispatch(
         self,

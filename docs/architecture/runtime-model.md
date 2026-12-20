@@ -437,6 +437,8 @@ opportunity.
 A Step whose model request, sandbox start or sandbox preparation the Host stop
 ends has no outcome: its Step and Run stay open, no recovery attempt is spent,
 and the next start recovers the Step as it recovers one lost with its process.
+A native Run whose model request the Host stop ends stays queued, and the next
+start asks again.
 A process lost before settlement leaves interrupted CodeRuns for recovery,
 never a fabricated terminal result.
 
