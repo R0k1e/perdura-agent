@@ -24,6 +24,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.python_values import encoded_python_value
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
@@ -52,11 +53,19 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.code_run_definitions import (
     CANCEL_CODE_RUN,
+    SUBMIT_CODE_RUN,
     CancelCodeRun,
     CodeRunCancelRequested,
+    SubmitCodeRun,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -83,6 +92,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 _FROM_CODE = "Written by code"
+_SOURCE = RuntimeMessageSource(
+    kind=MessageSourceKind.RUNTIME,
+    content_authority=MessageAuthority.RUNTIME,
+    component_id=RuntimeComponentId("test"),
+)
 _SAME_PROCESS = "import os\nos.getpid() == first_pid"
 
 
@@ -316,11 +330,7 @@ class _Chat:
                 data=CancelCodeRun(
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=OccurredAt(time.time()),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test"),
-                    ),
+                    source=_SOURCE,
                     cancellation=CodeRunCancelRequested(
                         code_run_id=claim.code_run_id,
                         context_id=context,
@@ -605,6 +615,65 @@ async def test_an_approval_continues_the_call_of_code_that_ended(
         # The model was told; it was not asked to run the code again.
         assert len(state.code_runs.settled) == 2
         assert chat.sent() == 1
+
+
+async def test_a_host_that_runs_steps_continues_the_call_of_its_ended_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Function actions run as code there too, so their calls wait the same way."""
+
+    async with _store(tmp_path, monkeypatch) as store:
+        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME")
+        store.inference.load([execute_python_turn("Done.", "return True")] * 8)
+        async with store.opened() as chat:
+            context = ContextId(chat.chat.context_id)
+            idle = await chat.wait(
+                lambda current: all(
+                    run.phase in SETTLED_RUN_PHASES for run in current.runs
+                ),
+                "the opening message to be answered",
+            )
+            command_id = CommandId("submit-action-code")
+            await host_server_state(chat.host.app).services.runtime.contexts.submit(
+                context,
+                Command(
+                    command_id=command_id,
+                    name=SUBMIT_CODE_RUN,
+                    data=SubmitCodeRun(
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=OccurredAt(time.time()),
+                        source=_SOURCE,
+                        submission=CodeRunSubmission(
+                            code_run_id=CodeRunId("action-code"),
+                            context_id=context,
+                            canonical_code=_send(chat.chat.channel_id),
+                            inputs=CodeRuntimePreparation(
+                                args=encoded_python_value({})
+                            ),
+                            goal_revision=idle.code_runs.goal_revision.value,
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            card = await chat.asked()
+            await chat.cancel_code()
+            await chat.settled(1)
+            assert await chat.card_state(card) == "awaiting_response"
+            await chat.decide(card, "approve")
+            call = await chat.call_ended()
+            assert call.outcome is OperationOutcome.SUCCEEDED, call.error
+            await chat.arrived(1)
+            await chat.wait(
+                lambda current: any(
+                    run.invocation.wake_message_id == call.terminal_message_id
+                    and run.phase in SETTLED_RUN_PHASES
+                    for run in current.runs
+                ),
+                "a Run for the end of the call",
+            )
+            assert await chat.card_state(card) == "answered"
+            assert chat.sent() == 1
 
 
 @pytest.mark.parametrize("termination", [None, "cancel", "keep_blocked"])
