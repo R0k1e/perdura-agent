@@ -737,6 +737,7 @@ class FileWatchAuthority:
         policy: CurrentFilePolicy,
     ) -> SandboxProfile:
         self.coordinator.require_held()
+        run = await self.configurations.run_with_configuration(run)
         authority = run_rebind_authority(state, run, file_policy=policy)
         owner = state.record.context_id
         if run.phase in SETTLED_RUN_PHASES:

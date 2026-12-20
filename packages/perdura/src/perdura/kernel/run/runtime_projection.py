@@ -55,10 +55,8 @@ def code_run_security(
     return explicit_run_security(state.run(origin.run_id).configuration)
 
 
-def code_call_security(
-    state: ContextState, operation: OperationRecord
-) -> RunSecurityOverrides:
-    """The flags a call of code was made under, also after that code ended."""
+def code_call_run(state: ContextState, operation: OperationRecord) -> RunRecord | None:
+    """The Run whose code made this call, also after that code ended."""
 
     origin = operation.origin
     if not isinstance(origin, CodeRunOperationOrigin):
@@ -68,9 +66,16 @@ def code_call_security(
         for item in reversed(state.code_runs.records)
         if item.claim_id == origin.claim_message_id
     )
-    if record.run_id is None:
-        return {}
-    return explicit_run_security(state.run(record.run_id).configuration)
+    return None if record.run_id is None else state.run(record.run_id)
+
+
+def code_call_security(
+    state: ContextState, operation: OperationRecord
+) -> RunSecurityOverrides:
+    """The flags a call of code was made under, also after that code ended."""
+
+    run = code_call_run(state, operation)
+    return {} if run is None else explicit_run_security(run.configuration)
 
 
 def with_run_security(

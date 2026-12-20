@@ -12,6 +12,10 @@ from perdura.abi.execution.run_wait_reason import RunWaitReason
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.unread_configuration import (
+    RunConfigurationNotRead,
+    UnreadRunConfiguration,
+)
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     CancellationMode,
@@ -30,7 +34,14 @@ from perdura.primitive.identities import (
     StepId,
 )
 from perdura.primitive.identity_span import IdentitySpan
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_validator,
+)
 
 ANSWERABLE_RUN_PHASES = frozenset({RunPhase.RUNNING, RunPhase.PAUSING})
 SETTLED_RUN_PHASES = frozenset(
@@ -134,7 +145,16 @@ class RunFacts(BaseModel):
 
 
 class RunRecord(RunFacts):
+    # An `UnreadRunConfiguration` while the one of an ended Run is only stored.
     configuration: ResolvedContext
+
+    @field_serializer("configuration", mode="wrap")
+    def _serialize_read_configuration(
+        self, value: ResolvedContext, handler: SerializerFunctionWrapHandler
+    ) -> object:
+        if isinstance(value, UnreadRunConfiguration):
+            raise RunConfigurationNotRead(value.sha256)
+        return handler(value)
 
     @property
     def effective_model_id(self) -> str | None:
@@ -157,6 +177,8 @@ class RunRecord(RunFacts):
         ):
             return None
         admitted = cls.model_construct(set(fields), **fields)
+        if isinstance(admitted.configuration, UnreadRunConfiguration):
+            return None
         try:
             admitted._require_skill_bindings()
         except ValueError:
@@ -171,9 +193,11 @@ class RunRecord(RunFacts):
             raise ValueError(
                 "A pending pause request belongs only to a pausing execution"
             )
-        self._require_skill_bindings()
         if len(set(self.step_ids)) != len(self.step_ids):
             raise ValueError("Run Step identities must be unique")
+        if isinstance(self.configuration, UnreadRunConfiguration):
+            return self
+        self._require_skill_bindings()
         if not self.configuration.lineage:
             raise ValueError("Run requires its admitted lineage")
         if self.configuration.lineage[-1].context_id != self.invocation.context_id:

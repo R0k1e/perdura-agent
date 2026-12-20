@@ -30,13 +30,22 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.kernel.context.reduced_message import finish_context_message
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.unread_configuration import (
+    RunConfigurationNotRead,
+    StoredRunConfigurationInvalid,
+    UnreadRunConfiguration,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     Command,
     CommandDefinitionRegistry,
 )
-from perdura.kernel.messaging.command_refusal import CommandRefusal
+from perdura.kernel.messaging.command_refusal import (
+    CommandDecisionRefused,
+    CommandRefusal,
+)
 from perdura.kernel.messaging.definition_installation import (
     CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
@@ -52,6 +61,8 @@ from perdura.kernel.messaging.message_log import (
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.change_names import committed_change_names
+from perdura.kernel.run.models import RunRecord
+from perdura.primitive.identities import RunId
 from returns.result import Failure
 
 # How long a loaded history stays after the owner last served anything.
@@ -76,6 +87,8 @@ class ContextActor:
         history_loaded: Callable[[ContextState], Awaitable[None]] | None = None,
         history_load_slots: anyio.Semaphore | None = None,
         history_idle_seconds: float | None = None,
+        read_run_configuration: Callable[[str], Awaitable[ResolvedContext]]
+        | None = None,
     ) -> None:
         if not commands.is_closed:
             raise ValueError("ContextActor requires a closed Command registry")
@@ -87,6 +100,7 @@ class ContextActor:
         if not isinstance(initial_state, CurrentContextState):
             self._prepare_writer_indexes(initial_state)
         self._history_loaded = history_loaded
+        self._read_run_configuration = read_run_configuration
         self._history_load_slots = history_load_slots or anyio.Semaphore(1)
         # A loaded history is dropped once the Context has asked nothing of its
         # owner for this long and holds no unsettled Run or active Step.
@@ -150,12 +164,45 @@ class ContextActor:
             complete = await to_thread.run_sync(assemble_context_state, materialization)
         if complete.current_view() != current:
             raise ValueError("Context history does not extend its current state")
+        # What was read for a query or a decision stays read.
+        for configuration in {
+            id(run.configuration): run.configuration
+            for run in current.runs
+            if not isinstance(run.configuration, UnreadRunConfiguration)
+        }.values():
+            complete = complete.with_read_configuration(configuration)
         self._prepare_writer_indexes(complete)
         if self._history_loaded is not None:
             await self._history_loaded(complete)
         self._state = complete
         self._history_loaded_at = anyio.current_time()
         return complete
+
+    async def read_run(self, run_id: RunId) -> RunRecord:
+        """One Run with its configuration, reading that from the store if needed.
+
+        Raises `StoredRunConfigurationInvalid` when the store holds none that
+        reads. Only this read fails then.
+        """
+
+        run = self.state.run(run_id)
+        if not isinstance(run.configuration, UnreadRunConfiguration):
+            return run
+        async with self._writer:
+            await self._read_configuration_locked(run.configuration.sha256)
+            return self.state.run(run_id)
+
+    async def _read_configuration_locked(self, digest: str) -> None:
+        if self._read_run_configuration is None:
+            raise RunConfigurationNotRead(digest)
+        try:
+            configuration = await self._read_run_configuration(digest)
+        except ValueError as error:
+            raise StoredRunConfigurationInvalid(
+                f"The configuration of an ended Run of Context "
+                f"{self._state.record.context_id} cannot be read: {error}"
+            ) from error
+        self._state = self.state.with_read_configuration(configuration)
 
     async def _release_idle_history(self) -> None:
         """Return to current state when the loaded history has gone unused."""
@@ -193,6 +240,27 @@ class ContextActor:
         self._publish(committed)
 
     async def _commit(self, command: Command) -> DomainCommandResult:
+        """Decide and commit one Command.
+
+        A decision is pure and cannot read the store. One that needs the
+        configuration of an ended Run stops before anything is written, and is
+        made again once that configuration is read.
+        """
+
+        read: set[str] = set()
+        while True:
+            try:
+                return await self._decide_and_commit(command)
+            except RunConfigurationNotRead as missing:
+                if missing.digest in read:
+                    raise
+                read.add(missing.digest)
+                try:
+                    await self._read_configuration_locked(missing.digest)
+                except StoredRunConfigurationInvalid as error:
+                    raise CommandDecisionRefused(str(error)) from error
+
+    async def _decide_and_commit(self, command: Command) -> DomainCommandResult:
         return await _process_domain_command(
             command=command,
             state=self._state,

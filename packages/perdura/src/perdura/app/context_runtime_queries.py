@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -16,7 +16,10 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.context.admission import resolve_run_configuration
+from perdura.kernel.context.admission import (
+    resolve_run_configuration,
+    run_carrying_flags,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
@@ -30,6 +33,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import RunRecord
@@ -147,8 +151,10 @@ class ContextRuntimeQueries:
         materializer: ContextRuntimeMaterializer,
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
+        read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
     ) -> None:
         self._port = port
+        self._read_run = read_run
         self._security_stamp = security_stamp
         if security is None:
             self._security: Callable[[], HostSecurity] = HostSecurity
@@ -215,6 +221,7 @@ class ContextRuntimeQueries:
         await self._materializer.release_views(context_id)
 
     async def release_run(self, run: RunRecord) -> None:
+        run = await self.run_with_configuration(run)
         await self._materializer.release_run(
             run.configuration, run.invocation.context_id, run.invocation.run_id
         )
@@ -400,6 +407,12 @@ class ContextRuntimeQueries:
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
+        carried = run_carrying_flags(
+            state, recovery_of=recovery_of, wake_message_id=wake_message_id
+        )
+        if carried is not None:
+            run = await self.run_with_configuration(state.run(carried))
+            state = state.with_read_configuration(run.configuration)
         configuration = resolve_run_configuration(
             state,
             lineage,
@@ -437,8 +450,34 @@ class ContextRuntimeQueries:
             )
             if run is None:
                 raise LookupError("Run does not belong to the requested Context")
-            configuration = run.configuration
+            configuration = (await self.run_with_configuration(run)).configuration
         return configuration
+
+    def resident_run(self, run: RunRecord) -> RunRecord:
+        """The Run as its Context's owner holds it now, its configuration read.
+
+        For a synchronous decision on a state taken before the read that
+        prepared the decision.
+        """
+
+        if not isinstance(run.configuration, UnreadRunConfiguration):
+            return run
+        return self._port.resident_state(run.invocation.context_id).run(
+            run.invocation.run_id
+        )
+
+    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
+        """The Run with its configuration, read now if its Context left it stored.
+
+        A Context opens without the configurations of its ended Runs, so a read
+        that needs the one of a Run asks here.
+        """
+
+        if self._read_run is None or not isinstance(
+            run.configuration, UnreadRunConfiguration
+        ):
+            return run
+        return await self._read_run(run.invocation.context_id, run.invocation.run_id)
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():

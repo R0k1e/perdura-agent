@@ -270,6 +270,7 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.execution.file_shown_messages import (
     SHOW_FILE_SHOWN,
@@ -291,6 +292,7 @@ from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,
 )
+from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -548,11 +550,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         self.coordinator.require_held()
         if self.origin_run_id is not None:
-            return state.run(self.origin_run_id).configuration
+            return (await self._read_run(state, self.origin_run_id)).configuration
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("A CodeRun's call requires current configuration")
         return await queries.configuration_for_held(state)
+
+    async def _read_run(self, state: ContextState, run_id: RunId) -> RunRecord:
+        run = state.run(run_id)
+        queries = self.services.configurations
+        return run if queries is None else await queries.run_with_configuration(run)
 
     def _resident_configuration(
         self, configurations: ContextRuntimeQueries
@@ -3211,7 +3218,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             configuration = await self.services.configurations.configuration_for_held(
                 state
             )
-            source_run = state.run(self.run_id)
+            source_run = await self._read_run(state, self.run_id)
             if _permission_basis(configuration) != _permission_basis(
                 source_run.configuration
             ):
@@ -3566,7 +3573,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ),
             None,
         )
-        if source is None:
+        # A configuration nobody has read has no view either.
+        if source is None or isinstance(source.configuration, UnreadRunConfiguration):
             return None
         view = configurations.materialized_runtime(source.configuration)
         if view is None:

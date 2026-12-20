@@ -10,12 +10,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.kernel.context.configurations_in_use import configurations_in_use
+from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_RUN,
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -25,10 +32,12 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateRoot,
     ActorStateDigest,
     ActorStateOwnerId,
+    ActorStatePartialPartition,
     ActorStatePartitionDescriptor,
     ActorStatePayload,
     ActorStateRecordKey,
     ActorStateStoredRecord,
+    actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
@@ -37,6 +46,7 @@ from perdura.kernel.messaging.actor_state_partitions import (
     accepts_partition_catalog,
 )
 from perdura.kernel.operation.result_storage import HistoryBlob
+from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.json import canonical_json
 
@@ -69,12 +79,19 @@ FROM actor_state_record
 WHERE partition IN ({partitions})
 ORDER BY partition, ordinal
 """
+CURRENT_STATE_RECORD_KEYS_QUERY = """
+SELECT ordinal, record_key FROM actor_state_record WHERE partition = ? ORDER BY ordinal
+"""
 CURRENT_STATE_RECORD_QUERY = """
 SELECT partition, record_key, ordinal, payload_json, payload_sha256,
        last_changed_position
 FROM actor_state_record
 WHERE partition = ? AND record_key = ?
 """
+RUN_CONFIGURATION_PARTITIONS = (
+    CONTEXT_RUN_CONFIGURATION.partition,
+    CONTEXT_RUN_CONFIGURATION_PART.partition,
+)
 HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
 
 
@@ -153,6 +170,62 @@ def stored_record(row: tuple[object, ...]) -> ActorStateStoredRecord:
     )
 
 
+def _stored_keys(
+    connection: sqlite3.Connection, partition: ActorStatePartition, count: int
+) -> tuple[ActorStateRecordKey, ...]:
+    """The key at every ordinal of a partition.
+
+    A lost record keeps its place under a key nothing names, so the records
+    after it do not move and its content can be recorded again.
+    """
+
+    keys = {
+        int(ordinal): ActorStateRecordKey(key)
+        for ordinal, key in connection.execute(
+            CURRENT_STATE_RECORD_KEYS_QUERY, (partition.value,)
+        )
+    }
+    if not keys.keys() <= set(range(count)):
+        raise ValueError(f"{partition.value} holds more records than its count states")
+    return tuple(
+        keys.get(ordinal) or actor_state_record_key(f"absent:{ordinal}")
+        for ordinal in range(count)
+    )
+
+
+def read_configuration_records(
+    connection: sqlite3.Connection, digests: Iterable[str]
+) -> tuple[ActorStateStoredRecord, ...]:
+    """The records of these Run configurations and of the parts they name.
+
+    One the store does not hold is left out; what needs it refuses.
+    """
+
+    def read(
+        partition: ActorStatePartition, keys: Iterable[str]
+    ) -> tuple[ActorStateStoredRecord, ...]:
+        rows = (
+            connection.execute(
+                CURRENT_STATE_RECORD_QUERY,
+                (partition.value, str(actor_state_record_key(key))),
+            ).fetchone()
+            for key in sorted(keys)
+        )
+        return tuple(stored_record(tuple(row)) for row in rows if row is not None)
+
+    configurations = read(CONTEXT_RUN_CONFIGURATION.partition, digests)
+    parts = {
+        digest
+        for record in configurations
+        if isinstance(
+            stored := CONTEXT_RUN_CONFIGURATION.decode_record(record),
+            StoredRunConfiguration,
+        )
+        for digest in stored.parts.values()
+    }
+    return (*configurations, *read(CONTEXT_RUN_CONFIGURATION_PART.partition, parts))
+
+
 def _hydrate_record(
     record: ActorStateStoredRecord,
     *,
@@ -208,7 +281,8 @@ def read_current_state_on(
 ) -> ActorCurrentStateMaterialization:
     """Read one materialization on the caller's coherent snapshot.
 
-    The records of `omitted_partitions` are not read; their descriptors are.
+    The records of `omitted_partitions` are not read; their descriptors are. Of
+    the Run configurations of a Context only those in use are read.
     """
 
     high_water_row = connection.execute(HIGH_WATER_QUERY).fetchone()
@@ -219,11 +293,16 @@ def read_current_state_on(
     descriptor_rows = tuple(
         connection.execute(CURRENT_STATE_DESCRIPTOR_QUERY).fetchall()
     )
-    if omitted_partitions:
+    chosen = scope is MessageScope.CONTEXT and not {
+        CONTEXT_RUN.partition,
+        *RUN_CONFIGURATION_PARTITIONS,
+    } & set(omitted_partitions)
+    if omitted_partitions or chosen:
         read = tuple(
             partition.value
             for partition in ActorStatePartition
             if partition not in omitted_partitions
+            and not (chosen and partition in RUN_CONFIGURATION_PARTITIONS)
         )
         record_rows = tuple(
             connection.execute(
@@ -248,20 +327,43 @@ def read_current_state_on(
         high_water=high_water,
         path=path,
     )
-    declared = {descriptor.partition for descriptor in root.partitions}
+    declared = {
+        descriptor.partition: descriptor.record_count for descriptor in root.partitions
+    }
     bodies: dict[HistoryBlob, bytes] = {}
+    records = tuple(
+        _hydrate_record(
+            stored_record(tuple(row)),
+            path=path,
+            owner_database=owner_database,
+            connection=connection,
+            bodies=bodies,
+        )
+        for row in record_rows
+    )
+    partial_partitions: tuple[ActorStatePartialPartition, ...] = ()
+    if chosen:
+        configurations = read_configuration_records(
+            connection, configurations_in_use(records)
+        )
+        records = tuple(
+            sorted(
+                (*records, *configurations),
+                key=lambda record: (record.partition.value, record.ordinal),
+            )
+        )
+        partial_partitions = tuple(
+            ActorStatePartialPartition(
+                partition=partition,
+                record_keys=_stored_keys(connection, partition, declared[partition]),
+            )
+            for partition in RUN_CONFIGURATION_PARTITIONS
+            if partition in declared
+        )
     return ActorCurrentStateMaterialization(
         root=root,
-        records=tuple(
-            _hydrate_record(
-                stored_record(tuple(row)),
-                path=path,
-                owner_database=owner_database,
-                connection=connection,
-                bodies=bodies,
-            )
-            for row in record_rows
-        ),
+        records=records,
+        partial_partitions=partial_partitions,
         omitted_partitions=tuple(
             partition for partition in omitted_partitions if partition in declared
         ),

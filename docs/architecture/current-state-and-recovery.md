@@ -73,7 +73,8 @@ disposable `history_check` table records the position the log's row invariants
 (dense positions, whole Command batches, fingerprints, reply and cause
 parents) were checked through, and the definitions digest and position the
 typed decode was checked through. A later open checks only the rows after
-those positions; changed definitions decode the whole history once.
+those positions; changed definitions decode the whole history once. The typed
+decode checks the reference of a Run's configuration and does not read its body.
 
 Before serving, closed-ancestor reconciliation reads the validated lifecycle
 metadata of provisioned parents. It checks the Context's directory ownership
@@ -90,6 +91,21 @@ owner's life, which only explicit queries cause.
 
 Schedules, subscriptions, Work, declarations, lineage and configuration are
 current partitions and are read without history.
+
+The configurations of ended Runs stay stored when a Context opens, so the cost
+of opening does not grow with their number. Only those of unfinished Runs are
+read. An ended Run holds an `UnreadRunConfiguration`, which has the digest of
+the stored body and refuses any other read. Loading history follows the same
+rule.
+
+A query that needs one asks `ContextRuntimeQueries.run_with_configuration`; the
+Context's owner then reads that one record and its parts and keeps them. A
+Command decision is pure and cannot read the store, so one that needs the
+configuration of an ended Run stops before anything is written, and the owner
+reads it and decides again. A configuration of an ended Run that is absent or
+does not read fails that query or Command with its cause. The Context opens and
+works without it, and its record keeps its place in the partition. A missing
+configuration of an unfinished Run still refuses the opening.
 
 The store checks record identities, order, digests and the root's equality
 with the MessageLog high-water. A malformed store cannot become an empty

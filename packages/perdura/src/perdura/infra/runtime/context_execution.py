@@ -220,6 +220,7 @@ from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import (
     RunSecurityOverrides,
+    code_call_run,
     code_run_security,
     run_activation,
     run_rebind_authority,
@@ -285,6 +286,8 @@ class ExecutionConfigurations(Protocol):
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
+
+    async def run_with_configuration(self, run: RunRecord) -> RunRecord: ...
 
 
 class RunRuntimeFactory(Protocol):
@@ -1091,6 +1094,19 @@ class ContextRunLoop:
                     ),
                 )
 
+    async def _with_configuration_of(
+        self, state: ContextState, run: RunRecord | None
+    ) -> ContextState:
+        """The state with the configuration of one Run, also an ended one, read.
+
+        The Context's owner keeps what it read, so a later state holds it too.
+        """
+
+        if run is None:
+            return state
+        read = await self._configurations.run_with_configuration(run)
+        return state.with_read_configuration(read.configuration)
+
     async def _with_carried_steps(self, state: ContextState) -> ContextState:
         """The state whose context holds the work its Agent did in Steps.
 
@@ -1213,6 +1229,12 @@ class ContextRunLoop:
                 ):
                     return
                 state, run, step = current, current_run, current_step
+                # The prompt names the model the previous Step's Run ran on.
+                position = int(step.seq)
+                state = await self._with_configuration_of(
+                    state,
+                    state.run(state.steps[position - 1].run_id) if position else None,
+                )
                 directive = await prepare_step(
                     state,
                     step,
@@ -1749,8 +1771,13 @@ class ContextRunLoop:
                 state = await self._contexts.current(self.context_id)
                 if state.record.lifecycle is not ContextLifecycle.OPEN:
                     return
-                if calls_left_by_code(state):
+                if left := calls_left_by_code(state):
                     try:
+                        for operation in left:
+                            # Each goes on under the flags of that Run.
+                            await self._with_configuration_of(
+                                state, code_call_run(state, operation)
+                            )
                         await continue_calls(self.context_id)
                     except Exception:
                         # The call is durable: the next change tries it again.
@@ -2057,6 +2084,11 @@ class ContextRunLoop:
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
+                        # Code may outlive the Run whose flags it runs under.
+                        origin = submission.inference_origin
+                        state = await self._with_configuration_of(
+                            state, None if origin is None else state.run(origin.run_id)
+                        )
                         security = code_run_security(state, submission)
                         if self._code_running and security != resident_security:
                             self._code_ended = anyio.Event()

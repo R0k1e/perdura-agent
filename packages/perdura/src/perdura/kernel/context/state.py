@@ -52,6 +52,10 @@ from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
+from perdura.kernel.context.unread_configuration import (
+    UnreadRunConfiguration,
+    configuration_digest,
+)
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
 from perdura.kernel.delivery.models import DeliveryState
@@ -67,10 +71,10 @@ from perdura.kernel.execution.run_operation_facts import (
     run_operation_facts,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.messaging.actor_state_planning import KeptRecord
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
@@ -105,6 +109,28 @@ from perdura.primitive.identity_span import (
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
+class StoredConfigurations(BaseModel):
+    """How the store of a Context holds the configurations its facts name.
+
+    Two states with the same facts are equal however their stores hold them.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # In stored order, so that a later one takes the next place. A Run's former
+    # configuration stays here after its Builtins followed a new release.
+    records: tuple[ResolvedContext, ...] = ()
+    # Those whose long fields, if they are kept apart, are among `parts`.
+    digests: frozenset[str] = frozenset()
+    parts: tuple[KeptRecord, ...] = ()
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, StoredConfigurations)
+
+    def __hash__(self) -> int:
+        return hash(StoredConfigurations)
+
+
 class ContextState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -119,12 +145,7 @@ class ContextState(BaseModel):
     delivery: DeliveryState = DeliveryState()
     conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
-    # Configurations a Run had before its Builtins followed a new release. The
-    # facts recorded until then still name them.
-    superseded_run_configurations: tuple[ResolvedContext, ...] = ()
-    # The digests of the configurations this store holds as one body, written
-    # before the long fields of configurations were kept once.
-    whole_run_configurations: frozenset[str] = frozenset()
+    stored_configurations: StoredConfigurations = StoredConfigurations()
     steps: tuple[StepProjection, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.
@@ -195,9 +216,42 @@ class ContextState(BaseModel):
         """Every configuration a recorded fact of this Context names."""
 
         named = _INDEXES.of(self, lambda: _index(self)).configurations
-        if not self.superseded_run_configurations:
-            return named
-        return _distinct((*self.superseded_run_configurations, *named))
+        recorded = self.stored_configurations.records
+        held = {configuration_digest(item) for item in recorded}
+        return (
+            *recorded,
+            *(
+                configuration
+                for configuration in named
+                if configuration_digest(configuration) not in held
+            ),
+        )
+
+    def with_read_configuration(self, configuration: ResolvedContext) -> ContextState:
+        """The same state, its Runs that name this configuration holding its body."""
+
+        digest = configuration_digest(configuration)
+        if not any(
+            isinstance(run.configuration, UnreadRunConfiguration)
+            and run.configuration.sha256 == digest
+            for run in self.runs
+        ):
+            return self
+        return self.model_copy(
+            update={
+                "runs": tuple(
+                    run.model_copy(update={"configuration": configuration})
+                    if isinstance(run.configuration, UnreadRunConfiguration)
+                    and run.configuration.sha256 == digest
+                    else run
+                    for run in self.runs
+                ),
+                # Runs name it in another order now than it was recorded in.
+                "stored_configurations": self.stored_configurations.model_copy(
+                    update={"records": self.run_configurations()}
+                ),
+            }
+        )
 
     def with_run_configurations(
         self, configurations: Mapping[RunId, ResolvedContext]
@@ -211,17 +265,11 @@ class ContextState(BaseModel):
             else run.model_copy(update={"configuration": configuration})
             for run in self.runs
         )
-        current = {
-            configuration_ref(config).sha256
-            for config in _distinct_configurations(runs)
-        }
         return self.model_copy(
             update={
                 "runs": runs,
-                "superseded_run_configurations": tuple(
-                    config
-                    for config in recorded
-                    if configuration_ref(config).sha256 not in current
+                "stored_configurations": self.stored_configurations.model_copy(
+                    update={"records": recorded}
                 ),
             }
         )
@@ -1064,6 +1112,8 @@ class ContextState(BaseModel):
             *(
                 item.binding
                 for configuration in configurations.values()
+                # Those of an unread one were checked when its Run was admitted.
+                if not isinstance(configuration, UnreadRunConfiguration)
                 for item in configuration.plugins
                 if item.binding is not None
             ),
@@ -1157,9 +1207,12 @@ def _distinct_configurations(
 def _distinct(
     configurations: Iterable[ResolvedContext],
 ) -> tuple[ResolvedContext, ...]:
+    """The read ones; the store of a Context holds the others already."""
+
     distinct: dict[str, ResolvedContext] = {}
     for config in configurations:
-        distinct.setdefault(configuration_ref(config).sha256, config)
+        if not isinstance(config, UnreadRunConfiguration):
+            distinct.setdefault(configuration_digest(config), config)
     return tuple(distinct.values())
 
 
@@ -1364,11 +1417,12 @@ def _carry_execution_index(
             configurations = _distinct_configurations(resulting.runs)
         elif len(after) > len(before):
             distinct = {
-                configuration_ref(config).sha256: config for config in configurations
+                configuration_digest(config): config for config in configurations
             }
             for run in after[len(before) :]:
                 config = run.configuration
-                distinct.setdefault(configuration_ref(config).sha256, config)
+                if not isinstance(config, UnreadRunConfiguration):
+                    distinct.setdefault(configuration_digest(config), config)
             if len(distinct) != len(configurations):
                 configurations = tuple(distinct.values())
     if step_span is not None:

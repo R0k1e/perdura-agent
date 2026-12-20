@@ -22,6 +22,23 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunReco
 from perdura.primitive.identities import MessageId, RunId
 
 
+def run_carrying_flags(
+    state: ContextState,
+    *,
+    recovery_of: RunId | None,
+    wake_message_id: MessageId | None,
+) -> RunId | None:
+    """The earlier Run whose flags a new one goes on under, if any."""
+
+    if (
+        recovery_of is None
+        and wake_message_id is not None
+        and (full := continued_inference(state, wake_message_id)) is not None
+    ):
+        return full.inference_origin.run_id
+    return recovery_of
+
+
 def resolve_run_configuration(
     state: ContextState,
     lineage: ContextLineage,
@@ -37,13 +54,9 @@ def resolve_run_configuration(
     of a full inference carries those of that inference's Run. A different goal
     or independent execution resolves only the Instance controls.
     """
-    carried_from = recovery_of
-    if (
-        carried_from is None
-        and wake_message_id is not None
-        and (full := continued_inference(state, wake_message_id)) is not None
-    ):
-        carried_from = full.inference_origin.run_id
+    carried_from = run_carrying_flags(
+        state, recovery_of=recovery_of, wake_message_id=wake_message_id
+    )
     flags = ExecutionSettings()
     if (
         not state.runs

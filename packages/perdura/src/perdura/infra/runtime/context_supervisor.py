@@ -53,6 +53,9 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_record,
     read_result_read_records,
 )
+from perdura.infra.persistence.message_log.run_configuration import (
+    read_stored_run_configuration,
+)
 from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
@@ -101,6 +104,7 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -157,6 +161,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
     RuntimeComponentId,
     StepId,
 )
@@ -464,6 +469,10 @@ class ContextSupervisor:
         """
         return (await self._owner(self._entry(context_id))).state
 
+    async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
+        """One Run with its configuration, which an ended Run holds unread."""
+        return await (await self._owner(self._entry(context_id))).read_run(run_id)
+
     async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
         """Read the recorded lifecycle for startup reconciliation without opening an owner."""
         return (await self.read_routing_metadata(context_id)).lifecycle
@@ -684,6 +693,7 @@ class ContextSupervisor:
                 context_store_path(self._instance_root, context_id),
                 scope=MessageScope.CONTEXT,
                 partitions=(
+                    CONTEXT_RUN.partition,
                     CONTEXT_RUN_CONFIGURATION.partition,
                     CONTEXT_RUN_CONFIGURATION_PART.partition,
                 ),
@@ -1078,6 +1088,11 @@ class ContextSupervisor:
                 context_resources_root(self._instance_root, context_id)
             )
 
+            async def read_configuration(digest: str) -> ResolvedContext:
+                return await to_thread.run_sync(
+                    read_stored_run_configuration, path, digest
+                )
+
             async def history_loaded(state: ContextState) -> None:
                 # Interrupted preparation is discarded before the first write.
                 await to_thread.run_sync(
@@ -1118,6 +1133,7 @@ class ContextSupervisor:
                 stop_clock=self._stop_clock,
                 history_loaded=history_loaded,
                 history_load_slots=self._state_load_slots,
+                read_run_configuration=read_configuration,
             )
             async with actor.running():
                 self._actors[context_id] = actor
