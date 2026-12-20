@@ -9,10 +9,13 @@ now, or removes them where nothing replaces them:
   wait-boundary refusal are removed;
 - work and suspend deadline schedules, and the Operations an event `spawn`
   action started, are removed;
-- an event subscription with a `msg` action becomes one without an action,
-  so each firing wakes its owner's model; a subscription with a `spawn` or
-  `code` action has no current form and is kept cancelled, without its action
-  and with its pending timer cancelled;
+- an Agent's event subscription with a `msg` action gets a function that
+  raises `NeedsDecision` with the text, so each firing still hands the model
+  the text and the event; the Runtime's own instruction watches lose their
+  action and wake the model with the event;
+- a live subscription with a `spawn` or `code` action has no current form. It
+  is cancelled with its pending timer, and its action becomes a function that
+  prints the original, from which the running Context tells the Agent once;
 - an inbox frame's payload takes the current shape of its Message. A frame
   about a retired wait is removed with its deliveries, and the settlement of
   an event `spawn` command is no longer a conversation input.
@@ -32,6 +35,7 @@ from hashlib import sha256
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.events.registration import CANCELLED_COMMAND_ACTION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     RETIRED_SCHEDULE_PURPOSES,
@@ -65,6 +69,10 @@ _RETIRED_SUBSCRIPTION_FIELDS = (
 )
 _KEPT_HOLDS = frozenset({"no_progress"})
 _UPDATE_BATCH = 10_000
+# The length a NeedsDecision reason may have, and the part of a webhook
+# delivery that is printed beside it.
+_REASON_CHARS = 2000
+_EVENT_SHOWN_CHARS = 3000
 
 
 @register_generation_migrator(from_generation=3, to_generation=4)
@@ -111,6 +119,7 @@ def _subscription(record: _Payload) -> _Payload | None:
     action = subscription.get("action")
     kind = action.get("kind") if isinstance(action, dict) else None
     hold = record.get("spawn_hold")
+    cancels = _loses_its_command(record)
     if (
         kind is None
         and "spawn_hold" not in record
@@ -124,13 +133,104 @@ def _subscription(record: _Payload) -> _Payload | None:
     }
     if kind is not None:
         rewritten["subscription"] = {
-            key: value for key, value in subscription.items() if key != "action"
+            **subscription,
+            "action": _cancelled_command(record)
+            if cancels
+            else _current_action(subscription),
         }
-    if kind in _RETIRED_ACTION_KINDS:
+    if cancels:
         rewritten["cancelled"] = True
     elif hold in _KEPT_HOLDS:
         rewritten["hold"] = hold
     return rewritten
+
+
+def _loses_its_command(record: _Payload) -> bool:
+    """Whether this subscription would still run a command nothing runs now.
+
+    One already cancelled, or with every firing used and its last command
+    ended, has nothing left to lose.
+    """
+
+    subscription = record["subscription"]
+    if not isinstance(subscription, dict) or record.get("cancelled"):
+        return False
+    action, source = subscription.get("action"), subscription.get("source")
+    if not isinstance(action, dict) or action.get("kind") not in _RETIRED_ACTION_KINDS:
+        return False
+    if not isinstance(source, dict) or source.get("kind") != "timer":
+        return True
+    limit = 1 if source.get("schedule") == "at" else source.get("max_fires")
+    fired, missed = record.get("fire_count", 0), record.get("missed_count", 0)
+    if not (
+        isinstance(limit, int) and isinstance(fired, int) and isinstance(missed, int)
+    ):
+        raise ValueError("A stored event subscription requires its firing counts")
+    return (
+        record.get("pending_spawn_fire_id") is not None
+        or record.get("active_spawn_operation_id") is not None
+        or not (fired >= limit or (limit == 1 and missed > 0))
+    )
+
+
+def _cancelled_command(record: _Payload) -> _Payload:
+    """The function that prints a cancelled subscription and its command."""
+
+    subscription = record["subscription"]
+    if not isinstance(subscription, dict):
+        raise ValueError("A stored event subscription requires its subscription")
+    stated = json.dumps(
+        {
+            "subscription_id": subscription["subscription_id"],
+            "name": subscription.get("name"),
+            "source": subscription["source"],
+            "fire_count": record.get("fire_count", 0),
+            "action": subscription["action"],
+        },
+        ensure_ascii=False,
+    )
+    return {
+        "name": CANCELLED_COMMAND_ACTION,
+        "code": f"async def {CANCELLED_COMMAND_ACTION}(event):\n"
+        f"    print({stated!r})\n",
+    }
+
+
+def _current_action(subscription: _Payload) -> _Payload | None:
+    """The function that hands a `msg` action's text and event to the model.
+
+    The Runtime's own instruction watches wake the Agent without a text.
+    """
+
+    action = subscription["action"]
+    text = action.get("text") if isinstance(action, dict) else None
+    if (
+        subscription.get("origin") != "agent"
+        or not isinstance(text, str)
+        or not text.strip()
+    ):
+        return None
+    # Two subscriptions share one namespace, so the name follows the text.
+    name = f"message_{sha256(text.encode('utf-8')).hexdigest()[:12]}"
+    source = subscription.get("source")
+    lines = ["print(event)"]
+    if isinstance(source, dict) and source.get("kind") == "webhook":
+        # A delivery can be longer than a CodeRun's printed output.
+        name = f"webhook_{name}"
+        kept = f"{name}_event"
+        lines = [
+            f"global {kept}",
+            f"{kept} = event",
+            f"print('{kept} =', str(event)[:{_EVENT_SHOWN_CHARS}])",
+        ]
+    reason = text
+    if len(text) > _REASON_CHARS:
+        lines.append(f"print({text!r})")
+        reason = f"{text[: _REASON_CHARS - 100]} [the whole text is in the output]"
+    body = "".join(
+        f"    {line}\n" for line in (*lines, f"raise NeedsDecision({reason!r})")
+    )
+    return {"name": name, "code": f"async def {name}(event):\n{body}"}
 
 
 def _work_item(record: _Payload) -> _Payload | None:
@@ -165,17 +265,16 @@ def _step(record: _Payload) -> _Payload | None:
 
 
 def _cancelled_subscriptions(connection: sqlite3.Connection) -> frozenset[str]:
-    """Name the subscriptions whose action has no current form."""
+    """Name the live subscriptions whose action has no current form."""
 
     names: set[str] = set()
     for (payload_json,) in connection.execute(
         "SELECT payload_json FROM actor_state_record WHERE partition = ?",
         (ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION.value,),
     ):
-        subscription = json.loads(unpack_record_payload(payload_json))["subscription"]
-        action = subscription.get("action")
-        if isinstance(action, dict) and action.get("kind") in _RETIRED_ACTION_KINDS:
-            names.add(subscription["subscription_id"])
+        record = json.loads(unpack_record_payload(payload_json))
+        if _loses_its_command(record):
+            names.add(record["subscription"]["subscription_id"])
     return frozenset(names)
 
 

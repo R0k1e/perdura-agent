@@ -306,9 +306,11 @@ untouched. The writer packs a payload as it stores it. The third
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
 timeouts and wait-boundary refusals lose those fields; work and suspend
 deadline schedules and Operations started by an event `spawn` action are
-removed; a subscription's `msg` action is removed, so each firing wakes the
-owner's model, and a subscription with a `spawn` or `code` action is kept
-cancelled without its action and with its pending timer cancelled. An Inbox
+removed. The `msg` action of an Agent's subscription becomes a function that
+raises `NeedsDecision` with the text, and the Runtime's own watches lose
+theirs. A live subscription with a `spawn` or `code` action is cancelled with
+its pending timer; its action becomes a function that prints the original, from
+which the Context tells its Agent once. An Inbox
 frame takes the current shape of its Message; a frame about a removed wait goes
 with its deliveries, and the settlement of an event `spawn` command is no longer
 a conversation input. The step reads each payload unpacked and writes it back

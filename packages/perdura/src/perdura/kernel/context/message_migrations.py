@@ -55,7 +55,11 @@ _PAYLOAD_DECIDES = frozenset(
 
 
 def without_retired_action(holder: JsonObject) -> JsonObject:
-    """`holder` with a retired event action read as no action."""
+    """`holder` with a retired event action read as no action.
+
+    A firing recorded then must not match, and so run, the function the
+    upgraded subscription has now.
+    """
 
     action = holder.get("action")
     if not isinstance(action, dict) or "kind" not in action:
