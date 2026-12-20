@@ -8,6 +8,7 @@ from functools import partial
 from typing import Protocol
 
 from anyio import to_thread
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -29,6 +30,13 @@ from perdura.app.code_run_views import (
     namespace_view,
     usage_view,
 )
+from perdura.app.inference_prompt_record import inference_prompt_message_id
+from perdura.app.inference_prompt_views import (
+    recorded_prompt,
+    request_messages,
+    request_ref,
+    request_view,
+)
 from perdura.app.step_code_runs import (
     step_detail,
     step_prompt,
@@ -43,9 +51,13 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStopPointView,
     DashboardCodeRunView,
     DashboardNamespaceView,
+    DashboardProviderMessageView,
     DashboardTextOutputView,
 )
 from perdura.contracts.dashboard.inferences import (
+    DashboardInferenceRequestPage,
+    DashboardInferenceRequestRef,
+    DashboardInferenceRequestView,
     DashboardInferenceTurnPage,
     DashboardInferenceTurnView,
 )
@@ -62,11 +74,26 @@ from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
     InferenceTurnRecord,
 )
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    InferencePromptRecorded,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import turn_duration_ms
-from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt, RunId
+from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    RunId,
+)
 from returns.result import Result
+
+# A naming request starts beside its Inference and may be recorded just after a
+# short one settled.
+_NAMING_GRACE_SECONDS = 30.0
+_REQUEST_SCAN = 50
 
 
 class CodeRunReadPort(Protocol):
@@ -80,6 +107,18 @@ class CodeRunReadPort(Protocol):
         context_id: ContextId,
         message_ids: tuple[MessageId, ...],
     ) -> Mapping[MessageId, PositionedMessage]: ...
+
+    async def named_messages(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        high_water: LogPosition,
+        before: MessageTimeKey | None,
+        not_before: OccurredAt | None,
+        limit: int,
+    ) -> tuple[PositionedMessage, ...]: ...
 
 
 class CodeRunApplicationService(Protocol):
@@ -114,6 +153,24 @@ class CodeRunApplicationService(Protocol):
         after: int | None = None,
         limit: int = 50,
     ) -> Result[DashboardInferenceTurnPage, BoundaryError]: ...
+
+    async def requests(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        *,
+        before: MessageId | None = None,
+        limit: int = 50,
+    ) -> Result[DashboardInferenceRequestPage, BoundaryError]: ...
+
+    async def request(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        request_id: MessageId,
+    ) -> Result[DashboardInferenceRequestView, BoundaryError]: ...
 
 
 def _require_limit(limit: int) -> None:
@@ -183,16 +240,123 @@ class CodeRunQueries:
     ) -> Result[DashboardCodeRunPromptView, BoundaryError]:
         async def read() -> DashboardCodeRunPromptView:
             state = await self._port.snapshot(call, context_id)
-            step = require_code_run(state, code_run_id).step
+            fact = require_code_run(state, code_run_id)
             return DashboardCodeRunPromptView(
                 context_id=context_id,
                 code_run_id=DashboardCodeRunId(code_run_id),
-                messages=None
-                if step is None
-                else await to_thread.run_sync(partial(step_prompt, state, step)),
+                messages=await self._turn_prompt(call, context_id, fact.turn)
+                if fact.step is None
+                else await to_thread.run_sync(partial(step_prompt, state, fact.step)),
             )
 
         return await boundary_result(read)
+
+    async def _turn_prompt(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        turn: InferenceTurnRecord | None,
+    ) -> tuple[DashboardProviderMessageView, ...] | None:
+        if turn is None or turn.requested_at is None:
+            return None
+        identity = inference_prompt_message_id(
+            context_id=context_id,
+            run_id=turn.run_id,
+            inference_id=turn.inference_id,
+            turn=turn.turn,
+            requested_at=turn.requested_at,
+        )
+        found = (await self._port.messages(call, context_id, (identity,))).get(identity)
+        return None if found is None else request_messages(recorded_prompt(found))
+
+    async def requests(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        *,
+        before: MessageId | None = None,
+        limit: int = 50,
+    ) -> Result[DashboardInferenceRequestPage, BoundaryError]:
+        async def read() -> DashboardInferenceRequestPage:
+            _require_limit(limit)
+            state = await self._port.snapshot(call, context_id)
+            run = state.run(run_id)
+            key = None
+            if before is not None:
+                position, _, message = await self._request(
+                    call, context_id, run_id, before
+                )
+                key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
+            elif run.settled_at is not None:
+                # Later requests belong to later Inferences.
+                key = MessageTimeKey(
+                    occurred_at=OccurredAt(
+                        float(run.settled_at) + _NAMING_GRACE_SECONDS
+                    ),
+                    sequence=LogPosition(max(1, int(state.log_position))),
+                )
+            refs: list[DashboardInferenceRequestRef] = []
+            while len(refs) <= limit:
+                page = await self._port.named_messages(
+                    call,
+                    context_id,
+                    INFERENCE_PROMPT_RECORDED,
+                    high_water=state.log_position,
+                    before=key,
+                    not_before=run.admitted_at,
+                    limit=_REQUEST_SCAN,
+                )
+                refs.extend(
+                    request_ref(item)
+                    for item in page
+                    if recorded_prompt(item).run_id == run_id
+                )
+                if len(page) < _REQUEST_SCAN:
+                    break
+                position, _, message = page[-1]
+                key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
+            return DashboardInferenceRequestPage(
+                context_id=context_id,
+                run_id=run_id,
+                items=tuple(refs[:limit]),
+                next_before=refs[limit - 1].request_id if len(refs) > limit else None,
+            )
+
+        return await boundary_result(read)
+
+    async def request(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        request_id: MessageId,
+    ) -> Result[DashboardInferenceRequestView, BoundaryError]:
+        async def read() -> DashboardInferenceRequestView:
+            await self._port.snapshot(call, context_id)
+            return request_view(
+                await self._request(call, context_id, run_id, request_id)
+            )
+
+        return await boundary_result(read)
+
+    async def _request(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        request_id: MessageId,
+    ) -> PositionedMessage:
+        found = (await self._port.messages(call, context_id, (request_id,))).get(
+            request_id
+        )
+        if (
+            found is None
+            or not isinstance(found[2].data, InferencePromptRecorded)
+            or found[2].data.run_id != run_id
+        ):
+            raise LookupError("This Inference recorded no such request")
+        return found
 
     async def namespace(
         self, call: BoundaryCallContext, context_id: ContextId

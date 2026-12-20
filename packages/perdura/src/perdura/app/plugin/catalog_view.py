@@ -121,6 +121,14 @@ async def catalog(
             activation=runtime.state.plugins.activation(binding.name),
             target=runtime.state.plugins.activation_target(binding.name),
             configured=runtime.state.plugins.config_for(binding.name) is not None,
+            config_refusal=(
+                None
+                if (
+                    refused := runtime.state.plugins.refused_configuration(binding.name)
+                )
+                is None
+                else refused.refusal
+            ),
             catalog=catalog,
         )
         for binding in runtime.state.plugins.bindings

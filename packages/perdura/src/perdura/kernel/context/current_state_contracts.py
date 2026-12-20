@@ -59,7 +59,9 @@ from perdura.kernel.messaging.actor_current_state import (
     actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_contracts import (
+    ActorStatePartitionContract,
     ActorStatePartitionDeclaration,
+    adapted_partition_contract,
     keyed_partition_contract,
     singleton_partition_contract,
 )
@@ -71,13 +73,18 @@ from perdura.kernel.messaging.json_codec import canonical_model_json
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
-from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
+from perdura.kernel.run.configuration_parts import (
+    RunConfigurationPart,
+    StoredRunConfiguration,
+    stored_configuration_digest,
+)
+from perdura.kernel.run.configuration_storage import StoredRun
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxFrame
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 
 def _policy_key(record: BaseModel) -> ActorStateRecordKey:
@@ -253,10 +260,20 @@ CONTEXT_RUN = keyed_partition_contract(
     StoredRun,
     lambda item: actor_state_record_key(str(item.invocation.run_id)),
 )
-CONTEXT_RUN_CONFIGURATION = keyed_partition_contract(
+# A record is the whole configuration only where it was written before its long
+# fields were kept once; such a record stays as it is.
+CONTEXT_RUN_CONFIGURATION: ActorStatePartitionContract[
+    ResolvedContext | StoredRunConfiguration
+] = adapted_partition_contract(
     ActorStatePartition.CONTEXT_RUN_CONFIGURATION,
-    ResolvedContext,
-    lambda item: actor_state_record_key(configuration_ref(item).sha256),
+    ResolvedContext | StoredRunConfiguration,
+    TypeAdapter(ResolvedContext | StoredRunConfiguration),
+    lambda item: actor_state_record_key(stored_configuration_digest(item)),
+)
+CONTEXT_RUN_CONFIGURATION_PART = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_RUN_CONFIGURATION_PART,
+    RunConfigurationPart,
+    lambda item: actor_state_record_key(item.sha256),
 )
 CONTEXT_STEP = keyed_partition_contract(
     ActorStatePartition.CONTEXT_STEP,
@@ -373,6 +390,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CONVERSATION_INPUT,
             CONTEXT_RUN,
             CONTEXT_RUN_CONFIGURATION,
+            CONTEXT_RUN_CONFIGURATION_PART,
             CONTEXT_RUN_NAME,
             CONTEXT_STEP,
             CONTEXT_CURRENT_STEP,

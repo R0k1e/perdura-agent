@@ -226,11 +226,15 @@ async def test_required_state_cannot_be_hidden(
                 "await item.start()\nitem.work_item_id",
             ),
             "Tracked.",
-            code_tool_turn("Hide every state entry.", "me.context.state.clear()\nNone"),
-            "Cleared.",
-            "Still tracked.",
+            # The Runtime reminds the Agent of the open item each time it goes
+            # idle before the next message arrives.
+            *(["Still tracked."] * 5),
         ),
     ) as inference:
+        inference.answer_when(
+            "Clear your state",
+            code_tool_turn("Hide every state entry.", "me.context.state.clear()\nNone"),
+        )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Track the invoice review")

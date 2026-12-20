@@ -46,10 +46,13 @@ _ASK_AND_WAIT = _CARD + "(await card)['value']"
 # so the test decides that the card's answer comes first.
 _ASK_AND_WAIT_LATER = (
     _CARD
-    + "await work.create('Pick an option', done_when='It is picked.')\n"
+    + "item = await work.create('Pick an option', done_when='It is picked.')\n"
     + "question = await me.dashboard.send('Ready?')\n"
     + "await question.response()\n"
-    + "(await card)['value']"
+    + "picked = (await card)['value']\n"
+    # An item left open would have the Runtime remind the idle Agent of it.
+    + "await item.cancel(note='Picked.')\n"
+    + "picked"
 )
 _ASK_AND_LEAVE = _CARD + "await me.dashboard.send('Ready?')"
 

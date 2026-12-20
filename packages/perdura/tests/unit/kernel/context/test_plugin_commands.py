@@ -281,6 +281,30 @@ def test_builtin_upgrade_configuration_preserves_json_value_types():
         _upgrade_definition().decision(request, state)
 
 
+def test_builtin_upgrade_keeps_a_refused_configuration_for_its_old_content():
+    state, request = _builtin_upgrade_case()
+    upgrade = request.upgrades[0]
+    saved = state.record.declarations.plugin_configurations
+    request = request.model_copy(
+        update={
+            "upgrades": (
+                upgrade.model_copy(
+                    update={"configuration": None, "refusal": "region is reserved"}
+                ),
+            )
+        }
+    )
+
+    (fact,) = _upgrade_definition().decision(request, state)
+    definition = next(
+        item for item in context_message_definitions() if item.name == fact.meta.name
+    )
+    declarations = definition.reducer(state, fact).record.declarations
+
+    assert declarations.plugin_bindings == (upgrade.new_binding,)
+    assert declarations.plugin_configurations == saved
+
+
 @pytest.mark.parametrize(
     "fault",
     (

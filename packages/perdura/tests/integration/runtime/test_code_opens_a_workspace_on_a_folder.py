@@ -242,6 +242,9 @@ async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
             "I asked about the folder.",
             "The folder still waits for your answer.",
             "It is open.",
+            # The approval may join the inference the interruption woke or
+            # start the next one.
+            "It stays open.",
         ),
     ) as inference:
         inference.answer_when(_OPENING, "I keep the notes.")

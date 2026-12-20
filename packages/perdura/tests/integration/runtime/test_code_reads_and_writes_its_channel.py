@@ -10,6 +10,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.streaming_origin import StreamingOrigin
+from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.host_egress import http_destination
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
@@ -105,6 +106,13 @@ async def test_code_sends_a_file_and_reads_its_conversation(
             assert [item["resource_id"] for item in shown["attachments"]] == [
                 str(attached.resource_id)
             ]
+
+
+def _awaits_an_answer(state: ContextState) -> bool:
+    return any(
+        operation.request.name == InteractionOperation.GET.value
+        for operation in state.unsettled_operations()
+    )
 
 
 def _approvals(state: ContextState) -> tuple[str, ...]:
@@ -204,10 +212,13 @@ async def test_code_asks_for_a_permission_and_uses_the_answer(
                 asked = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: bool(
-                        _approvals(state) or state.code_runs.settled
-                    ),
-                    what="the approval card",
+                    # An answer that comes before the code waits for it would
+                    # start an inference of its own.
+                    predicate=lambda state: (
+                        bool(_approvals(state)) and _awaits_an_answer(state)
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the code to wait for the approval",
                 )
                 assert not asked.code_runs.settled, [
                     run.traceback or run.value_excerpt

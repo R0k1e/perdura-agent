@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from loguru import logger
@@ -40,6 +40,7 @@ from perdura.app.code_tool_loop import (
     render_code_tool_result,
     render_rejected_answer,
 )
+from perdura.app.inference_prompt_record import record_inference_prompt
 from perdura.infra.runtime.execution.step_decision_provider import (
     snapshot_request_kwargs,
     to_llm_message,
@@ -171,6 +172,8 @@ class RegistryCodeInference:
     writer: CodeSubmissionWriter
     reader: CodeSubmissionReader
     clock: Callable[[], OccurredAt]
+    # Masked in the record each request leaves.
+    secret_values: Callable[[], Mapping[str, str]]
     retry: RetryConfig = field(default_factory=RetryConfig)
     # Reads the CodeRun queue for the tool window; absent, a code call ends
     # the inference.
@@ -240,6 +243,21 @@ class RegistryCodeInference:
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
                 requested_at = self.clock()
+                if inference_origin is not None:
+                    await record_inference_prompt(
+                        self.writer,
+                        context_id=self.context_id,
+                        run_id=inference_origin.run_id,
+                        inference_id=inference_id,
+                        turn=turn,
+                        maintenance=maintenance,
+                        model_id=model_id,
+                        messages=messages,
+                        tools=[code_tool] if offered else (),
+                        secret_values=self.secret_values(),
+                        requested_at=requested_at,
+                        deadline=admission_deadline(),
+                    )
                 try:
                     result = await service.complete(
                         messages,
@@ -253,6 +271,9 @@ class RegistryCodeInference:
                             tool_options={"tools": [code_tool]} if offered else {},
                         ),
                         context_id=self.context_id,
+                        run_id=None
+                        if inference_origin is None
+                        else inference_origin.run_id,
                     )
                 except ProviderRequestStopped as stopped:
                     if looping and inference_origin is not None:

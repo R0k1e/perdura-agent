@@ -94,8 +94,18 @@ function ConfigurationContent({ name, scopeLabel, routeApi, view, readOnly, load
     {loading ? <LoadingIndicator label={t("plugins.detail.configurationLoading")} /> : null}
     <FailureNote failure={loadError} /><FailureNote context={t("plugins.detail.configurationSaveFailed", { name, scope: scopeLabel })} failure={saveError} />
     {loadError !== null || saveError !== null ? <Button size="sm" onClick={() => { setSaveError(null); void onReload(); }}>{t("personal.reloadConfiguration")}</Button> : null}
+    {view?.refused_configuration == null ? null : <RefusedConfiguration refused={view.refused_configuration} />}
     <PluginConfigSaveSlotContext.Provider value={saveSlot}>{view === undefined ? null : readOnly ? <ReadOnlyConfigSummary view={view} /> : <PluginConfigEditor busy={saving} key={`${name}:${view.version}:${view.editor_kind}`} onSave={save} routeApi={routeApi} view={view} />}</PluginConfigSaveSlotContext.Provider>
   </PluginDetailSection>;
+}
+/** What was saved and why this version does not use it, until it is configured again. */
+function RefusedConfiguration({ refused }: { refused: NonNullable<PluginConfigViewOutput["refused_configuration"]> }) {
+  return <Grid columns="implicit" gap="normal" className="plugin-refused" role="alert">
+    <h4>{t("plugins.detail.configurationRefusedTitle")}</h4>
+    <p>{t("plugins.detail.configurationRefusedBody")}</p>
+    <p className="plugin-refused-reason"><span>{t("plugins.detail.refusedReason")}</span>{" "}<code>{refused.refusal}</code></p>
+    <dl className="plugin-config-summary">{Object.entries(refused.values).map(([field, value]) => <Grid columns="implicit" gap="tight" className="plugin-config-summary-row" key={field}><dt>{field}</dt><dd><span className="field field--readonly">{displayConfigValue(value)}</span></dd></Grid>)}</dl>
+  </Grid>;
 }
 function ReadOnlyConfigSummary({ view }: { view: PluginConfigViewOutput }) {
   const fields = [...view.required, ...view.optional];

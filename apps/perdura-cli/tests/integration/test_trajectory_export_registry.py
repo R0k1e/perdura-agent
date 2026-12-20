@@ -421,7 +421,7 @@ def test_trajectory_export_decodes_runtime_readable_plugin_messages(
         manifest = json.loads(archive.read("manifest.json"))
     # Every Run of the persisted fixture settled, so its trajectory is complete.
     assert manifest["complete"] is True
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     assert manifest["context_id"] == CTX
 
 
@@ -468,7 +468,7 @@ def test_trajectory_export_succeeds_for_a_pending_context(tmp_path: Path) -> Non
     assert manifest["lifecycle"] == "open"
     # A Run still waits, so the trajectory is not complete.
     assert manifest["complete"] is False
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     with ZipFile(output) as archive:
         assert "canonical/result.json" not in archive.namelist()
 

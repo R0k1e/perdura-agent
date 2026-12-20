@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from hashlib import sha256
+from itertools import pairwise
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -38,7 +39,7 @@ from perdura.kernel.context.messages import (
     RunAdmitted,
     reduce_context_message,
 )
-from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.models import ContextPluginConfiguration, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_CREATED
@@ -54,14 +55,20 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateOwnerId,
+    ActorStateStoredRecord,
+)
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.json_codec import canonical_model_json
+from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.kernel.run.commands import RunContinue, RunWait
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.messages import (
     RUN_IDLE,
     RUN_PAUSE_REQUESTED,
@@ -85,6 +92,8 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    PluginContentDigest,
+    PluginName,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -249,10 +258,6 @@ async def test_ten_unchanged_admissions_reference_one_exact_configuration(
             if record.partition is ActorStatePartition.CONTEXT_RUN_CONFIGURATION
         ]
         assert len(configurations) == 2
-        assert [len(record.payload_json.encode()) for record in configurations] == [
-            refs[0]["size"],
-            refs[10]["size"],
-        ]
     finally:
         await log.close()
 
@@ -272,6 +277,120 @@ async def test_ten_unchanged_admissions_reference_one_exact_configuration(
             == state
             == assemble_context_state(await reopened.read_complete_state())
         )
+    finally:
+        await reopened.close()
+
+
+def _changed(state: ContextState, number: int) -> ContextState:
+    """The Context after one more settings change: a new title each time."""
+
+    configured = ContextPluginConfiguration(
+        name=PluginName("ledger"),
+        config=ValidatedPluginConfig(
+            content_digest=PluginContentDigest("a" * 64),
+            values={f"account-{item}": "settled every month" for item in range(60)},
+        ),
+        configuration_message_id=MessageId("configured"),
+    )
+    return state.model_copy(
+        update={
+            "record": state.record.model_copy(
+                update={
+                    "revision": number,
+                    "title": f"Title {number}",
+                    "declarations": state.record.declarations.model_copy(
+                        update={"plugin_configurations": (configured,)}
+                    ),
+                }
+            )
+        }
+    )
+
+
+def _stored_bytes(records: tuple[ActorStateStoredRecord, ...]) -> int:
+    """The bytes the configurations of a store take."""
+
+    return sum(
+        len(record.payload_json.encode())
+        for record in records
+        if record.partition.value.startswith("context.run_configuration")
+    )
+
+
+def _whole_size(state: ContextState) -> int:
+    return len(canonical_model_json(state.runs[-1].configuration).encode())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first_is_whole", (False, True), ids=("new", "old-body"))
+async def test_a_settings_change_stores_only_what_changed(
+    tmp_path: Path, first_is_whole: bool
+) -> None:
+    path = tmp_path / "domain.db"
+    initial = _initial()
+    log = await SQLiteMessageLog.create_exclusive(
+        path,
+        definitions=_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=_OWNER,
+        initial_plan=plan_initial_context_state(initial),
+    )
+    state = initial
+    stored: list[int] = []
+    try:
+        for number in range(6):
+            state = _changed(state, number)
+            admission = _admission(state, number)
+            if first_is_whole and number == 0:
+                # How a store wrote a configuration before its parts were shared.
+                assert isinstance(admission.data, RunAdmitted)
+                state = state.model_copy(
+                    update={
+                        "whole_run_configurations": frozenset(
+                            {configuration_ref(admission.data.run.configuration).sha256}
+                        )
+                    }
+                )
+            state = await _commit(log, state, admission)
+            stored.append(_stored_bytes((await log.read_complete_state()).records))
+    finally:
+        await log.close()
+    whole = _whole_size(state)
+    if first_is_whole:
+        assert stored[0] == whole
+    for before, after in pairwise(stored[1:]):
+        assert after - before < whole / 3
+
+    reopened = await SQLiteMessageLog.open(
+        path,
+        definitions=_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=_OWNER,
+        existing_only=True,
+    )
+    try:
+        materialized = await reopened.read_complete_state()
+        restored = assemble_context_state(materialized)
+        assert [run.configuration for run in restored.runs] == [
+            run.configuration for run in state.runs
+        ]
+        assert [run.configuration.lineage[0].revision for run in restored.runs] == list(
+            range(6)
+        )
+        history = [fact async for _, _, fact in reopened.iter_after(LogPosition(0))]
+        assert [
+            fact.data.run.configuration
+            for fact in history
+            if isinstance(fact.data, RunAdmitted)
+        ] == [run.configuration for run in state.runs]
+        # What is stored stays as it is, whichever way it was written.
+        unchanged = _changed(restored, 5)
+        again = await _commit(reopened, unchanged, _admission(unchanged, 6))
+        assert (
+            _stored_bytes((await reopened.read_complete_state()).records)
+            == (stored[-1])
+        )
+        assert again.run_configurations() == restored.run_configurations()
     finally:
         await reopened.close()
 

@@ -27,6 +27,7 @@ from .history_check import (
     rows_checked_through_on,
 )
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
+from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
 from .receipt_work import (
     RECEIPT_BUCKET_TABLE,
     RECEIPT_BUCKET_TABLE_SQL,
@@ -170,6 +171,7 @@ async def initialize_store(
         if plan.scope is MessageScope.CONTEXT:
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
+            await connection.execute(PROMPT_SECTION_TABLE_SQL)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
         for statement in (*INDEX_SQL.values(), *AUXILIARY_INDEX_SQL.values()):
             await connection.execute(statement)
@@ -244,7 +246,11 @@ async def initialize_auxiliary_storage(
                     (RECEIPT_BUCKET_TABLE,),
                 ) as cursor:
                     had_buckets = await cursor.fetchone() is not None
-                for statement in (RECEIPT_WORK_TABLE_SQL, RECEIPT_BUCKET_TABLE_SQL):
+                for statement in (
+                    RECEIPT_WORK_TABLE_SQL,
+                    RECEIPT_BUCKET_TABLE_SQL,
+                    PROMPT_SECTION_TABLE_SQL,
+                ):
                     await connection.execute(
                         statement.replace(
                             "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
@@ -451,6 +457,8 @@ def _validate_store_on_connection(
         RECEIPT_WORK_TABLE: (RECEIPT_WORK_TABLE_SQL, MessageScope.CONTEXT),
         RECEIPT_BUCKET_TABLE: (RECEIPT_BUCKET_TABLE_SQL, MessageScope.CONTEXT),
         HISTORY_CHECK_TABLE: (HISTORY_CHECK_TABLE_SQL, None),
+        # What recorded requests said; unlike the rows above, nothing rebuilds it.
+        PROMPT_SECTION_TABLE: (PROMPT_SECTION_TABLE_SQL, MessageScope.CONTEXT),
         "receipt_step": (
             """
             CREATE TABLE receipt_step (
