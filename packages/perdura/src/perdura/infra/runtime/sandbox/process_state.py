@@ -5,6 +5,7 @@ import os
 import queue
 import resource
 import secrets
+import threading
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -91,6 +92,19 @@ class _ToolInvocation:
     # advances for every top-level statement, so a call that outlives its own
     # statement would otherwise record a later one.
     source_line: int | None
+
+
+class _CaptureSuppression(threading.local):
+    """Whether the current thread is inside one of the runtime's own file calls.
+
+    Those calls set it, run and restore it without giving up their thread, so a
+    thread is the whole scope. Another thread's call must neither hide what Agent
+    code does here nor put its own earlier value back over this one. A context
+    variable would be copied into a task that Agent code creates during such a
+    call, as a path's own `__fspath__` can, and stay set there for good.
+    """
+
+    active: bool = False
 
 
 @dataclass
@@ -262,8 +276,11 @@ class SandboxSubprocessResources:
     _real_open_for_write_capture: Callable[..., IO[bytes]] | None = None
     _real_stat_for_write_capture: Callable[[str], os.stat_result] | None = None
     _write_capture_threshold_bytes: int = DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES
-    _write_capture_suppressed: bool = False
-    """True only while `_sandboxed_rmtree` is running its own real removal.
+    _capture_suppression: _CaptureSuppression = field(
+        default_factory=_CaptureSuppression, repr=False, compare=False
+    )
+    """Active only while this thread runs one of the runtime's own file calls:
+    a path being resolved or checked, or `_sandboxed_rmtree`'s real removal.
 
     `shutil.rmtree`'s own implementation removes each file and the directory
     itself through `os.unlink`/`os.rmdir` -- already-patched names -- so
@@ -528,6 +545,15 @@ class SandboxProcessContext(SandboxSubprocessResources):
             real_open=self._real_open_for_write_capture,
             real_stat=self._real_stat_for_write_capture,
         )
+
+    @property
+    def _write_capture_suppressed(self) -> bool:
+        """Whether this thread is inside one of the runtime's own file calls."""
+        return self._capture_suppression.active
+
+    @_write_capture_suppressed.setter
+    def _write_capture_suppressed(self, value: bool) -> None:
+        self._capture_suppression.active = value
 
     def write_capture_active(self) -> bool:
         """Whether the current call should ledger a captured write.

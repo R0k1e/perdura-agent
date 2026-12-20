@@ -17,6 +17,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from anyio import to_thread
 from helpers.held_loop_clock import held_loop_clock
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
@@ -31,6 +32,7 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_task_environments_root,
 )
 from perdura.infra.process.managed_process import ProcessOutput
+from perdura.infra.runtime.execution import task_environment_cache as cache_module
 from perdura.infra.runtime.execution.task_environment import (
     SealedRuntime,
     TaskEnvironmentManager,
@@ -301,48 +303,95 @@ def test_a_build_that_keeps_moving_outlasts_the_stall_window_and_its_waiter_reus
     assert builder_entry == waiter_entry == builder_cache.entry(identity)
 
 
+class _LockstepWaiterClock:
+    """The waiter's clock and poll pause, driven one observed poll at a time.
+
+    The waiter measures the time between two heartbeats with ``monotonic`` and
+    pauses between its looks with ``sleep``. Here ``monotonic`` only moves when
+    the test moves it, and ``sleep`` parks the waiter until the test, having
+    seen the poll, has beaten and resumed it. How long the host takes to
+    schedule either side therefore changes nothing: the waiter looks once per
+    heartbeat and the elapsed time is whatever the test says it is.
+    """
+
+    def __init__(self) -> None:
+        self._now = 0.0
+        self._polled = threading.Semaphore(0)
+        self._resumed = threading.Semaphore(0)
+
+    def monotonic(self) -> float:
+        return self._now
+
+    def sleep(self, _seconds: float) -> None:
+        self._polled.release()
+        if not self._resumed.acquire(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            raise AssertionError("the waiter was never resumed after its poll")
+
+    def waiter_ended(self) -> None:
+        """Wake a test that waits for a poll the waiter will never make."""
+
+        self._polled.release()
+
+    def await_poll(self) -> None:
+        if not self._polled.acquire(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            raise AssertionError("the waiter never polled the holder")
+
+    def resume(self, elapsed_seconds: float) -> None:
+        self._now += elapsed_seconds
+        self._resumed.release()
+
+
 def test_a_waiter_keeps_waiting_behind_a_holder_that_keeps_beating(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A beat restarts the waiter's window, so progress is never reported as hung.
 
-    This one is about time: the waiter's rule compares the clock between two
-    beats with its window. The holder beats on every turn, from before the
-    waiter arrives until the waiter has been queued for several of those
-    windows, and the waiter is still queued when the holder lets go.
+    The waiter's rule compares the time between two beats with its window. The
+    waiter's clock is held here, so the window is crossed by counted
+    heartbeats, never by wall-clock time: after each observed poll the holder
+    beats once and the clock moves half a window, until the waiter has been
+    queued for several windows. A waiter that did not restart its window on a
+    beat would report the holder as hung at the second poll.
     """
 
     cache = _fast_cache(tmp_path / "cache")
     identity = _identity("a", "b")
-    queue = cache.root / f"{shared_task_environment_cache_key(identity)}.queue"
-    outlasted = _STALL_WINDOWS_OUTLASTED * cache.stall_seconds
+    clock = _LockstepWaiterClock()
+    monkeypatch.setattr(cache_module, "time", clock)
+    beat_step = cache.stall_seconds / 2
+    beats_needed = int(_STALL_WINDOWS_OUTLASTED * cache.stall_seconds / beat_step) + 1
 
-    async def scenario() -> bool:
+    async def scenario() -> tuple[int, bool]:
         acquired = anyio.Event()
 
         async def wait_behind_it() -> None:
-            async with cache.build_lock(identity):
-                acquired.set()
+            try:
+                async with cache.build_lock(identity):
+                    acquired.set()
+            except BaseException:
+                clock.waiter_ended()
+                raise
 
+        beats = 0
         async with anyio.create_task_group() as task_group:
             async with cache.build_lock(identity):
                 task_group.start_soon(wait_behind_it)
-                queued_at: float | None = None
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    while True:
-                        cache.beat(identity)
-                        await anyio.sleep(_WORK_TURN_SECONDS)
-                        if queued_at is None:
-                            if _is_shared_locked(queue):
-                                queued_at = anyio.current_time()
-                        elif anyio.current_time() - queued_at > outlasted:
-                            break
+                while beats < beats_needed:
+                    await to_thread.run_sync(clock.await_poll)
+                    cache.beat(identity)
+                    beats += 1
+                    if beats < beats_needed:
+                        clock.resume(beat_step)
                 still_waiting = not acquired.is_set()
+            clock.resume(0.0)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await acquired.wait()
-        return still_waiting
+        return beats, still_waiting
 
-    assert anyio.run(scenario)
+    beats, still_waiting = anyio.run(scenario)
+
+    assert still_waiting
+    assert beats * beat_step > _STALL_WINDOWS_OUTLASTED * cache.stall_seconds
 
 
 def test_a_build_that_stops_moving_is_cancelled_and_reported(tmp_path: Path) -> None:

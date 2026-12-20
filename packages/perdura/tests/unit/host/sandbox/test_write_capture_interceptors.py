@@ -13,16 +13,19 @@ call an Agent's Python code would make, then reads
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import io
 import os
 import shutil
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.file_write_capture import (
     CAPTURED_FILE_WRITE_OPS,
     FILE_WRITE_OP_OPEN_WRITE,
@@ -602,6 +605,126 @@ def test_rmtree_onexc_callback_write_is_still_ledgered(
     assert onexc_entries[0]["op_name"] == FILE_WRITE_OP_OPEN_WRITE
     assert onexc_entries[0]["after_status"] == "captured"
     assert onexc_entries[0]["after_text"] == "leaked"
+
+
+class _PathHeldWhileResolved:
+    """A path whose own code runs, and can wait, while the runtime resolves it."""
+
+    def __init__(self, path: Path, while_resolved: Callable[[], object]) -> None:
+        self._path = path
+        self._while_resolved = while_resolved
+
+    def __fspath__(self) -> str:
+        self._while_resolved()
+        return str(self._path)
+
+
+class _ResolvingThread:
+    """A thread that is inside `os.path.realpath` until it is told to leave."""
+
+    def __init__(self, path: Path) -> None:
+        self._inside = threading.Event()
+        self._leave = threading.Event()
+        held = _PathHeldWhileResolved(path, self._hold)
+        self._thread = threading.Thread(target=os.path.realpath, args=(held,))
+        self._thread.start()
+        assert self._inside.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+    def _hold(self) -> None:
+        self._inside.set()
+        self._leave.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+    def leave(self) -> None:
+        self._leave.set()
+        self._thread.join(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        assert not self._thread.is_alive()
+
+
+def _write_both_ways(directory: Path, descriptor: int, name: str) -> type | None:
+    """Write `name` by path, then beside it by descriptor; the refusal that met."""
+
+    with builtins.open(directory / name, "w") as handle:
+        handle.write(name)
+    flags = os.O_WRONLY | os.O_CREAT
+    try:
+        os.close(os.open(f"{name}.relative", flags, dir_fd=descriptor))
+    except PermissionError as refusal:
+        return type(refusal)
+    return None
+
+
+@pytest.fixture
+def directory_descriptor(tmp_path: Path) -> Iterator[int]:
+    descriptor = os.open(tmp_path, os.O_RDONLY)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+@pytest.mark.parametrize("overlap", ["while_one_resolves", "after_two_crossed"])
+def test_a_write_is_ledgered_and_confined_beside_threads_that_resolve_paths(
+    tmp_path: Path,
+    directory_descriptor: int,
+    agent_ctx: SandboxProcessContext,
+    overlap: str,
+) -> None:
+    """Only the thread that resolves a path is exempt, and only until it is done.
+
+    Two resolutions that cross, the first to begin being the first to end, must
+    not leave the exemption behind either.
+    """
+
+    agent_ctx.in_agent_exec = True
+    first = _ResolvingThread(tmp_path)
+    if overlap == "after_two_crossed":
+        second = _ResolvingThread(tmp_path)
+        first.leave()
+        second.leave()
+    try:
+        refusal = _write_both_ways(tmp_path, directory_descriptor, "note.txt")
+    finally:
+        first.leave()
+
+    assert refusal is PermissionError
+    assert not (tmp_path / "note.txt.relative").exists()
+    entry = _one_write(agent_ctx)
+    assert entry["path"] == str(tmp_path / "note.txt")
+    assert entry["after_text"] == "note.txt"
+
+
+def test_what_agent_code_starts_while_a_path_resolves_is_ledgered_and_confined(
+    tmp_path: Path, directory_descriptor: int, agent_ctx: SandboxProcessContext
+) -> None:
+    """A task or thread begun inside a resolution does not keep its exemption."""
+
+    refusals: dict[str, type | None] = {}
+    tasks: list[asyncio.Task[None]] = []
+
+    def write(name: str) -> None:
+        refusals[name] = _write_both_ways(tmp_path, directory_descriptor, name)
+
+    async def write_later(name: str) -> None:
+        await asyncio.sleep(0)
+        write(name)
+        await asyncio.to_thread(write, f"{name}.worker")
+
+    def start() -> None:
+        tasks.append(asyncio.create_task(write_later("task")))
+        thread = threading.Thread(target=write, args=("thread",))
+        thread.start()
+        thread.join(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+    async def resolve() -> None:
+        os.path.realpath(_PathHeldWhileResolved(tmp_path, start))
+        await asyncio.gather(*tasks)
+
+    agent_ctx.in_agent_exec = True
+    asyncio.run(resolve())
+
+    assert refusals == dict.fromkeys(("thread", "task", "task.worker"), PermissionError)
+    written = {entry["path"] for entry in agent_ctx.resolved_step_file_writes()}
+    assert written == {str(tmp_path / name) for name in refusals}
 
 
 def test_unlink_of_an_ungrounded_existing_file_succeeds(
