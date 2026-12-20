@@ -20,7 +20,9 @@ class _SDKConnection:
         self.handler = event_handler
 
     async def _connect(self):
-        return None
+        self.owner.connections += 1
+        if self.owner.refusal is not None:
+            raise self.owner.refusal
 
     async def _disconnect(self):
         return None
@@ -83,6 +85,9 @@ class ScriptedFeishuTransport:
         self.acknowledged = asyncio.Event()
         self.card_sent = asyncio.Event()
         self.errors: list[Exception] = []
+        # What the service answers a connection with, and how many it received.
+        self.refusal: Exception | None = None
+        self.connections = 0
         self.cards: list[dict] = []
         self.messages: list[tuple[str, dict]] = []
         self.module = SimpleNamespace(Client=self.connection)

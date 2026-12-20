@@ -355,7 +355,10 @@ provider 5xx or 429), waiting by the shared source backoff between attempts
 the next attempt. Authentication, credentials, configuration, certificate and
 other user-action failures return immediately. Exhaustion returns the existing
 failure to the caller and leaves the profile failed; it starts no background
-reconnect loop.
+reconnect loop. Context residency replay keeps to that: an account whose start
+failed, or that a background reconnect already has, is not started again by a
+later pass and does not hold its Context back. A new secret revision or a
+changed saved profile starts it again, and so does an explicit connect.
 
 An Instance account without a configuration in effect, because the shipped
 Plugin refuses the saved one or none is saved, is not started. The profile is
