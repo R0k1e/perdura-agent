@@ -412,7 +412,7 @@ inference. A cap there needs a recorded live acceptance first.
   over opaque provider args and profile defaults. Null delegates effort to the
   provider path and is not replaced in durable settings.
 - **Context inference** (`RegistryCodeInference` in
-  `perdura.infra.runtime.execution.step_decision_provider`) sends the prompt
+  `perdura.infra.runtime.execution.code_inference`) sends the prompt
   `perdura.kernel.execution.inference_prompt.render_inference_prompt` builds
   from the Context's state snapshot. Each `code` call submits a CodeRun; a
   completion without a call ends the inference with `InferenceEnded`, whose

@@ -15,9 +15,9 @@ from perdura.app.code_run_submission import (
 from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
-    RegistryCodeInference,
     RegistryStepLlm,
     inference_request_failed,
 )
