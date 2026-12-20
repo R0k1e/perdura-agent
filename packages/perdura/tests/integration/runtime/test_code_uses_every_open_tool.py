@@ -131,11 +131,15 @@ _CASES = {
         "events.source.timer.after": "timer = await events.subscribe(events.source.timer.after(3600))\n(await timer.unsubscribe()) is not None",
         "workspace.plugins.search": "isinstance(await workspace.plugins.search(source='codex'), dict)",
     },
+    "search offline": {
+        "web.search": "found = await web.search('rates')\nbool(found['results'])",
+    },
     "web asks": {
         "web.request": "page = await web.request('GET', URL)\npage['status_code'] == 200",
     },
 }
-# The operations that ask a person first, in the order they ask.
+# The operations that ask a person first, in the order they ask. A configured
+# search is the Host's own provider call, as for a Step: it asks nothing.
 _ASKS: dict[str, list[str]] = {
     "web": ["shell.external"],
     "web asks": ["web.request_start"],
@@ -294,6 +298,11 @@ async def _select_a_search_backend(host: LaneHost, context: str, root: Path) -> 
     )
 
 
+async def _search_without_the_network(host: LaneHost, context: str, root: Path) -> None:
+    await _select_a_search_backend(host, context, root)
+    await _close_the_network(host, context, root)
+
+
 async def _admit_a_package(host: LaneHost, context: str, root: Path) -> None:
     del context
     source = root / "package" / "weather-board"
@@ -335,6 +344,7 @@ async def _admit_a_package(host: LaneHost, context: str, root: Path) -> None:
 _PREPARED: dict[str, Callable[[LaneHost, str, Path], Awaitable[None]]] = {
     "web asks": _close_the_network,
     "search": _select_a_search_backend,
+    "search offline": _search_without_the_network,
     "instance secret": _bind_a_secret,
     "instance plugin": _admit_a_package,
 }
