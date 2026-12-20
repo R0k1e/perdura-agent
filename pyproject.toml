@@ -775,6 +775,27 @@ source_modules = [
 forbidden_modules = [
     "perdura.abi.execution.developer_diagnostic",
 ]
+
+# A recorded request says what a model was shown. Restart, routing, wakes and
+# prompt rendering work from the snapshot and never from such a raw record, so
+# the modules on those paths cannot name it. The Dashboard reader, the message
+# log that stores it and the recorder in `perdura.app` can.
+[[tool.importlinter.contracts]]
+name = "No runtime path reads a recorded model request"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.kernel.actor",
+    "perdura.kernel.execution",
+    "perdura.kernel.run",
+    "perdura.infra.runtime",
+    "perdura.bootstrap",
+]
+forbidden_modules = [
+    "perdura.kernel.context.inference_prompt_record",
+    "perdura.app.inference_prompt_views",
+]
+
 [tool.vulture]
 min_confidence = 80
 # No `paths` key: `[tool.perdura.python-paths] source` is the sole declaration and

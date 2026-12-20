@@ -1,6 +1,12 @@
 // UI copy for the workbench domain. Keep keys grouped by component/section; values are
 // plain strings with {param} placeholders (no concatenation) — see infra/i18n/t.ts.
 export const workbench = {
+  inferenceRequest: {
+    turn: "Request {number}",
+    naming: "Request for the name",
+    none: "No request was recorded for this inference.",
+    earlier: "Load earlier requests",
+  },
   codeRun: {
     heading: "Code run",
     previous: "Previous code run",

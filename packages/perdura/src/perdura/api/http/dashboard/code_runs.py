@@ -11,8 +11,12 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunPromptView,
     DashboardNamespaceView,
 )
-from perdura.contracts.dashboard.inferences import DashboardInferenceTurnPage
-from perdura.primitive.identities import ContextId, RunId
+from perdura.contracts.dashboard.inferences import (
+    DashboardInferenceRequestPage,
+    DashboardInferenceRequestView,
+    DashboardInferenceTurnPage,
+)
+from perdura.primitive.identities import ContextId, MessageId, RunId
 
 router = APIRouter(
     prefix="/ui-api/v1/contexts/{context_id}", responses=APPLICATION_PROBLEM_RESPONSES
@@ -118,5 +122,54 @@ async def inference_turns(
             RunId(run_id),
             after=after,
             limit=limit,
+        ),
+    )
+
+
+@router.get(
+    "/inferences/{run_id}/requests",
+    response_model=DashboardInferenceRequestPage,
+    operation_id="dashboard.inference_requests",
+)
+async def inference_requests(
+    request: Request,
+    context_id: str,
+    run_id: str,
+    services: ApplicationServicesDep,
+    before: str | None = None,
+    limit: int = Query(default=50, ge=1, le=500),
+) -> DashboardInferenceRequestPage:
+    """The requests one Inference sent to its model, read from the raw records."""
+
+    return await invoke_application(
+        request,
+        services.code_runs.requests(
+            _call(request),
+            ContextId(context_id),
+            RunId(run_id),
+            before=None if before is None else MessageId(before),
+            limit=limit,
+        ),
+    )
+
+
+@router.get(
+    "/inferences/{run_id}/requests/{request_id}",
+    response_model=DashboardInferenceRequestView,
+    operation_id="dashboard.inference_request",
+)
+async def inference_request(
+    request: Request,
+    context_id: str,
+    run_id: str,
+    request_id: str,
+    services: ApplicationServicesDep,
+) -> DashboardInferenceRequestView:
+    """What the model received in one request."""
+
+    return await invoke_application(
+        request,
+        services.code_runs.request(
+            _call(request), ContextId(context_id), RunId(run_id), MessageId(request_id)
         ),
     )

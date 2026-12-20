@@ -3,6 +3,7 @@ import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { AppDialog } from "@/primitives/dialog/AppDialog";
 import { CreateWorkDialog } from "./CreateWorkDialog";
 import { ContextNamespace } from "@/domains/workbench/ContextNamespace";
+import { InferenceRequests } from "@/domains/workbench/InferenceRequests";
 import { useCodeRuns } from "@/domains/workbench/codeRunQueries";
 import { Button } from "@/primitives/Button";
 import { FailureNote } from "@/infra/platform/failurePresentation";
@@ -61,6 +62,7 @@ export function WorkExecutionRoute({ target, onNavigate, onClose }: { target: Co
   const codeRuns = useCodeRuns(api, target);
   const body = api === null ? <SourceUnavailable /> : <ContextQueryView connectionId={target.connectionId} query={query}>{(detail) => <WorkExecution receivedAt={query.dataUpdatedAt} detail={detail} showTitle={onClose === undefined}
     namespace={<ContextNamespace target={target} onNavigate={onNavigate} />}
+    requests={<InferenceRequests target={target} />}
     codeRuns={codeRuns.data?.pages.flatMap((page) => page.items) ?? []} codeRunPaging={<ExecutionCodeRunPaging connectionId={target.connectionId} codeRuns={codeRuns} />}
     onOpenCodeRun={(codeRunId) => onNavigate(target, "records", { kind: "code_run", codeRunId })} />}</ContextQueryView>;
   if (onClose === undefined) return body;

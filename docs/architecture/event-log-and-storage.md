@@ -50,6 +50,15 @@ Typed reads hydrate the result and raw history returns its reference.
 SQLite upgrade snapshots use the original Context Resource root when
 restored. Trajectory export hydrates from that root.
 
+`inference.prompt_recorded` keeps each request of a native inference, and each
+naming request, as the Provider adapter received it. Its row holds no long
+text: a text is cut into sections at its own lines, the row names them by
+digest, and the Context store's `prompt_section` table keeps each section once.
+Row and sections commit in one transaction, upgrade snapshots carry the table
+with the store, and nothing rebuilds it. A typed read restores the sections and
+checks each digest; raw history returns the digests. The request's `revision`
+is the digest of its whole content.
+
 Each accepted Command computes its frozen resulting state before persistence.
 One SQLite transaction:
 

@@ -124,12 +124,13 @@ export function RunCodeRunRows({ codeRuns, observedAt, receivedAt, onOpenCodeRun
   })}</RowList>;
 }
 
-export function WorkExecution({ detail, receivedAt, codeRuns, codeRunPaging, namespace, onOpenCodeRun, showTitle = true }: {
+export function WorkExecution({ detail, receivedAt, codeRuns, codeRunPaging, namespace, requests, onOpenCodeRun, showTitle = true }: {
   detail: DashboardInferenceDetailViewOutput;
   receivedAt: number;
   codeRuns: readonly DashboardCodeRunViewOutput[];
   codeRunPaging?: ReactNode;
   namespace: ReactNode;
+  requests?: ReactNode;
   onOpenCodeRun: (codeRunId: string) => void;
   showTitle?: boolean;
 }) {
@@ -147,6 +148,7 @@ export function WorkExecution({ detail, receivedAt, codeRuns, codeRunPaging, nam
     <ProductSection title={t("personal.executionCodeRuns")}><RunCodeRunRows observedAt={detail.observed_at} receivedAt={receivedAt} codeRuns={codeRuns} onOpenCodeRun={onOpenCodeRun} />{codeRunPaging}</ProductSection>
     <Grid columns="single" gap="normal">
       {namespace}
+      {requests}
       {naming == null ? null : <Text as="p" role="metadata">{t("personal.executionNamingUsage", { model: naming.model_id, input: formatTokenCount(naming.input_tokens ?? 0), output: formatTokenCount(naming.output_tokens ?? 0) })}</Text>}
     </Grid>
   </Grid>;

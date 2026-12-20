@@ -7,6 +7,7 @@ import anyio
 from anyio import to_thread
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import Message
+from perdura.abi.notice.message_name import MessageName
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     authorize_operator_call,
@@ -41,6 +42,7 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     MessageLogError,
+    MessageTimeKey,
     PositionedMessage,
 )
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -49,7 +51,9 @@ from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
+    OccurredAt,
     OperationId,
     ResourceId,
     RunId,
@@ -145,6 +149,27 @@ class LocalOperatorContextReads:
     ) -> Mapping[MessageId, PositionedMessage]:
         self.authorize_operator_call(call)
         return await self._contexts.get_messages(context_id, message_ids)
+
+    async def named_messages(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        high_water: LogPosition,
+        before: MessageTimeKey | None,
+        not_before: OccurredAt | None,
+        limit: int,
+    ) -> tuple[PositionedMessage, ...]:
+        self.authorize_operator_call(call)
+        return await self._contexts.read_named_before_time(
+            context_id,
+            name,
+            high_water=high_water,
+            before=before,
+            limit=limit,
+            not_before=not_before,
+        )
 
     async def read_operation(
         self,

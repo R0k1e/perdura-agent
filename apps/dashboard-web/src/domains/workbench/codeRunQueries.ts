@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { ContextTarget } from "@/app/contextTarget";
-import { dashboardContextCodeRun, codeRunFilesUiApiV1ContextsContextIdCodeRunsCodeRunIdFilesGet, dashboardContextCodeRunPrompt, dashboardContextCodeRuns, dashboardContextNamespace } from "@/generated/ui/client";
+import { dashboardContextCodeRun, codeRunFilesUiApiV1ContextsContextIdCodeRunsCodeRunIdFilesGet, dashboardContextCodeRunPrompt, dashboardContextCodeRuns, dashboardContextNamespace, dashboardInferenceRequest, dashboardInferenceRequests } from "@/generated/ui/client";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
@@ -44,6 +44,27 @@ export function useCodeRunPrompt(api: ApiClient | null, target: ContextTarget, c
     queryKey: [...queryKeys.contextCodeRun(target.connectionId, target.contextId, codeRunId), "prompt"],
     queryFn: ({ signal }) => dashboardContextCodeRunPrompt(target.contextId, codeRunId, { signal }, requireApiClient(api, "CodeRun prompt").fetch),
     enabled: enabled && api !== null,
+  });
+}
+
+/** The requests the target's Inference sent to its model, newest first. */
+export function useInferenceRequests(api: ApiClient | null, target: ContextTarget, enabled: boolean) {
+  const runId = target.runId;
+  return useInfiniteQuery({
+    queryKey: queryKeys.contextInferenceRequests(target.connectionId, target.contextId, runId ?? ""),
+    initialPageParam: null as string | null,
+    queryFn: ({ signal, pageParam }) => dashboardInferenceRequests(target.contextId, runId ?? "", { before: pageParam }, { signal }, requireApiClient(api, "Inference requests").fetch),
+    getNextPageParam: (page) => page.next_before,
+    enabled: enabled && api !== null && runId !== null,
+  });
+}
+
+export function useInferenceRequest(api: ApiClient | null, target: ContextTarget, requestId: string, enabled: boolean) {
+  const runId = target.runId;
+  return useQuery({
+    queryKey: [...queryKeys.contextInferenceRequests(target.connectionId, target.contextId, runId ?? ""), requestId],
+    queryFn: ({ signal }) => dashboardInferenceRequest(target.contextId, runId ?? "", requestId, { signal }, requireApiClient(api, "Inference request").fetch),
+    enabled: enabled && api !== null && runId !== null,
   });
 }
 
