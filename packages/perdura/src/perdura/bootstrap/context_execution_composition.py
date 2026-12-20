@@ -266,6 +266,9 @@ def compose_context_execution_supervisor(
         configurations=context_configurations,
         runtime_factory=python_runtime,
         code_runtime_factory=code_runtime_factory,
+        code_work=(
+            None if code_runtime_factory is None else code_runtime_factory.downloads
+        ),
         execute_inference=(
             ContextCodeInferenceExecutor(
                 configurations=context_configurations,

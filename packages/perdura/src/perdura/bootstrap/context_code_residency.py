@@ -135,6 +135,7 @@ from perdura.app.prepared_communication_targets import (
     channel_owner_context,
     channel_target_requirements,
 )
+from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
@@ -2624,6 +2625,7 @@ class ContextCodeRuntimeFactory:
     conversations: ContextConversationDispatcher
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
+    downloads: CodeRunDownloads
 
     async def workspace_routes(
         self, personal_id: ContextId
@@ -2747,11 +2749,7 @@ class ContextCodeRuntimeFactory:
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))
         process.bind_python_value_repository(values)
-        # The driver is first needed when opening an executable residency.
-        download_type: type[WebDownloadDriver] = import_module(
-            "perdura.plugins.builtin.web.driver"
-        ).WebDownloadDriver
-        downloads = download_type()
+        downloads = await self.downloads.open_context(owner)
         network = TaskEgressAuthority(
             instance_id=file_policy.instance_id,
             task_environment=build_task_process_environment(
@@ -2849,7 +2847,4 @@ class ContextCodeRuntimeFactory:
             )
         finally:
             with CancelScope(shield=True):
-                try:
-                    await downloads.shutdown()
-                finally:
-                    await process.aclose()
+                await process.aclose()

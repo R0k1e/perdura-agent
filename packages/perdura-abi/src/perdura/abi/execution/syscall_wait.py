@@ -19,6 +19,7 @@ WAIT_ONLY_SYSCALLS: frozenset[str] = frozenset(
         "operation.result.read",
         "communication.interaction_get",
         "communication.await_reply",
+        "work.await_completion",
     }
 )
 """The syscalls whose only work is waiting for something else to settle."""
