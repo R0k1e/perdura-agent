@@ -44,9 +44,12 @@ def test_bootstrap_view_reports_eof_even_when_spawn_identity_was_not_captured() 
     process = Mock(spec=ManagedProcess)
     process.kind = ManagedProcessKind.AGENT_BOOTSTRAP
     process.identity = None
-    receiver, sender = bootstrap_view_channel()
+    # Exercise the decoder's empty-read path. Linux Unix datagrams do not
+    # deliver EOF on peer close; production also watches the bootstrap process.
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with receiver:
         sender.close()
+        receiver.setblocking(False)
         with pytest.raises(ConnectionResetError):
             receive_bootstrap_view(receiver, process=process)
 
