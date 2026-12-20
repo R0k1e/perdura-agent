@@ -1,0 +1,300 @@
+"""The trajectory members of native work: its model requests and its CodeRuns.
+
+The current state holds one index record per model request and per CodeRun.
+What the model answered and the code it submitted stay in the Messages those
+records name, which the export reads from the Context's log.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
+
+from perdura.abi.execution.syscall import OperationRecord
+from perdura.abi.notice.message import Message
+from perdura.abi.plugin.provider import ModelCompletion, ProviderAttempt
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.kernel.context.code_run_definitions import (
+    CodeRunSubmitted,
+    InferenceEnded,
+    InferenceRequestRecorded,
+)
+from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    CodeRunRecord,
+    InferenceContextFull,
+    InferenceTurnRecord,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.primitive.identities import LogPosition, MessageId, OperationId
+
+type Row = dict[str, object]
+
+_MESSAGE_PAGE = 200
+REJECTED_ANSWER = "rejected_answer"
+
+
+@dataclass(frozen=True)
+class NativeMessages:
+    """The Messages that hold the bodies of a Context's native work."""
+
+    # Each model request and CodeRun submission the state names.
+    by_id: Mapping[MessageId, Message] = field(default_factory=dict)
+    # Each inference that ended because its context was full, oldest first.
+    context_full: tuple[Message, ...] = ()
+
+
+async def read_native_messages(
+    log: SQLiteMessageLog, state: ContextState
+) -> NativeMessages:
+    named = dict.fromkeys(
+        (
+            *(turn.message_id for turn in state.code_runs.turns),
+            *(record.submitted_message_id for record in state.code_runs.records),
+        )
+    )
+    found = await log.get_many(tuple(named))
+    full: list[Message] = []
+    after = LogPosition(0)
+    while True:
+        page = await log.read_by_name(
+            INFERENCE_CONTEXT_FULL, after=after, limit=_MESSAGE_PAGE
+        )
+        for position, _version, message in page:
+            after = position
+            full.append(message)
+        if len(page) < _MESSAGE_PAGE:
+            break
+    return NativeMessages(
+        by_id={identity: positioned[2] for identity, positioned in found.items()},
+        context_full=tuple(full),
+    )
+
+
+def operation_code_runs(state: ContextState) -> dict[OperationId, CodeRunRecord]:
+    """The CodeRun that committed each Operation, for those a CodeRun did."""
+
+    return {
+        operation.operation_id: record
+        for record in state.code_runs.records
+        for operation in _operations(state, record)
+    }
+
+
+def _operations(
+    state: ContextState, record: CodeRunRecord
+) -> tuple[OperationRecord, ...]:
+    if record.claim_id is None:
+        return ()
+    return state.operations.of_code_run(record.claim_id)
+
+
+@dataclass(frozen=True)
+class _ModelRequest:
+    """One model request: what the provider answered, or how it failed."""
+
+    fact: CodeRunSubmitted | InferenceEnded | InferenceRequestRecorded
+    completion: ModelCompletion | None
+    # The calls that failed before the answer, or every call without one.
+    failed_calls: tuple[ProviderAttempt, ...]
+
+    @property
+    def recorded(self) -> InferenceRequestRecorded | None:
+        """The record of a request that neither ran code nor ended its Inference."""
+
+        return self.fact if isinstance(self.fact, InferenceRequestRecorded) else None
+
+    @property
+    def outcome(self) -> str:
+        if isinstance(self.fact, CodeRunSubmitted):
+            return "code"
+        if isinstance(self.fact, InferenceEnded):
+            return "ended"
+        return "failed" if self.completion is None else "rejected"
+
+    @property
+    def calls(self) -> list[Row]:
+        """Every provider call it made; the one that answered has no code."""
+
+        calls: list[Row] = [call.model_dump(mode="json") for call in self.failed_calls]
+        if self.completion is not None:
+            usage = self.completion.usage.model_dump(mode="json")
+            calls.append({"code": None, "usage": usage})
+        return calls
+
+
+def _model_request(
+    messages: NativeMessages, turn: InferenceTurnRecord
+) -> _ModelRequest:
+    fact = messages.by_id[turn.message_id].data
+    if not isinstance(
+        fact, CodeRunSubmitted | InferenceEnded | InferenceRequestRecorded
+    ):
+        raise ValueError(
+            f"An Inference turn names no model request; message_id={turn.message_id!r}"
+        )
+    if fact.provider_completion is None:
+        return _ModelRequest(
+            fact,
+            None,
+            fact.calls if isinstance(fact, InferenceRequestRecorded) else (),
+        )
+    completion = ModelCompletion.model_validate(fact.provider_completion)
+    return _ModelRequest(fact, completion, completion.prior_attempts)
+
+
+def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
+    """One line per model request, in the order they completed."""
+
+    rows: list[Row] = []
+    for turn in state.code_runs.turns:
+        request = _model_request(messages, turn)
+        recorded, completion = request.recorded, request.completion
+        origin = request.fact.inference_origin
+        rows.append(
+            {
+                "seq": turn.seq,
+                "message_id": str(turn.message_id),
+                "context_id": str(state.record.context_id),
+                "inference_id": str(turn.inference_id),
+                "run_id": str(turn.run_id),
+                "turn": turn.turn,
+                "input_message_id": None
+                if origin is None
+                else str(origin.input_message_id),
+                "maintenance": is_idle_maintenance(state.run(turn.run_id).invocation),
+                "model_id": turn.model_id,
+                "requested_at": turn.requested_at,
+                "completed_at": turn.completed_at,
+                "outcome": request.outcome,
+                "finish_reason": turn.finish_reason,
+                "response": request.fact.provider_completion,
+                "assistant_text": None if completion is None else completion.content,
+                "problem": None if recorded is None else recorded.problem,
+                "failure": None
+                if recorded is None or recorded.failure is None
+                else recorded.failure.value,
+                "calls": request.calls,
+                "code_run_id": None
+                if turn.code_run_id is None
+                else str(turn.code_run_id),
+            }
+        )
+    return rows
+
+
+def request_deviations(state: ContextState, messages: NativeMessages) -> dict[str, int]:
+    """How often a provider call failed or an answer could not run, by cause."""
+
+    deviations: Counter[str] = Counter()
+    for turn in state.code_runs.turns:
+        request = _model_request(messages, turn)
+        deviations.update(
+            call.cause or call.code.value for call in request.failed_calls
+        )
+        if request.outcome == "rejected":
+            deviations[REJECTED_ANSWER] += 1
+    return dict(deviations)
+
+
+def code_run_rows(
+    state: ContextState,
+    messages: NativeMessages,
+    workspace_changed: Collection[str],
+) -> list[Row]:
+    """One line per CodeRun, in submission order, with its settlement."""
+
+    rows: list[Row] = []
+    for record in state.code_runs.records:
+        submission = messages.by_id[record.submitted_message_id].data
+        if not isinstance(submission, CodeRunSubmitted):
+            raise ValueError(
+                "A CodeRun names no submission; "
+                f"message_id={record.submitted_message_id!r}"
+            )
+        turn = (
+            None
+            if record.turn_message_id is None
+            else state.code_runs.turn(record.turn_message_id)
+        )
+        settlement = state.code_runs.settlement(record.code_run_id)
+        rows.append(
+            {
+                "seq": record.seq,
+                "code_run_id": str(record.code_run_id),
+                "context_id": str(state.record.context_id),
+                "origin": record.origin.value,
+                "title": record.title,
+                "inference_id": None if turn is None else str(turn.inference_id),
+                "turn": None if turn is None else turn.turn,
+                "subscription_id": None
+                if record.subscription_id is None
+                else str(record.subscription_id),
+                "submitted_at": record.submitted_at,
+                "started_at": record.started_at,
+                "settled_at": record.settled_at,
+                "code": submission.canonical_code,
+                "notify": submission.effective_notify.value,
+                "outcome": None if settlement is None else settlement.outcome.value,
+                "settlement": None
+                if settlement is None
+                else settlement.model_dump(mode="json"),
+                "operation_ids": [
+                    str(operation.operation_id)
+                    for operation in _operations(state, record)
+                ],
+                "work_item_ids": [str(item) for item in record.work_item_ids],
+                "workspace_changed": str(record.code_run_id) in workspace_changed,
+            }
+        )
+    return rows
+
+
+def context_full_rows(messages: NativeMessages) -> list[Row]:
+    """One line per inference that ended because its context was full."""
+
+    rows: list[Row] = []
+    for message in messages.context_full:
+        fact = InferenceContextFull.model_validate(message.data, from_attributes=True)
+        rows.append(
+            {
+                "message_id": str(message.meta.id),
+                "at": message.meta.at,
+                "context_id": str(fact.context_id),
+                "inference_id": str(fact.inference_origin.operation_id),
+                "run_id": str(fact.inference_origin.run_id),
+                "input_message_id": str(fact.input_message_id),
+                "reason": fact.reason,
+            }
+        )
+    return rows
+
+
+def work_item_rows(state: ContextState) -> list[Row]:
+    """One line per WorkItem, with every result version published for it."""
+
+    return [
+        {
+            **item.model_dump(mode="json"),
+            "result_versions": [
+                version.model_dump(mode="json")
+                for version in state.results.versions
+                if version.work_item_id == item.work_item_id
+            ],
+        }
+        for item in state.work.items
+    ]
+
+
+__all__ = [
+    "NativeMessages",
+    "code_run_rows",
+    "context_full_rows",
+    "inference_rows",
+    "operation_code_runs",
+    "read_native_messages",
+    "request_deviations",
+    "work_item_rows",
+]

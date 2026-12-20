@@ -209,29 +209,22 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
     assert {
         "manifest.json",
         "canonical/operations.jsonl",
-        "canonical/steps.jsonl",
-        "canonical/completions.jsonl",
+        "canonical/inferences.jsonl",
+        "canonical/context_full.jsonl",
+        "canonical/code_runs.jsonl",
+        "canonical/work_items.jsonl",
         "canonical/file_events.jsonl",
-        "canonical/prompts.jsonl",
         "canonical/context_budget_crossings.jsonl",
         "canonical/context.json",
         "canonical/usage.json",
         "canonical/chat.jsonl",
         "canonical/python_value_bodies.jsonl",
-        STEP_PROMPTS_MEMBER,
-        PROMPT_DEFINITIONS_MEMBER,
     } == names
     assert manifest["context_id"] == "context-1"
     # The fixture's one Run settled, so its trajectory is complete.
     assert manifest["complete"] is True
-    assert manifest["schema_version"] == 2
+    assert manifest["schema_version"] == 3
     assert {row["path"] for row in manifest["files"]} == names - {"manifest.json"}
-    # A Task none of whose Steps recorded a prompt has both members, empty.
-    assert {
-        row["path"]: (row["byte_size"], row["record_count"])
-        for row in manifest["files"]
-        if row["path"] in {STEP_PROMPTS_MEMBER, PROMPT_DEFINITIONS_MEMBER}
-    } == {STEP_PROMPTS_MEMBER: (0, 0), PROMPT_DEFINITIONS_MEMBER: (0, 0)}
     assert files["canonical/python_value_bodies.jsonl"] == b""
     assert "Channel communication projection" in manifest["data_sources"]
     with ZipFile(output) as archive:
@@ -249,6 +242,30 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
     with pytest.raises(FileExistsError):
         trajectory.write_zip_exclusive(output, files)
     assert output.read_bytes() == b"sentinel"
+
+
+def test_work_recorded_as_steps_has_its_step_members() -> None:
+    state = _state("run-1").model_copy(
+        update={"steps": (_settled_step(step_id="step-1", run_id="run-1", index=0),)}
+    )
+    files, manifest = trajectory.build_trajectory_files(
+        state=state, context_id="context-1"
+    )
+    assert {
+        "canonical/steps.jsonl",
+        "canonical/completions.jsonl",
+        "canonical/prompts.jsonl",
+        STEP_PROMPTS_MEMBER,
+        PROMPT_DEFINITIONS_MEMBER,
+    } <= set(files)
+    # A Task none of whose Steps recorded a prompt has both members, empty.
+    listed = manifest["files"]
+    assert isinstance(listed, list)
+    assert {
+        row["path"]: (row["byte_size"], row["record_count"])
+        for row in listed
+        if row["path"] in {STEP_PROMPTS_MEMBER, PROMPT_DEFINITIONS_MEMBER}
+    } == {STEP_PROMPTS_MEMBER: (0, 0), PROMPT_DEFINITIONS_MEMBER: (0, 0)}
 
 
 _CHAT_RUN_ID = "run-chat"
