@@ -352,6 +352,16 @@ the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
 reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;
 an Operation's own timeout raises `TimeoutError` inside the program.
 
+What a CodeRun's code shows reaches the model once, when the CodeRun ends.
+Each `plugin.tool-file.shown` and `observation.show` fact whose Operation
+belongs to a running CodeRun is also kept, in order, on that CodeRun's record.
+A settlement claimed inline gives the shown images and PDF pages as media
+blocks of the code tool result, after its text, which names each shown item
+and carries text pages. A background settlement gives them with the input
+that reports its end. Both read the record, so a restarted Host rebuilds the
+same content, and neither is delivered as a separate Inbox input. Each image
+counts against the request's context budget like the prompt's own media.
+
 All CodeRuns of one Context run concurrently as asyncio tasks on the event
 loop of one resident Python process and share its global namespace. Each has
 its own output tails, `args`, task scope and cancellation, and settles once

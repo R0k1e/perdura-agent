@@ -41,6 +41,7 @@ from perdura.kernel.context.code_run_definitions import (
     continued_inference,
     inference_reply_input,
 )
+from perdura.kernel.context.code_run_shown import code_run_shown, shown_lines
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
@@ -639,6 +640,8 @@ def _wake_input(
                 "message_id": str(claimed.message_id),
                 "channel_id": str(claimed.channel_id),
             }
+        if shown := code_run_shown(state, settlement):
+            decision["shown"] = shown_lines(shown)
         return decision
     code_run = str(settlement.claim.code_run_id)
     current: dict[str, object] = {
@@ -646,6 +649,9 @@ def _wake_input(
         "outcome": settlement.outcome.value,
         "tail_entry": fact_entry_id(SETTLEMENT_KIND, code_run),
     }
+    if shown := code_run_shown(state, settlement):
+        # Its images and PDF pages follow this input.
+        current["shown"] = shown_lines(shown)
     if settlement.outcome in {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED}:
         current["recent_operations"] = [
             {

@@ -55,6 +55,8 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_shown import code_run_shown, shown_media
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.memory.message_recall import recall_text_memory
@@ -207,7 +209,10 @@ class ContextInferenceFacts:
             else await self._recalled(
                 run, _input_text(state, input_message_id, messages), now=now
             ),
-            media=tuple(self._images(state, authority, messages)),
+            media=(
+                *self._images(state, authority, messages),
+                *_shown_media(state, input_message_id),
+            ),
         )
 
     async def _plane(
@@ -311,6 +316,21 @@ class ContextInferenceFacts:
                     ),
                     resource_id=str(attachment.resource_id),
                 )
+
+
+def _shown_media(
+    state: ContextState, input_message_id: MessageId
+) -> tuple[MediaRefBlock, ...]:
+    """The images code ended in the background showed, given with its end."""
+
+    if not state.inbox.has_frame(input_message_id):
+        return ()
+    frame = state.inbox.frame(input_message_id)
+    if frame.meta.name != CODE_RUN_SETTLED:
+        return ()
+    return shown_media(
+        code_run_shown(state, CodeRunSettlement.model_validate(frame.payload))
+    )
 
 
 def _input_messages(

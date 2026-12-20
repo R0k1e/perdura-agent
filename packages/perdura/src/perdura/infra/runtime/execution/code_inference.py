@@ -39,6 +39,7 @@ from perdura.app.code_tool_loop import (
     code_run_name_collisions,
     render_code_tool_result,
     render_rejected_answer,
+    settled_code_run_shown,
 )
 from perdura.app.inference_prompt_record import record_inference_prompt
 from perdura.infra.runtime.execution.step_decision_provider import (
@@ -400,10 +401,21 @@ class RegistryCodeInference:
             collisions = await code_run_name_collisions(
                 self.state_access, self.context_id, receipt
             )
+            shown = (
+                ()
+                if settlement is None
+                else await settled_code_run_shown(
+                    self.state_access, self.context_id, settlement
+                )
+            )
             told = answer_messages(
                 completion,
                 render_code_tool_result(
-                    receipt, settlement, collisions, calls_not_run(completion)
+                    receipt,
+                    settlement,
+                    collisions,
+                    calls_not_run(completion),
+                    shown,
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)
