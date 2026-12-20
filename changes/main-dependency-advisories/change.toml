@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "main-dependency-advisories"
+
+[change.source]
+kind = "human_direction"
+summary = "Clear the dependency advisories and the timing-dependent test that keep main CI red."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-20
+statement = "Authorized the main fix batch on 2026-12-20."
+
+[change.contract]
+version = 1
+approved_base = "22677c9fb13d64541da6c7156a274d0d8d4954ec" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The locked Vite and semver versions carry no open advisory and the Dashboard builds and tests as before."
+acceptance = ["The repository's dependency audit passes, and the Dashboard build, type check and test suite pass on the new versions."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The shared cache test proves that a waiter keeps waiting behind a beating holder without depending on a half-second wall-clock window."
+acceptance = ["The test passes repeatedly under CPU load and fails when the waiting behaviour is removed."]
+
+[change.contract.autonomy]
+allowed = ["Update the lock files and the configuration the new versions require"]
+requires_confirmation = ["Ignoring an advisory"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Update the locked versions, then replace the timing window with an observed event."
