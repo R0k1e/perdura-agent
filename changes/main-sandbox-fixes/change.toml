@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "main-sandbox-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Fix two sandbox defects on main: the process group of shell commands and lost file access records."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-20
+statement = "Authorized the main fix batch on 2026-12-20."
+
+[change.contract]
+version = 1
+approved_base = "22677c9fb13d64541da6c7156a274d0d8d4954ec" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Commands started by a script in a shell session belong to the session's process group, so that interrupting or closing the session reaches them."
+acceptance = ["The process group test passes repeatedly under load, and closing a session leaves no process of its scripts running."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "File access by Agent code is recorded while another thread resolves a path, and the refusal of directory-relative writes stays in force."
+acceptance = ["A forced-order test loses no record and no refusal."]
+
+[change.contract.autonomy]
+allowed = ["Change the shell session owner and the write capture state"]
+requires_confirmation = ["Weakening a sandbox check"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Force each failing order in a test, then fix it at its owner."
