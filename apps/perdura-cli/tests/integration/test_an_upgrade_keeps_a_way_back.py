@@ -51,6 +51,9 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
     instance_upgrade_snapshot_root,
 )
+from perdura.infra.persistence.message_log.format_identity import (
+    PERSISTENCE_FORMAT_REVISION,
+)
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
@@ -479,6 +482,83 @@ def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
     )
     # The old build is confirmed on the restored store with its old damage.
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
+def _previous_format(store: Path) -> None:
+    """A store the update upgrades: the last step rewrites what it reads."""
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
+
+
+# The last upgrade step of the new build fails on every Context store.
+_FAILING_CONTEXT_STEP_LAUNCHER = f"""#!{sys.executable}
+from perdura.infra.persistence.context.layout import is_context_store_directory
+from perdura.infra.persistence.message_log import generation_materialization
+
+original_apply = generation_materialization.apply_generation_plan
+
+
+def apply_then_fail(target, plan):
+    if is_context_store_directory(target.parents[2], target.parent):
+        raise ValueError("fixture upgrade step failed on a Context store")
+    original_apply(target, plan)
+
+
+generation_materialization.apply_generation_plan = apply_then_fail
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+
+def test_a_context_that_cannot_be_upgraded_because_of_earlier_damage_passes(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same failing step as below; only the earlier damage differs."""
+
+    store = _context_store(source_fixture.instance)
+    _previous_format(store)
+    _damage_record(store)
+    before = _stored(store)
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},
+        "New build",
+    )
+
+    assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert any(
+        line.startswith("Warning: Context ")
+        for line in capsys.readouterr().err.splitlines()
+    )
+    assert _stored(store) == before
+
+
+def test_an_upgrade_step_that_fails_on_a_healthy_context_fails_the_update(
+    source_fixture: SourceFixture,
+) -> None:
+    _previous_format(_context_store(source_fixture.instance))
+    _commit(
+        source_fixture.publisher,
+        {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},
+        "New build",
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    # The old build upgraded the restored store and confirmed it.
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    with closing(sqlite3.connect(_context_store(source_fixture.instance))) as store:
+        (revision,) = store.execute("PRAGMA user_version").fetchone()
+    assert revision == PERSISTENCE_FORMAT_REVISION
 
 
 def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(

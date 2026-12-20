@@ -492,8 +492,13 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    reads this from the snapshot, which leaves out a store the version before
    could not read and holds a copy of every other one: the bytes that refuse the
    Context, a record that does not match its digest or a corrupt SQLite page,
-   are damaged there too. Every other refusal fails the check, also a record
-   the installed version does not understand. The switch is confirmed
+   are damaged there too. A Context store the installed version could not
+   upgrade keeps its older format; it passes when its copy holds such damage
+   anywhere, because the upgrade may read every record. Every other refusal
+   fails the check, also a record the installed version does not understand
+   and an upgrade step that fails on a store without damage. This relief starts
+   with the version that brought it: an earlier version that runs the switch
+   refuses to take the snapshot of an Instance with a damaged Context store. The switch is confirmed
    only when it exits 0. Every later version keeps this option, because the
    version that runs a switch confirms the version it installs through it.
 4. When a step fails or the person interrupts it, the snapshot is restored

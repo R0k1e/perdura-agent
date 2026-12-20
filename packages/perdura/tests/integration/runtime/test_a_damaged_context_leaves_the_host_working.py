@@ -24,6 +24,9 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.contracts.config.models import RuntimeCheckStatus
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.format_identity import (
+    PERSISTENCE_FORMAT_REVISION,
+)
 from perdura.infra.setup.runtime_checks import instance_store_check
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -216,3 +219,77 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
             assert settings.status_code == 200, settings.text
             assert [fault.context_id for fault in owner_faults] == [personal]
         assert _stored(root, personal) == before
+
+
+def _store_format(root: Path, context_id: str) -> int:
+    store = context_store_path(root, ContextId(context_id))
+    with closing(sqlite3.connect(store)) as connection:
+        (revision,) = connection.execute("PRAGMA user_version").fetchone()
+    return int(revision)
+
+
+def _written_by_the_previous_format(root: Path, context_id: str) -> None:
+    """Mark a store as written by the format before this one.
+
+    The step to the current format rewrites the records it reads, and leaves
+    alone what it does not need to change.
+    """
+
+    store = context_store_path(root, ContextId(context_id))
+    with closing(sqlite3.connect(store)) as connection, connection:
+        connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
+
+
+def _unreadable_runs(root: Path, context_id: str) -> None:
+    """Records the upgrade step reads that do not parse, nor match their digest."""
+
+    store = context_store_path(root, ContextId(context_id))
+    with closing(sqlite3.connect(store)) as connection, connection:
+        damaged = connection.execute(
+            "UPDATE actor_state_record SET payload_json = '{]' "
+            "WHERE partition = 'context.execution'"
+        )
+        assert damaged.rowcount
+
+
+async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner_faults: list[RuntimeDiagnosticDraft],
+) -> None:
+    """The other stores take the new format; that one keeps its own until it reads."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
+        async with open_lane_host(root) as host:
+            workspace = await permitted_workspace_context(host)
+            personal = await personal_context_id(host)
+            await converse(host, workspace, "Work on this")
+        for context_id in (workspace, personal):
+            _written_by_the_previous_format(root, context_id)
+        readable = _stored(root, workspace)
+        _unreadable_runs(root, workspace)
+        damaged = _stored(root, workspace)
+
+        async with open_lane_host(root) as host:
+            await converse(host, personal, "Still there?")
+            row = await _row(host, workspace)
+            assert row["availability"] == "unavailable"
+            assert row["unavailable_failure"] == "store_failed"
+            refused = await host.http.get(f"/ui-api/v1/contexts/{workspace}")
+            assert refused.status_code == 503, refused.text
+            assert refused.json()["detail"]["detail"] == _cause(
+                workspace, "store_failed"
+            )
+            assert [fault.context_id for fault in owner_faults] == [workspace]
+        assert _stored(root, workspace) == damaged
+        assert _store_format(root, personal) == PERSISTENCE_FORMAT_REVISION
+
+        # Repaired, the store reads again and is upgraded at the next start.
+        assert readable is not None
+        context_store_path(root, ContextId(workspace)).write_bytes(readable)
+        async with open_lane_host(root) as host:
+            await converse(host, workspace, "Back again?")
+            assert (await _row(host, workspace))["availability"] == "available"
+        assert _store_format(root, workspace) == PERSISTENCE_FORMAT_REVISION

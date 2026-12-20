@@ -284,6 +284,10 @@ layout recognition uses physical digest directories, not logical tree depth.
 Agent workspaces, execution content and extracted packages are pruned from that
 store walk. Unknown databases, incompatible format identities, misplaced
 stores and revisions outside the registered chain are refused unchanged.
+An upgrade step that fails on one Context store leaves that store in its
+format, because the step works on a copy; the other stores are upgraded and the
+Host starts. Its Context is unavailable with the store failure as its cause,
+and the store is upgraded at a later start once it reads.
 
 The persistence format declares one optional physical index, `idx_message_log_name_time_seq`, on
 `message_log(name, occurred_at DESC, seq DESC)`. Writable opening validates the
