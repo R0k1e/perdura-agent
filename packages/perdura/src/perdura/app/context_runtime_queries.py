@@ -33,7 +33,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, MessageId, RunId
 
 if TYPE_CHECKING:
     from perdura.app.plugin_host.registry import PluginRegistry
@@ -394,12 +394,20 @@ class ContextRuntimeQueries:
         return configuration
 
     async def configuration_for_admission_held(
-        self, state: ContextState, *, recovery_of: RunId | None = None
+        self,
+        state: ContextState,
+        *,
+        recovery_of: RunId | None = None,
+        wake_message_id: MessageId | None = None,
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
         configuration = resolve_run_configuration(
-            state, lineage, defaults=self._default_settings(), recovery_of=recovery_of
+            state,
+            lineage,
+            defaults=self._default_settings(),
+            recovery_of=recovery_of,
+            wake_message_id=wake_message_id,
         )
         await self._materializer.ensure(configuration)
         return configuration

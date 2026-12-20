@@ -85,7 +85,10 @@ def _history(steps: int, *, thinking: bool = True) -> list[LLMMessage]:
 
 
 def _directive(
-    messages: list[LLMMessage], *, extended: bool = False
+    messages: list[LLMMessage],
+    *,
+    extended: bool = False,
+    routing_one_hour: bool = False,
 ) -> PromptCacheDirective:
     """Routing, optional extended, and a retained tail on the last tool result."""
 
@@ -166,7 +169,10 @@ class _FixedToken:
 
 
 def _payload(
-    messages: list[LLMMessage], *, extended: bool = False
+    messages: list[LLMMessage],
+    *,
+    extended: bool = False,
+    routing_one_hour: bool = False,
 ) -> dict[str, object]:
     """The wire body the Claude Code route sends for these messages."""
 
@@ -180,6 +186,7 @@ def _payload(
                     model_name=MODEL,
                     provider=CLAUDE_CODE_PROVIDER,
                     anthropic_cache_markers_proven=True,
+                    args={"routing_cache_ttl": "1h"} if routing_one_hour else {},
                 )
             },
         ),
@@ -334,6 +341,34 @@ def test_a_one_hour_marker_after_the_target_suppresses_it() -> None:
     )
 
     assert marked == tuple(messages)
+
+
+def test_an_opted_in_claude_route_marks_only_its_routing_prefix_for_an_hour() -> None:
+    for history_size in (1, 3):
+        messages = _history(history_size)
+        baseline = _payload(messages, extended=True)
+        long_route = _payload(messages, extended=True, routing_one_hour=True)
+        positions = _marker_positions(baseline)
+        assert _marker_positions(long_route) == positions
+        blocks = _wire_blocks(long_route)
+        assert blocks[positions[0]][1]["cache_control"] == {
+            "type": "ephemeral",
+            "ttl": "1h",
+        }
+        blocks[positions[0]][1]["cache_control"] = EPHEMERAL
+        assert _wire_blocks(long_route) == _wire_blocks(baseline)
+
+
+def test_an_existing_short_marker_before_routing_keeps_routing_short() -> None:
+    messages = _history(3)
+    directive = _directive(messages, extended=True)
+    messages[0] = {**messages[0], "cache_control": EPHEMERAL}
+    marked = apply_anthropic_prompt_cache_directive(
+        messages, directive, realize=ALL_KINDS, routing_one_hour=True
+    )
+    assert marked == apply_anthropic_prompt_cache_directive(
+        messages, directive, realize=ALL_KINDS
+    )
 
 
 def test_no_step_exceeds_anthropics_marker_limit() -> None:

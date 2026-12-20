@@ -69,6 +69,7 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettlement,
     CodeRunStillRunning,
+    InferenceContextFull,
 )
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -814,7 +815,7 @@ class _ScopedFacts:
             posted is None
             or not isinstance(posted.content, InteractionRequestContent)
             or posted.content.context_id != self.state.record.context_id
-            or approval_still_applies(self.state, posted.content)
+            or approval_still_applies(self.state, posted.content, message_id)
         )
 
     async def returned_run(
@@ -860,6 +861,9 @@ class _ScopedFacts:
                 return DashboardWorkActivityTrigger.MESSAGE
             if isinstance(payload, EventFired):
                 return _EVENT_TRIGGERS[payload.source.kind]
+            if isinstance(payload, InferenceContextFull):
+                origin = self._original_invocation(payload.inference_origin.run_id)
+                continue
             if not isinstance(payload, CodeRunSettlement | CodeRunStillRunning):
                 break
             fact = self.code_run(

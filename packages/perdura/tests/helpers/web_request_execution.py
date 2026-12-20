@@ -439,8 +439,8 @@ class WebRequestExecution:
         )
         executor = replace(
             previous,
-            run_id=run_id,
-            step_id=step_id,
+            origin_run_id=run_id,
+            origin_step_id=step_id,
             operation_id=operation_id,
             operation_origin=origin,
         )

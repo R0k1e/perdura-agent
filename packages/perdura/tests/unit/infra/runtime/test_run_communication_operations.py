@@ -169,8 +169,8 @@ async def _channel(communication, operation, arguments):
     boundary.template = replace(
         boundary.template,
         context_id=context.context_id,
-        run_id=context.run_id,
-        step_id=context.step_id,
+        origin_run_id=context.run_id,
+        origin_step_id=context.step_id,
         services=replace(
             boundary.template.services,
             filesystem_projection=communication.filesystem_projection,

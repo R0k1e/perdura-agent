@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-native-prompt"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member gives a native inference the prompt content that only a Step received."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "579b09f24decd9a7f6864376293b28b241af7bae" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native inference receives the active Skills, the instruction files of its workspace, the memory index and recall, Plugin prompt contributions, and the tool catalog with signatures and guides under public names."
+acceptance = ["Each item appears in the recorded provider request of a native inference, and an edited instruction file appears in the next one."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A native inference is told its permissions, writable folders, network state, current time, user language and safety rules, and the content it references from other Contexts is available to its code."
+acceptance = ["The stated permissions equal the ones a call is checked against.", "Volatile values do not change the cached prefix of the prompt."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Images and attachments of a message, and the output of showing a file, reach the model as media."
+acceptance = ["A request for a message with an image carries that image to a provider that supports it, and states its absence to one that does not."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing prompt element layer, usage records and Maintenance owners, and delete what they replace"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Write the failing test for each gap against the native path first, then extend the existing owner."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Prove the outcome through the Host with a scripted provider and record the request it received."

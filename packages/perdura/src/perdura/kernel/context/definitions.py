@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 
-from perdura.abi.context import ContextControlAction, ContextLifecycle
-from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import OperationAuthorizationState, OperationPhase
 from perdura.abi.notice.message import (
     Message,
@@ -104,6 +103,10 @@ from perdura.kernel.context.export_commands import (
     export_command_definitions,
     export_message_definitions,
 )
+from perdura.kernel.context.inference_prompt_record import (
+    inference_prompt_command_definition,
+    inference_prompt_message_definition,
+)
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.lifecycle_commands import (
     lifecycle_command_definitions,
@@ -128,6 +131,9 @@ from perdura.kernel.context.messages import (
 from perdura.kernel.context.metadata_commands import (
     metadata_command_definitions,
     metadata_message_definitions,
+)
+from perdura.kernel.context.operation_source import (
+    validate_live_operation_permission_origin,
 )
 from perdura.kernel.context.operation_state import (
     plugin_is_visible,
@@ -705,54 +711,6 @@ def _decide_conversation(
     return tuple(messages)
 
 
-def validate_live_operation_permission_origin(
-    origin: OperationCommunicationOrigin,
-    current: ContextState,
-    *,
-    require_interactive: bool = True,
-) -> None:
-    """A held operation can ask in its original goal without reviving its Step."""
-    operation = current.operations.get(origin.operation_id)
-    if (
-        current.record.lifecycle is not ContextLifecycle.OPEN
-        or current.record.opened_message_id is None
-        or origin.context_id != current.record.context_id
-        or operation is None
-        or (operation.context_id, operation.run_id)
-        != (origin.context_id, origin.run_id)
-        or operation.phase
-        not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-        or current.operations.origin_step_id(operation) != origin.step_id
-    ):
-        raise ContextCommandRefused(
-            "Permission request has no exact live originating operation"
-        )
-    run = current.run(origin.run_id)
-    step = current.step(origin.step_id)
-    if (
-        (step.context_id, step.run_id) != (origin.context_id, origin.run_id)
-        or current.record.permission_goal_epoch != origin.goal_epoch
-        or run.permission_goal_epoch != origin.goal_epoch
-        or current.record.paused
-        or run.pause_requested
-        or run.cancellation_mode is not None
-        or run.cancellation_reason is not None
-        or run.error is not None
-        or (
-            current.record.control_action is ContextControlAction.CANCEL
-            and current.record.control_execution_id in {None, origin.run_id}
-        )
-        or (
-            require_interactive
-            and run.configuration.settings.interaction_mode
-            is RunInteractionMode.NON_INTERACTIVE
-        )
-    ):
-        raise ContextCommandRefused(
-            "Permission request operation is stopped or belongs to an unavailable goal"
-        )
-
-
 def validate_context_post_source(
     command: PostCommunicationMessage, state: BaseModel
 ) -> None:
@@ -993,6 +951,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
+        inference_prompt_message_definition(),
         *context_editing_message_definitions(),
         workspace_handoff_message(),
         *delegation_message_definitions(),
@@ -1099,6 +1058,7 @@ def context_command_definitions(
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
+        inference_prompt_command_definition(),
         *delegation_command_definitions(),
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),

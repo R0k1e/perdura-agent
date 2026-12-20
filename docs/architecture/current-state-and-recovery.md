@@ -63,7 +63,8 @@ prepare the writer indexes and discard interrupted Resource preparation before
 the first write. Reads use `ContextSupervisor.current`; a
 `CurrentContextState` refuses every read of history with
 `ContextHistoryNotLoaded`, and runtime paths do not import the raw-record query
-interface. The current partitions are derived in the same commit as the raw
+interface. An import contract keeps them from naming the record of a model
+request, which changes no state. The current partitions are derived in the same commit as the raw
 records, so a crash leaves both or neither, and a rebuild from history gives
 the stored current state.
 

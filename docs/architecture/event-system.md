@@ -83,8 +83,8 @@ item states the authority `external`.
 On the Step path the Context retains one default subscription per declared
 resident-content root, reused for the Context's lifetime. The resident process
 binds that subscription to its current paths. The CodeRun path registers none
-and does not bind one an earlier Step left, so a change of `AGENTS.md` does not
-reach its Agent. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
+and does not bind one an earlier Step left: every inference reads `AGENTS.md`
+as it is at that moment, and a change of the file wakes nobody. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
 depend on a notification arriving, because macOS FSEvents can drop one under
 filesystem load without saying so. For them the binding compares each declared
 path's own entry, `(st_size, st_mtime_ns)` or absent, on every trigger it

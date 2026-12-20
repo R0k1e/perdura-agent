@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.kernel.communication.models import ContextEndpointDescriptor
+from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.models import (
     INITIAL_PERMISSION_GOAL_EPOCH,
     retain_definition_pins,
@@ -18,7 +19,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import MessageId, RunId
 
 
 def resolve_run_configuration(
@@ -27,13 +28,22 @@ def resolve_run_configuration(
     *,
     defaults: ExecutionSettings | ResolvedSettings,
     recovery_of: RunId | None = None,
+    wake_message_id: MessageId | None = None,
 ) -> ResolvedContext:
     """Consume operator creation flags for one Run, never as workspace settings.
 
     The initial declaration is already retained by provisioning. Recovery may
-    carry flags from the exact failed Run, but a different goal or independent
-    execution resolves only the Instance controls.
+    carry flags from the exact failed Run, and a Run that goes on with the work
+    of a full inference carries those of that inference's Run. A different goal
+    or independent execution resolves only the Instance controls.
     """
+    carried_from = recovery_of
+    if (
+        carried_from is None
+        and wake_message_id is not None
+        and (full := continued_inference(state, wake_message_id)) is not None
+    ):
+        carried_from = full.inference_origin.run_id
     flags = ExecutionSettings()
     if (
         not state.runs
@@ -42,8 +52,8 @@ def resolve_run_configuration(
         and state.record.creation_message_id is not None
     ):
         flags = state.record.declarations.settings
-    elif recovery_of is not None:
-        previous = state.run(recovery_of)
+    elif carried_from is not None:
+        previous = state.run(carried_from)
         if previous.permission_goal_epoch == state.record.permission_goal_epoch:
             flags = ExecutionSettings(
                 **{
@@ -108,7 +118,11 @@ def admit_run(
         configuration.lineage != lineage.revisions
         or configuration
         != resolve_run_configuration(
-            state, lineage, defaults=defaults, recovery_of=invocation.recovery_of
+            state,
+            lineage,
+            defaults=defaults,
+            recovery_of=invocation.recovery_of,
+            wake_message_id=invocation.wake_message_id,
         )
     ):
         raise ValueError(

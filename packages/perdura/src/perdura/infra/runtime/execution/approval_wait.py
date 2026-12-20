@@ -8,6 +8,7 @@ from perdura.abi.execution.effect_deadline import step_stop_remaining_seconds
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, boundary_refusal
 from perdura.abi.execution.syscall_budget import RESERVE_SECONDS
+from perdura.abi.execution.syscall_wait import bound_code_end
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -43,13 +44,17 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.operation_source import CodeRunCancelled
 from perdura.kernel.context.permissions import note_allow_once, note_workspace_grants
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import MessageId
 
 
-async def _receive_or_host_stop(subscription: ContextLogAdvanceSubscription) -> None:
-    if not provider_stop_bound():
+async def _receive_or_stop(subscription: ContextLogAdvanceSubscription) -> None:
+    """Wait for the next commit, a Host stop or the end of the code that asks."""
+
+    code_end = bound_code_end()
+    if not provider_stop_bound() and code_end is None:
         await subscription.receive()
         return
     failure: Exception | None = None
@@ -68,10 +73,28 @@ async def _receive_or_host_stop(subscription: ContextLogAdvanceSubscription) -> 
             await wait_for_provider_stop(float("inf"))
             group.cancel_scope.cancel()
 
+        async def code_ended(event: anyio.Event) -> None:
+            await event.wait()
+            group.cancel_scope.cancel()
+
         group.start_soon(receive)
-        group.start_soon(stopped)
+        if provider_stop_bound():
+            group.start_soon(stopped)
+        if code_end is not None:
+            group.start_soon(code_ended, code_end)
     if failure is not None and not provider_stop_marked():
         raise failure
+
+
+def _code_has_ended() -> bool:
+    event = bound_code_end()
+    return event is not None and event.is_set()
+
+
+def _suspended_with_its_code() -> AuthorizationWaitSuspended:
+    return AuthorizationWaitSuspended(
+        "the code that waited for this authorization ended before a decision"
+    )
 
 
 async def finish_posted_approvals(
@@ -93,6 +116,9 @@ async def finish_posted_approvals(
     Context's current goal. Always allow is persisted when
     ``remember_always`` is wired. Deny raises a final refusal that names the
     boundary and carries what the person told the Agent.
+
+    A Host stop, or the end of the code that asks, suspends only this wait:
+    the call and its card stay open, and a later decision continues the call.
     """
 
     pending = set(message_ids)
@@ -126,6 +152,8 @@ async def finish_posted_approvals(
                 state = await snapshot()
                 try:
                     validate_source(state)
+                except CodeRunCancelled as error:
+                    raise _suspended_with_its_code() from error
                 except (ContextCommandRefused, ContextAccessDenied) as error:
                     raise PermissionUnavailableError(
                         requirements,
@@ -164,7 +192,11 @@ async def finish_posted_approvals(
                 ):
                     break
             if pending:
-                await _receive_or_host_stop(subscription)
+                # Read last: a Context that closed or works under another goal
+                # ends the call, and an answer already given is taken.
+                if _code_has_ended():
+                    raise _suspended_with_its_code()
+                await _receive_or_stop(subscription)
     if bound.cancelled_caught:
         raise PermissionWaitDeferredError(
             requirements,

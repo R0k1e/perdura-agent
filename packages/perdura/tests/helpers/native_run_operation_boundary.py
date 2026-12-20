@@ -33,6 +33,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
@@ -315,11 +316,15 @@ class NativeRunOperationBoundary:
             raise ValueError("Unknown Context")
         return self.state
 
-    async def snapshot(self, target: ContextCaller | ContextId):
+    async def snapshot(self, target: ContextCaller | CodeRunCaller | ContextId):
         # One fake plays both the admission port (by caller) and the Context
         # reads (by identity).
         self.coordinator.require_held()
-        context_id = target.context_id if isinstance(target, ContextCaller) else target
+        context_id = (
+            target.context_id
+            if isinstance(target, ContextCaller | CodeRunCaller)
+            else target
+        )
         if context_id != self.state.record.context_id and self.peers is not None:
             return await self.peers.snapshot(context_id)
         return self.resident_state(context_id)
@@ -329,10 +334,14 @@ class NativeRunOperationBoundary:
             return await self.peers.current(context_id)
         return self.resident_state(context_id)
 
-    async def preparation_state(self, caller: ContextCaller) -> ContextState:
+    async def preparation_state(
+        self, caller: ContextCaller | CodeRunCaller
+    ) -> ContextState:
         return await self.snapshot(caller)
 
-    async def submit(self, caller: ContextCaller, command: Command) -> AppendReceipt:
+    async def submit(
+        self, caller: ContextCaller | CodeRunCaller, command: Command
+    ) -> AppendReceipt:
         self.coordinator.require_held()
         before = len(self.family.messages)
         receipt = await self.family.submit(command)

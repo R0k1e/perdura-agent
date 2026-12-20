@@ -46,8 +46,10 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
 )
 from perdura.infra.runtime.object_grant import grant_with_approval, unwrap_grant
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import (
+    validate_live_operation_permission_origin,
+)
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation

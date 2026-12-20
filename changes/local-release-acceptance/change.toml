@@ -1,0 +1,29 @@
+[change]
+schema_version = 2
+id = "local-release-acceptance"
+
+[change.source]
+kind = "human_direction"
+summary = "Accept releases after exact local validation and installation proof without requiring a hosted model credential or a separate macOS account."
+
+[change.contract]
+version = 1
+approved_base = "af2dbe0900f9beba9397425f6a2c217db5beda0e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The manual release instructions define a complete local acceptance path for the exact source and desktop artifacts."
+acceptance = ["The written path retains exact source and checksum verification, copies the DMG app into a temporary Applications folder, starts a fresh Instance, completes a known-answer Task and demonstrates shutdown.", "A dedicated hosted model credential, clean operating-system account and completed hosted run are optional release evidence."]
+
+[change.contract.autonomy]
+allowed = ["Update and validate release procedure documentation without changing contribution CI."]
+
+[change.approval]
+actor = "why"
+recorded_at = 2026-12-16
+statement = "Owner approved local verification as sufficient for the manual release."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Update the manual release procedure and validate its documented commands and references."

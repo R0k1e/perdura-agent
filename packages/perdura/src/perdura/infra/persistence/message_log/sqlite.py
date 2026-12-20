@@ -63,6 +63,10 @@ from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
 )
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    InferencePromptRecorded,
+)
 from perdura.kernel.context.message_migrations import (
     context_message_version,
     is_retired_fact,
@@ -164,6 +168,7 @@ from .operation import (
 )
 from .payload_bytes import encode_payload_bytes
 from .prompt_reference import referencing_payload
+from .prompt_sections import hydrate_prompt_sections_on, store_prompt_sections_on
 from .receipt_work import (
     ReceiptBucketUpdate,
     changed_receipt_buckets,
@@ -2310,6 +2315,8 @@ class SQLiteMessageLog:
                     data,
                 )
                 payload_json = compacted_result_payload(data.model_dump(mode="json"))
+            elif isinstance(data, InferencePromptRecorded):
+                payload_json = store_prompt_sections_on(connection, data)
             else:
                 payload_json = encode_message_payload(message)
             rows.append(
@@ -2482,6 +2489,13 @@ class SQLiteMessageLog:
                         identity=MessageId(row.message_id),
                         cache=step_cache,
                     )
+                ),
+            )
+        if row.name == INFERENCE_PROMPT_RECORDED:
+            return await run_on_connection_thread(
+                self._connection,
+                lambda connection: decode(
+                    prompt_sections=partial(hydrate_prompt_sections_on, connection)
                 ),
             )
         if row.name == SYSCALL_SUCCEEDED and '"value_ref":' in row.data_json:

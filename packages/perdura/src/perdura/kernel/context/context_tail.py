@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.workdir import attachment_relative_path
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
@@ -25,10 +26,12 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunSubmission,
+    InferenceContextFull,
     InferenceNote,
 )
 from perdura.kernel.context.context_sections import (
     BUDGET_REASON_PREFIX,
+    MAINTENANCE_REASON_CHARS,
     MAINTENANCE_REQUEST_LIMIT,
     ContextEntry,
     ContextSections,
@@ -89,7 +92,10 @@ def message_entry(
     if posted.reply_to is not None:
         head += f", replying to {posted.reply_to}"
     if posted.attachments:
-        head += f", {len(posted.attachments)} attachment(s)"
+        head += ", attached " + ", ".join(
+            f"me.agentdir / {attachment_relative_path(str(item.resource_id), item.name)!r}"
+            for item in posted.attachments
+        )
     return ContextEntry(
         id=fact_entry_id(MESSAGE_KIND, str(posted.message_id)),
         kind=MESSAGE_KIND,
@@ -134,7 +140,13 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
     if settlement.decision is not None:
         lines.append(f"needs decision: {settlement.decision.reason}")
     for operation in settlement.operations:
-        outcome = "unknown" if operation.outcome is None else operation.outcome.value
+        outcome = (
+            "waits for an approval, which continues it without this code"
+            if operation.waits_for_approval
+            else "unknown"
+            if operation.outcome is None
+            else operation.outcome.value
+        )
         lines.append(f"operation {operation.name}: {outcome}")
     if settlement.context_notes:
         lines.append("context: " + " ".join(settlement.context_notes))
@@ -377,6 +389,17 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
         code_entry = fact_entry_id(CODE_KIND, str(data.claim.code_run_id))
         if data.wakes or any(entry.id == code_entry for entry in sections.tail):
             sections = sections.appended(_settlement_entry(data))
+    elif isinstance(data, InferenceContextFull):
+        sections = sections.requested(
+            MaintenanceRequest(
+                request_id=data.maintenance_request_id,
+                reason=f"{BUDGET_REASON_PREFIX}: {data.reason}"[
+                    :MAINTENANCE_REASON_CHARS
+                ],
+                at=message.meta.at,
+                urgent=True,
+            )
+        )
     elif isinstance(data, RunAdmitted):
         run = data.run
         if is_idle_maintenance(run.invocation) and sections.head.maintenance is None:

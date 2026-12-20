@@ -46,9 +46,9 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.upstream_error import UPSTREAM_ERROR_KEY, upstream_error_text
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
-    RegistryCodeInference,
     RegistryStepLlm,
     is_missing_native_tool_call,
     is_output_limit_stop,
@@ -506,6 +506,7 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         writer=writer,
         reader=writer,
         clock=lambda: OccurredAt(1.0),
+        secret_values=dict,
     )
     result = (
         await inference.complete(

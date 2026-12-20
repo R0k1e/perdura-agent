@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.ownership import contribution_owner_chain
@@ -15,9 +16,10 @@ from perdura.app.code_run_submission import (
 from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.inference_prompt_record import record_inference_prompt
+from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
-    RegistryCodeInference,
     RegistryStepLlm,
     inference_request_failed,
 )
@@ -26,6 +28,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
+    continued_inference,
     inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
@@ -40,6 +43,7 @@ from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.inference_prompt import (
     ChangedSource,
+    InferenceFacts,
     render_inference_prompt,
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
@@ -113,6 +117,9 @@ class RunNamingInference:
     secret_values: Callable[[], Mapping[str, str]]
     diagnostics: RuntimeDiagnosticSink
     capture: CompletionCaptureConfig
+    writer: CodeSubmissionWriter
+    clock: Callable[[], OccurredAt]
+    admission_deadline: Callable[[], LocalDeadline]
 
     async def complete(
         self,
@@ -139,6 +146,16 @@ class RunNamingInference:
                 )
             ),
         )
+        await record_inference_prompt(
+            self.writer,
+            context_id=run.invocation.context_id,
+            run_id=run.invocation.run_id,
+            model_id=model_id,
+            messages=messages,
+            secret_values=self.secret_values(),
+            requested_at=self.clock(),
+            deadline=self.admission_deadline(),
+        )
         return await service.complete(
             messages,
             deadline=deadline,
@@ -147,6 +164,21 @@ class RunNamingInference:
             context_id=run.invocation.context_id,
             run_id=run.invocation.run_id,
         )
+
+
+class GatherInferenceFacts(Protocol):
+    """Read what one inference needs from outside its Context's sections."""
+
+    async def __call__(
+        self,
+        state: ContextState,
+        run: RunRecord,
+        input_message_id: MessageId,
+        *,
+        anchor: MessageId | None,
+        maintenance: bool,
+        now: OccurredAt,
+    ) -> InferenceFacts: ...
 
 
 # Characters per token when a request's size is judged before it is sent.
@@ -181,6 +213,7 @@ class ContextCodeInferenceExecutor:
     execution: StepExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
+    facts: GatherInferenceFacts
     state_access: CodeRunStateAccess | None = None
 
     async def __call__(
@@ -208,13 +241,17 @@ class ContextCodeInferenceExecutor:
             writer=self.writer,
             reader=self.reader,
             clock=self.clock,
+            secret_values=self.secret_values,
             retry=configured.retry,
             state_access=self.state_access,
         )
         goal_revision = state.code_runs.goal_revision.value
         maintenance = is_idle_maintenance(run.invocation)
+        continued = continued_inference(state, origin.input_message_id)
         if maintenance:
             anchor = None
+        elif continued is not None:
+            anchor = continued.conversation_reply_to
         elif state.original_invocation(run).communication_origin is not None:
             # Only the owner's Dashboard and a parent handoff anchor the code
             # this inference submits; any other message is an input like the rest.
@@ -240,6 +277,7 @@ class ContextCodeInferenceExecutor:
             if state.record.layer is AgentRole.PERSONAL and not maintenance
             else ()
         )
+        now = self.clock()
         rendered = render_inference_prompt(
             state,
             run,
@@ -247,9 +285,20 @@ class ContextCodeInferenceExecutor:
             conversation_anchor=anchor,
             maintenance=maintenance,
             workspaces=workspaces,
-            now=self.clock(),
+            now=now,
             budget_chars=_budget_chars(configured, model_id),
             changed_sources=await self.changed_sources(state) if maintenance else (),
+            facts=await self.facts(
+                state,
+                run,
+                # A continued inference still works on the input it began with.
+                origin.input_message_id
+                if continued is None
+                else continued.input_message_id,
+                anchor=anchor,
+                maintenance=maintenance,
+                now=now,
+            ),
         )
         if rendered.omitted and state.context_sections.wants_budget_request():
             await request_maintenance(
@@ -279,6 +328,9 @@ class ContextCodeInferenceExecutor:
             conversation_anchor=anchor,
             inference_origin=origin,
             maintenance=maintenance,
+            budget_chars=_budget_chars(configured, model_id),
+            progress_limit=self.execution.max_steps_without_progress,
+            continues=continued is not None,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

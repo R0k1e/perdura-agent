@@ -106,6 +106,8 @@ class ContextSegmentsPrompt(BaseModel):
     standing: str = Field(min_length=1)
     history: str = Field(min_length=1)
     volatile: str = Field(min_length=1)
+    # The images this inference's input carries, sent after the volatile text.
+    media: tuple[MediaRefBlock, ...] = ()
 
     @property
     def stable(self) -> str:
@@ -253,7 +255,18 @@ def render_agent_provider_messages(
             *messages,
             AgentProviderMessage(role=AgentProviderRole.USER, content=segments.stable),
             AgentProviderMessage(
-                role=AgentProviderRole.USER, content=segments.volatile
+                role=AgentProviderRole.USER,
+                content=interleaved_user_content(
+                    "",
+                    (
+                        PromptContentSegment(
+                            text=segments.volatile, media=segments.media
+                        ),
+                    ),
+                    (),
+                    text=segments.volatile,
+                    media=segments.media,
+                ),
             ),
         )
     presentation = _snapshot_presentation(snapshot)

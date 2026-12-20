@@ -21,7 +21,7 @@ from perdura.plugins.builtin.web.http_request import (
 
 def get_module_docs() -> ModuleDocs:
     """Return module-owned web prose."""
-    prompt_summary = "Each call returns a Handle immediately; awaiting it gives a dict for search and request, and a path str for download. A request dict includes status_code, headers and ok; a JSON body is under ['json'], not a json() method. An HTTP error status is still a response; inspect ok. To read static pages or many pages, use web.request(..., markdown=True); for pages built by scripts, pagination or login, use the browser; to find pages, use web.search."
+    prompt_summary = "Each call returns a Handle immediately; awaiting it gives a dict for search and request, and a path str for download. A request dict includes status_code, headers and ok; a JSON body is under ['json'], not a json() method. An HTTP error status of a request is still a response; inspect ok. To read static pages or many pages, use web.request(..., markdown=True); for pages built by scripts, pagination or login, use the browser; to find pages, use web.search."
     info_doc = "To overlap searches, requests or downloads, start every Handle first, then await each."
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
 

@@ -1416,9 +1416,9 @@ async def test_accepted_send_requires_the_exact_recorded_owner_and_arguments(
         )
         foreign = executor
     elif mismatch == "run":
-        foreign = replace(executor, run_id=RunId("foreign"))
+        foreign = replace(executor, origin_run_id=RunId("foreign"))
     elif mismatch == "step":
-        foreign = replace(executor, step_id=StepId("foreign"))
+        foreign = replace(executor, origin_step_id=StepId("foreign"))
     else:
         foreign = executor
     changed: JsonObject = (
