@@ -5,6 +5,7 @@ from typing import TypedDict
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ResolvedContext
@@ -39,6 +40,32 @@ def explicit_run_security(configuration: ResolvedContext) -> RunSecurityOverride
     return controls
 
 
+def code_run_security(
+    state: ContextState, submission: CodeRunSubmission
+) -> RunSecurityOverrides:
+    """The flags of the request whose Inference submitted this code.
+
+    Code no request started, as a subscription's, has none.
+    """
+
+    origin = submission.inference_origin
+    if origin is None:
+        return {}
+    return explicit_run_security(state.run(origin.run_id).configuration)
+
+
+def with_run_security(
+    policy: CurrentFilePolicy, controls: RunSecurityOverrides
+) -> CurrentFilePolicy:
+    """This current policy under the flags one request stated for its execution."""
+
+    if not controls:
+        return policy
+    return policy.model_copy(
+        update={"lineage": policy.lineage.model_copy(update=dict(controls))}
+    )
+
+
 def run_rebind_authority(
     state: ContextState,
     run: RunRecord,
@@ -56,11 +83,9 @@ def run_rebind_authority(
         raise ValueError("Runtime File permissions require the current exact leaf")
     require_open_lineage(file_policy.lineage.nodes)
     # Explicit operator flags stay frozen; Instance policy and grants stay live.
-    controls = explicit_run_security(run.configuration)
-    if controls:
-        file_policy = file_policy.model_copy(
-            update={"lineage": file_policy.lineage.model_copy(update=controls)}
-        )
+    file_policy = with_run_security(
+        file_policy, explicit_run_security(run.configuration)
+    )
     return RunRebindAuthority(
         run=run,
         attempt=run.attempt,

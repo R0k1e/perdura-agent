@@ -314,6 +314,11 @@ from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
 )
+from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    code_run_security,
+    with_run_security,
+)
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -607,6 +612,15 @@ class ContextCodeEffects:
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
+    security: RunSecurityOverrides
+
+    async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
+        """This Context's current policy under the flags of the code running here."""
+
+        return with_run_security(
+            await self.runtime.configurations.runtime_file_policy(state),
+            self.security,
+        )
 
     async def execute(
         self,
@@ -1067,7 +1081,7 @@ class ContextCodeEffects:
         """
 
         runtime = self.runtime
-        policy = await runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         configuration = await runtime.configurations.configuration_for_held(state)
         (
             requirements,
@@ -1137,7 +1151,7 @@ class ContextCodeEffects:
             state = await self.conversations.require_code_operation_held(
                 self.context_id, origin, operation_id, operation
             )
-            policy = await self.runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             answer = await self.creation.create_from_code_held(
                 state,
                 options,
@@ -1165,7 +1179,7 @@ class ContextCodeEffects:
         ) -> tuple[ResourceAttachment, ...]:
             runtime.coordinator.require_held()
             state = await runtime.contexts.current(self.context_id)
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             prepared = {}
             source = runtime.authorities.resources(self.context_id)
             for path in dict.fromkeys(files):
@@ -1245,7 +1259,7 @@ class ContextCodeEffects:
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
             configuration = await runtime.configurations.configuration_for_held(state)
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             registry = runtime.configurations.runtime_for(configuration).registry
             visible = registry.build_context_tool_docs_snapshot(
                 configuration
@@ -1286,6 +1300,7 @@ class ContextCodeEffects:
             runtime.secret_backend,
             runtime.clock,
             runtime.deadline,
+            self.security,
         )
         resolved = await owner.resolve_secret_inputs(
             arguments, registry.resolve_tool_secret_inputs("web.download")
@@ -1350,7 +1365,7 @@ class ContextCodeEffects:
                 "Download Handle belongs to another execution authority"
             )
 
-        policy = await runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         requirements = (
             PermissionRequirement(
                 object=ContextPermissionObject(
@@ -1556,7 +1571,7 @@ class ContextCodeEffects:
         open_cards = [posted.message_id for posted in pending if posted is not None]
         if pending and len(open_cards) == len(pending):
             return open_cards[0]
-        policy = await self.runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         decision = honor_denied_answers(state, policy.resolve(requirements))
         card = approval_card(
             missing_permission(asked.permissions, decision),
@@ -1910,7 +1925,7 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Agent history is unavailable to this caller and target"
                 )
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             requirement = PermissionRequirement(
                 object=ContextPermissionObject(
                     instance_id=policy.instance_id, context_id=request.context_id
@@ -2040,7 +2055,7 @@ class ContextCodeEffects:
     async def _require_subscription_access_held(
         self, state: ContextState, level: PermissionLevel
     ) -> None:
-        policy = await self.runtime.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         requirement = PermissionRequirement(
             object=ContextPermissionObject(
                 instance_id=policy.instance_id, context_id=self.context_id
@@ -2206,7 +2221,7 @@ class ContextCodeEffects:
                 or state.operations.require(operation_id).origin != origin
             ):
                 raise PermissionError("WorkItem writes require a live CodeRun claim")
-            policy = await runtime.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             write = PermissionRequirement(
                 object=ContextPermissionObject(
                     instance_id=policy.instance_id, context_id=self.context_id
@@ -2423,9 +2438,7 @@ class ContextCodeEffects:
                         raise PermissionError(
                             "WorkItem waiting requires a live CodeRun claim"
                         )
-                    source_policy = await runtime.configurations.runtime_file_policy(
-                        source
-                    )
+                    source_policy = await self._file_policy(source)
                     try:
                         target = (
                             source
@@ -2645,7 +2658,10 @@ class ContextCodeRuntimeFactory:
         media = context_media_inputs_root(root, owner)
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(owner)
-            policy = await runtime.configurations.runtime_file_policy(state)
+            security = code_run_security(state, first_submission)
+            policy = with_run_security(
+                await runtime.configurations.runtime_file_policy(state), security
+            )
             if policy != file_policy:
                 raise PermissionError(
                     "Context file authority changed before CodeRun startup"
@@ -2778,6 +2794,7 @@ class ContextCodeRuntimeFactory:
                     network,
                     self.capabilities,
                     self.creation,
+                    security,
                 ),
                 argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
                 visible_tool_owner=lambda tool_name: registry.resolve_visible_tool_result_owner(

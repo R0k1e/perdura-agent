@@ -199,9 +199,12 @@ from perdura.kernel.run.interrupted_step_recovery import (
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    code_run_security,
     run_activation,
     run_rebind_authority,
     same_runtime_binding,
+    with_run_security,
 )
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
@@ -279,6 +282,7 @@ class _RunningCode:
     control_revision: int
     control_message_id: MessageId | None
     policy: CurrentFilePolicy
+    security: RunSecurityOverrides
     execute: ExecuteCodeRun
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
@@ -496,6 +500,7 @@ class ContextRunLoop:
         self._code_value_lock = anyio.Lock()
         self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
+        self._code_ended = anyio.Event()
         self._code_residency_broken = False
         self._dispatching: MessageId | None = None
         self._refused_command: CommandId | None = None
@@ -1766,12 +1771,15 @@ class ContextRunLoop:
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
         changes or a CodeRun leaves it unusable, and is reclaimed after it has
-        run nothing for the configured idle period.
+        run nothing for the configured idle period. It runs under one request's
+        flags at a time: code of a request with other flags waits for the code
+        that is running, then gets a process of its own.
         """
 
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
         resident_policy: CurrentFilePolicy | None = None
+        resident_security: RunSecurityOverrides = {}
         event_cursor = LogPosition(0)
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
@@ -1828,6 +1836,11 @@ class ContextRunLoop:
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
+                        security = code_run_security(state, submission)
+                        if self._code_running and security != resident_security:
+                            self._code_ended = anyio.Event()
+                            await _receive_unless(subscription, self._code_ended)
+                            continue
                         control_revision = state.record.control_revision
                         control_message_id = state.record.control_message_id
                         try:
@@ -1842,11 +1855,13 @@ class ContextRunLoop:
                             continue
                         try:
                             state = await self._contexts.current(self.context_id)
-                            file_policy = (
-                                await self._configurations.runtime_file_policy(state)
+                            file_policy = with_run_security(
+                                await self._configurations.runtime_file_policy(state),
+                                security,
                             )
                             if execute is not None and (
                                 resident_policy is None
+                                or security != resident_security
                                 or not file_policy.keeps_authority_of(resident_policy)
                             ):
                                 for active in tuple(self._code_running.values()):
@@ -1859,6 +1874,7 @@ class ContextRunLoop:
                                 await residency.aclose()
                                 execute = None
                             resident_policy = file_policy
+                            resident_security = security
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
                             if execute is None:
@@ -1891,6 +1907,7 @@ class ContextRunLoop:
                             control_revision=control_revision,
                             control_message_id=control_message_id,
                             policy=file_policy,
+                            security=security,
                             execute=execute,
                         )
                         self._code_running[claim.claim_id] = active
@@ -1952,6 +1969,7 @@ class ContextRunLoop:
             logger.exception("Code executor lost its claim: {}", claim.claim_id)
         finally:
             self._code_running.pop(claim.claim_id, None)
+            self._code_ended.set()
             if not settled:
                 # The process may still be running this CodeRun's code, so it
                 # is closed once nothing else runs there.
@@ -2080,9 +2098,12 @@ class ContextRunLoop:
         for active in running:
             claim = active.claim
             submission = state.code_runs.running_submission(claim.claim_id)
+            held = (
+                None if policy is None else with_run_security(policy, active.security)
+            )
             if claim.goal_revision != goal_revision:
                 active.cancel("The Context goal changed during this CodeRun")
-            elif policy is None or not policy.keeps_authority_of(active.policy):
+            elif held is None or not held.keeps_authority_of(active.policy):
                 active.cancel(
                     "The Context execution authority changed during this CodeRun"
                 )
@@ -2093,7 +2114,7 @@ class ContextRunLoop:
             else:
                 # What was widened here counts as held from now on, so taking
                 # it back is a narrowing.
-                active.policy = policy
+                active.policy = held
 
     async def _operator_cancelled_since(
         self, state: ContextState, running: tuple[_RunningCode, ...]
