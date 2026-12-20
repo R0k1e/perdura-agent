@@ -110,11 +110,18 @@ def context_input_wakes(
         isinstance(message.data, MessagePosted)
         and message.data.sender_endpoint_id
         == context_endpoint_id(state.record.context_id)
-        and addressed_run_id is not None
-        and not state.run(addressed_run_id).step_ids
+        and (
+            message.data.origin is None
+            or (
+                addressed_run_id is not None
+                and not state.run(addressed_run_id).step_ids
+            )
+        )
     ):
-        # What this Agent's code posts while an inference is in flight, a card
-        # included, is no input: the next inference reads it in its tail.
+        # What this Agent posts outside a Step, from its code or while an
+        # inference is in flight, a card included, is no input: the next
+        # inference reads it in its tail. A Step's own post names its Run, and
+        # the visibility rule below exempts that Run.
         return False
     return wake_admits(
         definitions.resolve_visibility(name).wake,

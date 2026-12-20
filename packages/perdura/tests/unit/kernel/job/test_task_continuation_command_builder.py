@@ -670,11 +670,11 @@ def test_readiness_resumes_the_owner_whenever_it_lands_around_suspend(before_sus
     assert _wake_ids(state) == (ready.meta.id,)
 
 
-def test_pre_suspend_self_message_advances_waiting_run():
+def test_an_agents_own_message_does_not_wake_its_waiting_run():
     state = _history(1)
     own = _post("own-unread", own=True)
     state = _waiting(_project(state, own))
-    assert _wake_ids(state) == (own.meta.id,)
+    assert _wake_ids(state) == ()
     assert state.runs[0].attempt == AttemptOrdinal(1)
 
 

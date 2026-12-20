@@ -360,6 +360,8 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             ]
             after = (await host.sdk.contexts.state(owner)).unwrap()
             assert after.status is before.status
+            # The Agent's own message is no input, whenever it is looked at.
+            await runtime.conversations.dispatch_pending_context_conversation(context)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
                     context, OccurredAt(time() + 3600), lambda *_: True
@@ -414,8 +416,6 @@ async def test_a_returned_workspace_runs_no_idle_maintenance(
 
 
 @pytest.mark.anyio
-async def test_native_code_restores_the_committed_context_namespace(
-@pytest.mark.anyio
 async def test_a_message_behind_a_queued_native_maintenance_follows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -463,6 +463,8 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             assert answered.runs[-1].phase is RunPhase.SUCCEEDED
 
 
+@pytest.mark.anyio
+async def test_native_code_restores_the_committed_context_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
