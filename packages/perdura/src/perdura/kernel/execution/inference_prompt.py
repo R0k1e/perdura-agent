@@ -51,7 +51,11 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.context_sections import ContextEntry
-from perdura.kernel.context.context_tail import SETTLEMENT_KIND, fact_entry_id
+from perdura.kernel.context.context_tail import (
+    MESSAGE_KIND,
+    SETTLEMENT_KIND,
+    fact_entry_id,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -335,8 +339,13 @@ def _fit_tail(
     fixed: int,
     budget_chars: int | None,
     maintenance: bool,
+    answered_entry: str | None = None,
 ) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
-    """The tail entries that fit; Maintenance keeps the first page, else the newest."""
+    """The tail entries that fit; Maintenance keeps the first page, else the newest.
+
+    The message an inference answers is kept first when it fits, however old:
+    its input names it and holds no text of its own.
+    """
 
     if budget_chars is None:
         return tail, ()
@@ -345,8 +354,14 @@ def _fit_tail(
         return tail, ()
     room = budget_chars - fixed
     kept: list[int] = []
+    for index, entry in enumerate(tail):
+        if entry.id == answered_entry and sizes[index] <= room:
+            room -= sizes[index]
+            kept.append(index)
     order = range(len(tail)) if maintenance else range(len(tail) - 1, -1, -1)
     for index in order:
+        if index in kept:
+            continue
         if room - sizes[index] < 0:
             break
         room -= sizes[index]
@@ -450,8 +465,24 @@ def render_inference_prompt(
         shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
         changing = (*changing, shown_text)
         fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
+    answered = (
+        None
+        if maintenance
+        else inference_reply_input(
+            state,
+            origin.input_message_id
+            if conversation_anchor is None
+            else conversation_anchor,
+        )
+    )
     shown, omitted = _fit_tail(
-        tail, fixed=fixed + 400, budget_chars=budget_chars, maintenance=maintenance
+        tail,
+        fixed=fixed + 400,
+        budget_chars=budget_chars,
+        maintenance=maintenance,
+        answered_entry=None
+        if answered is None
+        else fact_entry_id(MESSAGE_KIND, str(answered.message_id)),
     )
     tail_body = _render_entries(shown)
     if omitted:
