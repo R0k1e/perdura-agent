@@ -54,6 +54,7 @@ from perdura.kernel.messaging.definition_publication_names import (
 )
 from perdura.kernel.resource.definitions import ResourceStateSelector
 from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import (
     PluginContentDigest,
     PluginName,
@@ -539,7 +540,7 @@ def _current_definition_pins(
             for binding in state.record.declarations.plugin_bindings:
                 current.add((binding.name, binding.version, binding.content_digest))
         for run in state.runs:
-            if run.settled_at is not None:
+            if run.phase in SETTLED_RUN_PHASES:
                 continue
             for plugin in run.configuration.plugins:
                 if plugin.binding is not None:

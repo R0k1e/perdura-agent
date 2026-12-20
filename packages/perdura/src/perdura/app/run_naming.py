@@ -28,7 +28,7 @@ request and the workspace instructions.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol
 
 import anyio
@@ -137,8 +137,10 @@ class RunNaming:
         clock: Callable[[], OccurredAt],
         deadline: Callable[[], LocalDeadline],
         started_at: OccurredAt,
+        read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
     ) -> None:
         self._contexts = contexts
+        self._read_run = read_run
         self._directory = directory
         self._commands = commands
         self._coordinator = coordinator
@@ -202,6 +204,9 @@ class RunNaming:
         state = await self._contexts.snapshot(context_id)
         run = state.run(run_id)
         wants_title = state.record.title is None and state.runs[0] is run
+        if self._read_run is not None:
+            # It may have ended and left its configuration stored meanwhile.
+            run = await self._read_run(context_id, run_id)
         completion = await self._inference.complete(
             run,
             _naming_messages(

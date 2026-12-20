@@ -70,15 +70,13 @@ def _work_stopped(state: ContextState) -> bool:
         latest
     ):
         return True
-    non_interactive = (
-        latest.configuration.settings.interaction_mode
-        is RunInteractionMode.NON_INTERACTIVE
-    )
+    # The configuration comes last: an ended Run may hold it unread.
     return (
         latest.phase is RunPhase.WAITING
-        and non_interactive
         and latest.wait_reason is not None
         and latest.wait_reason.kind is RunWaitReasonKind.APPROVAL_PENDING
+        and latest.configuration.settings.interaction_mode
+        is RunInteractionMode.NON_INTERACTIVE
     )
 
 

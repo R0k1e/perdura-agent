@@ -28,6 +28,26 @@ type ActorStatePartitionValues = tuple[
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
+class StoredPayloadDamaged(ValueError):
+    """The payload of one stored record is not the one its digest was taken of."""
+
+    def __init__(
+        self,
+        *,
+        partition: ActorStatePartition,
+        record_key: ActorStateRecordKey,
+        expected: ActorStateDigest,
+        actual: ActorStateDigest,
+    ) -> None:
+        self.partition = partition
+        self.record_key = record_key
+        super().__init__(
+            "ActorStateRecordValue.payload_sha256: payload digest mismatch; "
+            f"partition={partition.value!r} record_key={record_key!r} "
+            f"expected={expected!r} actual={actual!r}"
+        )
+
+
 class ActorStateRecordValue(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -68,11 +88,11 @@ class ActorStateRecordValue(BaseModel):
         )
         actual = ActorStateDigest(sha256(self.payload_json.encode("utf-8")).hexdigest())
         if actual != self.payload_sha256:
-            raise ValueError(
-                "ActorStateRecordValue.payload_sha256: payload digest mismatch; "
-                f"partition={self.partition.value!r} "
-                f"record_key={self.record_key!r} "
-                f"expected={self.payload_sha256!r} actual={actual!r}"
+            raise StoredPayloadDamaged(
+                partition=self.partition,
+                record_key=self.record_key,
+                expected=self.payload_sha256,
+                actual=actual,
             )
         return self
 
@@ -248,6 +268,18 @@ class ActorCurrentStateRoot(BaseModel):
         return self
 
 
+class ActorStatePartialPartition(BaseModel):
+    """A partition of which a read left some records unread on purpose.
+
+    `record_keys` are the keys of all its records, in stored order.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    partition: ActorStatePartition
+    record_keys: tuple[ActorStateRecordKey, ...]
+
+
 class ActorCurrentStateMaterialization(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -256,6 +288,9 @@ class ActorCurrentStateMaterialization(BaseModel):
     # Partitions whose records this read left out on purpose; their descriptors
     # stay in the root, so the root and its digest are still checked whole.
     omitted_partitions: tuple[ActorStatePartition, ...] = ()
+    # Partitions read in part. An absent record of one is found by the read
+    # that needs it, so their counts are not checked here.
+    partial_partitions: tuple[ActorStatePartialPartition, ...] = ()
     # Derived from the Context message log when its legacy revision partition
     # is absent. This value is not part of the persisted Actor root.
     context_goal_revision: int = Field(default=0, ge=0)
@@ -270,6 +305,17 @@ class ActorCurrentStateMaterialization(BaseModel):
             records, partition.value, lo=first, key=_record_partition_name
         )
         return records[first:last]
+
+    def record_keys(
+        self, partition: ActorStatePartition
+    ) -> tuple[ActorStateRecordKey, ...]:
+        """The keys of every record of a partition, read or not."""
+        for partial in self.partial_partitions:
+            if partial.partition is partition:
+                return partial.record_keys
+        return tuple(
+            record.record_key for record in self.records_for_partition(partition)
+        )
 
     @model_validator(mode="after")
     def _validate_materialization(self) -> Self:
@@ -301,10 +347,12 @@ class ActorCurrentStateMaterialization(BaseModel):
                 "ActorCurrentStateMaterialization.records: a record belongs to "
                 "an omitted partition"
             )
+        partial = {item.partition for item in self.partial_partitions}
         descriptors = tuple(
             descriptor
             for descriptor in self.root.partitions
             if descriptor.partition not in omitted
+            and descriptor.partition not in partial
         )
         partition_order = tuple(
             (record.partition.value, record.ordinal) for record in self.records
@@ -499,6 +547,7 @@ __all__ = [
     "ActorStateDigest",
     "ActorStateInitialPlan",
     "ActorStateOwnerId",
+    "ActorStatePartialPartition",
     "ActorStatePartitionDelta",
     "ActorStatePartitionDescriptor",
     "ActorStatePartitionValues",
@@ -506,6 +555,7 @@ __all__ = [
     "ActorStateRecordKey",
     "ActorStateRecordValue",
     "ActorStateStoredRecord",
+    "StoredPayloadDamaged",
     "actor_state_record_key",
     "digest_partition_descriptors",
     "digest_partition_rows",

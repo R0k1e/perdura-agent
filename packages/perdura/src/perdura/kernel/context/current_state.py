@@ -86,7 +86,15 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import (
+    ContextState,
+    CurrentContextState,
+    StoredConfigurations,
+)
+from perdura.kernel.context.unread_configuration import (
+    UnreadRunConfiguration,
+    configuration_digest,
+)
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.delivery.models import DeliveryState
@@ -99,7 +107,9 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateCommitPlan,
     ActorStateInitialPlan,
     ActorStateOwnerId,
+    ActorStateRecordKey,
     actor_state_record_key,
+    parse_actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
@@ -108,6 +118,8 @@ from perdura.kernel.messaging.actor_state_partitions import (
 )
 from perdura.kernel.messaging.actor_state_planning import (
     ActorStatePartitionProjection,
+    KeptRecord,
+    PartitionSegment,
     initial_partition_delta,
     plan_projected_partition_deltas,
     prepare_projected_partition_keys,
@@ -115,19 +127,19 @@ from perdura.kernel.messaging.actor_state_planning import (
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import (
-    StoredRunConfiguration,
+    RunConfigurationPart,
     configuration_parts,
     restored_configurations,
     stored_configuration,
-    stored_configuration_digest,
 )
-from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
+from perdura.kernel.run.configuration_storage import StoredRun
 from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
-from perdura.kernel.run.models import RunNameEntry, RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameEntry, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
 from perdura.primitive.identities import LogPosition, MessageId, RunId
+from pydantic import BaseModel
 
 
 def _metadata(record: ContextRecord) -> ContextMetadata:
@@ -154,18 +166,101 @@ def _namespace_head(
     return heads[0] if heads else None
 
 
-def _stored_whole(state: ContextState, configuration: ResolvedContext) -> bool:
-    return configuration_ref(configuration).sha256 in state.whole_run_configurations
+def _configuration_key(configuration: ResolvedContext) -> ActorStateRecordKey:
+    return actor_state_record_key(configuration_digest(configuration))
 
 
-def _stored_configuration(
-    state: ContextState, configuration: ResolvedContext
-) -> ResolvedContext | StoredRunConfiguration:
-    """The record of one configuration, in the form its store holds it in."""
+def _configuration_segment(state: ContextState) -> PartitionSegment:
+    configurations = state.run_configurations()
 
-    if _stored_whole(state, configuration):
-        return configuration
-    return stored_configuration(configuration)
+    def payload(index: int) -> BaseModel:
+        configuration = configurations[index]
+        if isinstance(configuration, UnreadRunConfiguration):
+            return KeptRecord(record_key=_configuration_key(configuration))
+        return stored_configuration(configuration)
+
+    return PartitionSegment(
+        context=(),
+        members=configurations,
+        key_at=lambda index: _configuration_key(configurations[index]),
+        payload_at=payload,
+    )
+
+
+def _configuration_part_segment(state: ContextState) -> PartitionSegment:
+    """The parts the store holds, then those only newer configurations name."""
+
+    stored = state.stored_configurations
+    held = {part.record_key for part in stored.parts}
+    added = tuple(
+        part
+        for part in configuration_parts(
+            item
+            for item in state.run_configurations()
+            if configuration_digest(item) not in stored.digests
+        )
+        if actor_state_record_key(part.sha256) not in held
+    )
+    members: tuple[KeptRecord | RunConfigurationPart, ...] = (*stored.parts, *added)
+
+    def key(index: int) -> ActorStateRecordKey:
+        member = members[index]
+        return (
+            member.record_key
+            if isinstance(member, KeptRecord)
+            else actor_state_record_key(member.sha256)
+        )
+
+    return PartitionSegment(
+        context=(),
+        members=members,
+        key_at=key,
+        payload_at=lambda index: members[index],
+    )
+
+
+def _run_configurations(
+    materialization: ActorCurrentStateMaterialization, runs: tuple[StoredRun, ...]
+) -> tuple[StoredConfigurations, dict[str, ResolvedContext]]:
+    """The configurations as stored, and what each Run holds of its own.
+
+    A configuration that was not read stands as its identity. An ended Run may
+    name one its store lost: only a read of that one fails.
+    """
+
+    read = restored_configurations(
+        CONTEXT_RUN_CONFIGURATION.payloads(materialization),
+        CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
+    )
+    sizes = {run.configuration_ref.sha256: run.configuration_ref.size for run in runs}
+    stored: dict[str, ResolvedContext] = {}
+    for key in materialization.record_keys(CONTEXT_RUN_CONFIGURATION.partition):
+        (digest,) = parse_actor_state_record_key(key)
+        stored[digest] = read.get(digest) or UnreadRunConfiguration.named(
+            digest, sizes.get(digest)
+        )
+    held = dict(stored)
+    for run in runs:
+        digest = run.configuration_ref.sha256
+        if digest not in read and run.phase not in SETTLED_RUN_PHASES:
+            raise ValueError(
+                "Persisted Run configurations must match their Run references"
+            )
+        if digest not in held:
+            held[digest] = UnreadRunConfiguration.named(digest, sizes[digest])
+    return (
+        StoredConfigurations(
+            records=tuple(stored.values()),
+            digests=frozenset(stored),
+            parts=tuple(
+                KeptRecord(record_key=key)
+                for key in materialization.record_keys(
+                    CONTEXT_RUN_CONFIGURATION_PART.partition
+                )
+            ),
+        ),
+        held,
+    )
 
 
 CONTEXT_PARTITION_PROJECTIONS: tuple[
@@ -543,28 +638,11 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
             ),
             ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RUN_CONFIGURATION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RUN_CONFIGURATION.derived_segment(
-                        (),
-                        state.run_configurations(),
-                        partial(_stored_configuration, state),
-                        key_of=lambda item: actor_state_record_key(
-                            configuration_ref(item).sha256
-                        ),
-                    ),
-                ),
+                read_segments=lambda state: (_configuration_segment(state),),
             ),
             ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RUN_CONFIGURATION_PART.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RUN_CONFIGURATION_PART.segment(
-                        configuration_parts(
-                            item
-                            for item in state.run_configurations()
-                            if not _stored_whole(state, item)
-                        )
-                    ),
-                ),
+                read_segments=lambda state: (_configuration_part_segment(state),),
             ),
             ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESOURCE_EXPORT.partition,
@@ -756,8 +834,7 @@ class _CurrentFields(TypedDict):
     workspace_grants: tuple[AlwaysAllowEntry, ...]
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
-    superseded_run_configurations: tuple[ResolvedContext, ...]
-    whole_run_configurations: frozenset[str]
+    stored_configurations: StoredConfigurations
     namespace_head: NamespaceLineageEntry | None
     conversation: ConversationLineage
     run_names: tuple[RunNameEntry, ...]
@@ -812,14 +889,10 @@ def _current_fields(
         for rule in declarations.permissions.rules
     ):
         raise ValueError("Persisted permission rule belongs to another Context")
-    stored_configurations = CONTEXT_RUN_CONFIGURATION.payloads(materialization)
-    configurations = restored_configurations(
-        stored_configurations, CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization)
-    )
     stored_runs = CONTEXT_RUN.payloads(materialization)
-    named = {run.configuration_ref.sha256 for run in stored_runs}
-    if not named <= configurations.keys():
-        raise ValueError("Persisted Run configurations must match their Run references")
+    stored_configurations, configurations = _run_configurations(
+        materialization, stored_runs
+    )
     claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
     return {
         "log_position": root.position,
@@ -839,14 +912,7 @@ def _current_fields(
             run.hydrate(configurations[run.configuration_ref.sha256])
             for run in stored_runs
         ),
-        "superseded_run_configurations": tuple(
-            config for digest, config in configurations.items() if digest not in named
-        ),
-        "whole_run_configurations": frozenset(
-            stored_configuration_digest(item)
-            for item in stored_configurations
-            if isinstance(item, ResolvedContext)
-        ),
+        "stored_configurations": stored_configurations,
         "namespace_head": _namespace_head(materialization),
         "conversation": _conversation(materialization),
         "run_names": CONTEXT_RUN_NAME.payloads(materialization),
