@@ -58,6 +58,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import PrincipalId, RequestId
 from returns.result import Failure
 
+from helpers.execution_path import native_execution
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -135,6 +136,13 @@ def code_tool_turn(
 
 
 STEP_REPORT_FILE_PREFIX = "step-report-"
+# The native report file: a CodeRun knows no number of its own to name it by.
+NATIVE_REPORT_FILE_NAME = f"{STEP_REPORT_FILE_PREFIX}latest.json"
+# Ends the code `written_report_return` writes on the native path. The scripted
+# server answers the result of such a call with a reply that calls no tool,
+# which is how a native inference ends where a Step's `return` ended its Run.
+NATIVE_REPORT_RETURN_MARKER = "perdura-test: report returned"
+NATIVE_REPORT_RETURN_REPLY = "The report is written."
 
 
 def step_report_file_name(step_index: int) -> str:
@@ -158,6 +166,11 @@ def written_report_return(
     workspace, in a file named for the Step, so a Run that reports from
     several Steps keeps each one; assertions read it back through
     `read_written_json_object`.
+
+    On the native path a CodeRun has no `me.step` and no top-level `return`.
+    The report goes to one file that the latest report replaces, the constant
+    is the code's last expression, and the scripted server ends the inference
+    once it reads the CodeRun's result.
     """
 
     if not name.isidentifier():
@@ -165,6 +178,14 @@ def written_report_return(
     if return_value is not None and not isinstance(return_value, bool):
         raise ValueError("written_report_return: return_value must be bool or None")
 
+    if native_execution():
+        return (
+            "import json\n"
+            "from pathlib import Path\n"
+            f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
+            f'.write_text(json.dumps({name}), encoding="utf-8")\n'
+            f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}\n"
+        )
     return (
         "import json\n"
         "from pathlib import Path\n"
@@ -656,6 +677,45 @@ def _is_naming_request(payload: object) -> bool:
         isinstance(first, dict)
         and first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
     )
+
+
+def _answers_a_report_return(payload: object) -> bool:
+    """Whether a request's last message is the result of a native report call."""
+
+    if not isinstance(payload, dict):
+        return False
+    chat = payload.get("messages")
+    if isinstance(chat, list) and chat and isinstance(chat[-1], dict):
+        answered = (
+            chat[-1].get("tool_call_id") if chat[-1].get("role") == "tool" else None
+        )
+        calls = [
+            (call.get("id"), call.get("function"))
+            for message in chat
+            if isinstance(message, dict)
+            and isinstance(tool_calls := message.get("tool_calls"), list)
+            for call in tool_calls
+            if isinstance(call, dict)
+        ]
+        return answered is not None and any(
+            call_id == answered
+            and isinstance(function, dict)
+            and NATIVE_REPORT_RETURN_MARKER in str(function.get("arguments"))
+            for call_id, function in calls
+        )
+    items = payload.get("input")
+    if isinstance(items, list) and items and isinstance(items[-1], dict):
+        last = items[-1]
+        if last.get("type") != "function_call_output":
+            return False
+        return any(
+            isinstance(item, dict)
+            and item.get("type") == "function_call"
+            and item.get("call_id") == last.get("call_id")
+            and NATIVE_REPORT_RETURN_MARKER in str(item.get("arguments"))
+            for item in items
+        )
+    return False
 
 
 def requested_execute_python_tool(payload: object) -> bool:
@@ -1230,6 +1290,8 @@ class QueuedInferenceServer:
         the client leaving, and answer whichever request it recognises. `None`
         leaves the request to the script, which is every request by default.
         """
+        if _answers_a_report_return(request.payload):
+            return NATIVE_REPORT_RETURN_REPLY
         if not self._marked_answers:
             return None
         text = json.dumps(request.payload)
