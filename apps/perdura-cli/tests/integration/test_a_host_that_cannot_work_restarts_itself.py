@@ -104,10 +104,20 @@ async def _pump(stream: anyio.abc.ByteReceiveStream, received: bytearray) -> Non
         received.extend(chunk)
 
 
-async def _until_ready(received: bytearray, times: int) -> None:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while received.count(_READY_LINE) < times:
+async def _until_ready(
+    supervisor: anyio.abc.Process, received: bytearray, times: int
+) -> None:
+    """Wait for the Host's ready line, or say why none can come any more."""
+
+    with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while received.count(_READY_LINE) < times and supervisor.returncode is None:
             await anyio.sleep(0.2)
+    if received.count(_READY_LINE) < times:
+        raise AssertionError(
+            f"perdura start wrote {received.count(_READY_LINE)} of {times} ready "
+            f"lines; its exit status is {supervisor.returncode}; its output ends with:\n"
+            f"{received[-8000:].decode(errors='replace')}"
+        )
 
 
 async def _until_held_by_another(
@@ -229,7 +239,7 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
             assert supervisor.stdout is not None
             async with anyio.create_task_group() as pumps:
                 pumps.start_soon(_pump, supervisor.stdout, received)
-                await _until_ready(received, 1)
+                await _until_ready(supervisor, received, 1)
                 first_host = read_instance_lock_holder(instance_lock_path(instance_dir))
                 assert first_host is not None
                 assert first_host.pid != supervisor.pid
@@ -262,7 +272,7 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
                 _broker_of(first_host).kill()
 
                 second_host = await _until_held_by_another(instance_dir, first_host)
-                await _until_ready(received, 2)
+                await _until_ready(supervisor, received, 2)
                 assert supervisor.returncode is None
                 # The record beside the Instance lock names the loss and the
                 # Host the restart started.
@@ -334,7 +344,7 @@ async def test_a_host_that_keeps_failing_stops_restarting_and_says_why(
             # Each Host is killed once it is ready, as an out-of-memory kill
             # would: the first start and five quick restarts.
             for started in range(1, 7):
-                await _until_ready(received, started)
+                await _until_ready(looping, received, started)
                 host = InstanceLock.read_live_holder(instance_lock_path(instance_dir))
                 assert host is not None
                 os.kill(host.pid, signal.SIGKILL)
@@ -370,7 +380,7 @@ async def test_a_host_that_keeps_failing_stops_restarting_and_says_why(
         assert supervisor.stdout is not None
         async with anyio.create_task_group() as pumps:
             pumps.start_soon(_pump, supervisor.stdout, received)
-            await _until_ready(received, 1)
+            await _until_ready(supervisor, received, 1)
             running = await _status(instance_dir, environment)
             host = running["host"]
             assert isinstance(host, dict)

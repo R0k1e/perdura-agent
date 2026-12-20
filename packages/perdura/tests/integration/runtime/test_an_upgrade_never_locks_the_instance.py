@@ -212,7 +212,9 @@ async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
         monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     content = build_canonical_plugin_package(_write_source(tmp_path / "app")).content
     instance = tmp_path / "instance"
-    async with scripted_inference(instance, monkeypatch, ()) as inference:
+    # The first Host may send its request before it stops, and never reads the
+    # answer.
+    async with scripted_inference(instance, monkeypatch, ("Never read.",)) as inference:
         inference.hold_first_response()
         async with open_lane_host(instance) as host:
             personal = await permitted_personal_context(host)
@@ -243,6 +245,7 @@ async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
             assert stopped.runs[-1].settled_at is None
         inference.release_first_response()
         _store_as_an_earlier_build_did(instance)
+        sent = inference.request_count
 
         async with open_lane_host(instance) as host:
             opened = await host.http.get("/ui-api/v1/personal-context")
@@ -253,6 +256,7 @@ async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
                 predicate=lambda state: state.runs[0].settled_at is not None,
                 what="the Run to end",
             )
+    assert inference.request_count == sent
     run = state.runs[0]
     assert run.phase is RunPhase.FAILED
     assert run.error is not None

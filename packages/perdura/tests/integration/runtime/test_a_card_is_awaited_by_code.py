@@ -68,6 +68,8 @@ async def test_code_awaits_the_card_it_asked_and_the_work_item_wait_clears(
             ),
             "I asked which color.",
             "The color was chosen.",
+            # The Runtime reminds the idle Agent of the item it left open.
+            "It stays open.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:

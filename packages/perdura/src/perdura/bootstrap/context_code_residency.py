@@ -152,6 +152,7 @@ from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_media_inputs_root,
     context_runtime_artifacts_root,
+    context_runtime_cache_key,
     context_runtime_root,
     context_store_root,
 )
@@ -2991,6 +2992,23 @@ class ContextCodeRuntimeFactory:
 
     @asynccontextmanager
     async def __call__(
+        self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        # Any other opener of the Instance cache deletes an entry nobody holds,
+        # so the process holds its runtime files from before it starts until it
+        # has closed.
+        with self.runtime.context_runtime_cache.hold(
+            context_runtime_cache_key(first_submission.context_id),
+            build=Path.mkdir,
+            verify=Path.is_dir,
+        ):
+            async with self._resident_process(
+                first_submission, file_policy=file_policy
+            ) as execute:
+                yield execute
+
+    @asynccontextmanager
+    async def _resident_process(
         self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
     ) -> AsyncIterator[ExecuteCodeRun]:
         runtime = self.runtime

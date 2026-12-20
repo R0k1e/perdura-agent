@@ -329,18 +329,41 @@ an Agent state or a second persistence store.
 `perdura export trajectory` is the sole lossless Agent-evidence exporter. It
 writes a non-overwriting ZIP whose `canonical/` members are projections of the
 Context MessageLog, Inference, CodeRun and `OperationRecord` records, WorkItems,
-Channel communication, and usage. A prompt is stored as a revision of the
-five context sections and section references, never as a whole copy; an
-Inference's line names the revision it rendered, and each distinct section
-content is one line under its digest. `operations.jsonl`, `inferences.jsonl`,
-`code_runs.jsonl`, `chat.jsonl` and `completions.jsonl` name the Inference,
-CodeRun or Operation and do not embed a prompt. The export is addressed by
-Context: `canonical/context.json` holds the Context's identity, instructions,
-title, lifecycle, pause state and log position, and
-`canonical/work_items.jsonl` its WorkItems with their result versions. It
+Channel communication, and usage. The export is addressed by Context:
+`canonical/context.json` holds the Context's identity, instructions, title,
+lifecycle, pause state and log position. Its native work is in these members:
+
+| Member of `canonical/` | One line holds |
+| --- | --- |
+| `inferences.jsonl` | One model request of an Inference: its turn, the input it answers, what the provider answered, every provider call with its usage, its `outcome`, and the `prompt_message_id` of its prompt |
+| `inference_prompts.jsonl` | One prompt as it was sent: its messages, tools, purpose and `revision`. A line with an `extends_message_id` holds only the messages it adds to those of that earlier line |
+| `context_full.jsonl` | One Inference that ended because its context was full; the Inference that continues names this line's `message_id` as its input |
+| `code_runs.jsonl` | One CodeRun: its code, who submitted it, and its whole settlement, null until it settles |
+| `work_items.jsonl` | One WorkItem with every result version published for it |
+
+An `outcome` is `code` when the answer ran a CodeRun, `ended` when it called
+no tool, `rejected` when it could not run, with the `problem` the model was
+told, and `failed` when no provider call answered, with the `failure`.
+`operations.jsonl`, `file_events.jsonl` and `chat.jsonl` name the CodeRun or
+the Step an Operation belongs to.
+
+A prompt is there for every sending: a turn a restart sent again has one for
+each, and its line in `inferences.jsonl` names the one that was answered. A
+naming request has a prompt and no line in `inferences.jsonl`; its
+`names_inference_id` is the Inference it asked a name for, and is null for work
+recorded as Steps. Prompts are the
+masked records the Context keeps, with media by path and digest. A request
+made before Perdura recorded prompts has a null `prompt_message_id`, and
+`known_missing` then says so.
+
+Work recorded as Steps adds `steps.jsonl`, `completions.jsonl`,
+`prompts.jsonl`, `step_prompts.jsonl` and `prompt_definitions.jsonl`. Without
+such work the archive does not have them. The archive
 holds no raw Message stream; `messages.jsonl` of
-`perdura export diagnose` is that stream. `canonical/usage.json` is this Context's totals.
-`canonical/file_events.jsonl` keeps its existing shape. `canonical/python_value_bodies.jsonl` holds each retained UTF-8 text
+`perdura export diagnose` is that stream. `canonical/usage.json` is this
+Context's totals over every provider call it recorded, the naming of its
+Inferences included, and equals the tokens the Dashboard shows for it.
+`canonical/python_value_bodies.jsonl` holds each retained UTF-8 text
 body once, including CodeRun output bodies. `manifest.json` `files[]` lists every
 member; a fact the exporter does not persist is named in `known_missing`.
 The export retains the Instance cache declaration documents like the Host, so
@@ -465,9 +488,8 @@ another record or counter.
 An Inference is opened here as its exact rendered prompt revision, and structured
 presentation stays with the Workbench CodeRun and Inference detail.
 `perdura export trajectory` and `perdura export diagnose` form the one export
-command group. The trajectory projection members embed no prompt copy: each
-Inference names its prompt revision and each distinct section content is
-stored once.
+command group. The trajectory holds a native prompt in
+`inference_prompts.jsonl` only.
 
 ## Validation entrypoints
 
