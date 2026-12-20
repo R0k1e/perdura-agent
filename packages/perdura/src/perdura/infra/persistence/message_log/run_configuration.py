@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 from perdura.kernel.context.current_state_contracts import (
     CONTEXT_RUN_CONFIGURATION,
@@ -20,6 +22,7 @@ from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.kernel.run.configuration_storage import RunConfigurationRef
 
 from .current_state_record import CURRENT_STATE_RECORD_QUERY, stored_record
+from .schema import readonly_uri
 
 
 def _record(
@@ -40,6 +43,38 @@ def _record(
     return stored_record(tuple(row))
 
 
+def _decoded(
+    connection: sqlite3.Connection, record: ActorStateStoredRecord
+) -> ResolvedContext:
+    try:
+        stored = CONTEXT_RUN_CONFIGURATION.decode_record(record)
+        if not isinstance(stored, StoredRunConfiguration):
+            return stored
+        return stored.hydrate(
+            lambda digest: (
+                CONTEXT_RUN_CONFIGURATION_PART.decode_record(
+                    _record(connection, CONTEXT_RUN_CONFIGURATION_PART, digest)
+                ).value
+            )
+        )
+    except RuntimeError as error:
+        raise ValueError(f"Invalid stored Run configuration: {error}") from error
+
+
+def read_stored_run_configuration(path: Path, digest: str) -> ResolvedContext:
+    """Read one Run configuration of a store, and nothing else of it.
+
+    Raises `ValueError` with the cause when its record or a part it names is
+    absent or invalid.
+    """
+
+    with closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection:
+        connection.execute("BEGIN")
+        return _decoded(
+            connection, _record(connection, CONTEXT_RUN_CONFIGURATION, digest)
+        )
+
+
 def read_run_configuration(
     connection: sqlite3.Connection,
     reference: RunConfigurationRef,
@@ -49,21 +84,7 @@ def read_run_configuration(
 ) -> ResolvedContext:
     if reference.sha256 not in cache:
         record = _record(connection, CONTEXT_RUN_CONFIGURATION, reference.sha256)
-        try:
-            stored = CONTEXT_RUN_CONFIGURATION.decode_record(record)
-            configuration = (
-                stored.hydrate(
-                    lambda digest: (
-                        CONTEXT_RUN_CONFIGURATION_PART.decode_record(
-                            _record(connection, CONTEXT_RUN_CONFIGURATION_PART, digest)
-                        ).value
-                    )
-                )
-                if isinstance(stored, StoredRunConfiguration)
-                else stored
-            )
-        except RuntimeError as error:
-            raise ValueError("Invalid stored Run configuration") from error
+        configuration = _decoded(connection, record)
         cache[reference.sha256] = configuration, int(record.last_changed_position)
     configuration, recorded_at = cache[reference.sha256]
     if recorded_at > command_tail:

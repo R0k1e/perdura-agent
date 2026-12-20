@@ -586,6 +586,9 @@ waiter takes over, and a build that fails or stalls is reported once, as
 `TaskEnvironmentUnavailable`, to the waiters queued behind it. That fault is
 classified `SANDBOX_FAILED`, so the system-recovery restart replaces the
 attempt.
+A Host that stops cancels its build at the stop request, or its wait for one,
+and records no failure: a waiter in another Host builds, and so does its own
+next start.
 After a build publishes or a Host first reuses a sealed runtime, an
 Instance-owned root keeps the current identity and
 the most recently used others up to `runtime.residency.task_environment_cache_keep`,

@@ -35,6 +35,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticSeverity,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.plugin.configuration import (
     instance_config_provider_owner,
@@ -138,7 +139,12 @@ class ContextBuiltinRepin:
             if entry.phase is not ContextProvisioningPhase.READY:
                 continue
             context_id = entry.intent.context_id
-            state = await self._runtime.read_builtin_snapshot(context_id)
+            try:
+                state = await self._runtime.read_builtin_snapshot(context_id)
+            except ContextRuntimeUnavailableError:
+                # Only this Context is unavailable, and its owner's refusal
+                # carries the cause.
+                continue
             if state.metadata.opened_message_id is not None:
                 try:
                     state = await self._repin(state, shipped, owners)

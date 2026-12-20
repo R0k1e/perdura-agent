@@ -87,6 +87,7 @@ export const chat = {
       taskCoversScript: "Allowing it for this task covers only this exact command and script in this directory.",
       networkOff: "Network is turned off",
       onceCoversWatch: "Allow once covers the firings of this watch until it is cancelled, and no other read",
+      onceCoversFile: "Allow once covers this file until it is closed",
       scheduledCommand: "Scheduled command “{name}” runs {command}",
       onceCoversScheduledCommand: "Allow once covers this firing of the scheduled command and no later one",
       access: { read: "Read", read_write: "Write" },

@@ -17,6 +17,7 @@ from perdura.kernel.context.file_permissions import SANDBOX_ORDER, CurrentFilePo
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.execution.directives import RunActivation, RunRebindAuthority
 from perdura.kernel.execution.media_retention import referenced_media_digests
 from perdura.kernel.run.generation_recovery import (
@@ -45,10 +46,16 @@ def explicit_run_security(configuration: ResolvedContext) -> RequestFlags:
 
 
 def run_flags(run: RunRecord) -> RequestFlags:
-    """The flags a Run was admitted under."""
+    """The flags a Run was admitted under.
+
+    The narrowest when their only record is lost: work that goes on from the
+    Run never gets more than its request had.
+    """
 
     if run.request_flags is not None:
         return run.request_flags
+    if isinstance(run.configuration, UnreadRunConfiguration) and run.configuration.lost:
+        return RequestFlags(sandbox=SANDBOX_ORDER[0], approval=_APPROVAL_ORDER[0])
     return explicit_run_security(run.configuration)
 
 
@@ -164,13 +171,24 @@ def submitted_now_security(
 def code_call_security(state: ContextState, operation: OperationRecord) -> RequestFlags:
     """The flags a call of code was made under, also after that code ended."""
 
-    origin = operation.origin
-    if not isinstance(origin, CodeRunOperationOrigin):
-        raise ValueError("Only a call of code has the flags of its CodeRun")
-    record = _calling_record(state, origin)
+    record = _calling_record(state, _code_origin(operation))
     if record.limit is not None:
         return record.limit.flags
     return work_flags(state, record.run_id, record.subscription_id)
+
+
+def calling_request(state: ContextState, operation: OperationRecord) -> RunId | None:
+    """The Run whose request a call of code works for, also after it ended."""
+
+    record = _calling_record(state, _code_origin(operation))
+    return requesting_run(state, record.run_id, record.subscription_id)
+
+
+def _code_origin(operation: OperationRecord) -> CodeRunOperationOrigin:
+    origin = operation.origin
+    if not isinstance(origin, CodeRunOperationOrigin):
+        raise ValueError("Only a call of code has the flags of its CodeRun")
+    return origin
 
 
 def narrower_sandbox(

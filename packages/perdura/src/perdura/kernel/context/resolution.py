@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Self
+from typing import ClassVar, Self
 
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import ExecutionSettings
@@ -136,6 +136,9 @@ class ContextConfigurationScope(BaseModel):
 class ResolvedContext(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # False for one that stands for a stored configuration nobody has read.
+    is_read: ClassVar[bool] = True
+
     lineage: tuple[ContextRevision, ...]
     # The resolved Context's own recorded layer, the role every catalog
     # availability condition reads.
@@ -212,6 +215,8 @@ class ResolvedContext(BaseModel):
 
     @model_validator(mode="after")
     def _require_complete_provenance(self) -> Self:
+        if not self.is_read:
+            return self
         if not self.lineage or len({item.context_id for item in self.lineage}) != len(
             self.lineage
         ):
@@ -222,13 +227,17 @@ class ResolvedContext(BaseModel):
             raise ValueError(
                 "Configuration evidence must include every lineage revision"
             )
+        # A Context opens with several configurations, so each origin is looked up
+        # by its two values, not compared as a model.
+        members = {(item.context_id, item.revision) for item in self.lineage}
         names = tuple(item.name for item in self.setting_origins)
         if len(set(names)) != len(names) or set(names) != set(
             ExecutionSettings.model_fields
         ):
             raise ValueError("Every resolved setting requires exactly one origin")
         if any(
-            item.origin is not None and item.origin not in self.lineage
+            item.origin is not None
+            and (item.origin.context_id, item.origin.revision) not in members
             for item in self.setting_origins
         ):
             raise ValueError("Setting provenance is outside the resolved lineage")
@@ -241,7 +250,7 @@ class ResolvedContext(BaseModel):
             if len({item.name for item in selections}) != len(selections):
                 raise ValueError(f"Resolved {label} names must be unique")
             if any(
-                item.origin not in self.lineage
+                (item.origin.context_id, item.origin.revision) not in members
                 or (item.binding is not None and item.binding.name != item.name)
                 for item in selections
             ):

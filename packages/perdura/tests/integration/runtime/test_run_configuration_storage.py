@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from itertools import pairwise
 from multiprocessing.connection import Connection
@@ -25,6 +27,9 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.record_payload import (
+    unpack_record_payload,
+)
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.aggregate_reduction import reduce_context_work
@@ -40,7 +45,11 @@ from perdura.kernel.context.messages import (
     reduce_context_message,
 )
 from perdura.kernel.context.models import ContextPluginConfiguration, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_CREATED
 from perdura.kernel.context.work.models import WorkCreated
@@ -57,7 +66,6 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
-    ActorStateStoredRecord,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import CommandFingerprint
@@ -68,7 +76,6 @@ from perdura.kernel.messaging.definition_registry import MessageDefinitionRegist
 from perdura.kernel.messaging.json_codec import canonical_model_json
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.kernel.run.commands import RunContinue, RunWait
-from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.messages import (
     RUN_IDLE,
     RUN_PAUSE_REQUESTED,
@@ -252,12 +259,10 @@ async def test_ten_unchanged_admissions_reference_one_exact_configuration(
         assert refs[10] != refs[0]
         assert starts == [{"run_id": f"run-{number}"} for number in range(11)]
         persisted = await log.read_complete_state()
-        configurations = [
-            record
-            for record in persisted.records
-            if record.partition is ActorStatePartition.CONTEXT_RUN_CONFIGURATION
-        ]
-        assert len(configurations) == 2
+        assert (
+            len(persisted.record_keys(ActorStatePartition.CONTEXT_RUN_CONFIGURATION))
+            == 2
+        )
     finally:
         await log.close()
 
@@ -307,14 +312,30 @@ def _changed(state: ContextState, number: int) -> ContextState:
     )
 
 
-def _stored_bytes(records: tuple[ActorStateStoredRecord, ...]) -> int:
+def _stored_bytes(path: Path) -> int:
     """The bytes the configurations of a store take."""
 
-    return sum(
-        len(record.payload_json.encode())
-        for record in records
-        if record.partition.value.startswith("context.run_configuration")
-    )
+    with closing(sqlite3.connect(path)) as store:
+        return sum(
+            len(unpack_record_payload(payload).encode())
+            for (payload,) in store.execute(
+                "SELECT payload_json FROM actor_state_record "
+                "WHERE partition LIKE 'context.run_configuration%'"
+            )
+        )
+
+
+def _store_whole(path: Path, configuration: ResolvedContext) -> None:
+    """Keep one configuration as stores did before its parts were shared."""
+
+    body = canonical_model_json(configuration)
+    with closing(sqlite3.connect(path)) as store, store:
+        changed = store.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
+            "WHERE partition = 'context.run_configuration' AND ordinal = 0",
+            (body, sha256(body.encode()).hexdigest()),
+        )
+        assert changed.rowcount == 1
 
 
 def _whole_size(state: ContextState) -> int:
@@ -340,26 +361,16 @@ async def test_a_settings_change_stores_only_what_changed(
     try:
         for number in range(6):
             state = _changed(state, number)
-            admission = _admission(state, number)
-            if first_is_whole and number == 0:
-                # How a store wrote a configuration before its parts were shared.
-                assert isinstance(admission.data, RunAdmitted)
-                state = state.model_copy(
-                    update={
-                        "whole_run_configurations": frozenset(
-                            {configuration_ref(admission.data.run.configuration).sha256}
-                        )
-                    }
-                )
-            state = await _commit(log, state, admission)
-            stored.append(_stored_bytes((await log.read_complete_state()).records))
+            state = await _commit(log, state, _admission(state, number))
+            stored.append(_stored_bytes(path))
     finally:
         await log.close()
     whole = _whole_size(state)
-    if first_is_whole:
-        assert stored[0] == whole
-    for before, after in pairwise(stored[1:]):
+    for before, after in pairwise(stored):
         assert after - before < whole / 3
+    if first_is_whole:
+        _store_whole(path, state.runs[0].configuration)
+    kept = _stored_bytes(path)
 
     reopened = await SQLiteMessageLog.open(
         path,
@@ -386,10 +397,7 @@ async def test_a_settings_change_stores_only_what_changed(
         # What is stored stays as it is, whichever way it was written.
         unchanged = _changed(restored, 5)
         again = await _commit(reopened, unchanged, _admission(unchanged, 6))
-        assert (
-            _stored_bytes((await reopened.read_complete_state()).records)
-            == (stored[-1])
-        )
+        assert _stored_bytes(path) == kept
         assert again.run_configurations() == restored.run_configurations()
     finally:
         await reopened.close()
