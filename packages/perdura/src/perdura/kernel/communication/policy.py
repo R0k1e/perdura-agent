@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
 from perdura.kernel.communication.message_commands import (
     DeliveryRequestDraft,
     PostCommunicationMessage,
@@ -13,6 +14,7 @@ from perdura.kernel.communication.messages import (
     EmailDeliveryTarget,
     HostControlDeliveryBinding,
     ImDeliveryTarget,
+    PreparedAccountDeliveryBinding,
     ProviderTarget,
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor
@@ -55,6 +57,8 @@ def plan_provider_deliveries(
 ) -> tuple[DeliveryRequestDraft, ...]:
     """Plan durable obligations for non-Task members of the target Channel."""
 
+    if command.code_run_id is not None:
+        _require_checked_accounts(command, state)
     drafts: list[DeliveryRequestDraft] = []
     if command.delivery_targets:
         for direct_target in command.delivery_targets:
@@ -111,6 +115,38 @@ def plan_provider_deliveries(
             )
         )
     return tuple(drafts)
+
+
+def _require_checked_accounts(
+    command: PostCommunicationMessage, state: CommunicationState
+) -> None:
+    """Refuse code's post to an external chat whose account nobody checked.
+
+    The Host itself posts on a Channel without naming an account; code never
+    does, so a missing target means the caller skipped the permission check.
+    """
+
+    checked = {
+        target.endpoint_id
+        for target in command.delivery_targets
+        if isinstance(target.provider_target, ImDeliveryTarget)
+        and isinstance(target.provider_target.binding, PreparedAccountDeliveryBinding)
+    }
+    for membership in state.memberships:
+        if (
+            membership.channel_id != command.channel_id
+            or membership.endpoint_id == command.sender_endpoint_id
+            or membership.endpoint_id in checked
+        ):
+            continue
+        descriptor = state.endpoint(membership.endpoint_id).endpoint.descriptor
+        if (
+            isinstance(descriptor, ImEndpointDescriptor)
+            and descriptor.platform != DASHBOARD_PLATFORM
+        ):
+            raise PermissionError(
+                "A CodeRun's message to an external chat requires its checked account"
+            )
 
 
 def _draft(

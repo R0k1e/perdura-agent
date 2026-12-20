@@ -30,6 +30,7 @@ class _Process:
         self._run_id = RunId("run-1")
         self._pending_operation_ids = set()
         self._abandoned_waits = {}
+        self._code_run_ends = {}
         self._code_run_submissions = {}
         self._on_syscall = handler
         self._exec_deadline_at = deadline

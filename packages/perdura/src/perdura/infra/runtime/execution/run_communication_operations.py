@@ -19,7 +19,6 @@ from perdura.abi.plugin.channel import (
     IMSessionBinding,
     IMSessionBindingIntent,
     IMSessionBindingStatus,
-    OperationCommunicationOrigin,
     SentMessageDelivery,
     SentMessageDeliveryState,
 )
@@ -32,6 +31,7 @@ from perdura.abi.plugin.email import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
+    context_endpoint_id,
     email_endpoint_id,
     im_session_endpoint_id,
     im_setup_person_endpoint_id,
@@ -57,7 +57,13 @@ from perdura.app.im_session_attachment import (
     im_session_conversation_name,
 )
 from perdura.app.interaction_use_cases import sent_message_delivery
-from perdura.app.prepared_communication_targets import channel_target_requirements
+from perdura.app.prepared_communication_targets import (
+    StepChannelTargetAuthority,
+    channel_endpoints,
+    channel_owner_context,
+    channel_target_requirements,
+    setup_person_for_conversation,
+)
 from perdura.infra.runtime.execution.run_work_operations import RunMessageContext
 from perdura.kernel.communication.channel_commands import (
     ADD_MEMBER,
@@ -99,7 +105,12 @@ from perdura.kernel.communication.reducer import (
     CommunicationTransitionError,
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
+from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import (
+    CodeRunOperationSource,
+    LiveOperationSource,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -159,14 +170,52 @@ class RunCommunicationOperations:
     filesystem_projection: ContextFilesystemProjection
     registered_files: tuple[ResourceId, ...]
     im_admission: RunIMAdmission
-    operation_origin: OperationCommunicationOrigin | None = None
+    operation_origin: LiveOperationSource | None = None
+
+    @property
+    def asking_run_id(self) -> RunId | None:
+        """The Run this call belongs to; a CodeRun's call belongs to its Context."""
+
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return None
+        return self.context.run_id
+
+    @property
+    def submission(self) -> CodeRunSubmission | None:
+        """The running code behind a CodeRun's call; None for a Step's."""
+
+        source = self.operation_origin
+        if not isinstance(source, CodeRunOperationSource):
+            return None
+        submission = self.context.snapshot().code_runs.running_submission(
+            source.claim_message_id
+        )
+        if submission is None:
+            raise PermissionError("The code that made this call has ended")
+        return submission
+
+    @property
+    def code_run_id(self) -> str | None:
+        """The CodeRun a message states as its source; None for a Step's."""
+
+        submission = self.submission
+        return None if submission is None else str(submission.code_run_id)
 
     @property
     def sender_endpoint_id(self) -> EndpointId:
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return context_endpoint_id(self.context.context_id)
         return self.context.snapshot().run(self.context.run_id).responsible_endpoint_id
 
     @property
-    def origin(self) -> CommunicationSource:
+    def origin(self) -> CommunicationSource | None:
+        """What a message states as its source.
+
+        A CodeRun's message states its CodeRun instead and has no origin.
+        """
+
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return None
         if self.operation_origin is not None:
             if (
                 self.operation_origin.context_id,
@@ -204,20 +253,8 @@ class RunCommunicationOperations:
     ]:
         self.require_member(channel_id)
         state = self.context.snapshot()
-        owners = {
-            item.source_context_id
-            for item in state.conversation_inputs
-            if item.channel_id == channel_id
-            and item.source_context_id != self.context.context_id
-        }
-        if len(owners) > 1:
-            raise ValueError("A Channel requires one canonical owning Context")
-        owner = next(iter(owners)) if owners else self.context.context_id
-        endpoints = tuple(
-            state.communication.endpoint(item.endpoint_id).endpoint
-            for item in state.communication.memberships
-            if item.channel_id == channel_id
-        )
+        owner = channel_owner_context(state, channel_id)
+        endpoints = channel_endpoints(state, channel_id)
         existing = {endpoint.endpoint_id for endpoint in endpoints}
         endpoints = (
             *endpoints,
@@ -228,7 +265,7 @@ class RunCommunicationOperations:
             ),
         )
         return await channel_target_requirements(
-            ctx,
+            StepChannelTargetAuthority(ctx),
             channel_owner=owner,
             channel_id=channel_id,
             sender_endpoint_id=self.sender_endpoint_id,
@@ -530,6 +567,7 @@ class RunCommunicationOperations:
                     occurred_at=self.context.clock(),
                     reply_to=reply_to,
                     origin=self.origin,
+                    code_run_id=self.code_run_id,
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
                     alert=alert,
@@ -723,21 +761,7 @@ class RunCommunicationOperations:
         account: MessagingAccountPermissionObject,
         chat_id: str,
     ) -> str | None:
-        for row in self.context.snapshot().communication.endpoints:
-            descriptor = row.endpoint.descriptor
-            if (
-                isinstance(descriptor, ImEndpointDescriptor)
-                and descriptor.session == chat_id
-                and descriptor.setup_account == account
-                and descriptor.setup_person
-                and descriptor.owner_context_id == self.context.context_id
-                and descriptor.profile_id
-                == gateway_profile_id(
-                    account.owner, account.platform, account.profile_name
-                )
-            ):
-                return descriptor.setup_person
-        return None
+        return setup_person_for_conversation(self.context.snapshot(), account, chat_id)
 
     async def post_setup_person_greeting(
         self,
@@ -985,6 +1009,7 @@ class RunCommunicationOperations:
                     occurred_at=self.context.clock(),
                     reply_to=None,
                     origin=self.origin,
+                    code_run_id=self.code_run_id,
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=email_endpoint_id(intent.sender.address),

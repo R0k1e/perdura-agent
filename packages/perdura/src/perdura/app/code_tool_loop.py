@@ -198,6 +198,7 @@ def render_code_tool_result(
                 "name": str(item.name),
                 "outcome": None if item.outcome is None else item.outcome.value,
                 "certainty": item.certainty.value,
+                **({"waits_for_approval": True} if item.waits_for_approval else {}),
             }
             for item in settlement.operations
         ]

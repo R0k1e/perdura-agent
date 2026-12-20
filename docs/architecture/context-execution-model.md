@@ -132,6 +132,8 @@ ContextActor in fixed order:
 
 The claimant is recorded. If an awaiting coroutine was lost to a restart, the
 input passes to the next consumer and is never dropped.
+An input that arrives while an inference answers another one waits for a Run of
+its own; the open Run holds only what the Inbox delivered to it.
 
 | Input | Wakes the model |
 | --- | --- |

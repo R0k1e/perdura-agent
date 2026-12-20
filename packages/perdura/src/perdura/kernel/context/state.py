@@ -81,6 +81,7 @@ from perdura.kernel.run.models import (
 )
 from perdura.kernel.run.progress_history import StepProgressHistory
 from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
@@ -1010,6 +1011,10 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
+            elif frame.meta.name in CALL_END_MESSAGE_NAMES:
+                # The end of a call whose code no longer awaited it.
+                if not isinstance(frame.payload, dict):
+                    raise ValueError("Call input requires the end of its own call")
             elif frame.meta.name in _DELEGATION_INPUT_NAMES:
                 # A delegation's result, recorded by the delegator, and a
                 # request to stop delegated work, recorded by its owner.

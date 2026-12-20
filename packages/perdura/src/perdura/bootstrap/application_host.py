@@ -130,6 +130,7 @@ from perdura.app.setup_dashboard_service import SetupApplicationService
 from perdura.app.update_use_cases import UpdateUseCases
 from perdura.app.webhook_use_cases import WebhookUseCases
 from perdura.app.work_item_use_cases import WorkItemUseCases
+from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.context_background_services import (
     compose_context_lifecycle_services,
     compose_context_observers,
@@ -1849,6 +1850,7 @@ async def _open_instance_runtime_capabilities(
                             dashboard_url=dashboard_url,
                         ),
                         context.execution_authorities.creation,
+                        CodeRunDownloads(),
                     ),
                     runs_inferences=code_runtime,
                 )
