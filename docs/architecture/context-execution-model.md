@@ -193,6 +193,17 @@ responses, and item counts are structured completion evidence. Transport
 retry handles transport and capacity failures only. Streaming inference is
 bounded by idle time; healthy chunks do not consume a second total clock.
 
+Every request is committed as `inference.prompt_recorded` just before it is
+sent: the messages and the tools, the inference, its turn, the model and the
+time. A refused or interrupted request therefore has a record too, and a turn
+that is sent again after a restart has one for each sending. A transport retry
+repeats the same request and is an attempt of the turn's completion. Media is
+recorded by path and digest, and configured secrets as a placeholder. The
+record is what the Provider adapter received; the adapter then writes it in its
+own protocol, and shows a model that reads no images a line of text for each.
+The Dashboard reads a CodeRun's prompt and every request of an Inference from
+these records on request. No runtime path reads them.
+
 ## CodeRun submission
 
 The `code` tool submits one CodeRun with `title` (one sentence naming what

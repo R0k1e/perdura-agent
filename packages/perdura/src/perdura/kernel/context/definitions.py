@@ -104,6 +104,10 @@ from perdura.kernel.context.export_commands import (
     export_command_definitions,
     export_message_definitions,
 )
+from perdura.kernel.context.inference_prompt_record import (
+    inference_prompt_command_definition,
+    inference_prompt_message_definition,
+)
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.lifecycle_commands import (
     lifecycle_command_definitions,
@@ -993,6 +997,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
+        inference_prompt_message_definition(),
         *context_editing_message_definitions(),
         workspace_handoff_message(),
         *delegation_message_definitions(),
@@ -1099,6 +1104,7 @@ def context_command_definitions(
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
+        inference_prompt_command_definition(),
         *delegation_command_definitions(),
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),

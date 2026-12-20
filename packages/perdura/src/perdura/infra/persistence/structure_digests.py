@@ -122,6 +122,9 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     MessageName("inference.reply_recorded"): PersistedStructure(
         digest="34c25127780ee7a00e0b61152bec5ae9468bf42f4e7836929434cedc08b0607a"  # pragma: allowlist secret
     ),
+    MessageName("inference.prompt_recorded"): PersistedStructure(
+        digest="235e0f18e54332112803fbfedf3957d0ded4b21ecad3e23e2b72dd1a92d0d59d"  # pragma: allowlist secret
+    ),
     MessageName("workspace.handoff"): PersistedStructure(
         digest="9aea765403a5567ca69216e68219db10e7882fcea3c823e303c7b713d86d2568"  # pragma: allowlist secret
     ),

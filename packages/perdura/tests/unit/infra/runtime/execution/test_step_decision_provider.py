@@ -506,6 +506,7 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         writer=writer,
         reader=writer,
         clock=lambda: OccurredAt(1.0),
+        secret_values=dict,
     )
     result = (
         await inference.complete(
