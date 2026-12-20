@@ -39,7 +39,9 @@ delivery is reconciled from the existing schedule service. File delivery is
 edge-triggered by at most one watcher per active Context -- the Host's own
 FSEvents stream on macOS and its own inotify watches on Linux -- over the
 Context shared roots, workspaces and named directories requested by
-active Events. Agent Events remain Context-owned after the CodeRun that registered them settles;
+active Events. Agent Events remain Context-owned after the CodeRun that registered them settles,
+and are then observed under the Context's current configuration, so a release that
+changes a Builtin does not end them;
 runtime instruction Events hold a watcher only while the Agent's resident process is live. A Context with
 no active file Event holds no OS watch, and no database, environment,
 step-output, python-values, or memory directory is watched. Generated and vendored trees inside a watched workspace

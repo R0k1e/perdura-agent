@@ -82,7 +82,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.instance.context_provisioning import ContextDirectoryEntry
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import run_rebind_authority
 from perdura.primitive.identities import ContextId, RunId
 from pydantic import BaseModel, ConfigDict
@@ -739,13 +739,20 @@ class FileWatchAuthority:
         self.coordinator.require_held()
         authority = run_rebind_authority(state, run, file_policy=policy)
         owner = state.record.context_id
+        if run.phase in SETTLED_RUN_PHASES:
+            # A watch outlives the Run that registered it, and a later Host
+            # loads no Plugins for a settled Run: the Context's own apply.
+            configuration = await self.configurations.configuration_for_held(state)
+            authority = authority.model_copy(
+                update={"run": run.model_copy(update={"configuration": configuration})}
+            )
         # The compiler reads only these from the activation: the Run identity,
         # its configuration (access level and Plugin packages) and the exact
         # current file policy. Any grant change yields another policy value.
         inputs: _ProfileInputs = (
             owner,
             run.invocation.run_id,
-            run.configuration,
+            authority.run.configuration,
             policy,
             projection,
         )
