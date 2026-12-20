@@ -87,8 +87,6 @@ _CONFIGURED: dict[str, dict[str, object]] = {
     "tool-browser": {"headless": True, "has_touch": True},
     "llm-wiki": {"recall_score_threshold": 0.4},
 }
-# Long enough for the first Host to stop before the waiting Run is woken.
-_WAKE_AFTER_SECONDS = 20.0
 _REFUSAL = "verification_token is required"
 # Reads the subscription the Agent held when the Host stopped.
 _WOKEN = execute_python_turn(
@@ -255,8 +253,10 @@ _OPEN_WORKSPACE = (
     ),
     execute_python_turn(
         "Look again in a while.",
+        # Long enough for the first Host to stop before the waiting Run is woken.
         "tick = await events.subscribe("
-        f"source=events.source.timer.every({_WAKE_AFTER_SECONDS}, max_fires=1))\n"
+        "source=events.source.timer.every(20.0, max_fires=1), "
+        "action=events.action.msg(text='wake'))\n"
         "await suspend()",
     ),
 )
