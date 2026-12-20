@@ -22,11 +22,18 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     EndpointProjection,
 )
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
 )
-from perdura.primitive.identities import ChannelId, LogPosition, MessageId, OccurredAt
+from perdura.primitive.identities import (
+    ChannelId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
 
 
 def _source():
@@ -103,16 +110,36 @@ def _source():
     return state, run.invocation.run_id, endpoint, channel
 
 
-def test_the_recorded_im_source_is_one_exact_destination():
+def _asker(state, run_id, origin):
+    """The Run itself, or the Inference of that Run which submitted the code."""
+
+    if origin == "run":
+        return run_id
+    source = state.run(run_id).invocation.communication_origin
+    return ContextInferenceOrigin(
+        run_id=run_id,
+        operation_id=OperationId("inference"),
+        input_message_id=(
+            MessageId("a-settlement") if source is None else source.message_id
+        ),
+    )
+
+
+@pytest.mark.parametrize("asker", ("run", "code"))
+def test_the_recorded_im_source_is_one_exact_destination(asker):
     state, run_id, endpoint, channel = _source()
-    assert requester_approval_source(state, run_id) == (channel, endpoint)
+    assert requester_approval_source(state, _asker(state, run_id, asker)) == (
+        channel,
+        endpoint,
+    )
 
 
+@pytest.mark.parametrize("asker", ("run", "code"))
 @pytest.mark.parametrize(
     "change",
     ("no-origin", "agent-sender", "detached", "reattached", "ambiguous", "closed"),
 )
-def test_unproven_requester_routes_do_not_select_an_im_destination(change):
+def test_unproven_requester_routes_do_not_select_an_im_destination(change, asker):
     state, run_id, endpoint, channel = _source()
     run = state.run(run_id)
     if change == "no-origin":
@@ -190,4 +217,4 @@ def test_unproven_requester_routes_do_not_select_an_im_destination(change):
                 )
             }
         )
-    assert requester_approval_source(state, run_id) is None
+    assert requester_approval_source(state, _asker(state, run_id, asker)) is None

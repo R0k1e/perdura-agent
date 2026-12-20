@@ -992,6 +992,8 @@ def _settlement_fact(
         str(operation.operation_id)
         for operation in operations
         if operation.outcome is not OperationOutcome.SUCCEEDED
+        # An answer to a call's approval was for that call alone.
+        and operation.authorization is None
     }
     fact = data.settlement.model_copy(
         update={

@@ -185,15 +185,25 @@ async def owns_setup_counterpart(
     if not _has_setup_person(account, ctx.context_id):
         return False
     service, config = await read_im_profiles(ctx, account.platform)
-    operations = require_run_owned_operations(ctx)
+
+    def revisions() -> Mapping[str, SecretRevision]:
+        return require_run_owned_operations(ctx).context_secret_revisions()
+
+    def setup_person(
+        candidate: MessagingAccountPermissionObject, conversation_id: str
+    ) -> str | None:
+        return require_run_owned_operations(ctx).setup_person_for_conversation(
+            candidate, conversation_id
+        )
+
     return setup_counterpart_is_owned(
         account,
         counterpart_id,
         owner_context_id=ctx.context_id,
         service=service,
         config=config,
-        current_revisions=operations.context_secret_revisions(),
-        setup_person_for_conversation=operations.setup_person_for_conversation,
+        current_revisions=revisions,
+        setup_person_for_conversation=setup_person,
     )
 
 
@@ -213,14 +223,14 @@ def setup_counterpart_is_owned(
     owner_context_id: ContextId,
     service: ScopedToolRuntimeConfigServicePort,
     config: IMPluginConfig,
-    current_revisions: Mapping[str, SecretRevision],
+    current_revisions: Callable[[], Mapping[str, SecretRevision]],
     setup_person_for_conversation: Callable[
         [MessagingAccountPermissionObject, str], str | None
     ],
 ) -> bool:
     """Whether the Context that set this account up owns this conversation.
 
-    ``current_revisions`` are the Context's actual secret bindings by name.
+    ``current_revisions`` reads the Context's actual secret bindings by name.
     """
 
     if not _has_setup_person(account, owner_context_id):
@@ -245,7 +255,7 @@ def setup_counterpart_is_owned(
         account,
         profile,
         str(owner_context_id),
-        current_revisions,
+        current_revisions(),
     ):
         return False
     principal = next(

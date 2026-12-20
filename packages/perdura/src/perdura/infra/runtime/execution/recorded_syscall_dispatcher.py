@@ -292,6 +292,13 @@ class SandboxSyscallExecutor(Protocol):
 
 
 @runtime_checkable
+class EffectBarrierExecutor(Protocol):
+    """An executor that marks provider entry itself for the calls it names."""
+
+    def crosses_effect_barrier(self, name: str) -> bool: ...
+
+
+@runtime_checkable
 class CommittedMessageReporter(Protocol):
     """A Task-owned operation port that reports the Messages it committed.
 
@@ -342,6 +349,12 @@ class BoundVfsSyscallExecutor:
 
     dispatcher: IVFSDispatcher
     context_factory: StepKernelContextFactory
+
+    def crosses_effect_barrier(self, name: str) -> bool:
+        """VFS checks permissions first, then marks entry, for every call."""
+
+        del name
+        return True
 
     def bind_host_effect_recorder(
         self, recorder: RecordedSandboxSyscallDispatcher
@@ -1958,10 +1971,14 @@ class RecordedSandboxSyscallDispatcher:
         )
         try:
             with bind_effect_barrier(lambda: self._mark_effect_started(request)):
-                # VFS marks provider entry after permission checks. An executor
-                # that is itself the provider must cross the barrier first, so
-                # a result, a crash, or a deadline is an executing effect.
-                if not isinstance(self._executor, BoundVfsSyscallExecutor):
+                # An executor that states it marks provider entry after its own
+                # permission checks crosses the barrier there. Any other one
+                # is itself the provider and must cross first, so a result, a
+                # crash, or a deadline is an executing effect.
+                if not (
+                    isinstance(self._executor, EffectBarrierExecutor)
+                    and self._executor.crosses_effect_barrier(str(request.name))
+                ):
                     await self._mark_effect_started(request)
                 outcome = await self._terminal_outcome(
                     canonical_request,

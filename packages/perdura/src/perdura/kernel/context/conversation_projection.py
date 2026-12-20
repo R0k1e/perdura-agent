@@ -159,10 +159,17 @@ def _ends_wait(
             arguments.get("context_id") == settled.receiver_context_id
             and arguments.get("work_item_id") == settled.work_item_id
         )
-    anchor = awaited_message_id(operation)
-    if anchor is None or item.channel_id is None:
+    if item.channel_id is None:
         return False
     reply = state.communication.posted_message(item.source_message_id)
+    if operation.authorization is not None:
+        return (
+            reply.reply_to in operation.authorization.request_message_ids
+            and isinstance(reply.content, InteractionResponseContent)
+        )
+    anchor = awaited_message_id(operation)
+    if anchor is None:
+        return False
     if reply.reply_to != anchor or reply.sender_endpoint_id == context_endpoint_id(
         state.record.context_id
     ):
@@ -225,14 +232,19 @@ def settle_awaited_inputs(state: ContextState, message: Message) -> ContextState
 
     The claim commits with whichever of the two comes second: the input or the
     wait. A wait that ends without its answer gives the input back, to other
-    code that awaits it or else to the next consumer. A wait lost with its
+    code that awaits it or else to the next consumer. The answer to the
+    approval of a call is for that call alone and is not given back. A wait lost with its
     process keeps its input until the CodeRun settles, so the inference that
     reads the settlement can read the answer as well.
     """
 
     data = message.data
     if isinstance(data, SyscallSettledInError):
-        if message.meta.name == SYSCALL_OUTCOME_UNKNOWN:
+        if (
+            message.meta.name == SYSCALL_OUTCOME_UNKNOWN
+            # An answer to a call's approval was for that call alone.
+            or state.operations.require(data.operation_id).authorization is not None
+        ):
             return state
         claim = _code_claim(data.operation_id)
         released = frozenset(
@@ -283,7 +295,11 @@ def _offer_to_code(state: ContextState, item: ContextConversationInput) -> Conte
         if (
             _awaits_now(state, operation)
             and _ends_wait(state, item, operation)
-            and claimed_answer(state, operation.operation_id) is None
+            # One call may wait for the answers to several approvals.
+            and (
+                operation.authorization is not None
+                or claimed_answer(state, operation.operation_id) is None
+            )
         ):
             return _with_claim(state, item, operation)
     return state

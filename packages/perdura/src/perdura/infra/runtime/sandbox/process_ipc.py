@@ -13,6 +13,7 @@ import math
 import os
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
@@ -51,6 +52,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_wait import (
     SYSCALL_WAIT_ABANDONED,
     WAIT_ONLY_SYSCALLS,
+    bind_code_end,
     bind_wait_abandonment,
 )
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
@@ -739,10 +741,14 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
 
     The result is applied after every call this CodeRun made, so its last
     syscalls are recorded before its end. A call of a CodeRun beside it, such
-    as one awaiting a person's answer, does not hold it.
+    as one awaiting a person's answer, does not hold it. A call of this code
+    that still waits for an approval ends now: nobody is left to use it.
     """
 
     token = str(msg.get("submission_token"))
+    ended = proc._code_run_ends.get(token)
+    if ended is not None:
+        ended.set()
 
     async def _resolve() -> None:
         preceding = tuple(proc._code_run_syscalls.get(token, ()))
@@ -1216,12 +1222,15 @@ async def handle_syscall(
                 )
             else:
                 abandoned = proc._abandoned_waits.get(str(request.operation_id))
+                code_end = proc._code_run_ends.get(str(request.step_id))
                 try:
-                    if abandoned is None:
+                    with (
+                        nullcontext()
+                        if abandoned is None
+                        else bind_wait_abandonment(abandoned),
+                        nullcontext() if code_end is None else bind_code_end(code_end),
+                    ):
                         reply = await proc._on_syscall(request)
-                    else:
-                        with bind_wait_abandonment(abandoned):
-                            reply = await proc._on_syscall(request)
                 except AuthorizationWaitSuspended:
                     # The operation stays at its recorded phase. A result would
                     # finish the call, and a normal return would grant it.

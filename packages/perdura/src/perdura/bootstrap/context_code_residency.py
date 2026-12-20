@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, Never
+from typing import TYPE_CHECKING, NamedTuple, Never, Protocol
 
 from anyio import CancelScope, Lock, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
@@ -23,6 +23,7 @@ from perdura.abi.execution.context_operations import (
     ContextTargetRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.effect_deadline import current_effect_barrier
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
     EventRegisterRequest,
@@ -85,6 +86,7 @@ from perdura.abi.plugin.interaction_protocol import (
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
+    PermissionCancelledError,
     PermissionDeniedError,
     PermissionLevel,
     PermissionRequirement,
@@ -185,6 +187,13 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     missing_permission,
     requested_requirements,
 )
+from perdura.infra.runtime.execution.run_owned_operation_executor import (
+    RunOwnedOperationExecutor,
+)
+from perdura.infra.runtime.execution.run_owned_operation_factory import (
+    CodeRunIMAdmission,
+    CodeRunOperations,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -199,6 +208,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.infra.telemetry.otel import get_tracer
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -602,6 +612,24 @@ async def workspace_readings(
     return tuple(readings)
 
 
+class _ChannelRequirements(NamedTuple):
+    requirements: tuple[PermissionRequirement, ...]
+    ownership: tuple[PermissionRequirement, ...]
+    targets: tuple[DirectDeliveryTarget, ...]
+    members: tuple[EndpointId, ...]
+
+
+class CodeCallOperations(Protocol):
+    """The Host operations of one recorded call this Context's code made."""
+
+    async def __call__(
+        self, operation_id: OperationId, origin: CodeRunOperationOrigin
+    ) -> RunOwnedOperationExecutor: ...
+
+
+_SEND_REASON = "Send to every exact Channel counterpart before reading outgoing files"
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
@@ -613,6 +641,12 @@ class ContextCodeEffects:
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
     security: RunSecurityOverrides
+    operations: CodeCallOperations
+
+    def crosses_effect_barrier(self, name: str) -> bool:
+        """A message waits for its approval before it starts to be sent."""
+
+        return name == ChannelOperation.SEND.value
 
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the code running here."""
@@ -690,7 +724,10 @@ class ContextCodeEffects:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("A message requires its current CodeRun")
                 intent = ChannelSendIntent.model_validate(request.arguments)
-                value = await self._send_channel(intent, origin, operation_id, deadline)
+                value = await self._send_channel(intent, origin, operation_id)
+            except PermissionCancelledError:
+                # Its recorder settles a call cancelled before it started.
+                raise
             except (PermissionDeniedError, ValidationError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -990,7 +1027,6 @@ class ContextCodeEffects:
         intent: ChannelSendIntent,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
-        deadline: LocalDeadline,
     ) -> JsonObject:
         """Post one message from this Context on a Channel it belongs to.
 
@@ -1000,64 +1036,69 @@ class ContextCodeEffects:
 
         text = str(intent.text)
         runtime = self.runtime
-        sender = context_endpoint_id(self.context_id)
+        channel_id = intent.channel_id
         command_id = CommandId(
             derive_intent_digest("native-code.channel-send", str(operation_id))
         )
         message_id = derive_message_id(command_id, 0)
+        barrier = current_effect_barrier()
+        if barrier is None:
+            raise RuntimeError("A message from code requires its effect barrier")
         async with runtime.coordinator.hold():
-            await runtime.configurations.require_context_access_held(self.context_id)
-            state = await runtime.contexts.current(self.context_id)
-            claim = state.code_runs.running_claim(origin.claim_message_id)
-            if claim is None:
-                raise PermissionError("A message requires its current CodeRun")
-            communication = state.communication
-            channel_id = intent.channel_id
-            self._require_member(state, channel_id)
-            reply_to = (
-                MessageId(intent.reply_to_message_id)
-                if intent.reply_to_message_id
-                else None
+            state, _ = await self._channel_send_held(intent, origin)
+            checked = await self._channel_requirements_held(
+                state, channel_id, PermissionLevel.READ_WRITE
             )
-            if reply_to is not None:
-                original = message_by_id(communication, reply_to)
-                if original is None or original.channel_id != channel_id:
-                    raise PermissionError(
-                        "A reply must answer a message of the same Channel"
-                    )
-            if message_by_id(communication, message_id) is None:
-                targets, members = await self._require_channel_held(
-                    state, channel_id, PermissionLevel.READ_WRITE
-                )
-                occurred_at = runtime.clock()
-                attach = self._attacher(intent.files, self.context_id)
-                attachments = (
-                    () if attach is None else await attach(command_id, occurred_at)
-                )
-                await runtime.contexts.submit(
-                    self.context_id,
-                    Command(
-                        command_id=command_id,
-                        name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
-                            channel_id=channel_id,
-                            sender_endpoint_id=sender,
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text=text
-                            ),
-                            attachments=attachments,
-                            message_id=message_id,
-                            occurred_at=occurred_at,
-                            reply_to=reply_to,
-                            origin=None,
-                            alert=intent.alert,
-                            code_run_id=str(claim.code_run_id),
-                            delivery_targets=targets,
-                            expected_members=members,
+        operations = await self.operations(operation_id, origin)
+        # A missing approval is waited for here, before a file is read.
+        await operations.require_permissions(
+            checked.requirements, ownership=checked.ownership, reason=_SEND_REASON
+        )
+        occurred_at = runtime.clock()
+        attach = self._attacher(intent.files, self.context_id)
+        async with runtime.coordinator.hold():
+            attachments = (
+                () if attach is None else await attach(command_id, occurred_at)
+            )
+        await operations.admit_prepared_effect(
+            checked.requirements,
+            ownership=checked.ownership,
+            reason=_SEND_REASON,
+            claim=barrier,
+        )
+        async with runtime.coordinator.hold():
+            state, code_run_id = await self._channel_send_held(intent, origin)
+            targets, members = await self._require_channel_held(
+                state, channel_id, PermissionLevel.READ_WRITE
+            )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(
+                    command_id=command_id,
+                    name=POST_MESSAGE,
+                    data=PostCommunicationMessage(
+                        channel_id=channel_id,
+                        sender_endpoint_id=context_endpoint_id(self.context_id),
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT, text=text
                         ),
+                        attachments=attachments,
+                        message_id=message_id,
+                        occurred_at=occurred_at,
+                        reply_to=(
+                            MessageId(intent.reply_to_message_id)
+                            if intent.reply_to_message_id
+                            else None
+                        ),
+                        origin=None,
+                        alert=intent.alert,
+                        code_run_id=code_run_id,
+                        delivery_targets=targets,
+                        expected_members=members,
                     ),
-                    deadline=deadline,
-                )
+                ),
+                deadline=runtime.deadline(),
+            )
         return {
             "channel_id": str(channel_id),
             "message_id": str(message_id),
@@ -1065,11 +1106,58 @@ class ContextCodeEffects:
             "reply_to_message_id": intent.reply_to_message_id,
         }
 
+    async def _channel_send_held(
+        self, intent: ChannelSendIntent, origin: CodeRunOperationOrigin
+    ) -> tuple[ContextState, str]:
+        """The Context and the running CodeRun that may speak on this Channel."""
+
+        runtime = self.runtime
+        await runtime.configurations.require_context_access_held(self.context_id)
+        state = await runtime.contexts.current(self.context_id)
+        claim = state.code_runs.running_claim(origin.claim_message_id)
+        if claim is None:
+            raise PermissionError("A message requires its current CodeRun")
+        self._require_member(state, intent.channel_id)
+        if intent.reply_to_message_id:
+            original = message_by_id(
+                state.communication, MessageId(intent.reply_to_message_id)
+            )
+            if original is None or original.channel_id != intent.channel_id:
+                raise PermissionError(
+                    "A reply must answer a message of the same Channel"
+                )
+        return state, str(claim.code_run_id)
+
     def _require_member(self, state: ContextState, channel_id: ChannelId) -> None:
         if not state.communication.is_member(
             channel_id, context_endpoint_id(self.context_id)
         ):
             raise PermissionError("This Agent is not a member of the Channel")
+
+    async def _channel_requirements_held(
+        self, state: ContextState, channel_id: ChannelId, level: PermissionLevel
+    ) -> _ChannelRequirements:
+        """What the Channel and every account and peer behind it require."""
+
+        runtime = self.runtime
+        configuration = await runtime.configurations.configuration_for_held(state)
+        return _ChannelRequirements(
+            *await channel_target_requirements(
+                ContextChannelTargetAuthority(
+                    state,
+                    configuration,
+                    runtime.configurations.runtime_for(configuration).registry,
+                    runtime.secret_backend,
+                    await runtime.im_operations(self.context_id),
+                    LOCAL_INSTANCE_ID,
+                ),
+                channel_owner=channel_owner_context(state, channel_id),
+                channel_id=channel_id,
+                sender_endpoint_id=context_endpoint_id(self.context_id),
+                endpoints=channel_endpoints(state, channel_id),
+                level=level,
+            )
+        )
 
     async def _require_channel_held(
         self, state: ContextState, channel_id: ChannelId, level: PermissionLevel
@@ -1080,36 +1168,15 @@ class ContextCodeEffects:
         post states so its commit and each delivery hold to what was checked.
         """
 
-        runtime = self.runtime
         policy = await self._file_policy(state)
-        configuration = await runtime.configurations.configuration_for_held(state)
-        (
-            requirements,
-            ownership,
-            targets,
-            members,
-        ) = await channel_target_requirements(
-            ContextChannelTargetAuthority(
-                state,
-                configuration,
-                runtime.configurations.runtime_for(configuration).registry,
-                runtime.secret_backend,
-                await runtime.im_operations(self.context_id),
-                policy.instance_id,
-            ),
-            channel_owner=channel_owner_context(state, channel_id),
-            channel_id=channel_id,
-            sender_endpoint_id=context_endpoint_id(self.context_id),
-            endpoints=channel_endpoints(state, channel_id),
-            level=level,
-        )
-        decision = policy.resolve(requirements, ownership=ownership)
+        checked = await self._channel_requirements_held(state, channel_id, level)
+        decision = policy.resolve(checked.requirements, ownership=checked.ownership)
         if not decision.permits_effect:
             raise PermissionDeniedError(
                 tuple(dict.fromkeys((*decision.denied, *decision.missing))),
                 refusal=decision.refusal,
             )
-        return targets, members
+        return checked.targets, checked.members
 
     async def _read_channel(
         self,
@@ -2779,6 +2846,24 @@ class ContextCodeRuntimeFactory:
             isolation_released=boundary.isolation_released,
             upstream_proxy=runtime.upstream_proxy,
         )
+
+        async def call_operations(
+            operation_id: OperationId, origin: CodeRunOperationOrigin
+        ) -> RunOwnedOperationExecutor:
+            return CodeRunOperations(
+                factory=runtime.operations(
+                    im=await runtime.im_operations(owner),
+                    im_admission=CodeRunIMAdmission(),
+                    activation=None,
+                ),
+                context_id=owner,
+                security=security,
+                instance_root=root,
+                filesystem=filesystem,
+                sandbox_profile=compiled.profile,
+                user_timezone=configuration.settings.user_timezone,
+            )(operation_id, origin)
+
         process.set_syscall_handler(
             RecordedSandboxSyscallDispatcher(
                 approval_grants=runtime.approval_grants,
@@ -2795,6 +2880,7 @@ class ContextCodeRuntimeFactory:
                     self.capabilities,
                     self.creation,
                     security,
+                    call_operations,
                 ),
                 argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
                 visible_tool_owner=lambda tool_name: registry.resolve_visible_tool_result_owner(

@@ -8,10 +8,14 @@ from helpers.attached_im_chat import attach_chat, chat_activation_turns, set_rul
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
-from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 
@@ -53,10 +57,20 @@ def _use_the_chat(channel_id: str, *, ask: bool) -> str:
     )
 
 
-def _asked(state: ContextState) -> bool:
-    return any(
-        isinstance(message.content, InteractionRequestContent)
-        for message in state.communication.messages
+def _question(state: ContextState) -> PostedCommunicationMessage | None:
+    """The question the code posted; a refusal's own notice is not one."""
+
+    return next(
+        (
+            message
+            for message in state.communication.messages
+            if isinstance(message.content, InteractionRequestContent)
+            and (
+                not isinstance(message.content.request, ApprovalRequest)
+                or message.content.request.waits_for_decision
+            )
+        ),
+        None,
     )
 
 
@@ -110,14 +124,35 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                 )
                 delivered = len(transport.messages)
                 await post_directed_message(host, chat.context_id, "use-the-chat")
+                if expected[1] == "refused":
+                    # The send waits for the operator, who keeps the rule.
+                    waiting = await wait_for_context_state(
+                        server,
+                        context_id=chat.context_id,
+                        predicate=lambda state: _question(state) is not None,
+                        what="the send to ask for what it lacks",
+                    )
+                    card = _question(waiting)
+                    assert card is not None
+                    assert isinstance(card.content, InteractionRequestContent)
+                    assert isinstance(card.content.request, ApprovalRequest)
+                    assert len(transport.messages) == delivered
+                    kept = await host.http.post(
+                        f"/api/v1/contexts/{chat.context_id}/channels/messages/respond",
+                        json={
+                            "channel_id": str(card.channel_id),
+                            "reply_to_message_id": str(card.message_id),
+                            "response": {"intent": "approval", "decision": "deny"},
+                        },
+                        headers=headers("keep-the-rule", "keep-the-rule"),
+                    )
+                    assert kept.status_code == 200, kept.text
                 ended = await wait_for_context_state(
                     server,
                     context_id=chat.context_id,
-                    predicate=lambda state: bool(state.code_runs.settled)
-                    or _asked(state),
+                    predicate=lambda state: bool(state.code_runs.settled),
                     what="the code to finish with the chat",
                 )
-                assert not _asked(ended)
                 (run,) = ended.code_runs.settled
                 assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
                 assert run.value_excerpt is not None

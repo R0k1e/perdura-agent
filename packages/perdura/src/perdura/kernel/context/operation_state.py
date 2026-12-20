@@ -11,10 +11,7 @@ from perdura.abi.execution.syscall import (
     OperationState,
     StepOperationOrigin,
 )
-from perdura.abi.execution.web_transfer_admission import (
-    WebTransferAdmission,
-    WebTransferKind,
-)
+from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
@@ -115,12 +112,7 @@ def _code_run_handle_source_is_live(
         return True
     return (
         admission.source_operation_id == handle_source_operation_id
-        and source.request.name
-        == (
-            "web.download"
-            if admission.transfer_kind is WebTransferKind.DOWNLOAD
-            else "web.request_start"
-        )
+        and source.request.name == "web.download"
         and source.host_admission is None
         and admission.goal_epoch == state.record.permission_goal_epoch
     )

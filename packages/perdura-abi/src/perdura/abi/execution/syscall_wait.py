@@ -49,9 +49,37 @@ def bound_wait_abandonment() -> anyio.Event | None:
     return _abandoned.get()
 
 
+_code_ended: ContextVar[anyio.Event | None] = ContextVar(
+    "perdura_syscall_code_ended", default=None
+)
+
+
+@contextmanager
+def bind_code_end(event: anyio.Event) -> Iterator[None]:
+    """Let one CodeRun's syscall handled in this scope see that its code ended."""
+
+    token = _code_ended.set(event)
+    try:
+        yield
+    finally:
+        _code_ended.reset(token)
+
+
+def bound_code_end() -> anyio.Event | None:
+    """The event set when the code that made this syscall ended, if bound.
+
+    Only a wait for a person's approval ends with it: the effect has not
+    started, and nobody would read the answer. Any other call finishes.
+    """
+
+    return _code_ended.get()
+
+
 __all__ = [
     "SYSCALL_WAIT_ABANDONED",
     "WAIT_ONLY_SYSCALLS",
+    "bind_code_end",
     "bind_wait_abandonment",
+    "bound_code_end",
     "bound_wait_abandonment",
 ]

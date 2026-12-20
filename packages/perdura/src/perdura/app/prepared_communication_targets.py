@@ -7,7 +7,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
 from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
@@ -43,6 +43,7 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
@@ -133,7 +134,7 @@ class ContextChannelTargetAuthority:
             config=IMPluginConfig.model_validate(
                 service.read_plugin_config_payload(account.platform)
             ),
-            current_revisions=context_secret_revisions(self.state),
+            current_revisions=partial(context_secret_revisions, self.state),
             setup_person_for_conversation=partial(
                 setup_person_for_conversation, self.state
             ),
@@ -294,39 +295,56 @@ class PreparedRequesterApprovalRoute:
     members: tuple[EndpointId, ...]
 
 
+# The execution whose requester is asked: a Run, or the Inference that
+# submitted the code that asks.
+ApprovalAsker = RunId | ContextInferenceOrigin
+
+
 class RequesterApprovalTargets(Protocol):
     async def prepare(
-        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
     ) -> PreparedRequesterApprovalRoute | None: ...
 
 
 def requester_approval_source(
-    state: ContextState, run_id: RunId
+    state: ContextState, asker: ApprovalAsker
 ) -> tuple[ChannelId, CommunicationEndpoint] | None:
-    run = state.run(run_id)
-    origin = run.invocation.communication_origin
-    if origin is None or origin.source_context_id != state.record.context_id:
+    """The one person's conversation that asked for this work, when it is proven."""
+
+    context_id = state.record.context_id
+    communication = state.communication
+    if isinstance(asker, ContextInferenceOrigin):
+        run_id, input_id = asker.run_id, asker.input_message_id
+        answering = context_endpoint_id(context_id)
+        message = message_by_id(communication, input_id)
+        channel_id = None if message is None else message.channel_id
+    else:
+        run_id = asker
+        run = state.run(run_id)
+        origin = run.invocation.communication_origin
+        if origin is None or origin.source_context_id != context_id:
+            return None
+        answering = run.responsible_endpoint_id
+        message = message_by_id(communication, origin.message_id)
+        channel_id = origin.channel_id
+    if (
+        message is None
+        or message.channel_id != channel_id
+        or message.origin is not None
+        or message.code_run_id is not None
+    ):
         return None
-    origins = {
+    channel_id = message.channel_id
+    if {
         (item.source_context_id, item.channel_id)
         for item in state.conversation_inputs
         if item.assigned_run_id == run_id
-    }
-    origins.add((origin.source_context_id, origin.channel_id))
-    if len(origins) != 1:
+    } - {(context_id, channel_id)}:
         return None
-    message = message_by_id(state.communication, origin.message_id)
-    if (
-        message is None
-        or message.channel_id != origin.channel_id
-        or message.origin is not None
-    ):
-        return None
-    communication = state.communication
-    channel = channel_by_id(communication, origin.channel_id)
+    channel = channel_by_id(communication, channel_id)
     if channel is None or not channel.is_open:
         return None
-    if not communication.is_member(origin.channel_id, message.sender_endpoint_id):
+    if not communication.is_member(channel_id, message.sender_endpoint_id):
         return None
     sender = communication.endpoint(message.sender_endpoint_id).endpoint
     descriptor = sender.descriptor
@@ -349,25 +367,25 @@ def requester_approval_source(
         member.channel_id
         for member in communication.memberships
         if member.endpoint_id == sender.endpoint_id
-    ) != (origin.channel_id,):
+    ) != (channel_id,):
         return None
-    if not communication.is_member(origin.channel_id, run.responsible_endpoint_id):
+    if not communication.is_member(channel_id, answering):
         return None
-    return origin.channel_id, sender
+    return channel_id, sender
 
 
 @dataclass(frozen=True)
 class CurrentRequesterApprovalTargets:
-    """Prepare only the authenticated user conversation that admitted this Run."""
+    """Prepare only the authenticated user conversation that asked for this work."""
 
     configurations: ContextRuntimeQueries
     operations: IMOperationPort
     secret_backend: SecretOperationPort
 
     async def prepare(
-        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
     ) -> PreparedRequesterApprovalRoute | None:
-        selected = requester_approval_source(state, run_id)
+        selected = requester_approval_source(state, asker)
         if selected is None:
             return None
         channel_id, sender = selected

@@ -19,7 +19,6 @@ from perdura.abi.plugin.channel import (
     IMSessionBinding,
     IMSessionBindingIntent,
     IMSessionBindingStatus,
-    OperationCommunicationOrigin,
     SentMessageDelivery,
     SentMessageDeliveryState,
 )
@@ -32,6 +31,7 @@ from perdura.abi.plugin.email import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
+    context_endpoint_id,
     email_endpoint_id,
     im_session_endpoint_id,
     im_setup_person_endpoint_id,
@@ -105,7 +105,12 @@ from perdura.kernel.communication.reducer import (
     CommunicationTransitionError,
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
+from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import (
+    CodeRunOperationSource,
+    LiveOperationSource,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -165,14 +170,52 @@ class RunCommunicationOperations:
     filesystem_projection: ContextFilesystemProjection
     registered_files: tuple[ResourceId, ...]
     im_admission: RunIMAdmission
-    operation_origin: OperationCommunicationOrigin | None = None
+    operation_origin: LiveOperationSource | None = None
+
+    @property
+    def asking_run_id(self) -> RunId | None:
+        """The Run this call belongs to; a CodeRun's call belongs to its Context."""
+
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return None
+        return self.context.run_id
+
+    @property
+    def submission(self) -> CodeRunSubmission | None:
+        """The running code behind a CodeRun's call; None for a Step's."""
+
+        source = self.operation_origin
+        if not isinstance(source, CodeRunOperationSource):
+            return None
+        submission = self.context.snapshot().code_runs.running_submission(
+            source.claim_message_id
+        )
+        if submission is None:
+            raise PermissionError("The code that made this call has ended")
+        return submission
+
+    @property
+    def code_run_id(self) -> str | None:
+        """The CodeRun a message states as its source; None for a Step's."""
+
+        submission = self.submission
+        return None if submission is None else str(submission.code_run_id)
 
     @property
     def sender_endpoint_id(self) -> EndpointId:
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return context_endpoint_id(self.context.context_id)
         return self.context.snapshot().run(self.context.run_id).responsible_endpoint_id
 
     @property
-    def origin(self) -> CommunicationSource:
+    def origin(self) -> CommunicationSource | None:
+        """What a message states as its source.
+
+        A CodeRun's message states its CodeRun instead and has no origin.
+        """
+
+        if isinstance(self.operation_origin, CodeRunOperationSource):
+            return None
         if self.operation_origin is not None:
             if (
                 self.operation_origin.context_id,
@@ -524,6 +567,7 @@ class RunCommunicationOperations:
                     occurred_at=self.context.clock(),
                     reply_to=reply_to,
                     origin=self.origin,
+                    code_run_id=self.code_run_id,
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
                     alert=alert,
@@ -965,6 +1009,7 @@ class RunCommunicationOperations:
                     occurred_at=self.context.clock(),
                     reply_to=None,
                     origin=self.origin,
+                    code_run_id=self.code_run_id,
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=email_endpoint_id(intent.sender.address),

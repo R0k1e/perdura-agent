@@ -15,6 +15,7 @@ from perdura.abi.execution.agent_failure import (
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -164,8 +165,12 @@ def settle_interrupted_operation(
     if operation.phase is OperationPhase.REQUEST_COMMITTED:
         # A person may already have granted this call. Cancelling it as
         # "never started" would drop that decision. Dead sources are cancelled
-        # by recovery; a live goal resumes the same operation once.
-        if operation.authorization is not None:
+        # by recovery; a live goal resumes the same operation once. The code
+        # that made a CodeRun's call is gone with its process and is never
+        # run again, so that call ends here.
+        if operation.authorization is not None and not isinstance(
+            operation.origin, CodeRunOperationOrigin
+        ):
             return _NOTHING_TO_SETTLE
         return InterruptedOperationDecision(
             command=_not_started_command(operation, occurred_at=occurred_at),

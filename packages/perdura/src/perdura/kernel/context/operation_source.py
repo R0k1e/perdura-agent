@@ -72,6 +72,10 @@ def operation_source(
     raise ContextCommandRefused("This operation has no execution that can be asked")
 
 
+class CodeRunCancelled(ContextCommandRefused):
+    """A person or a new goal cancelled the code whose call asks."""
+
+
 def validate_live_operation_permission_origin(
     source: LiveOperationSource,
     current: ContextState,
@@ -138,11 +142,12 @@ def _require_live_code(
         ):
             return
         raise ContextCommandRefused("The code that made this call has ended")
+    if submission.cancel_reason is not None:
+        raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin
     if (
         claim.context_id != source.context_id
         or claim.goal_revision != queue.goal_revision.value
-        or submission.cancel_reason is not None
         or (
             require_interactive
             and request is not None

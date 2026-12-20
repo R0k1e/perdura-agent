@@ -1,6 +1,11 @@
 """A Context state whose running CodeRun made one recorded call."""
 
+from dataclasses import replace
+
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.infra.runtime.execution.run_owned_operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunId,
@@ -10,7 +15,12 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import MessageId, OperationId, RunId
+from perdura.primitive.identities import (
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+)
 
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.python_values import encoded_python_value
@@ -40,6 +50,29 @@ def code_call(
         with_running_code(boundary.state, run_id=executor.run_id), recorded
     )
     return recorded
+
+
+def code_executor(
+    boundary: NativeRunOperationBoundary,
+    name: str,
+    *,
+    operation_id: OperationId,
+    phase: OperationPhase = OperationPhase.REQUEST_COMMITTED,
+) -> RunOwnedOperationExecutor:
+    """The executor of one recorded call that a running CodeRun made."""
+
+    recorded = code_call(boundary, name, operation_id=operation_id, phase=phase)
+    return replace(
+        boundary.template,
+        contexts=boundary,
+        access=boundary,
+        commands=boundary,
+        origin_run_id=None,
+        origin_step_id=None,
+        operation_id=operation_id,
+        operation_origin=recorded.origin,
+        clock=lambda: OccurredAt(10),
+    )
 
 
 def with_operation(state: ContextState, record: NativeOperationRecord) -> ContextState:
