@@ -24,6 +24,7 @@ from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_host_operations import ContextHostOperations
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_provisioning import ContextProvisioningService
+from perdura.app.context_reference_delivery import ContextReferenceDelivery
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.app.personal_instance_administration import (
@@ -100,6 +101,7 @@ class ContextExecutionAuthorities:
     email_certificates: EmailCertificateAuthority
     filesystems: CurrentRunFilesystem
     filesystem: ContextRunFilesystem
+    references: ContextReferenceDelivery
     step_admission: ContextStepAdmission
     workspace_deletion: WorkspaceDeletionSlot
 
@@ -255,6 +257,9 @@ def compose_context_execution_authorities(
         ),
         lifecycle=agent_lifecycle,
     )
+    references = ContextReferenceDelivery(
+        exports=exports, inputs=ContextReferenceInputs(instance_root)
+    )
     return ContextExecutionAuthorities(
         access=access,
         operator=operator,
@@ -278,13 +283,13 @@ def compose_context_execution_authorities(
         ),
         filesystems=filesystems,
         filesystem=ContextRunFilesystem(memory, filesystems, coordinator),
+        references=references,
         step_admission=ContextStepAdmission(
             contexts=contexts,
             commands=commands,
             coordinator=coordinator,
             configurations=configurations,
-            exports=exports,
-            inputs=ContextReferenceInputs(instance_root),
+            references=references,
             deadline=deadline,
         ),
         workspace_deletion=workspace_deletion,

@@ -144,6 +144,7 @@ input passes to the next consumer and is never dropped.
 | A result consumed by a live `await` | No |
 | A delegated result nobody awaits | Wakes the delegator once |
 | Instructions revised by the creator | Yes |
+| A Skill activated or deactivated | Only within a running Step chain; the next inference's prompt holds the change |
 | Maintenance due | Starts a Maintenance inference |
 
 An inference claims every pending input atomically when it starts; input
@@ -160,11 +161,28 @@ CodeRun by its `r_` id. A message that arrives while code runs starts its own
 inference; running CodeRuns continue.
 
 One renderer builds every native inference's prompt from the Context's state
-snapshot, never from raw records: the fixed execution protocol as the system
-segment, the maintained standing context and history, the current state (the
-running CodeRuns with their titles, running times and written names, then the
-observed namespace), and the conversation tail, where the Agent's own notes
-interleave with the Channel's messages, followed by the claimed input.
+snapshot, never from raw records, in this order:
+
+1. the system segment: the execution protocol and the catalog of the calls its
+   code can make;
+2. the role, `me` with the content other Contexts delivered to it, and the
+   permissions;
+3. `AGENTS.md` and the active Skills, then the maintained standing context;
+4. the work history;
+5. the conversation tail, where the Agent's own notes interleave with the
+   Channel's messages, and the current state (the running CodeRuns with their
+   titles, running times and written names, the observed namespace, the Memory
+   Index and what Plugins contribute);
+6. the permissions granted so far, the time, the claimed input and the
+   memories its text recalls, then its images.
+
+A cache breakpoint follows each of parts 2, 3 and 4. Nothing that changes
+between two inferences without an edit, such as the time, stands before them.
+`ContextInferenceFacts` gathers what the snapshot does not hold, at the start
+of each inference. It asks the Context's file policy, which also checks every
+call, for the answers the permissions state. An image goes to a model that
+reads images; for another model the prompt says the image is not shown. Either
+way the message names its path under `me.agentdir`, where code opens it.
 
 A completion is classified once as EXECUTE, EXECUTE_FIRST_OF_MANY, NO_CALL,
 MALFORMED_CALL, CUT_AT_LIMIT or FILTERED. Markdown code blocks are text and

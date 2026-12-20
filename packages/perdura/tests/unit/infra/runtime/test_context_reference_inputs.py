@@ -52,6 +52,7 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_permission_rules import materialize_permission_rules
+from perdura.app.context_reference_delivery import ContextReferenceDelivery
 from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
     ContextRuntimeView,
@@ -343,8 +344,9 @@ async def test_live_and_pinned_inputs_keep_delivered_bytes_and_recheck_future_ac
             commands=Commands(contexts, coordinator),
             coordinator=coordinator,
             configurations=queries,
-            exports=exports,
-            inputs=ContextReferenceInputs(tmp_path),
+            references=ContextReferenceDelivery(
+                exports=exports, inputs=ContextReferenceInputs(tmp_path)
+            ),
             deadline=partial(create_local_deadline, 5),
         )
 

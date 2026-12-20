@@ -113,7 +113,14 @@ def build_data_plane_sections(
     append(
         AgentDataPlaneSectionKind.CONTEXT,
         "Me",
-        _render_me_section(plane),
+        "\n".join(
+            (
+                me_binding(
+                    "me.instructions", python_literal(plane.context.instructions)
+                ),
+                *me_binding_lines(plane),
+            )
+        ),
         SectionPlacement.DEFINITION,
     )
     # Instructions is a state section, the first of the state segment: a Skill
@@ -351,16 +358,14 @@ def _interrupted_call_lines(
     return lines
 
 
-def _render_me_section(plane: AgentDataPlane) -> str:
-    """Render each available Me binding with its registered meaning.
+def me_binding_lines(plane: AgentDataPlane) -> tuple[str, ...]:
+    """Each directory, delivered input and setting of ``me``, with its meaning.
 
     Directory values use the Agent's symbolic roots. Changes to these frozen
     lines travel as state deltas until the definition is rebuilt.
     """
 
-    lines = [
-        me_binding("me.instructions", python_literal(plane.context.instructions)),
-    ]
+    lines: list[str] = []
     filesystem = plane.filesystem
     if filesystem.workdir:
         lines.append(me_binding("me.workspace", "<workspace directory and cwd>"))
@@ -389,7 +394,7 @@ def _render_me_section(plane: AgentDataPlane) -> str:
                 "me.settings.user_timezone", python_literal(policy.user_timezone)
             )
         )
-    return "\n".join(lines)
+    return tuple(lines)
 
 
 def _subscription_line(
@@ -438,5 +443,6 @@ def _agent_path(path: str, plane: AgentDataPlane) -> str:
 
 __all__ = [
     "build_data_plane_sections",
+    "me_binding_lines",
     "render_data_plane_sections",
 ]

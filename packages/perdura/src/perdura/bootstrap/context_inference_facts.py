@@ -1,0 +1,346 @@
+"""Gather what one inference reads from outside its Context's own sections."""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+
+from anyio import to_thread
+from perdura.abi.execution.reference_input import StepReferenceInput
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, GrantExtent
+from perdura.abi.execution.workdir import attachment_absolute_path
+from perdura.abi.notice.agent_context import (
+    AgentDataPlane,
+    AgentDataPlaneContext,
+    AgentDataPlaneContribution,
+    AgentDataPlaneFilesystem,
+    SectionPlacement,
+    TimezonePolicy,
+)
+from perdura.abi.notice.message_transform import (
+    AgentVisibleMessageMemoryHit,
+    MediaRefBlock,
+)
+from perdura.abi.plugin.data_plane import HOST_DATA_PLANE_OWNER
+from perdura.abi.plugin.permission import (
+    FilesystemObjectExtent,
+    NetworkEndpointPermissionObject,
+    NetworkNamespace,
+    PermissionLevel,
+    PermissionObject,
+    PermissionRequirement,
+)
+from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
+from perdura.app.context_reference_delivery import version_delivery
+from perdura.app.plugin_host.code_run_tool_surface import (
+    code_run_capabilities,
+    code_run_tool_docs,
+)
+from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
+from perdura.bootstrap.context_source_checks import (
+    HostFileAuthority,
+    host_file_authority_held,
+)
+from perdura.infra.runtime.execution.attachment_materialization import (
+    materialize_context_attachments,
+)
+from perdura.infra.runtime.execution.data_plane_resolution import (
+    host_data_plane_declarations,
+    resolve_data_plane_content,
+)
+from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
+from perdura.kernel.communication.models import (
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.inference_prompt import InferenceFacts
+from perdura.kernel.memory.message_recall import recall_text_memory
+from perdura.kernel.run.models import RunRecord
+from perdura.primitive.identities import MessageId, OccurredAt
+
+# What a Provider reads as an image. Another file is named with its path, and
+# code opens it.
+_IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
+# A host no rule names: what the policy says of it, it says of any other.
+_ANY_HOST = "any-host.invalid"
+_MODULE_ORDER = ("workspace", "agents", "comms")
+
+
+def _verdict(
+    authority: HostFileAuthority, target: PermissionObject, level: PermissionLevel
+) -> str:
+    """The answer the check itself gives a call that needs ``target``."""
+
+    decision = authority.policy.resolve(
+        (PermissionRequirement(object=target, level=level),),
+        ownership=authority.compiled.ownership,
+    )
+    if decision.permits_effect:
+        return "allowed"
+    return "refused" if decision.denied else "needs approval"
+
+
+def permission_lines(authority: HostFileAuthority) -> tuple[str, ...]:
+    """What code may write, read and connect to, each asked of the check."""
+
+    def files(path: Path, level: PermissionLevel) -> str:
+        return _verdict(
+            authority,
+            authority.compiled.sources.object_at(
+                path, extent=FilesystemObjectExtent.DIRECTORY
+            ),
+            level,
+        )
+
+    root = Path(authority.filesystem.workdir.anchor)
+    home = authority.policy.home or Path.home()
+    folders = (
+        ("me.workspace", authority.filesystem.workdir),
+        ("me.agentdir", authority.filesystem.shared_root),
+        ("me.userdir", authority.filesystem.user_root),
+        ("any other folder", root),
+    )
+    write = "; ".join(
+        f"{name} {files(path, PermissionLevel.READ_WRITE)}" for name, path in folders
+    )
+    read = "; ".join(
+        f"{name} {files(path, PermissionLevel.READ)}"
+        for name, path in (
+            ("files on this computer", root),
+            ("key and credential files", home / ".ssh"),
+        )
+    )
+    network = _verdict(
+        authority,
+        NetworkEndpointPermissionObject(
+            instance_id=authority.policy.instance_id,
+            namespace=NetworkNamespace.TASK,
+            host=_ANY_HOST,
+            port=443,
+        ),
+        PermissionLevel.READ_WRITE,
+    )
+    return (f"# write: {write}", f"# read: {read}", f"# network: {network}")
+
+
+def _granted_line(entry: AlwaysAllowEntry) -> str:
+    below = " and what is under it" if entry.extent is GrantExtent.CONTAINING else ""
+    return f"# {entry.kind.value}: {entry.target}{below}"
+
+
+@dataclass(frozen=True)
+class ContextInferenceFacts:
+    """Read files, permissions, memory and deliveries as they are now."""
+
+    runtime: ContextPythonRuntimeFactory
+
+    async def __call__(
+        self,
+        state: ContextState,
+        run: RunRecord,
+        origin: ContextInferenceOrigin,
+        *,
+        anchor: MessageId | None,
+        maintenance: bool,
+        now: OccurredAt,
+    ) -> InferenceFacts:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            authority = await host_file_authority_held(runtime, state)
+            references = await runtime.authorities.references.deliver_held(
+                state, delivery=version_delivery
+            )
+        registry = runtime.configurations.runtime_for(authority.configuration).registry
+        tool_docs = code_run_tool_docs(registry, authority.configuration)
+        await to_thread.run_sync(
+            partial(
+                materialize_context_attachments,
+                state=state,
+                instance_root=runtime.instance_root,
+                context_id=state.record.context_id,
+                private_root=authority.filesystem.shared_root,
+                only_missing=True,
+            )
+        )
+        policy = authority.policy
+        plane = await self._plane(state, run, authority, references, tool_docs)
+        messages = () if maintenance else tuple(_input_messages(state, origin, anchor))
+        return InferenceFacts(
+            capabilities=code_run_capabilities(
+                registry, tool_docs, module_order=_MODULE_ORDER
+            ),
+            plane=plane,
+            permissions=permission_lines(authority),
+            granted=tuple(
+                _granted_line(entry)
+                for entry in dict.fromkeys(
+                    (
+                        *policy.lineage.always_allow,
+                        *policy.granted,
+                        *runtime.approval_grants.entries_for(
+                            str(policy.context_id), policy.goal_epoch
+                        ),
+                    )
+                )
+            ),
+            recalled=()
+            if maintenance
+            else await self._recalled(
+                run, _input_text(state, origin, messages), now=now
+            ),
+            media=tuple(self._images(state, authority, messages)),
+        )
+
+    async def _plane(
+        self,
+        state: ContextState,
+        run: RunRecord,
+        authority: HostFileAuthority,
+        references: tuple[StepReferenceInput, ...],
+        tool_docs: ToolDocsSnapshot,
+    ) -> AgentDataPlane:
+        """``me``, instruction files, Skills, memory index and Plugin content.
+
+        Subscriptions, names and history have their own entries in the
+        Context's sections, so they are not repeated here.
+        """
+
+        memory = self.runtime.memory
+        filesystem = authority.filesystem
+        registry = self.runtime.configurations.runtime_for(run.configuration).registry
+        await memory.binding(run)
+        content = await resolve_data_plane_content(
+            (
+                *host_data_plane_declarations(memory),
+                *registry.list_data_plane_surface_declarations(),
+            ),
+            context_shared_root=filesystem.shared_root,
+            run_workdir_root=filesystem.workdir,
+            context_id=state.record.context_id,
+            run_id=run.invocation.run_id,
+            continued_by=lambda path: f"open({path!r}).read()",
+        )
+        return AgentDataPlane(
+            context=AgentDataPlaneContext(
+                context_id=state.record.context_id,
+                instructions=state.record.instructions,
+                reference_inputs=references,
+            ),
+            filesystem=AgentDataPlaneFilesystem(
+                workdir=str(filesystem.workdir),
+                shared=str(filesystem.shared_root),
+                user_root=str(filesystem.user_root),
+            ),
+            contributions=(
+                AgentDataPlaneContribution(
+                    kind="execution_boundary",
+                    title="Execution Boundary",
+                    owner=HOST_DATA_PLANE_OWNER,
+                    body=agent_boundary_notice(authority.boundary),
+                    source="host-runtime",
+                    scope="run",
+                    placement=SectionPlacement.DEFINITION,
+                ),
+                *content.contributions,
+            ),
+            skills=self.runtime.capabilities.active_skills(
+                run=run, tool_docs=tool_docs
+            ),
+            timezone_policy=TimezonePolicy(
+                user_timezone=authority.configuration.settings.user_timezone
+            ),
+        )
+
+    async def _recalled(
+        self, run: RunRecord, text: str, *, now: OccurredAt
+    ) -> tuple[AgentVisibleMessageMemoryHit, ...]:
+        memory = self.runtime.memory.bound(
+            context_id=run.invocation.context_id, run_id=run.invocation.run_id
+        )
+        if memory is None:
+            return ()
+        return await recall_text_memory(
+            text,
+            runtimes=memory.runtimes,
+            policy=memory.recall_policy,
+            now=datetime.fromtimestamp(float(now), UTC),
+        )
+
+    def _images(
+        self,
+        state: ContextState,
+        authority: HostFileAuthority,
+        messages: tuple[PostedCommunicationMessage, ...],
+    ) -> Iterator[MediaRefBlock]:
+        stored = self.runtime.authorities.resources(state.record.context_id)
+        for message in messages:
+            for attachment in message.attachments:
+                record = state.resources.get(attachment.resource_id)
+                if record is None or str(record.media_type) not in _IMAGE_TYPES:
+                    continue
+                yield MediaRefBlock(
+                    path=stored.materialize_path(attachment.resource_id),
+                    filename=attachment.name,
+                    media_type=str(record.media_type),
+                    sha256=str(record.digest),
+                    source_path=str(
+                        attachment_absolute_path(
+                            authority.filesystem.shared_root,
+                            str(attachment.resource_id),
+                            attachment.name,
+                        )
+                    ),
+                    resource_id=str(attachment.resource_id),
+                )
+
+
+def _input_messages(
+    state: ContextState, origin: ContextInferenceOrigin, anchor: MessageId | None
+) -> Iterator[PostedCommunicationMessage]:
+    """The message this inference answers, and the one it took as input.
+
+    Code's settlement brings the conversation it answers with it, so the
+    message stays the subject until the conversation ends.
+    """
+
+    for message_id in dict.fromkeys((anchor, origin.input_message_id)):
+        if message_id is None:
+            continue
+        message = message_by_id(state.communication, message_id)
+        if message is not None:
+            yield message
+
+
+def _input_text(
+    state: ContextState,
+    origin: ContextInferenceOrigin,
+    messages: tuple[PostedCommunicationMessage, ...],
+) -> str:
+    """What the input says, in its author's words."""
+
+    said = [
+        message.content.text
+        for message in messages
+        if isinstance(message.content, TextMessageContent)
+    ]
+    if said:
+        return said[0]
+    if state.is_opening_input(origin.input_message_id):
+        return state.record.instructions
+    if not state.inbox.has_frame(origin.input_message_id):
+        return ""
+    payload = state.inbox.frame(origin.input_message_id).payload
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("text", "content"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+__all__ = ["ContextInferenceFacts", "permission_lines"]

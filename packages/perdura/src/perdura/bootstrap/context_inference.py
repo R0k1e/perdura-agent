@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.ownership import contribution_owner_chain
@@ -40,6 +41,7 @@ from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.inference_prompt import (
     ChangedSource,
+    InferenceFacts,
     render_inference_prompt,
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
@@ -149,6 +151,21 @@ class RunNamingInference:
         )
 
 
+class GatherInferenceFacts(Protocol):
+    """Read what one inference needs from outside its Context's sections."""
+
+    async def __call__(
+        self,
+        state: ContextState,
+        run: RunRecord,
+        origin: ContextInferenceOrigin,
+        *,
+        anchor: MessageId | None,
+        maintenance: bool,
+        now: OccurredAt,
+    ) -> InferenceFacts: ...
+
+
 # Characters per token when a request's size is judged before it is sent.
 _CHARS_PER_TOKEN = 3
 
@@ -181,6 +198,7 @@ class ContextCodeInferenceExecutor:
     execution: StepExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
+    facts: GatherInferenceFacts
     state_access: CodeRunStateAccess | None = None
 
     async def __call__(
@@ -240,6 +258,7 @@ class ContextCodeInferenceExecutor:
             if state.record.layer is AgentRole.PERSONAL and not maintenance
             else ()
         )
+        now = self.clock()
         rendered = render_inference_prompt(
             state,
             run,
@@ -247,9 +266,12 @@ class ContextCodeInferenceExecutor:
             conversation_anchor=anchor,
             maintenance=maintenance,
             workspaces=workspaces,
-            now=self.clock(),
+            now=now,
             budget_chars=_budget_chars(configured, model_id),
             changed_sources=await self.changed_sources(state) if maintenance else (),
+            facts=await self.facts(
+                state, run, origin, anchor=anchor, maintenance=maintenance, now=now
+            ),
         )
         if rendered.omitted and state.context_sections.wants_budget_request():
             await request_maintenance(

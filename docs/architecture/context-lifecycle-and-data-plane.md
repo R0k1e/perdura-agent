@@ -117,11 +117,15 @@ or synthetic tool row.
 
 | Section | Content | Edited by | Takes effect | Cache |
 | --- | --- | --- | --- | --- |
-| T1 system | Role, execution protocol, tool contracts, permissions | The Runtime only | -- | Boundary 1 |
+| T1 system | Execution protocol and tool contracts; then role, `me`, and permissions | The Runtime only | -- | Boundary 1 |
 | T2 standing | First the Context's instructions (read-only, revised by the creator); then lasting facts, decisions and conventions | The Agent, in Maintenance | When Maintenance publishes | Boundary 2 |
 | T3 history | Work history the Agent wrote | The Agent, in Maintenance | When Maintenance publishes | Boundary 3 |
 | Tail | Raw messages, code and settlements since the last Maintenance, in arrival order | The Agent, any time: prune, fold, replace | The next inference | Volatile |
 | Current state | Inbox, WorkItems, running code, variable observation, and Personal's Workspace directory | The Agent, any time: hide or rewrite entries | The next inference | Volatile |
+
+The declared `AGENTS.md` entries and the active Skills stand at the head of T2.
+They are read from their files at each inference and are not entries of
+`me.context`.
 
 Every section but T1 is the Agent's to edit. The Runtime writes no summary of
 its own: the native runtime has no code-history summary and no Compression
@@ -135,8 +139,7 @@ The current state section carries, besides the Inbox and the Agent's open
 WorkItems: the running code, one row per CodeRun with its id, the `title` the
 model gave it, how long it has run, what it is waiting on (an Operation, a
 message or a WorkItem) and the top-level names it writes; the variable
-observation below; the declared `AGENTS.md` entries, active Skills and the
-Memory Index; and, for Personal, the Workspace directory, one row per
+observation below; the Memory Index; and, for Personal, the Workspace directory, one row per
 workspace with its name, instructions, status (idle, inferring, running code,
 waiting for the user, paused) and its open delegations, each with the phase
 and latest progress line of its WorkItem. A row is read from that Workspace's
