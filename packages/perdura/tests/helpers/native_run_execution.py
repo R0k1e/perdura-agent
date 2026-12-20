@@ -52,7 +52,7 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     build_context_filesystem_projection,
 )
-from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
     DashboardAssemblyFacts,
@@ -93,6 +93,9 @@ class NativeExecutionConfigurationChecks:
         state = await self.contexts.snapshot(context_id)
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise PermissionError("Context is closed to new execution")
+
+    async def prepare_configuration(self, configuration: ResolvedContext) -> None:
+        """This fixture's runtime loads no Plugin package."""
 
     async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy:
         if state.record.context_id != self.owner:

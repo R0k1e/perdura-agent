@@ -116,6 +116,9 @@ class ContextState(BaseModel):
     conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
     steps: tuple[StepProjection, ...] = ()
+    # Configurations a Run had before its Builtins followed a new release. The
+    # facts recorded until then still name them.
+    superseded_run_configurations: tuple[ResolvedContext, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.
     namespace_head: NamespaceLineageEntry | None = None
@@ -174,7 +177,39 @@ class ContextState(BaseModel):
         return self.runs[position]
 
     def run_configurations(self) -> tuple[ResolvedContext, ...]:
-        return _INDEXES.of(self, lambda: _index(self)).configurations
+        """Every configuration a recorded fact of this Context names."""
+
+        named = _INDEXES.of(self, lambda: _index(self)).configurations
+        if not self.superseded_run_configurations:
+            return named
+        return _distinct((*self.superseded_run_configurations, *named))
+
+    def with_run_configurations(
+        self, configurations: Mapping[RunId, ResolvedContext]
+    ) -> ContextState:
+        """Replace some Runs' configurations and keep the ones facts name."""
+
+        recorded = self.run_configurations()
+        runs = tuple(
+            run
+            if (configuration := configurations.get(run.invocation.run_id)) is None
+            else run.model_copy(update={"configuration": configuration})
+            for run in self.runs
+        )
+        current = {
+            configuration_ref(config).sha256
+            for config in _distinct_configurations(runs)
+        }
+        return self.model_copy(
+            update={
+                "runs": runs,
+                "superseded_run_configurations": tuple(
+                    config
+                    for config in recorded
+                    if configuration_ref(config).sha256 not in current
+                ),
+            }
+        )
 
     def prepare_execution_indexes(self) -> None:
         """Build indexes of recovered state before the Context starts accepting commands."""
@@ -1092,13 +1127,18 @@ def _distinct_configurations(
     runs: tuple[RunRecord, ...],
 ) -> tuple[ResolvedContext, ...]:
     distinct: dict[str, ResolvedContext] = {}
-    for run in runs:
-        config = run.configuration
+    for config in configurations:
         distinct.setdefault(configuration_ref(config).sha256, config)
     return tuple(distinct.values())
 
 
 def _held_steps(state: ContextState) -> tuple[StepProjection, ...]:
+) -> tuple[ResolvedContext, ...]:
+    return _distinct(run.configuration for run in runs)
+
+
+def _distinct(
+    configurations: Iterable[ResolvedContext],
     """The Steps this value holds: all of them, or only current ones."""
     return state.__dict__["steps"]
 

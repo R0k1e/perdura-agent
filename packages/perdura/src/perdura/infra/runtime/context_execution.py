@@ -105,6 +105,7 @@ from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
@@ -181,6 +182,7 @@ from perdura.kernel.run.failure import (
     InferenceRequestFailed,
     RunFailure,
     RunFailureClaimOrigin,
+    RunPluginsUnavailable,
 )
 from perdura.kernel.run.fault_policy import (
     RunChildFaultStage,
@@ -261,6 +263,8 @@ class ExecutionConfigurations(Protocol):
     async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy: ...
 
     async def require_context_access(self, context_id: ContextId) -> None: ...
+
+    async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
 
 
 class RunRuntimeFactory(Protocol):
@@ -831,6 +835,16 @@ class ContextRunLoop:
                 self._admission_scope = None
         return not self._stopping
 
+    async def _prepare_plugins(self, run: RunRecord) -> None:
+        """Load the Plugins this Run is pinned to, or state why it cannot go on."""
+
+        try:
+            await self._configurations.prepare_configuration(run.configuration)
+        except (LookupError, ValueError) as error:
+            raise RunPluginsUnavailable(
+                f"The Plugins of this Run could not be loaded: {error}"
+            ) from error
+
     async def _start(self, run: RunRecord) -> None:
         if not await self._require_admission():
             return
@@ -1115,6 +1129,7 @@ class ContextRunLoop:
             step = state.active_step(run.invocation.run_id)
             if step is None:
                 raise ValueError("Dispatch requires an actual committed active Step")
+            await self._prepare_plugins(run)
             # An operator may edit this Context's declarations while the Step
             # is being prepared. Its File policy is frozen from the same
             # snapshot as the Step, so a concurrent edit is prepared again from
@@ -1438,6 +1453,11 @@ class ContextRunLoop:
             return None
         if not mutating:
             queued = tuple(run for run in state.runs if run.phase is RunPhase.QUEUED)
+                try:
+                    await self._prepare_plugins(selected)
+                except RunPluginsUnavailable as error:
+                    await self._fail(selected, error)
+                    return None
             if queued:
                 if len(queued) != 1:
                     raise ValueError("A Context admits one execution at a time")
@@ -1476,6 +1496,7 @@ class ContextRunLoop:
             return None
         run = mutating[0]
         if run.phase is RunPhase.CANCELLING:
+            await self._prepare_plugins(run)
             return await self._escalate_if_due(run)
         if run.phase is RunPhase.PAUSING:
             return None

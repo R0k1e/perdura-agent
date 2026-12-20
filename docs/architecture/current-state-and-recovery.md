@@ -106,10 +106,14 @@ processor for each Context that needs an upgrade. The Command replaces local
 Builtin pins and retags compatible declarations of local or inherited
 configuration with unchanged values, removals and credential admissions,
 including their verified secret revisions. A closing or closed Context keeps
-its close-cascade revision. History, Messages, executions,
-permissions and Context identity are unchanged. It needs no quiescence: it
-changes declarations only, each claimed CodeRun executes the configuration it
-was claimed with, and nothing is resident yet. A configuration the shipped Builtin does not
+its close-cascade revision. History, Messages, settled executions,
+permissions and Context identity are unchanged. The Command also gives each
+unfinished Run the Builtins this Host ships, in its saved configuration, and
+releases one the Host no longer ships unless an active Skill of the Run needs
+it; third-party Plugins of the Run keep their exact pin. The configuration a
+recorded fact names stays stored, so history reads back as it was written. It
+needs no quiescence: nothing is resident yet, and each claimed CodeRun executes
+the configuration it was claimed with. A configuration the shipped Builtin does not
 accept unchanged keeps its pin and records a `context.builtin_pin_retained`
 diagnostic for the person to resolve through ordinary Plugin edits; the
 Context still opens. The next start finds nothing to change.
@@ -126,6 +130,9 @@ Builtin or a refused package never locks a Context. A Catalog pin whose name the
 Catalog holds only at another version stays a loud
 `definition_pin_unavailable`, because re-admitting the exact package recovers
 it.
+
+A Run whose Plugins still cannot be loaded ends with that cause before its next
+Step or model request. The Agent stays open and answers its next message.
 
 An owner that still fails to open is quarantined until Host restart. The first
 failure is logged once with its traceback; the `context.owner_failed`
