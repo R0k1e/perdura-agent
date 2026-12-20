@@ -38,7 +38,6 @@ from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.effect import ToolEffect
-from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.sandbox.read_capture import capture_file_read
 from perdura.infra.runtime.sandbox.step_verdict import RecordedStepVerdict
 from perdura.infra.runtime.sandbox.syscall_bus import (
@@ -319,6 +318,12 @@ class SandboxSubprocessResources:
 
     Importing a module opens files here, and none of them is a source an
     Agent's conclusion rests on.
+    """
+    owns_plugin_file: Callable[[str], bool] | None = None
+    """Whether a path belongs to a loaded Plugin package; bound with the tools.
+
+    This module starts before a temporary directory can be written, which the
+    package loader needs, so the loader is not imported here.
     """
     _capture_suppression: ContextVar[bool] = field(
         default_factory=lambda: ContextVar(
@@ -952,7 +957,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
                 path == root or path.startswith(root + os.sep)
                 for root in self.runtime_code_roots
             )
-            and not PLUGIN_MODULE_LOADER.owns_file(path)
+            and not (self.owns_plugin_file is not None and self.owns_plugin_file(path))
         )
 
     def take_source_reads(self) -> CapturedSourceReads | None:

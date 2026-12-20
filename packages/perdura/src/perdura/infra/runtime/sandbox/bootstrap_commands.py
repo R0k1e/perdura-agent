@@ -883,6 +883,7 @@ def build_tools(
     set_sandbox_ctx(setter_spec, bus)
     set_tool_invoker(invoke_visible_tool_async)
     HANDLE_CLASS_REGISTRY.bind_resolver(PLUGIN_MODULE_LOADER.resolve)
+    ctx.owns_plugin_file = PLUGIN_MODULE_LOADER.owns_file
     bind_declared_handle_loader(load_declared_handle_class)
     flat: list[ToolRuntime] = []
     groups: dict[str, list[ToolRuntime]] = {}
