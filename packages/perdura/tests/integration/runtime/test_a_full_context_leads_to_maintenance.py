@@ -52,6 +52,10 @@ _OVERFLOW = ProviderRefusal(
 )
 _MAINTENANCE = "This inference is Maintenance"
 _JOB = "Write the eight chapters"
+# Tokens that hold the prompt and several chapters, and never all eight.
+_WINDOW = 15_000
+# The characters the Runtime counts for one token of the window.
+_CHARS_PER_TOKEN = 3
 
 
 def _texts(payload: object) -> list[str]:
@@ -93,6 +97,7 @@ class _Writer(QueuedInferenceServer):
         self.job_id = ""
         self.channel = ""
         self.pause_at: int | None = None
+        self.paused_at_kind = ""
         self.paused = threading.Event()
         self.released = threading.Event()
         self.kinds: list[str] = []
@@ -131,6 +136,7 @@ class _Writer(QueuedInferenceServer):
             self.finished = True
             return "All chapters are written."
         if self.written == self.pause_at:
+            self.paused_at_kind = self.kinds[-1]
             self.paused.set()
             assert self.released.wait(60.0)
         self.written += 1
@@ -209,7 +215,7 @@ async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
     tmp_path: Path,
 ) -> None:
     with _Writer(chapters=8, output=3900) as server:
-        state = await _write_chapters(tmp_path, server, window=10_000)
+        state = await _write_chapters(tmp_path, server, window=_WINDOW)
         assert {run.phase for run in state.runs} == {RunPhase.SUCCEEDED}, state.runs
         assert _chapters(state) == [f"Chapter {n}" for n in range(1, 9)]
         assert RunPhase.SUCCEEDED in _maintenance_runs(state)
@@ -225,7 +231,15 @@ async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
             assert server.kinds[index - 1] == "maintenance"
             assert server.job_id in _input(server.received_payloads[index])
             assert "Chapters written" in _texts(server.received_payloads[index])[1]
-        assert max(_size(payload) for payload in server.received_payloads) <= 30_000
+            # It has the whole prompt: the protocol, the calls and the Agent.
+            system, stable = _texts(server.received_payloads[index])[:2]
+            first_system, first_stable = _texts(server.received_payloads[0])[:2]
+            assert system == first_system
+            assert stable.split("\n\n[")[:3] == first_stable.split("\n\n[")[:3]
+        # Room for several chapters, so a full context is what work fills.
+        assert server.kinds[:3] == ["first chapter", "chapter", "chapter"]
+        sizes = [_size(payload) for payload in server.received_payloads]
+        assert max(sizes) <= _WINDOW * _CHARS_PER_TOKEN
 
 
 async def test_a_request_refused_for_its_size_leads_to_maintenance(
@@ -279,8 +293,11 @@ async def test_a_message_sent_while_the_context_fills_is_answered(
     with _Writer(chapters=8, output=3900) as server:
         server.pause_at = 2
         state = await _write_chapters(
-            tmp_path, server, window=10_000, late="Thank you so far"
+            tmp_path, server, window=_WINDOW, late="Thank you so far"
         )
         assert {run.phase for run in state.runs} == {RunPhase.SUCCEEDED}, state.runs
         assert _chapters(state) == [f"Chapter {n}" for n in range(1, 9)]
         assert server.kinds.count("message") == 1
+        # It arrived while the inference that ran full was still writing.
+        assert server.paused_at_kind == "chapter"
+        assert server.kinds.index("maintenance") > 2

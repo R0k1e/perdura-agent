@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from loguru import logger
@@ -40,6 +40,7 @@ from perdura.app.code_tool_loop import (
     render_code_tool_result,
     render_rejected_answer,
 )
+from perdura.app.inference_prompt_record import record_inference_prompt
 from perdura.infra.runtime.execution.step_decision_provider import (
     snapshot_request_kwargs,
     to_llm_message,
@@ -54,6 +55,7 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_provider_message import (
     replayed_call_text,
 )
+from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.profile_config import RetryConfig
 from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
@@ -122,13 +124,16 @@ def _code_tool() -> dict[str, object]:
 
 
 def _sent_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
-    """The characters messages add to a request: their text and call arguments."""
+    """The characters messages add to a request: text, images and call arguments."""
 
     return sum(
         (
             len(message.content)
             if isinstance(message.content, str)
-            else sum(len(str(block.get("text", ""))) for block in message.content)
+            else sum(
+                len(str(block["text"])) if "text" in block else MEDIA_CHARS
+                for block in message.content
+            )
         )
         + sum(len(replayed_call_text(call)) for call in message.tool_calls)
         for message in messages
@@ -167,6 +172,8 @@ class RegistryCodeInference:
     writer: CodeSubmissionWriter
     reader: CodeSubmissionReader
     clock: Callable[[], OccurredAt]
+    # Masked in the record each request leaves.
+    secret_values: Callable[[], Mapping[str, str]]
     retry: RetryConfig = field(default_factory=RetryConfig)
     # Reads the CodeRun queue for the tool window; absent, a code call ends
     # the inference.
@@ -236,6 +243,21 @@ class RegistryCodeInference:
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
                 requested_at = self.clock()
+                if inference_origin is not None:
+                    await record_inference_prompt(
+                        self.writer,
+                        context_id=self.context_id,
+                        run_id=inference_origin.run_id,
+                        inference_id=inference_id,
+                        turn=turn,
+                        maintenance=maintenance,
+                        model_id=model_id,
+                        messages=messages,
+                        tools=[code_tool] if offered else (),
+                        secret_values=self.secret_values(),
+                        requested_at=requested_at,
+                        deadline=admission_deadline(),
+                    )
                 try:
                     result = await service.complete(
                         messages,

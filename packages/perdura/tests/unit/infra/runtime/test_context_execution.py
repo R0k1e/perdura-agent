@@ -66,6 +66,7 @@ from perdura.app.context_actor_access import (
 )
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_export_reads import ContextExportReads
+from perdura.app.context_reference_delivery import ContextReferenceDelivery
 from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import context_filesystem_roots
@@ -2460,10 +2461,12 @@ async def test_step_admission_includes_input_committed_after_candidate_planning(
             commands=opened.commands,
             coordinator=opened.coordinator,
             configurations=opened.configurations,
-            exports=ContextExportReads(
-                port=SourceReads(), coordinator=opened.coordinator
+            references=ContextReferenceDelivery(
+                exports=ContextExportReads(
+                    port=SourceReads(), coordinator=opened.coordinator
+                ),
+                inputs=ContextReferenceInputs(tmp_path),
             ),
-            inputs=ContextReferenceInputs(tmp_path),
             deadline=lambda: create_local_deadline(5),
         )
         candidate_ready = anyio.Event()

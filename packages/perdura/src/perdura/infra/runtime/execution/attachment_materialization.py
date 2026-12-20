@@ -29,6 +29,7 @@ def materialize_context_attachments(
     instance_root: Path,
     context_id: ContextId,
     private_root: Path,
+    only_missing: bool = False,
 ) -> None:
     """Ensure every committed attachment for one Context is present privately.
 
@@ -38,7 +39,8 @@ def materialize_context_attachments(
     ``<private_root>/attachments/<resource_id>/<name>``. Idempotent: an
     unchanged file is left untouched. Communication attachments without a
     registered resource are skipped while their state is incomplete. A declared
-    input must already have its registered resource.
+    input must already have its registered resource. ``only_missing`` writes
+    the files that are not there and reads none that are.
     """
 
     if state.record.context_id != context_id:
@@ -66,7 +68,7 @@ def materialize_context_attachments(
         target = attachment_absolute_path(
             resolved_private_root, str(attachment.resource_id), attachment.name
         )
-        if target in materialized:
+        if target in materialized or (only_missing and target.is_file()):
             continue
         record = state.resources.get(attachment.resource_id)
         if record is None:

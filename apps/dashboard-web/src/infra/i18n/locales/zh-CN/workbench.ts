@@ -2,6 +2,12 @@ import type { CatalogShape } from "@/infra/i18n/catalog";
 import { workbench } from "@/infra/i18n/domains/workbench";
 
 export const zhCNWorkbench = {
+  inferenceRequest: {
+    turn: "第 {number} 次请求",
+    naming: "命名请求",
+    none: "这次推理没有记录请求。",
+    earlier: "加载更早的请求",
+  },
   codeRun: {
     heading: "代码运行",
     previous: "上一次代码运行",

@@ -6,6 +6,7 @@ own setting is, also once the request goes on after its context was full. The
 next request runs under the Instance's setting again.
 """
 
+import json
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -79,6 +80,14 @@ async def _settled(host: LaneHost, context_id: str, count: int) -> str | None:
     return ended.value_excerpt
 
 
+def _states_refused(payload: object) -> bool:
+    """Whether the request tells the model its code may not write its folder."""
+
+    text = json.dumps(payload)
+    stated = text[text.index("# write: ") :].partition("\\n")[0]
+    return "me.workspace allowed" not in stated
+
+
 async def _request(
     host: LaneHost, folder: Path, instance_sandbox: str, requested: SandboxMode | None
 ) -> str:
@@ -150,7 +159,7 @@ async def test_the_sandbox_of_a_request_bounds_its_code(
                 execute_python_turn("Again.", _write("later.txt")),
                 "Noted.",
             ),
-        ),
+        ) as inference,
         open_lane_host(root) as host,
     ):
         context_id = await _request(host, folder, instance_sandbox, requested)
@@ -159,6 +168,13 @@ async def test_the_sandbox_of_a_request_bounds_its_code(
         await post_directed_message(host, context_id, "Write another file")
         assert await _settled(host, context_id, 2) == str(later_refused)
         assert (folder / "later.txt").exists() is not later_refused
+        # Each request states what its own code met.
+        assert [_states_refused(item) for item in inference.received_payloads] == [
+            refused,
+            refused,
+            later_refused,
+            later_refused,
+        ]
 
 
 @pytest.mark.parametrize(
@@ -189,7 +205,7 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
                 execute_python_turn("Go on.", _write("continued.txt")),
                 "Noted.",
             ),
-        ),
+        ) as inference,
         open_lane_host(root) as host,
     ):
         context_id = await _request(host, folder, instance_sandbox, requested)
@@ -208,3 +224,4 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
         assert continued == str(refused)
         assert (folder / "first.txt").exists() is not refused
         assert (folder / "continued.txt").exists() is not refused
+        assert _states_refused(inference.received_payloads[3]) is refused

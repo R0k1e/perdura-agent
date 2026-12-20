@@ -325,7 +325,7 @@ def render_agent_visible_message_sections(
         meta=_render_meta_comment(message, coordinates={}),
         data="\n".join(body_lines),
         guide="\n".join(render_guide_lines(message.guide)),
-        memory="\n".join(_render_memory_lines(message.memory)),
+        memory="\n".join(render_memory_lines(message.memory)),
     )
 
 
@@ -482,7 +482,7 @@ def _render_mailbox_item(
         lines.append(f"# error={error}")
     lines.extend(gist.guide)
     lines.extend(render_guide_lines(message.guide))
-    lines.extend(_render_memory_lines(message.memory))
+    lines.extend(render_memory_lines(message.memory))
     return "\n".join(lines)
 
 
@@ -537,7 +537,7 @@ def render_guide_lines(values: tuple[str, ...] | tuple[JsonObject, ...]) -> list
     ]
 
 
-def _render_memory_lines(
+def render_memory_lines(
     hits: tuple[AgentVisibleMessageMemoryHit, ...],
 ) -> list[str]:
     if not hits:

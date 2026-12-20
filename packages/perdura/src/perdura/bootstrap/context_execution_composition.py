@@ -26,6 +26,7 @@ from perdura.app.workspace_result_delivery import WorkspaceResultDelivery
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
+from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_run_completion import CompleteContextRun
 from perdura.infra.persistence.context.layout import context_plugin_data_root
@@ -283,6 +284,7 @@ def compose_context_execution_supervisor(
                 execution=bootstrap.runtime.step_execution,
                 workspace_routes=code_runtime_factory.workspace_routes,
                 changed_sources=code_runtime_factory.changed_sources,
+                facts=ContextInferenceFacts(python_runtime),
                 state_access=context_actors,
             )
             if runs_inferences

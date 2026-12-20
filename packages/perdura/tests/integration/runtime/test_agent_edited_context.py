@@ -535,6 +535,10 @@ async def test_cached_prefixes_change_only_when_maintenance_publishes(
     assert by_turn["next"]["t2_same"] and by_turn["next"]["t3_same"]
 
 
+# Tokens that hold the protocol and the tool catalog, and little of a tail.
+_SMALL_WINDOW = 10_500
+
+
 @pytest.mark.anyio
 async def test_an_over_budget_context_completes_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -556,7 +560,7 @@ async def test_an_over_budget_context_completes_maintenance(
         )
     ) as inference:
         await write_scripted_models(
-            tmp_path, inference.port, (ScriptedModel(context_window=3000),)
+            tmp_path, inference.port, (ScriptedModel(context_window=_SMALL_WINDOW),)
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -606,7 +610,7 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
         # The same conversation under a small window: Maintenance cannot show
         # all of it on one page.
         await write_scripted_models(
-            tmp_path, inference.port, (ScriptedModel(context_window=3000),)
+            tmp_path, inference.port, (ScriptedModel(context_window=_SMALL_WINDOW),)
         )
         inference.load(
             (

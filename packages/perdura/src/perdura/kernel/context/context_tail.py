@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.workdir import attachment_relative_path
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
@@ -91,7 +92,10 @@ def message_entry(
     if posted.reply_to is not None:
         head += f", replying to {posted.reply_to}"
     if posted.attachments:
-        head += f", {len(posted.attachments)} attachment(s)"
+        head += ", attached " + ", ".join(
+            f"me.agentdir / {attachment_relative_path(str(item.resource_id), item.name)!r}"
+            for item in posted.attachments
+        )
     return ContextEntry(
         id=fact_entry_id(MESSAGE_KIND, str(posted.message_id)),
         kind=MESSAGE_KIND,

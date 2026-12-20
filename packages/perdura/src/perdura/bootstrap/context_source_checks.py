@@ -48,9 +48,14 @@ from perdura.infra.runtime.source_reconciliation import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.source_basis import entry_reads, maintained_entries
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import ChangedSource
+from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    with_run_security,
+)
 from perdura.primitive.identities import ContextId
 
 
@@ -122,6 +127,65 @@ def page_reader(
 
 
 @dataclass(frozen=True)
+class HostFileAuthority:
+    """What this Context's code may reach, as its calls are checked."""
+
+    policy: CurrentFilePolicy
+    configuration: ResolvedContext
+    filesystem: ContextFilesystemProjection
+    boundary: ResolvedProcessBoundary
+    compiled: CompiledRunSandboxProfile
+    constructor_roots: tuple[Path, ...]
+
+
+async def host_file_authority_held(
+    runtime: ContextPythonRuntimeFactory,
+    state: ContextState,
+    *,
+    security: RunSecurityOverrides | None = None,
+) -> HostFileAuthority:
+    """Read the Context's current file authority without its process.
+
+    ``security`` holds the flags of the request whose code it is read for.
+    The caller holds the admission coordinator.
+    """
+
+    root = runtime.instance_root
+    context_id = state.record.context_id
+    runtime_root = context_runtime_root(root, context_id)
+    environment_root = context_environment_root(root, context_id)
+    media_inputs_root = context_media_inputs_root(root, context_id)
+    policy = with_run_security(
+        await runtime.configurations.runtime_file_policy(state), security or {}
+    )
+    configuration = await runtime.configurations.configuration_for_held(state)
+    filesystem = runtime.authorities.filesystems.context_projection_held(configuration)
+    boundary = resolve_boundary_for_mode(
+        runtime.process_boundary, policy.lineage.sandbox
+    )
+    return HostFileAuthority(
+        policy=policy,
+        configuration=configuration,
+        filesystem=filesystem,
+        boundary=boundary,
+        compiled=runtime.profile.compile_for_owner(
+            policy=policy,
+            configuration=configuration,
+            projection=filesystem,
+            runtime_root=runtime_root,
+            environment_root=environment_root,
+            media_inputs_root=media_inputs_root,
+            constructor_private_tmp=False,
+            runtime_ipc_root=None,
+            isolation_released=boundary.isolation_released,
+            publication_only=False,
+            constructs_process_home=False,
+        ),
+        constructor_roots=(runtime_root, environment_root, media_inputs_root),
+    )
+
+
+@dataclass(frozen=True)
 class HostContextFiles:
     """One Context's files and network, as the Host reaches them without its process."""
 
@@ -183,40 +247,17 @@ async def host_context_files(
 ) -> HostContextFiles:
     """Open this Context's files and network from the Host, without its process."""
 
-    root = runtime.instance_root
-    constructor_roots = (
-        context_runtime_root(root, context_id),
-        context_environment_root(root, context_id),
-        context_media_inputs_root(root, context_id),
-    )
     async with runtime.coordinator.hold():
-        state = await runtime.contexts.current(context_id)
-        policy = await runtime.configurations.runtime_file_policy(state)
-        configuration = await runtime.configurations.configuration_for_held(state)
-        filesystem = runtime.authorities.filesystems.context_projection_held(
-            configuration
+        authority = await host_file_authority_held(
+            runtime, await runtime.contexts.current(context_id)
         )
-        boundary = resolve_boundary_for_mode(
-            runtime.process_boundary, policy.lineage.sandbox
-        )
-        compiled = runtime.profile.compile_for_owner(
-            policy=policy,
-            configuration=configuration,
-            projection=filesystem,
-            runtime_root=constructor_roots[0],
-            environment_root=constructor_roots[1],
-            media_inputs_root=constructor_roots[2],
-            constructor_private_tmp=False,
-            runtime_ipc_root=None,
-            isolation_released=boundary.isolation_released,
-            publication_only=False,
-            constructs_process_home=False,
-        )
+        policy, filesystem = authority.policy, authority.filesystem
+        compiled = authority.compiled
         network = context_task_network(
             runtime,
             policy=policy,
             filesystem=filesystem,
-            boundary=boundary,
+            boundary=authority.boundary,
             dotenv=capture_startup_task_dotenv(
                 policy=policy, filesystem=filesystem, storage_profile=compiled.profile
             ),
@@ -225,9 +266,9 @@ async def host_context_files(
         policy,
         filesystem,
         compiled,
-        constructor_roots,
+        authority.constructor_roots,
         network,
-        configuration.settings.user_timezone,
+        authority.configuration.settings.user_timezone,
     )
 
 
@@ -250,8 +291,10 @@ async def changed_context_sources(
 
 __all__ = [
     "HostContextFiles",
+    "HostFileAuthority",
     "changed_context_sources",
     "context_task_network",
     "host_context_files",
+    "host_file_authority_held",
     "page_reader",
 ]

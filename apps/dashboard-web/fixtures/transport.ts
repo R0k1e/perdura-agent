@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { apiErrorFromResponse } from "@/infra/platform/apiError";
 import type { ApiClient } from "@/infra/platform/apiClient";
-import { DashboardContextRequestView, DashboardContextSummaryView, DashboardCodeRunDetailView, DashboardCodeRunFilesView, DashboardCodeRunPage, DashboardCodeRunPromptView, DashboardCodeRunView, DashboardInferenceDetailView, DashboardNamespaceView, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
+import { DashboardContextRequestView, DashboardContextSummaryView, DashboardCodeRunDetailView, DashboardCodeRunFilesView, DashboardCodeRunPage, DashboardCodeRunPromptView, DashboardCodeRunView, DashboardInferenceDetailView, DashboardInferenceRequestPage, DashboardInferenceRequestView, DashboardNamespaceView, DashboardItemReceipt, DashboardReceiptPeriod, DashboardReceiptRow, DashboardReceiptsPeriodParams, DashboardWorkspaceReceipts, DashboardWorkspaceDirectoryView, DashboardWorkspaceResultListView } from "@/generated/ui/schemas";
 import { DashboardPluginCatalogView, DashboardContextPluginListView, DashboardContextApplicationListView, ContextPermissionsPatchRequest, DashboardContextPermissionsView, DashboardPermissionObjectCatalogView, PermissionConfiguration, ObjectPermissionRule, ContextSettingsPatchRequest, ScopedSettingsPatch, ExecutionSettings, DashboardInteractionReply, DashboardContextWorkItemDetailView, DashboardWorkActivityPage, DashboardWorkActivityWorkChange, DashboardGlobalActivityQuery, DashboardScopedSettingsDocumentView, DashboardContextDetailView, DashboardContextProgressView, DashboardContextResultView, DashboardApplicationListView, DashboardContextApplicationView, DashboardContextEvent, DashboardContextEventListResponse, DashboardEventActivityListResponse, DashboardEventCancellation, DashboardEventResumption } from "@/generated/ui/schemas";
 import { DEMO_BACKEND_SECTIONS } from "@/domains/settings/__tests__/backendSectionFixtures";
 import supplierReport from "./resources/supplier-comparison.html?raw";
@@ -665,6 +665,18 @@ export const fixtureApi: ApiClient = {
     data = { context_id: id, control_revision: revision + 1, status: "working" };
   }
   else if (/:(pause|resume|cancel)$/.test(path)) { control.set(id, path.endsWith(":pause") ? "paused" : "working");data = { context_id: id, control_revision: 2, status: control.get(id) }; }
+  else if (/\/inferences\/[^/]+\/requests/.test(path)) {
+    const [, runId = "", requestId] = path.match(/inferences\/([^/]+)\/requests(?:\/([^/]+))?$/) ?? [];
+    const requests = [{ request_id: "request-2", purpose: "reply", turn: 1 }, { request_id: "request-1", purpose: "reply", turn: 0 }, { request_id: "request-name", purpose: "naming", turn: 0 }]
+      .map((request) => ({ ...request, model_id: "gpt-5.5", requested_at: now }));
+    const request = requests.find((item) => item.request_id === requestId);
+    if (requestId === undefined) data = valid("Inference requests", DashboardInferenceRequestPage, { context_id: id, run_id: runId, items: requests, next_before: null });
+    else if (request === undefined) return new Response(null, { status: 404 });
+    else data = valid("Inference request", DashboardInferenceRequestView, { ...request, context_id: id, run_id: runId, tools: [], messages: [
+      { role: "system", content: "You are Perdura, the Agent responsible for this Context.", tool_calls: [], tool_call_id: null },
+      { role: "user", content: "[Standing context]\n- The supplier quotes are in the workspace.\n\n[Input]\n比较这三家供应商的报价。", tool_calls: [], tool_call_id: null },
+    ] });
+  }
   else if (path.includes("/code-runs/")) {
     const codeRunId = path.match(/code-runs\/([^/]+)/)?.[1] ?? "", codeRun = contextCodeRuns(id).find(item => item.code_run_id === codeRunId);
     if (codeRun === undefined) return new Response(null, { status: 404 });

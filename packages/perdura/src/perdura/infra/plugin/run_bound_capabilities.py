@@ -19,6 +19,7 @@ from perdura.abi.plugin.runtime_settings import (
     McpPackageServer,
     PackageMcpServer,
 )
+from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
@@ -131,7 +132,11 @@ class RunBoundCapabilities:
             )
         return tuple(servers)
 
-    def active_skills(self, *, run: RunRecord) -> tuple[AgentDataPlaneSkill, ...]:
+    def active_skills(
+        self, *, run: RunRecord, tool_docs: ToolDocsSnapshot | None = None
+    ) -> tuple[AgentDataPlaneSkill, ...]:
+        """Each active Skill's body, teaching only calls ``tool_docs`` offers."""
+
         effective = {
             item.declaration.name: item
             for item in self.use_cases.effective_skills(
@@ -140,7 +145,9 @@ class RunBoundCapabilities:
             )
         }
         registry = self.configurations.runtime_for(run.configuration).registry
-        snapshot = registry.build_context_tool_docs_snapshot(run.configuration)
+        snapshot = tool_docs or registry.build_context_tool_docs_snapshot(
+            run.configuration
+        )
         skills: list[AgentDataPlaneSkill] = []
         for pin in run.execution_skills:
             selected = effective.get(pin.name)

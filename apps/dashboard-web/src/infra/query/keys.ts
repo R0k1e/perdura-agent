@@ -44,6 +44,7 @@ export const queryKeys = {
   contextRun: (connectionId: string, contextId: string, runId: string) => [...contextScopeKey(connectionId, contextId), "run", runId] as const,
   contextCodeRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "code-runs"] as const,
   contextCodeRun: (connectionId: string, contextId: string, codeRunId: string) => [...contextScopeKey(connectionId, contextId), "code-run", codeRunId] as const,
+  contextInferenceRequests: (connectionId: string, contextId: string, runId: string) => [...contextScopeKey(connectionId, contextId), "inference-requests", runId] as const,
   contextNamespace: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "namespace"] as const,
   jobsRoot: ["jobs"] as const,
   tasksRoot: ["tasks"] as const,
