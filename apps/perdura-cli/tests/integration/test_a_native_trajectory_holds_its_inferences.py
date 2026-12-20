@@ -33,6 +33,7 @@ from helpers.queued_inference import (
 )
 from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
 
@@ -255,6 +256,12 @@ async def test_a_code_run_still_running_leaves_the_trajectory_incomplete(
                 what="the background CodeRun to start",
             )
             files = await _export(root, context_id, tmp_path / "trajectory.zip")
+            # Reading the Instance leaves the code its live Host runs alone.
+            state = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context_id)
+            )
+            assert state.code_runs.running
+            assert not state.code_runs.settled
 
     (code_run,) = _rows(files, "code_runs.jsonl")
     assert code_run["outcome"] is None
