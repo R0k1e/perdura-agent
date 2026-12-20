@@ -415,6 +415,54 @@ async def test_a_returned_workspace_runs_no_idle_maintenance(
 
 @pytest.mark.anyio
 async def test_native_code_restores_the_committed_context_namespace(
+@pytest.mark.anyio
+async def test_a_message_behind_a_queued_native_maintenance_follows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            state = host_server_state(host.app)
+            runtime = state.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            context = ContextId(context_id)
+            await converse(host, context_id, "Remember invoice 42")
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                what="the conversation to finish before Maintenance",
+            )
+            inference.load(("Maintained.", "The answer."))
+            inference.hold_first_response()
+            try:
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time() + 3600), lambda *_: True, native=True
+                )
+                await post_directed_message(host, context_id, "Are you there?")
+                await runtime.conversations.dispatch_pending_context_conversation(
+                    context
+                )
+                queued = [
+                    run
+                    for run in runtime.resident_state(context).runs
+                    if run.phase is RunPhase.QUEUED
+                ]
+                assert len(queued) == 1
+            finally:
+                inference.release_first_response()
+            answered = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.runs) == 3
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the message to be answered after Maintenance",
+            )
+            assert answered.runs[-1].phase is RunPhase.SUCCEEDED
+
+
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
