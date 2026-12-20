@@ -55,6 +55,10 @@ def _programs(log: Path) -> dict[str, str]:
     }
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The programs quote one fixture path; the rest is fixed text.",
+)
 async def test_a_file_outside_the_view_outlives_its_code_but_not_its_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
 ) -> None:
