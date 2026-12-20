@@ -1027,7 +1027,12 @@ def _build_patch_os_open(
             # above for the `os.open` entry point (OPEN-POLICY-001/
             # CANDIDATE-A: no path-based secret handling).
             resolved = resolve_capture_path(path)
-            captured = ctx.capture_read_content(resolved)
+            try:
+                captured = ctx.capture_read_content(resolved)
+            except IsADirectoryError:
+                # `os.open`, unlike `open`, opens a directory. That reads no
+                # content, so there is none to record.
+                captured = None
             if captured is not None:
                 content_hash, byte_size = captured
                 ctx.record_captured_read(
