@@ -55,6 +55,7 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
+from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
@@ -501,7 +502,7 @@ def _maintenance_input(state: ContextState, sources: tuple[ChangedSource, ...]) 
 def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
     """One Inbox frame as the model reads it: its kind and committed body."""
 
-    frame = state.inbox.frame(message_id)
+    frame = input_frame(state, message_id)
     return {
         "kind": str(frame.meta.name),
         "message_id": str(message_id),

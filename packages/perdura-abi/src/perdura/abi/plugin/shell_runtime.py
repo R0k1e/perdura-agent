@@ -296,7 +296,7 @@ class OpenOneShotShellProcessPort(Protocol):
         workdir: Path,
         cwd: Path,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         process_boundary: ResolvedProcessBoundary,
         sandbox_profile: SandboxProfile,
         filesystem_plan: ExecutionFilesystemPlan,

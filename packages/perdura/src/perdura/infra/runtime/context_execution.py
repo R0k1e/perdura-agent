@@ -362,6 +362,10 @@ class ExecuteCodeRun(Protocol):
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]: ...
 
+    async def is_current(self, state: ContextState) -> bool:
+        """Whether a process started now would have the same Tools and time zone."""
+        ...
+
 
 class CodeRunRuntimeFactory(Protocol):
     def __call__(
@@ -1081,7 +1085,7 @@ class ContextRunLoop:
             return None
         if (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(input_id)
+            and not state.inbox.has_frame(state.inbox_id(input_id))
             and not state.is_opening_input(input_id)
         ):
             return None
@@ -2225,8 +2229,11 @@ class ContextRunLoop:
                                 )
                                 or (
                                     not self._code_running
-                                    and file_policy.lineage.sandbox
-                                    is not process_policy.lineage.sandbox
+                                    and (
+                                        file_policy.lineage.sandbox
+                                        is not process_policy.lineage.sandbox
+                                        or not await execute.is_current(state)
+                                    )
                                 )
                             ):
                                 for active in tuple(self._code_running.values()):

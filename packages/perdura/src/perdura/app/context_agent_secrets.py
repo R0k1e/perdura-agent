@@ -23,6 +23,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
@@ -143,9 +144,7 @@ class ContextAgentSecrets:
                         occurred_at=self._clock(),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=source.run(
-                                caller.run_id
-                            ).responsible_endpoint_id,
+                            endpoint_id=caller_endpoint(source, caller),
                         ),
                     ),
                 ),
@@ -253,9 +252,7 @@ class ContextAgentSecrets:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=source.run(
-                                    caller.run_id
-                                ).responsible_endpoint_id,
+                                endpoint_id=caller_endpoint(source, caller),
                             ),
                         ),
                     ),

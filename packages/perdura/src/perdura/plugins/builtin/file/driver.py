@@ -679,6 +679,9 @@ class FileDriver:
     async def release_run(self, context_id: ContextId, run_id: RunId) -> None:
         self._native_io.release(context_id, run_id)
 
+    async def release_process(self, context_id: ContextId) -> None:
+        self._native_io.release_code(context_id)
+
     async def shutdown(self) -> None:
         self._native_io.close()
 
