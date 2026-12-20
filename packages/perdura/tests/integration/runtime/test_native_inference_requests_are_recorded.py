@@ -12,18 +12,26 @@ import json
 import sqlite3
 from pathlib import Path
 
+import anyio
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
+    ExecutePythonTurn,
     NamingAnswer,
     ProviderRefusal,
     code_tool_turn,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.json import is_string_object_dict
 from perdura.infra.persistence.context.layout import (
     context_store_path,
@@ -31,6 +39,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
@@ -243,6 +252,127 @@ async def test_a_refused_request_and_its_retry_each_have_a_record(
                 _sent(payload) for payload in inference.received_payloads
             ]
             assert len(records) == 2
+
+
+async def _all_replies(
+    host: LaneHost, context: str, state: ContextState
+) -> list[dict[str, object]]:
+    return [
+        request
+        for run in state.runs
+        for request in await _replies(host, context, str(run.invocation.run_id))
+    ]
+
+
+async def _ended(host: LaneHost, context: str) -> ContextState:
+    """The Context once every inference and the Maintenance it asks for ended."""
+
+    server = host_server_state(host.app)
+    await server.services.runtime.snapshot(ContextId(context))
+    return await wait_for_context_state(
+        server,
+        context_id=context,
+        predicate=lambda state: bool(state.runs)
+        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+        and not any(item.urgent for item in state.context_sections.head.requests),
+        what="every inference to end",
+    )
+
+
+async def test_a_corrected_answer_has_its_own_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        ExecutePythonTurn("Add.", "total = (1 + "),
+        code_tool_turn("Add again.", "1 + 2"),
+        "Done.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            run_id = await converse(host, context, "Add one and two")
+            records = await _replies(host, context, run_id)
+            runs = await _get(
+                host, f"/ui-api/v1/contexts/{context}/code-runs?run_id={run_id}"
+            )
+            (code_run,) = map(_dict, _list(runs["items"]))
+            prompt = await _get(
+                host,
+                f"/ui-api/v1/contexts/{context}/code-runs/"
+                f"{code_run['code_run_id']}/prompt",
+            )
+    assert [_read(request) for request in records] == [
+        _sent(payload) for payload in inference.received_payloads
+    ]
+    assert [request["turn"] for request in records] == [0, 1, 2]
+    # The code that ran was written from the request that named the error.
+    assert prompt["messages"] == records[1]["messages"]
+
+
+async def test_a_stopped_request_and_the_one_asked_again_each_have_a_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await set_instance_settings(
+        tmp_path,
+        (
+            "--retry",
+            json.dumps({"max_attempts": 5, "wait_min": 50.0, "wait_max": 50.0}),
+        ),
+    )
+    overloaded = ProviderRefusal(
+        status=503, body={"error": {"message": "overloaded", "type": "overloaded"}}
+    )
+    script = (code_tool_turn("Add.", "1 + 2"), overloaded, "Done.")
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Add one and two")
+            # The Host stops while the second request waits to be tried again.
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while len(inference.received_payloads) < 2:
+                    await anyio.sleep(0.02)
+        async with open_lane_host(tmp_path) as host:
+            state = await _ended(host, context)
+            records = await _all_replies(host, context, state)
+    assert len(state.runs) == 1
+    assert [_read(request) for request in records] == [
+        _sent(payload) for payload in inference.received_payloads
+    ]
+    assert len(records) == 3
+
+
+async def test_work_continued_after_a_full_context_is_recorded_throughout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    full = ProviderRefusal(
+        status=400,
+        body={
+            "error": {
+                "message": "This model's maximum context length was exceeded",
+                "type": "invalid_request_error",
+                "code": "context_length_exceeded",
+            }
+        },
+    )
+    script = (code_tool_turn("Add.", "1 + 2"), full, "Tidy.", "Done.")
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Add one and two")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while len(inference.received_payloads) < 4:
+                    await anyio.sleep(0.02)
+            state = await _ended(host, context)
+            records = await _all_replies(host, context, state)
+    assert [_read(request) for request in records] == [
+        _sent(payload) for payload in inference.received_payloads
+    ]
+    assert [request["purpose"] for request in records] == [
+        "reply",
+        "reply",
+        "maintenance",
+        "reply",
+    ]
 
 
 async def test_a_maintenance_request_is_recorded_as_one(

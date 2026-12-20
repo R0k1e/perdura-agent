@@ -88,6 +88,7 @@ from perdura.infra.runtime.filesystem_grant import (
 from perdura.infra.runtime.sandbox.held_filesystem_view import require_published_storage
 from perdura.infra.runtime.sandbox.process import SandboxProcess
 from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ContextLineage
@@ -98,6 +99,10 @@ from perdura.kernel.operation.handle_terminal_command import (
     handle_public_identity,
 )
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    with_run_security,
+)
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     handle_command_id,
@@ -124,6 +129,12 @@ class CodeRunDownload:
     secret_backend: SecretOperationPort
     clock: Callable[[], OccurredAt]
     deadline: Callable[[], LocalDeadline]
+    security: RunSecurityOverrides
+
+    async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
+        return with_run_security(
+            await self.configurations.runtime_file_policy(state), self.security
+        )
 
     def prepare_filesystem_target(
         self,
@@ -170,7 +181,7 @@ class CodeRunDownload:
         async with self.coordinator.hold():
             state = await self.contexts.snapshot(self.context_id)
             self._live_source(state)
-            policy = await self.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             view, _ = self.process.publication_view()
             granted = grant_filesystem_route(
                 policy,
@@ -247,7 +258,7 @@ class CodeRunDownload:
         source: OperationRecord,
     ) -> None:
         await self.configurations.require_context_access_held(self.context_id)
-        policy = await self.configurations.runtime_file_policy(state)
+        policy = await self._file_policy(state)
         decision = policy.resolve(
             web_transfer_requirements(admission),
             ownership=self._ownership(admission, source),
@@ -269,7 +280,7 @@ class CodeRunDownload:
         async with self.coordinator.hold():
             state = await self.contexts.snapshot(self.context_id)
             self._live_source(state)
-            policy = await self.configurations.runtime_file_policy(state)
+            policy = await self._file_policy(state)
             configuration = self.configurations.resolve_lineage(policy.lineage)
             bindings: list[SecretBindingMetadata] = []
             for name in leaves_secret_names(leaves):

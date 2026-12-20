@@ -443,6 +443,7 @@ def pending_permission_request(
     blocks: tuple[AuthorizationBlock, ...] | None = None,
     waits_for_decision: bool | None = None,
     subscription_id: SubscriptionId | None = None,
+    without_run: bool = False,
 ) -> PostedCommunicationMessage | None:
     """Find retained pending authority for exactly one object and level.
 
@@ -450,7 +451,8 @@ def pending_permission_request(
     decide this admission. A plain missing-grant card does not cover a later
     review of an explicit revocation, and a remediation card does not wait.
     ``subscription_id`` selects the cards that subscription raised; without
-    it, only the cards a Run raised.
+    it, only the cards a Run or code raised. ``without_run`` leaves out a
+    Run's cards: code may outlive that Run, and nobody can allow one then.
     """
     for posted in state.messages:
         content = posted.content
@@ -458,6 +460,7 @@ def pending_permission_request(
             isinstance(content, InteractionRequestContent)
             and content.context_id == context_id
             and content.subscription_id == subscription_id
+            and not (without_run and content.run_id is not None)
             and isinstance(content.request, ApprovalRequest)
             and content.request.goal_epoch == goal_epoch
             and any(

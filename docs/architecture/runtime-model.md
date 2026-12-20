@@ -228,6 +228,7 @@ An inference claims every pending input atomically when it starts.
 | A delegated result nobody awaits | Yes, the delegator once; Personal for work it delegated for the person |
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a maintenance-mode inference |
+| An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
 | An idle Agent with an open WorkItem it owns | One reminder listing those WorkItems |
 
 A result the `code` tool already returned inline to the model counts as

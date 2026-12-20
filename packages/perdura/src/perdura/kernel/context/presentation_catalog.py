@@ -33,11 +33,13 @@ from perdura.kernel.context.change_transform import ContextChangedPresentation
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
     CodeDecisionRequest,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunStillRunning,
     CodeRunStopPoint,
+    InferenceContextFull,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.source_failure import (
@@ -153,6 +155,36 @@ def _project_code_reminder(
     )
 
 
+def _admits_full_inference(message: Message, context: MessageVisibilityContext) -> bool:
+    return (
+        isinstance(message.data, InferenceContextFull)
+        and message.data.context_id == context.context_id
+    )
+
+
+class FullInferenceProjection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    input_message_id: str
+    reason: str
+
+
+def _project_full_inference(
+    message: Message, context: AgentViewContext
+) -> AgentVisibleMessageProjection:
+    del context
+    if not isinstance(message.data, InferenceContextFull):
+        raise ValueError("Expected an inference that ran full")
+    return AgentVisibleMessageProjection(
+        data=normalize_agent_visible_data(
+            FullInferenceProjection(
+                input_message_id=str(message.data.input_message_id),
+                reason=message.data.reason,
+            ).model_dump(mode="json")
+        )
+    )
+
+
 class CodeOutcomeProjection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -230,6 +262,19 @@ def install_context_message_presentations(
             admit=MessageVisibilityCondition(
                 predicate=_admits_code_reminder,
                 rule="A reminder that a CodeRun is still running goes to its owning Context.",
+            ),
+            wake=WakeAlways(),
+        ),
+    )
+    registry.register_presentation(
+        INFERENCE_CONTEXT_FULL,
+        MessagePresentation(projector=_project_full_inference),
+        owner="core.code-run",
+        visibility=MessageVisibility(
+            audience=ContextBroadcastAudience(),
+            admit=MessageVisibilityCondition(
+                predicate=_admits_full_inference,
+                rule="An inference that ended with its context full goes to its owning Context.",
             ),
             wake=WakeAlways(),
         ),

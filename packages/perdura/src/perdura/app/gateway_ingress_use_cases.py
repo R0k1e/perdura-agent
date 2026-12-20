@@ -1174,17 +1174,19 @@ class CommunicationIngressService:
                 posted = message_by_id(
                     context_state.communication, command.data.request_message_id
                 )
-                card = (
-                    posted.content.request
+                asked = (
+                    posted.content
                     if posted is not None
                     and isinstance(posted.content, InteractionRequestContent)
                     else None
                 )
+                card = None if asked is None else asked.request
                 if (
                     isinstance(command.data.response, ApprovalResponse)
                     and command.data.response.rule_changes
                     and isinstance(descriptor, ImEndpointDescriptor)
                     and descriptor.owner_context_id == context_id
+                    and asked is not None
                     and isinstance(card, ApprovalRequest)
                 ):
 
@@ -1213,6 +1215,7 @@ class CommunicationIngressService:
                         occurred_at=envelope.occurred_at,
                         snapshot=self._runtime.snapshot,
                         run_id=command.data.run_id,
+                        subscription_id=asked.subscription_id,
                         applied_digest=applied_digest,
                     )
             if pending_operation is not None:

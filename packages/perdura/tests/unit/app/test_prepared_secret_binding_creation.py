@@ -406,8 +406,8 @@ async def _fixture(
             commands=ports,
             coordinator=runtime.coordinator,
             context_id=caller.context_id,
-            run_id=caller.run_id,
-            step_id=family.step_id,
+            origin_run_id=caller.run_id,
+            origin_step_id=family.step_id,
             operation_id=caller.operation_id,
             operation_origin=source.origin,
             instance_root=root,
@@ -2453,8 +2453,8 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             operations = replace(
                 operations,
                 context_id=foreign_id,
-                run_id=foreign_run,
-                step_id=foreign_step,
+                origin_run_id=foreign_run,
+                origin_step_id=foreign_step,
                 operation_id=foreign_operation,
                 operation_origin=origin,
             )

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "claude-routing-cache-ttl"
+
+[change.source]
+kind = "human_direction"
+summary = "Trial a one-hour Claude routing cache on workloads with profitable reuses."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized implementing and validating the confirmed fixed-prefix cache optimization."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Claude Code model can opt into a one-hour routing-prefix cache while later boundaries keep their existing TTL."
+acceptance = ["Realize the long marker only on a configured route with proven cache breakpoints.", "Keep fingerprint validation and the existing marker budget.", "Preserve valid long-before-short ordering with existing controls.", "Keep the default until the live trial validates provider behavior and cost."]
+
+[change.contract.autonomy]
+allowed = ["Implement and test cache marker realization and existing wire compatibility"]
+requires_confirmation = ["Change the default for all live models before validating long TTL usage"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the explicit route option, verify the wire request and qualify it against live evidence."

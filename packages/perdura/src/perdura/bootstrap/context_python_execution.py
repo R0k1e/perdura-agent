@@ -62,6 +62,9 @@ from perdura.infra.runtime.execution.production_factories import (
 from perdura.infra.runtime.execution.python_runtime_composition import (
     ProductionPythonRuntimeFactoryBuilder,
 )
+from perdura.infra.runtime.execution.run_communication_operations import (
+    RunIMAdmission,
+)
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
     RunGatewaySessionAdmission,
 )
@@ -103,7 +106,7 @@ from perdura.kernel.execution.profile_config import (
     model_streams_completion,
 )
 from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import ContextId, OccurredAt
 
 
 @dataclass(frozen=True)
@@ -148,38 +151,29 @@ class ContextPythonRuntimeFactory:
     storage_available: Callable[[], bool]
     spare_processes: SpareSandboxProcesses | None = None
 
-    @asynccontextmanager
-    async def __call__(
-        self, *, activation: RunActivation, filesystem: ContextFilesystemProjection
-    ) -> AsyncIterator[PythonRuntimeActor]:
-        invocation = activation.run.invocation
-        await self.configurations.plugin_configuration(
-            invocation.context_id, invocation.run_id
+    async def im_operations(self, context_id: ContextId) -> IMOperationPort:
+        """The accounts one Context can use now, for a call without a Run."""
+
+        return await self.scoped_im.effective_operations(
+            setup_operations=self.setup_im, context_id=context_id, run_id=None
         )
-        await self.memory.binding(activation.run)
-        sessions = await self.scoped_im.effective_sessions(
-            context_id=invocation.context_id, run_id=invocation.run_id
-        )
-        im = await self.scoped_im.effective_operations(
-            setup_operations=self.setup_im,
-            context_id=invocation.context_id,
-            run_id=invocation.run_id,
-        )
-        live_permissions = RunLivePermissionFactory(
-            self.contexts,
-            self.configurations,
-            self.coordinator,
-            self.authorities.filesystems,
-        )
-        runtime_config = RunRuntimeConfigResolverFactory(
-            self.configurations,
-            self.secret_backend,
-            lambda configuration: self.configurations.runtime_for(
-                configuration
-            ).registry,
-        )
-        run_operations = NativeRunOwnedOperationBuilderFactory(
-            live_permissions_factory=live_permissions,
+
+    def operations(
+        self,
+        *,
+        im: IMOperationPort,
+        im_admission: RunIMAdmission,
+        activation: RunActivation | None,
+    ) -> NativeRunOwnedOperationBuilderFactory:
+        """What builds the Host operations of a Run's calls, or of code's calls."""
+
+        return NativeRunOwnedOperationBuilderFactory(
+            live_permissions_factory=RunLivePermissionFactory(
+                self.contexts,
+                self.configurations,
+                self.coordinator,
+                self.authorities.filesystems,
+            ),
             approval_grants=self.approval_grants,
             requester_targets=CurrentRequesterApprovalTargets(
                 configurations=self.configurations,
@@ -201,12 +195,42 @@ class ContextPythonRuntimeFactory:
             submission_files=self.authorities.submission_files,
             file_sources=self.authorities.file_sources,
             interaction_support=im,
-            im_admission=RunGatewaySessionAdmission(activation, sessions),
+            im_admission=im_admission,
             instance_state=lambda: self.catalog.state,
             settings=self.settings,
             public_base_url=self.bootstrap.public_base_url,
             endpoint_limit=self.bootstrap.runtime.webhook_endpoints_per_job,
             deliveries_per_minute=self.bootstrap.runtime.webhook_owned_deliveries_per_minute,
+        )
+
+    @asynccontextmanager
+    async def __call__(
+        self, *, activation: RunActivation, filesystem: ContextFilesystemProjection
+    ) -> AsyncIterator[PythonRuntimeActor]:
+        invocation = activation.run.invocation
+        await self.configurations.plugin_configuration(
+            invocation.context_id, invocation.run_id
+        )
+        await self.memory.binding(activation.run)
+        sessions = await self.scoped_im.effective_sessions(
+            context_id=invocation.context_id, run_id=invocation.run_id
+        )
+        im = await self.scoped_im.effective_operations(
+            setup_operations=self.setup_im,
+            context_id=invocation.context_id,
+            run_id=invocation.run_id,
+        )
+        runtime_config = RunRuntimeConfigResolverFactory(
+            self.configurations,
+            self.secret_backend,
+            lambda configuration: self.configurations.runtime_for(
+                configuration
+            ).registry,
+        )
+        run_operations = self.operations(
+            im=im,
+            im_admission=RunGatewaySessionAdmission(activation, sessions),
+            activation=activation,
         )
 
         def memory_resolver(*, activation: RunActivation) -> MemoryRuntimeResolver:
@@ -297,7 +321,7 @@ class ContextPythonRuntimeFactory:
             run_owned_operation_builder_factory=run_operations,
             network_admission_factory=run_operations.network_admission,
             context_operations=self.authorities.operations,
-            live_permissions_factory=live_permissions,
+            live_permissions_factory=run_operations.live_permissions_factory,
             gateway_sessions=gateway_sessions,
             email_connections=self.email_connections,
             email_operations=self.email,

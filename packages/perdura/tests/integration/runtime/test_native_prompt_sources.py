@@ -22,6 +22,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ProviderRefusal,
     QueuedInferenceServer,
     code_tool_turn,
     scripted_inference,
@@ -526,6 +527,96 @@ async def test_an_attached_image_reaches_a_model_that_reads_images(
                 blocks = _contents(inference.received_payloads[0])[-1]
                 assert isinstance(blocks, list)
                 assert "photo.png" in str(blocks[-1].get("text"))
+
+
+_OVERFLOW = ProviderRefusal(
+    status=400,
+    body={
+        "error": {
+            "message": "This model's maximum context length was exceeded",
+            "type": "invalid_request_error",
+            "code": "context_length_exceeded",
+        }
+    },
+)
+
+
+async def test_a_continued_inference_holds_the_image_of_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = _png()
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (code_tool_turn("Look.", "1"), _OVERFLOW, "Maintained.", "Seen."),
+        model_name="gpt-4o",
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await _send_files(
+                host,
+                context,
+                "What is in this?",
+                (("photo.png", image, "image/png"),),
+            )
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda _state: inference.request_count == 4,
+                what="the inference that goes on with the message",
+            )
+        first, _, maintenance, continued = inference.received_payloads
+        encoded = base64.b64encode(image).decode("ascii")
+        assert encoded in json.dumps(first)
+        assert encoded not in json.dumps(maintenance)
+        assert encoded in json.dumps(continued)
+
+
+_KEEP_LEDGER = """\
+from pathlib import Path
+
+memory = Path(str(me.workspace)) / "memory"
+memory.mkdir(parents=True, exist_ok=True)
+(memory / "harvest-ledger.md").write_text(
+    "---\\ntype: Reference\\ntitle: Harvest ledger\\n"
+    "description: Where the harvest ledger is kept\\n---\\n\\n"
+    "The harvest ledger lives in the blue cabinet.\\n"
+)
+None
+"""
+
+
+async def test_a_continued_inference_recalls_for_the_input_it_goes_on_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (code_tool_turn("Note it.", _KEEP_LEDGER), _OVERFLOW, "Maintained.", "Done."),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="harvest ledger",
+                    spec=ContextCreateSpec(
+                        model_id=SCRIPTED_MODEL_ID, plugins=[], mcp_servers=[]
+                    ),
+                ),
+                idempotency_key=IdempotencyKey("harvest"),
+            )
+            assert isinstance(created, Success), created
+            context = str(created.unwrap().context_id)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda _state: inference.request_count == 4,
+                what="the inference that goes on with the instructions",
+            )
+            (settled,) = state.code_runs.settled
+            assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
+        _, _, rest = _last(inference)
+        # Recalled for the instructions, after the input it goes on with.
+        assert "blue cabinet" in rest.rpartition("[Input]")[2]
 
 
 _READ_DELIVERED = """\

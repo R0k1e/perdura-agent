@@ -30,6 +30,7 @@ class InboxInputKind(StrEnum):
     UNAWAITED_RESULT = "unawaited_result"
     INSTRUCTIONS_CHANGED = "instructions_changed"
     MAINTENANCE_DUE = "maintenance_due"
+    CONTEXT_FULL = "context_full"
 
 
 # Inputs that wake whenever nothing consumed them first.
@@ -41,6 +42,7 @@ _ALWAYS_WAKES = frozenset(
         InboxInputKind.UNAWAITED_RESULT,
         InboxInputKind.INSTRUCTIONS_CHANGED,
         InboxInputKind.MAINTENANCE_DUE,
+        InboxInputKind.CONTEXT_FULL,
     }
 )
 
