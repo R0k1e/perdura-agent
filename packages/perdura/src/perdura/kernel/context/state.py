@@ -106,7 +106,7 @@ from perdura.primitive.identity_span import (
     identical_prefix_length,
     identity_span,
 )
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StoredConfigurations(BaseModel):
@@ -145,7 +145,10 @@ class ContextState(BaseModel):
     delivery: DeliveryState = DeliveryState()
     conversation_inputs: tuple[ContextConversationInput, ...] = ()
     runs: tuple[RunRecord, ...] = ()
-    stored_configurations: StoredConfigurations = StoredConfigurations()
+    # How the store holds them, not a fact of the Context: a dump leaves it out.
+    stored_configurations: StoredConfigurations = Field(
+        default=StoredConfigurations(), exclude=True
+    )
     steps: tuple[StepProjection, ...] = ()
     # The generation this Context's namespace is: the newest one a terminal
     # Step committed, in execution order across its Runs.
@@ -250,6 +253,27 @@ class ContextState(BaseModel):
                 "stored_configurations": self.stored_configurations.model_copy(
                     update={"records": self.run_configurations()}
                 ),
+            }
+        )
+
+    def with_lost_configuration(self, digest: str) -> ContextState:
+        """The same state, its Runs that name this configuration knowing it is lost."""
+
+        return self.model_copy(
+            update={
+                "runs": tuple(
+                    run.model_copy(
+                        update={
+                            "configuration": UnreadRunConfiguration.named(
+                                digest, run.configuration.size, lost=True
+                            )
+                        }
+                    )
+                    if isinstance(run.configuration, UnreadRunConfiguration)
+                    and run.configuration.sha256 == digest
+                    else run
+                    for run in self.runs
+                )
             }
         )
 

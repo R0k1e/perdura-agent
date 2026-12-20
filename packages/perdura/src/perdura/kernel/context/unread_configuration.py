@@ -38,10 +38,12 @@ class UnreadRunConfiguration(ResolvedContext):
     sha256: str
     # Absent for a configuration no Run names any more.
     size: int | None = None
+    # A read found that the store holds none that reads.
+    lost: bool = False
 
     @classmethod
-    def named(cls, digest: str, size: int | None = None) -> Self:
-        return cls.model_construct(sha256=digest, size=size)
+    def named(cls, digest: str, size: int | None = None, *, lost: bool = False) -> Self:
+        return cls.model_construct(sha256=digest, size=size, lost=lost)
 
     def __eq__(self, other: object) -> bool:
         return (

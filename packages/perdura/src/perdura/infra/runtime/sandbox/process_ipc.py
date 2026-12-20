@@ -1322,7 +1322,10 @@ async def handle_syscall(
             "[sandbox.syscall] operation_id={} result sent", request.operation_id
         )
         if step_abort is not None:
-            proc.abort_current_step(step_abort)
+            if str(request.step_id) in proc._code_run_futures:
+                await proc.abort_code(str(request.step_id), step_abort)
+            else:
+                proc.abort_current_step(step_abort)
     finally:
         proc._pending_operation_ids.discard(str(request.operation_id))
         proc._abandoned_waits.pop(str(request.operation_id), None)

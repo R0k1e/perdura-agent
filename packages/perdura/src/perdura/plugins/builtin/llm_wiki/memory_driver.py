@@ -77,7 +77,7 @@ from perdura.plugins.builtin.llm_wiki.format import (
 from perdura.plugins.builtin.llm_wiki.models import READ_CORE_MEMBERS, WikiSearchHit
 from perdura.plugins.builtin.llm_wiki.store import UnreadableMemoryDocument
 from perdura.primitive.hash import sha256_hex
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.primitive.identities import ContextId, OperationId
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
@@ -1061,8 +1061,6 @@ class PreparedMemoryCall(BaseModel):
     arguments: JsonObject
     stores: tuple[PreparedMemoryStore, ...]
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
     operation_id: OperationId
 
 
@@ -1233,8 +1231,6 @@ class MemoryDriver:
             arguments=_JSON_OBJECT_ADAPTER.validate_python(frozen),
             stores=tuple(prepared_stores),
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
             operation_id=ctx.operation_id,
         )
         return PreparedEffect(
@@ -1275,10 +1271,8 @@ class MemoryDriver:
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
             command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
+        ) != (ctx.context_id, ctx.operation_id):
             raise PermissionError("Prepared memory call belongs to another source")
         access = (
             FileAccess.READ_WRITE

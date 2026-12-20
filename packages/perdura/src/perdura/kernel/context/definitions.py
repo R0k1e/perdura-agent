@@ -242,6 +242,7 @@ from perdura.kernel.run.naming_commands import (
     run_naming_command_definitions,
     run_naming_message_definitions,
 )
+from perdura.kernel.run.runtime_projection import explicit_run_security
 from perdura.kernel.run.special_requests import (
     special_run_command_definitions,
     special_run_message_definitions,
@@ -624,6 +625,7 @@ def _decide_conversation(
         raise ContextCommandRefused("Conversation Run identity is already admitted")
     run = RunRecord(
         permission_goal_epoch=context.record.permission_goal_epoch,
+        request_flags=explicit_run_security(request.configuration),
         system_recovery_ceiling=request.system_recovery_ceiling,
         invocation=request.invocation,
         configuration=request.configuration,

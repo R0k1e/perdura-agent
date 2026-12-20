@@ -19,6 +19,7 @@ from perdura.abi.execution.context import (
     FilesystemDirectoryPort,
     FilesystemTargetPort,
     StepKernelCtx,
+    originating_run,
 )
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
@@ -808,7 +809,7 @@ class FileWatchAuthority:
     async def _preparation_profile_held(self, ctx: StepKernelCtx) -> SandboxProfile:
         self.coordinator.require_held()
         current = await self.contexts.current(ctx.context_id)
-        run = current.run(ctx.run_id)
+        run = current.run(originating_run(ctx))
         policy = await self.configurations.runtime_file_policy(current)
         projection = await self.filesystems.projection_held(run)
         return await self._storage_profile(current, run, projection, policy)

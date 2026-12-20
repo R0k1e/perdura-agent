@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -422,3 +423,40 @@ def test_a_host_store_names_its_run_and_keeps_earlier_records(tmp_path) -> None:
         (2.0, "application-current"),
         (1.0, None),
     ]
+
+
+def test_the_latest_inference_record_is_one_of_the_running_host(tmp_path: Path) -> None:
+    """A retry an earlier Host run waited on ended with that Host."""
+
+    retry = RuntimeDiagnosticDraft(
+        severity=RuntimeDiagnosticSeverity.WARNING,
+        code=RuntimeDiagnosticCode.INFERENCE_RETRY,
+        occurred_at=1.0,
+        summary="retrying",
+        attempt=1,
+        delay_ms=50_000.0,
+        context_id=ContextId("context-1"),
+        run_id=RunId("run-1"),
+    )
+    latest: list[bool] = []
+    for at, host, publishes in (
+        (1.0, "host-1", True),
+        (2.0, "host-2", False),
+        (3.0, "host-2", True),
+    ):
+        with closing(
+            SQLiteRuntimeDiagnosticStore(
+                tmp_path / "runtime-diagnostics.db",
+                retention_max_records=10,
+                host_runtime_id=host,
+            )
+        ) as store:
+            sink = BindableRuntimeDiagnosticSink()
+            sink.bind(store, reads=store)
+            if publishes:
+                sink.publish(retry.model_copy(update={"occurred_at": at}))
+            record = sink.latest_inference_record(
+                ContextId("context-1"), RunId("run-1")
+            )
+            latest.append(record is not None)
+    assert latest == [True, False, True]

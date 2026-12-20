@@ -707,7 +707,11 @@ def _with_records(
     if isinstance(data, CodeRunClaim):
         return queue.with_record(
             record.model_copy(
-                update={"claim_id": claim.claim_id, "started_at": message.meta.at}
+                update={
+                    "claim_id": claim.claim_id,
+                    "started_at": message.meta.at,
+                    "limit": claim.limit,
+                }
             )
         )
     return queue.with_record(

@@ -372,6 +372,49 @@ async def test_a_request_stopped_during_its_retries_is_recorded_once(
         assert len(state.code_runs.settled) == 1
 
 
+async def _shown_retry(host: LaneHost, context: str) -> dict[str, object] | None:
+    progress = await host.http.get(f"/ui-api/v1/contexts/{context}/progress")
+    assert progress.status_code == 200, progress.text
+    return progress.json()["provider_retry"]
+
+
+async def test_a_waiting_retry_is_shown_until_the_request_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await set_instance_settings(
+        tmp_path,
+        (
+            "--retry",
+            json.dumps({"max_attempts": 5, "wait_min": 3.0, "wait_max": 3.0}),
+        ),
+    )
+    script = (_OVERLOADED, code_tool_turn("Add.", "total = 3\ntotal"), "Done.")
+    async with scripted_inference(tmp_path, monkeypatch, script):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            message = await post_directed_message(host, context, "Add one and two")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while (retry := await _shown_retry(host, context)) is None:
+                    await anyio.sleep(0.02)
+            assert retry["attempts"] == 1
+            waiting = await _state(host, context)
+            assert waiting.runs[-1].phase is RunPhase.QUEUED
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.turns),
+                what="the retried request to be answered",
+            )
+            assert await _shown_retry(host, context) is None
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: answered(snapshot, message),
+                what="the work to end",
+            )
+            assert await _shown_retry(host, context) is None
+
+
 class _CutCorrection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

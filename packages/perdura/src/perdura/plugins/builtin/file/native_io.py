@@ -15,6 +15,7 @@ from perdura.abi.execution.context import (
     FilesystemSourcePort,
     FilesystemTargetPort,
     StepKernelCtx,
+    originating_run,
 )
 from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
@@ -242,7 +243,7 @@ class HostFileIO:
     async def prepare(
         self, request: FileIORequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        owner = (ctx.instance_id, ctx.context_id, ctx.run_id)
+        owner = (ctx.instance_id, ctx.context_id, originating_run(ctx))
         held = None
         if request.descriptor is not None:
             held = self._files.get(request.descriptor)

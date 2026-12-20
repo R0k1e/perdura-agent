@@ -10,6 +10,7 @@ from perdura.abi.context_capabilities import ContextCapabilitiesView
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
     ContextHostOperation,
+    context_caller,
 )
 from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.plugin.host_ports import PreparedEffect
@@ -194,9 +195,9 @@ async def test_registered_provider_preserves_native_caller_and_explicit_target()
     async def read_history(request: ContextHistoryRequest, context: object):
         return {"context_id": request.context_id}
 
-    async def prepare(operation, request, *, caller, ctx):
+    async def prepare(operation, request, *, ctx):
         if (
-            caller.context_id != ContextId("caller-context")
+            context_caller(ctx).context_id != ContextId("caller-context")
             or operation is not ContextHostOperation.HISTORY
         ):
             raise PermissionError("Unexpected native caller")

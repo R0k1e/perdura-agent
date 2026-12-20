@@ -76,8 +76,8 @@ CURRENT_STATE_PARTITION_RECORDS_QUERY = """
 SELECT partition, record_key, ordinal, payload_json, payload_sha256,
        last_changed_position
 FROM actor_state_record
-WHERE partition IN ({partitions})
-ORDER BY partition, ordinal
+WHERE partition = ?
+ORDER BY ordinal
 """
 CURRENT_STATE_RECORD_KEYS_QUERY = """
 SELECT ordinal, record_key FROM actor_state_record WHERE partition = ? ORDER BY ordinal
@@ -298,19 +298,14 @@ def read_current_state_on(
         *RUN_CONFIGURATION_PARTITIONS,
     } & set(omitted_partitions)
     if omitted_partitions or chosen:
-        read = tuple(
-            partition.value
-            for partition in ActorStatePartition
+        record_rows = tuple(
+            row
+            for partition in sorted(ActorStatePartition, key=lambda item: item.value)
             if partition not in omitted_partitions
             and not (chosen and partition in RUN_CONFIGURATION_PARTITIONS)
-        )
-        record_rows = tuple(
-            connection.execute(
-                CURRENT_STATE_PARTITION_RECORDS_QUERY.format(
-                    partitions=", ".join("?" for _ in read)
-                ),
-                read,
-            ).fetchall()
+            for row in connection.execute(
+                CURRENT_STATE_PARTITION_RECORDS_QUERY, (partition.value,)
+            )
         )
     else:
         record_rows = tuple(connection.execute(CURRENT_STATE_RECORDS_QUERY).fetchall())

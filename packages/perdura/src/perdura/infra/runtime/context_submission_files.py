@@ -2,6 +2,7 @@
 
 import sys
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from mimetypes import guess_type
 from pathlib import Path
@@ -30,6 +31,7 @@ from perdura.infra.runtime.execution.host_execution_file_admission import (
 )
 from perdura.infra.runtime.filesystem_grant import grant_filesystem_route
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    HeldFilesystemView,
     NativeFilesystemViews,
     NativeFilesystemViewUnavailable,
     require_published_storage,
@@ -37,9 +39,8 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
 from perdura.infra.runtime.sandbox.process import SandboxProcess
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.primitive.identities import (
-    OccurredAt,
-)
+from perdura.kernel.context.operation_source import CodeRunCaller
+from perdura.primitive.identities import ContextId, InstanceId, OccurredAt, RunId
 from returns.result import Success
 
 
@@ -68,8 +69,12 @@ class ContextSubmissionFileAccess:
     coordinator: ContextAdmissionCoordinator
     source: PublicationFileSource
 
-    async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile:
+    async def read_held(
+        self, caller: ContextCaller | CodeRunCaller, path: str
+    ) -> SubmissionFile:
         self.coordinator.require_held()
+        if isinstance(caller, CodeRunCaller):
+            raise PermissionError("Publication reader requires its actual active Step")
         state = await self.access.preparation_state(caller)
         if state.active_step(caller.run_id) is None:
             raise PermissionError("Publication reader requires its actual active Step")
@@ -186,6 +191,19 @@ class NativePublicationFileSource:
 class ManagedPublicationFileSource:
     process: SandboxProcess
     projection: ContextFilesystemProjection
+
+    def call_files(self) -> AbstractContextManager["ManagedPublicationFileSource"]:
+        return nullcontext(self)
+
+    def lookup(
+        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
+    ) -> HeldFilesystemView:
+        """The files the resident process of the calling code holds."""
+
+        del instance_id, run_id
+        if context_id != self.projection.context_id:
+            raise PermissionError("The process holds the files of another Context")
+        return self.process.publication_view()[0]
 
     def read(self, path: str, policy: CurrentFilePolicy) -> PreparedPublicationFile:
         """Freeze bytes through the live CodeRun process's held namespace."""

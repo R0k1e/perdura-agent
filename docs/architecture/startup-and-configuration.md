@@ -30,8 +30,9 @@ terminal's Ctrl-C and a service manager's group stop also reach.
 process, never supervised and never restarted.
 
 The child reports readiness by writing one byte to a pipe the supervisor
-hands it (`--host-ready-fd`, hidden) right after its ready line. A child that
-ends before that failed to start: a new process cannot fix it, so its end and
+hands it (`--host-ready-fd`, hidden) right before its ready line, so a Host
+that wrote the line counts as ready however soon it ends. A child that ends
+before that byte failed to start: a new process cannot fix it, so its end and
 its error are the end of `perdura start`, and nothing is recorded. The
 supervisor starts a child that had been ready again whenever it ended other
 than by an ordinary stop: with `HOST_RESTART_EXIT_STATUS`, any other failing

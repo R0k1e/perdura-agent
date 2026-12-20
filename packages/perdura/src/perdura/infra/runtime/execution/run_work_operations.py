@@ -9,6 +9,7 @@ from perdura.abi.execution.run_owned_operations import (
     WorkOperation,
     require_run_owned_operations,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.work_operations import WorkRequest, require_work_request
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
@@ -40,7 +41,8 @@ from perdura.kernel.context.work.models import (
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.projection import project_work_item_handle_data
 from perdura.kernel.context.work.publications import PublicationFile
-from perdura.kernel.context.work.records import WorkPhase
+from perdura.kernel.context.work.records import WorkPhase, WorkReturn, WorkWait
+from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id, work_item_id_forms
@@ -91,6 +93,24 @@ class RunMessageContext(Protocol):
 class RunWorkOperationContext(RunMessageContext, Protocol):
     @property
     def operation_id(self) -> OperationId: ...
+
+    @property
+    def origin_run_id(self) -> RunId | None:
+        """The Run of a Step's call; None for a call of code."""
+        ...
+
+    @property
+    def origin_step_id(self) -> StepId | None: ...
+
+    @property
+    def code_claim_id(self) -> MessageId | None:
+        """The claim of the code that calls; None for a Step's call."""
+        ...
+
+    @property
+    def source_versions(self) -> tuple[SourceRead, ...]:
+        """The source versions this call rests on."""
+        ...
 
     async def work_result_files(
         self, files: tuple[str, ...], command_id: CommandId
@@ -162,7 +182,7 @@ class RunWorkOperations:
             if not (
                 operation is WorkOperation.CANCEL
                 and self._work_item_has_ended(arguments)
-            ):
+            ) and not self._only_declares_an_ended_wait(operation, arguments):
                 command = self._work_command(operation, arguments)
         requirement = PermissionRequirement(
             object=target,
@@ -203,7 +223,7 @@ class RunWorkOperations:
             command = prepared.command
             if isinstance(command.data, CompleteWorkItem):
                 decide_complete_work_item(command.data, self.context.snapshot().work)
-                if prepared.files:
+                if prepared.files or self.context.code_claim_id is not None:
                     resources = await self.context.work_result_files(
                         prepared.files, command.command_id
                     )
@@ -231,6 +251,8 @@ class RunWorkOperations:
         receiver = arguments.get("context_id", self.context.context_id)
         if receiver != self.context.context_id:
             raise PermissionError("Work Handle receiver belongs to another Context")
+        if self.context.code_claim_id is None:
+            _require_step_fields(operation, arguments)
         state = self.context.snapshot()
         if operation is not WorkOperation.CREATE:
             item = state.work.require(
@@ -288,7 +310,38 @@ class RunWorkOperations:
             and item.phase in {WorkPhase.COMPLETED, WorkPhase.CANCELLED}
         )
 
+    def _declared_wait(self, arguments: JsonObject) -> WorkWait | None:
+        """What an update says the work waits for, unless that has ended."""
+
+        target = _optional_text(arguments, "waiting_for")
+        if target is None:
+            return None
+        state = self.context.snapshot()
+        wait = work_wait_for(state, target)
+        if wait is None:
+            raise ValueError(
+                "waiting_for names nothing this Agent holds: pass a "
+                "card, a sent message, an Operation, a WorkItem or its id"
+            )
+        return None if work_wait_ended(state, wait) else wait
+
+    def _only_declares_an_ended_wait(
+        self, operation: WorkOperation, arguments: JsonObject
+    ) -> bool:
+        return (
+            operation is WorkOperation.UPDATE
+            and arguments.get("waiting_for") is not None
+            and all(
+                arguments.get(field) is None
+                for field in ("goal", "done_when", "progress")
+            )
+            and self._declared_wait(arguments) is None
+        )
+
     def _reject_claim_that_drops_required_tokens(self, arguments: JsonObject) -> None:
+        if self.context.origin_run_id is None:
+            # Code works for its Context; no Run goal binds the claim.
+            return
         raw_done_when = arguments.get("done_when")
         new_claim = _claim_text(raw_done_when)
         if not new_claim:
@@ -298,7 +351,7 @@ class RunWorkOperations:
         item = state.work.require(work_item_id)
         if item.done_when is None:
             return
-        run_goal = state.run(self.context.run_id).driver.description
+        run_goal = state.run(self.context.origin_run_id).driver.description
         dropped = dropped_required_goal_tokens(
             old_claim=_claim_text(item.done_when),
             new_claim=new_claim,
@@ -338,11 +391,13 @@ class RunWorkOperations:
             raise ValueError(f"Unsupported Work operation: {operation.value!r}")
         if operation is WorkOperation.CREATE:
             initial_refs = _required_message_ids(arguments, "initial_refs")
+            if self.context.code_claim_id is not None:
+                initial_refs = tuple(dict.fromkeys(initial_refs))
             data = CreateWorkItem(
                 work_item_id=work_item_id,
                 context_id=self.context.context_id,
-                run_id=self.context.run_id,
-                step_id=self.context.step_id,
+                run_id=self.context.origin_run_id,
+                step_id=self.context.origin_step_id,
                 goal=_required_text(arguments, "goal"),
                 done_when=validate_claim(arguments.get("done_when")),
                 initial_refs=initial_refs,
@@ -352,16 +407,16 @@ class RunWorkOperations:
             )
         elif operation is WorkOperation.START:
             data = StartWorkItem(
-                run_id=self.context.run_id,
-                step_id=self.context.step_id,
+                run_id=self.context.origin_run_id,
+                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 message_id=message_id,
                 occurred_at=occurred_at,
             )
         elif operation is WorkOperation.UPDATE:
             data = UpdateWorkItem(
-                run_id=self.context.run_id,
-                step_id=self.context.step_id,
+                run_id=self.context.origin_run_id,
+                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 goal=(str(arguments["goal"]) if "goal" in arguments else None),
                 done_when=(
@@ -369,21 +424,28 @@ class RunWorkOperations:
                     if "done_when" in arguments
                     else None
                 ),
+                waiting_for=self._declared_wait(arguments),
+                progress=_optional_text(arguments, "progress"),
                 message_id=message_id,
                 occurred_at=occurred_at,
             )
         elif operation is WorkOperation.COMPLETE:
+            returned = arguments.get("result")
             data = CompleteWorkItem(
-                run_id=self.context.run_id,
-                step_id=self.context.step_id,
+                run_id=self.context.origin_run_id,
+                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
+                returned=None
+                if returned is None
+                else WorkReturn.model_validate(returned),
+                sources=self.context.source_versions,
                 message_id=message_id,
                 occurred_at=occurred_at,
             )
         else:
             data = CancelWorkItem(
-                run_id=self.context.run_id,
-                step_id=self.context.step_id,
+                run_id=self.context.origin_run_id,
+                step_id=self.context.origin_step_id,
                 work_item_id=work_item_id,
                 reason=WorkCancellationReason.REQUESTED,
                 result=WorkCancellationOutcome(
@@ -446,6 +508,22 @@ class RunWorkOperations:
             ),
             operations=snapshot.operations,
             results=snapshot.results,
+        )
+
+
+def _require_step_fields(operation: WorkOperation, arguments: JsonObject) -> None:
+    """Refuse the fields only code may state."""
+
+    code_only = {
+        WorkOperation.UPDATE: {"waiting_for", "progress"},
+        WorkOperation.COMPLETE: {"result"},
+    }
+    stated = sorted(arguments.keys() & code_only.get(operation, set()))
+    if stated:
+        raise OperationRefused(
+            f"{', '.join(stated)} can be stated only by code that runs in the "
+            "background, so the WorkItem is unchanged.",
+            details={"fields": list(stated)},
         )
 
 

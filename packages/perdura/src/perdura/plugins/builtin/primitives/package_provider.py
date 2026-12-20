@@ -14,7 +14,7 @@ from packaging.utils import (
     canonicalize_name,
     parse_wheel_filename,
 )
-from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context import StepKernelCtx, originating_run
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_owned_operations import (
     RunOwnedOperationPort,
@@ -207,7 +207,7 @@ class PackageExecutionProvider:
             raise
         task.add_done_callback(lambda _finished: prepared.release())
         context_id = ctx.context_id
-        run_id = ctx.run_id
+        run_id = originating_run(ctx)
 
         async def close() -> None:
             task.cancel()

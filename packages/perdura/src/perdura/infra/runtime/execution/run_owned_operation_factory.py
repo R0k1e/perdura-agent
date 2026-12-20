@@ -9,6 +9,7 @@ from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOrigin
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
 from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
@@ -56,7 +57,6 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
-from perdura.kernel.run.runtime_projection import RunSecurityOverrides
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
@@ -98,7 +98,7 @@ class CodeRunOperations:
 
     factory: "NativeRunOwnedOperationBuilderFactory"
     context_id: ContextId
-    security: RunSecurityOverrides
+    security: RequestFlags
     instance_root: Path
     filesystem: ContextFilesystemProjection
     sandbox_profile: SandboxProfile

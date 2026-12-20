@@ -1414,11 +1414,12 @@ class ContextDashboardQueries:
         """The model request the live Inference waits to send again, if one does.
 
         The retry loop records each failed attempt with the wait before the
-        next; it is current until that request settles.
+        next; it is current until that request settles. An Inference that runs
+        its code as CodeRuns stays queued until it ends.
         """
 
         live = state.runs[-1] if state.runs else None
-        if live is None or live.phase is not RunPhase.RUNNING:
+        if live is None or live.phase not in (RunPhase.QUEUED, RunPhase.RUNNING):
             return None
         run_id = live.invocation.run_id
         record = self._inference_diagnostic(state.record.context_id, run_id)

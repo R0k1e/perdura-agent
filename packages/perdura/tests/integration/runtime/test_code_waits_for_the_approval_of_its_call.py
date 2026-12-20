@@ -35,6 +35,7 @@ from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
     damage_run_configuration,
+    forget_request_flags,
 )
 from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.context import ContextLifecycle
@@ -593,7 +594,8 @@ async def _end_the_code(chat: _Chat, how: str) -> PostedCommunicationMessage:
         }[how]
     ), ended.traceback
     # The code is over; its call is not.
-    assert _send_outcomes(ended) == (None,)
+    state = await chat.wait(lambda _: True, "the call the code left")
+    assert _send_outcomes(ended) == (None,), str(_send_call(state))
     assert await chat.card_state(card) == "awaiting_response"
     return card
 
@@ -887,6 +889,7 @@ async def test_a_waiting_call_whose_request_lost_its_flags_ends_with_the_cause(
             assert submission is not None and submission.inference_origin is not None
             request = state.run(submission.inference_origin.run_id)
             await admit_later_runs_under_another_configuration(chat.host)
+        forget_request_flags(store.root, request)
         damage_run_configuration(store.root, request)
         async with store.opened(first=False) as reopened:
             call = await reopened.call_ended()

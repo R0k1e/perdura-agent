@@ -14,6 +14,7 @@ from typing import Annotated, NewType
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationOutcomeCertainty,
@@ -225,6 +226,15 @@ class CodeRunNameCollision(BaseModel):
     code_run_id: CodeRunId
 
 
+class CodeRunLimit(BaseModel):
+    """The flags code started under because narrower code was running."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    flags: RequestFlags
+    beside: CodeRunId
+
+
 class CodeRunClaim(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -232,6 +242,10 @@ class CodeRunClaim(BaseModel):
     context_id: ContextId
     claim_id: MessageId
     goal_revision: int = Field(default=0, ge=0)
+    # Absent when the code runs under the flags of its own request.
+    limit: CodeRunLimit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class CodeRunOutcome(StrEnum):
@@ -442,6 +456,9 @@ class CodeRunRecord(BaseModel):
     settled_at: OccurredAt | None = None
     # The WorkItems it changed, and the delegated one its Inference answers.
     work_item_ids: tuple[WorkItemId, ...] = ()
+    limit: CodeRunLimit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class InferenceTurnRecord(BaseModel):

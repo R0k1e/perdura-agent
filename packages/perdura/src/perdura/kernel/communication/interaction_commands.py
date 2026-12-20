@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, allow_covers
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorization,
@@ -579,6 +580,13 @@ def decide_admit_permission_approval(
                 "A subscription's approval is not an authorization wait"
             )
     permission = content.request.permissions[0]
+    among = (
+        cards_of_one_code_call(current, command.operation_id)
+        if from_code
+        and content.request.waits_for_decision
+        and content.request.always_allow
+        else None
+    )
     uncovered = []
     # None marks a requirement this command still has to post. A retained card
     # keeps its id. Requirement order is the canonical selection.
@@ -593,6 +601,7 @@ def decide_admit_permission_approval(
             waits_for_decision=content.request.waits_for_decision,
             subscription_id=content.subscription_id,
             without_run=from_code,
+            among=among,
         )
         if pending is None:
             uncovered.append(requirement)
@@ -677,6 +686,74 @@ _SETTLED_RUN_PHASES = frozenset(
 )
 
 
+def cards_of_one_code_call(
+    state: ContextState, operation_id: OperationId | None
+) -> tuple[MessageId, ...]:
+    """The cards this call waits on.
+
+    Allow once on a sandbox card admits one call of code, so no other call
+    waits on the same card.
+    """
+
+    operation = None if operation_id is None else state.operations.get(operation_id)
+    if operation is None or operation.authorization is None:
+        return ()
+    return operation.authorization.request_message_ids
+
+
+def code_waits_on_card(state: ContextState, request_message_id: MessageId) -> bool:
+    """Whether a call of code asked this card: its Allow once is that call's."""
+
+    return any(
+        operation.authorization is not None
+        and request_message_id in operation.authorization.request_message_ids
+        and isinstance(operation.origin, CodeRunOperationOrigin)
+        for operation in state.operations.operations
+    )
+
+
+def answered_for_the_goal(
+    state: ContextState, request_message_id: MessageId
+) -> tuple[AlwaysAllowEntry, ...]:
+    """What a lasting answer to another card of this goal allows a call of code.
+
+    Empty while this card still needs its own answer.
+    """
+
+    asked = message_by_id(state.communication, request_message_id)
+    if (
+        asked is None
+        or not isinstance(asked.content, InteractionRequestContent)
+        or asked.content.run_id is not None
+        or not isinstance(card := asked.content.request, ApprovalRequest)
+        or not card.always_allow
+        or card.blocks
+    ):
+        return ()
+    granted: list[AlwaysAllowEntry] = []
+    for answer in state.communication.messages:
+        if (
+            not isinstance(answer.content, InteractionResponseContent)
+            or not isinstance(response := answer.content.response, ApprovalResponse)
+            or response.decision in {ApprovalDecision.APPROVE, ApprovalDecision.DENY}
+            or answer.reply_to is None
+        ):
+            continue
+        other = message_by_id(state.communication, answer.reply_to)
+        if (
+            other is not None
+            and isinstance(other.content, InteractionRequestContent)
+            and isinstance(request := other.content.request, ApprovalRequest)
+            and request.goal_epoch == card.goal_epoch
+        ):
+            granted.extend(request.sandbox_entries_for(response))
+    covered = all(
+        any(allow_covers(entry, item) for entry in granted)
+        for item in card.always_allow
+    )
+    return card.always_allow if covered else ()
+
+
 def _waiting_calls_ended(state: ContextState, request_message_id: MessageId) -> bool:
     """Whether calls of code waited on this card and every one of them ended."""
 
@@ -691,10 +768,7 @@ def _waiting_calls_ended(state: ContextState, request_message_id: MessageId) -> 
         for operation in state.current_operations.operations
     ):
         return False
-    return any(
-        waits_on_it(operation) and isinstance(operation.origin, CodeRunOperationOrigin)
-        for operation in state.operations.operations
-    )
+    return code_waits_on_card(state, request_message_id)
 
 
 def _approval_source_refusal(

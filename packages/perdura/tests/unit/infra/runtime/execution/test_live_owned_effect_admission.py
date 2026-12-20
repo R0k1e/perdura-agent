@@ -619,9 +619,7 @@ async def test_context_preparation_uses_its_actual_owned_object_and_current_none
             arguments=raw,
         ),
     )
-    prepared = await fixture.host().prepare(
-        operation, request, caller=fixture.caller, ctx=fixture.context
-    )
+    prepared = await fixture.host().prepare(operation, request, ctx=fixture.context)
     try:
         target = ContextPermissionObject(
             instance_id=LOCAL_INSTANCE_ID, context_id=fixture.context.context_id
@@ -664,7 +662,6 @@ async def test_context_history_does_not_cross_an_unrelated_actor(tmp_path):
         await fixture.host().prepare(
             ContextHostOperation.HISTORY,
             request,
-            caller=fixture.caller,
             ctx=fixture.context,
         )
 

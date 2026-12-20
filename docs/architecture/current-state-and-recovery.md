@@ -111,7 +111,11 @@ configuration of an unfinished Run still refuses the opening.
 Code can outlive the Run whose flags it runs under. When those flags do not
 read, nothing knows what the code may do: code that has not started settles as
 interrupted, and a call that still waits for an approval is cancelled, each
-with the cause. Supervision completes an ended Run without its configuration,
+with the cause. Work that goes on from such a Run, also through a message it
+sent, gets the narrowest flags, so it never may do more than its request. Later
+requests have their own flags. Only a Run from before Runs recorded their flags
+can lose them this way. The prompt after a Run whose model is lost names no
+change of model. Supervision completes an ended Run without its configuration,
 because a process that never read it holds no Plugin resource for that Run.
 
 The store checks record identities, order, digests and the root's equality

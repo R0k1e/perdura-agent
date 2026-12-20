@@ -38,6 +38,7 @@ from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.kernel.communication.interaction_commands import answered_for_the_goal
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -162,6 +163,15 @@ async def finish_posted_approvals(
                     ) from error
                 for message_id in tuple(pending):
                     response = interaction_response_for(state.communication, message_id)
+                    covered = (
+                        answered_for_the_goal(state, message_id)
+                        if response is None
+                        else ()
+                    )
+                    if covered:
+                        answered[message_id] = (ApprovalDecision.APPROVE, None, covered)
+                        pending.discard(message_id)
+                        continue
                     if response is None or not isinstance(
                         response.content, InteractionResponseContent
                     ):

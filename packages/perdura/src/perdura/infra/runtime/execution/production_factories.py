@@ -262,8 +262,7 @@ class DirectVfsSyscallExecutorFactory:
             async with self.configurations.current_lineage(context_id) as lineage:
                 leaf = lineage.nodes[-1]
                 overlay = explicit_run_security(activation.run.configuration)
-                if overlay:
-                    lineage = lineage.model_copy(update=overlay)
+                lineage = lineage.model_copy(update=overlay.model_dump())
                 yield CurrentFilePolicy(
                     instance_id=activation.file_policy.instance_id,
                     context_id=leaf.context_id,

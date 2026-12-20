@@ -17,6 +17,7 @@ from typing import Any
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.python_value import HandleResultRef
+from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
@@ -28,8 +29,11 @@ from perdura.kernel.execution.public_value_projection import (
     PythonValuePublicProjection,
 )
 from perdura.kernel.execution.python_value import PythonValueGraph
+from pydantic import BaseModel, ConfigDict
 
 CODE_RUN_START = "code_run_start"
+# A CodeRun's code compiles under this prefix and its own token.
+CODE_RUN_FILENAME_PREFIX = "<coderun:"
 CODE_RUN_CANCEL = "code_run_cancel"
 CODE_RUN_RESULT = "code_run_result"
 # Where the sandbox's monitor thread records each running CodeRun's position,
@@ -37,6 +41,15 @@ CODE_RUN_RESULT = "code_run_result"
 # still say where each CodeRun stopped.
 CODE_RUN_POSITIONS_FILE = "code-run-positions.json"
 CODE_RUN_STACKS_FILE = "code-run-stacks.txt"
+
+
+class CodeRunFileLimit(BaseModel):
+    """A narrower file boundary than the process's own, for one CodeRun."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    profile: SandboxProfile
+    reason: str
 
 
 class CodeRunExit(StrEnum):
@@ -152,11 +165,13 @@ def read_code_run_positions(artifacts_root: Path) -> dict[str, CodeRunStopPoint]
 
 __all__ = [
     "CODE_RUN_CANCEL",
+    "CODE_RUN_FILENAME_PREFIX",
     "CODE_RUN_POSITIONS_FILE",
     "CODE_RUN_RESULT",
     "CODE_RUN_STACKS_FILE",
     "CODE_RUN_START",
     "CodeRunExit",
+    "CodeRunFileLimit",
     "SandboxCodeRunResult",
     "parse_code_run_result",
     "read_code_run_positions",
