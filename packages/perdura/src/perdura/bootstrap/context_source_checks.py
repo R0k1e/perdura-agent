@@ -52,6 +52,10 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.source_basis import entry_reads, maintained_entries
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import ChangedSource
+from perdura.kernel.run.runtime_projection import (
+    RunSecurityOverrides,
+    with_run_security,
+)
 from perdura.primitive.identities import ContextId
 
 
@@ -135,10 +139,14 @@ class HostFileAuthority:
 
 
 async def host_file_authority_held(
-    runtime: ContextPythonRuntimeFactory, state: ContextState
+    runtime: ContextPythonRuntimeFactory,
+    state: ContextState,
+    *,
+    security: RunSecurityOverrides | None = None,
 ) -> HostFileAuthority:
     """Read the Context's current file authority without its process.
 
+    ``security`` holds the flags of the request whose code it is read for.
     The caller holds the admission coordinator.
     """
 
@@ -147,7 +155,9 @@ async def host_file_authority_held(
     runtime_root = context_runtime_root(root, context_id)
     environment_root = context_environment_root(root, context_id)
     media_inputs_root = context_media_inputs_root(root, context_id)
-    policy = await runtime.configurations.runtime_file_policy(state)
+    policy = with_run_security(
+        await runtime.configurations.runtime_file_policy(state), security or {}
+    )
     configuration = await runtime.configurations.configuration_for_held(state)
     filesystem = runtime.authorities.filesystems.context_projection_held(configuration)
     boundary = resolve_boundary_for_mode(

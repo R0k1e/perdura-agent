@@ -183,9 +183,10 @@ A cache breakpoint follows each of parts 2, 3 and 4. Nothing that changes
 between two inferences without an edit, such as the time, stands before them.
 `ContextInferenceFacts` gathers what the snapshot does not hold, at the start
 of each inference. It asks the Context's file policy, which also checks every
-call, for the answers the permissions state. An image goes to a model that
-reads images; for another model the prompt says the image is not shown. Either
-way the message names its path under `me.agentdir`, where code opens it.
+call, for the answers the permissions state, under the flags of the request
+this inference answers. An image goes to a model that reads images; for another
+model the prompt says the image is not shown. Either way the message names its
+path under `me.agentdir`, where code opens it.
 
 A completion is classified once as EXECUTE, EXECUTE_FIRST_OF_MANY, NO_CALL,
 MALFORMED_CALL, CUT_AT_LIMIT or FILTERED. Markdown code blocks are text and
