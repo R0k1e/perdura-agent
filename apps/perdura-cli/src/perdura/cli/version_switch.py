@@ -4,6 +4,8 @@ One transaction serves `perdura update` and `perdura update --rollback`: it
 snapshots the selected Instance's stores, moves the checkout, reruns its
 installer and starts the installed version's Host on the Instance with
 `perdura start --check-and-stop`, which opens every Context once and stops.
+A Context that was already unreadable before the switch is named and does not
+fail it.
 That check listens on a port the system assigns, so whatever already listens
 on the configured Dashboard port cannot fail it. A failure restores the
 snapshot and the commit the switch started from.
@@ -45,6 +47,7 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockUnavailable,
     instance_lock_path,
 )
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
 _HOST_CHECK_SECONDS = 600.0
@@ -254,12 +257,41 @@ async def _start_check_and_stop(
         )
 
 
+class _UnreadableContext(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    context_id: str
+    reason: str
+
+
+class _OpenReport(BaseModel):
+    """What this version reads of the report of the version it installed."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    opened: tuple[str, ...]
+    already_unreadable: tuple[_UnreadableContext, ...] = ()
+
+
+def _already_unreadable(log_path: Path) -> tuple[_UnreadableContext, ...]:
+    """The Contexts a passed check names as damaged before the switch."""
+
+    with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+        for line in reversed(deque(stream, maxlen=_LOG_TAIL_LINES)):
+            try:
+                return _OpenReport.model_validate_json(line).already_unreadable
+            except ValidationError:
+                continue
+    return ()
+
+
 def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> None:
     """Start the installed version's Host on the Instance, open every Context, stop.
 
     Its readiness follows the whole-Instance inspection, every registered store
     upgrade and the validation of every store; the check then opens every ready
-    Context owner.
+    Context owner. One that was already unreadable before the switch does not fail
+    the check; it is reported with its cause.
     """
 
     launcher = checkout.launcher
@@ -275,7 +307,14 @@ def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> Non
     except StepFailed as failure:
         failure.detail = _log_tail(log_path)
         raise
+    unreadable = _already_unreadable(log_path)
     log_path.unlink()
+    for context in unreadable:
+        _report(
+            f"Warning: Context {context.context_id} was already unreadable before "
+            "this command and stays unavailable; its data was not changed. "
+            f"Cause: {context.reason}"
+        )
 
 
 def _describe(failure: StepFailed) -> str:
@@ -453,7 +492,7 @@ def switch_source_version(
     verb = "Updated" if switch is VersionSwitch.UPDATE else "Rolled back"
     _say(
         f"{verb} from {_short(start_revision)} to {_short(reached_revision)}. "
-        "It started on this Instance and opened every Context; the snapshot was removed."
+        "It started on this Instance and opened every readable Context; the snapshot was removed."
     )
     _say(f"To return to {_short(start_revision)}: perdura update --rollback")
     _say("Start Perdura with: perdura start")

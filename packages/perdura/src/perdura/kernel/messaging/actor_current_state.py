@@ -28,6 +28,26 @@ type ActorStatePartitionValues = tuple[
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
+class StoredPayloadDamaged(ValueError):
+    """The payload of one stored record is not the one its digest was taken of."""
+
+    def __init__(
+        self,
+        *,
+        partition: ActorStatePartition,
+        record_key: ActorStateRecordKey,
+        expected: ActorStateDigest,
+        actual: ActorStateDigest,
+    ) -> None:
+        self.partition = partition
+        self.record_key = record_key
+        super().__init__(
+            "ActorStateRecordValue.payload_sha256: payload digest mismatch; "
+            f"partition={partition.value!r} record_key={record_key!r} "
+            f"expected={expected!r} actual={actual!r}"
+        )
+
+
 class ActorStateRecordValue(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -68,11 +88,11 @@ class ActorStateRecordValue(BaseModel):
         )
         actual = ActorStateDigest(sha256(self.payload_json.encode("utf-8")).hexdigest())
         if actual != self.payload_sha256:
-            raise ValueError(
-                "ActorStateRecordValue.payload_sha256: payload digest mismatch; "
-                f"partition={self.partition.value!r} "
-                f"record_key={self.record_key!r} "
-                f"expected={self.payload_sha256!r} actual={actual!r}"
+            raise StoredPayloadDamaged(
+                partition=self.partition,
+                record_key=self.record_key,
+                expected=self.payload_sha256,
+                actual=actual,
             )
         return self
 
@@ -535,6 +555,7 @@ __all__ = [
     "ActorStateRecordKey",
     "ActorStateRecordValue",
     "ActorStateStoredRecord",
+    "StoredPayloadDamaged",
     "actor_state_record_key",
     "digest_partition_descriptors",
     "digest_partition_rows",

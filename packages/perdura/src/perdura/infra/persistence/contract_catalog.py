@@ -724,6 +724,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             name="persistence_audit_reads",
             path_patterns=(
                 "packages/perdura/src/perdura/infra/persistence/contract_catalog.py",
+                "packages/perdura/src/perdura/infra/persistence/instance/damage_before_switch.py",
                 "packages/perdura/src/perdura/infra/persistence/instance/generation_gate.py",
             ),
         ),
