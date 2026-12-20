@@ -81,6 +81,7 @@ from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_GOAL_CHANGED,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
@@ -2102,7 +2103,7 @@ class ContextRunLoop:
                 None if policy is None else with_run_security(policy, active.security)
             )
             if claim.goal_revision != goal_revision:
-                active.cancel("The Context goal changed during this CodeRun")
+                active.cancel(CODE_RUN_GOAL_CHANGED)
             elif held is None or not held.keeps_authority_of(active.policy):
                 active.cancel(
                     "The Context execution authority changed during this CodeRun"

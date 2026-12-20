@@ -36,6 +36,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_GOAL_CHANGED,
     CODE_RUN_SETTLED,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
@@ -1065,6 +1066,10 @@ def _settlement_fact(
         }
     )
     committed = fact.namespace_commit
+    unexplained = fact.outcome not in {
+        CodeRunOutcome.CANCELLED,
+        CodeRunOutcome.INTERRUPTED,
+    } or (fact.outcome is CodeRunOutcome.CANCELLED and not fact.detail)
     if committed is not None and (
         committed.predecessor != state.namespace_head
         or claim.goal_revision != state.code_runs.goal_revision.value
@@ -1079,6 +1084,16 @@ def _settlement_fact(
                 "detail": fact.detail
                 if fact.outcome is CodeRunOutcome.CANCELLED
                 else "The Context changed before its CodeRun namespace could commit",
+            }
+        )
+    if unexplained and claim.goal_revision != state.code_runs.goal_revision.value:
+        # The refusal of its next call can end this code before the Host
+        # cancels it. Either way it ended because its instructions changed.
+        fact = fact.model_copy(
+            update={
+                "outcome": CodeRunOutcome.CANCELLED,
+                "decision": None,
+                "detail": CODE_RUN_GOAL_CHANGED,
             }
         )
     chain, progress = _settled_progress(state, submission, fact, operations)

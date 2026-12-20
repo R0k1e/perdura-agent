@@ -73,6 +73,7 @@ def code_run_id_forms(command_id: CommandId) -> tuple[CodeRunId, CodeRunId]:
 
 
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
+CODE_RUN_GOAL_CHANGED = "The Context goal changed during this CodeRun"
 CODE_RUN_STILL_RUNNING = parse_message_name("code_run.still_running")
 
 # A long-running CodeRun reminds its submitter after this much time without
