@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_limit import RunLimit
@@ -15,6 +16,7 @@ from perdura.abi.plugin.provider import (
     ProviderError,
     ProviderErrorCode,
 )
+from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
 from perdura.app.code_run_submission import (
     CODE_TOOL_NAME,
     CodeSubmissionReader,
@@ -147,8 +149,9 @@ class RegistryCodeInference:
 
     Each turn either calls the code tool or, calling none, ends the
     inference; the text of that turn is the model's own and reaches nobody. A
-    code call commits a CodeRun and waits for it inside the call's window; the result, or the note that it runs on in the background, is the
-    tool result of the next turn. An answer that cannot run is told why the
+    code call commits a CodeRun and waits for it inside the call's window; the
+    result, or the note that it runs on in the background, is the tool result
+    of the next turn. An answer that cannot run is told why the
     same way. Every turn is committed under its own identity, a rejected
     answer and a failed request included, so a Host that restarts the
     inference replays the turns it already took.
@@ -201,6 +204,7 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
+            answered = len(messages) > len(snapshot.provider_messages)
             recorded = await read_model_inference(
                 self.reader,
                 context_id=self.context_id,
@@ -232,19 +236,31 @@ class RegistryCodeInference:
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
                 requested_at = self.clock()
-                result = await service.complete(
-                    messages,
-                    deadline=deadline(),
-                    stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
-                    model_name=model_id,
-                    request_kwargs=snapshot_request_kwargs(
-                        snapshot,
+                try:
+                    result = await service.complete(
+                        messages,
+                        deadline=deadline(),
+                        stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
+                        model_name=model_id,
+                        request_kwargs=snapshot_request_kwargs(
+                            snapshot,
+                            context_id=self.context_id,
+                            model_id=model_id,
+                            tool_options={"tools": [code_tool]} if offered else {},
+                        ),
                         context_id=self.context_id,
-                        model_id=model_id,
-                        tool_options={"tools": [code_tool]} if offered else {},
-                    ),
-                    context_id=self.context_id,
-                )
+                    )
+                except ProviderRequestStopped as stopped:
+                    if looping and inference_origin is not None:
+                        await self._record_stopped(
+                            stopped,
+                            inference_origin=inference_origin,
+                            turn=turn,
+                            progress_limit=progress_limit,
+                            requested_at=requested_at,
+                            admission_deadline=admission_deadline(),
+                        )
+                    raise
                 outcome: tuple[ModelCompletion, str] | ProviderError
                 refused: ContextCommandRefused | None = None
                 if isinstance(result, Failure):
@@ -293,7 +309,9 @@ class RegistryCodeInference:
                         if (
                             full_origin is not None
                             and outcome.calls()
-                            and _ran_full(outcome.code, continues=continues, turn=turn)
+                            and _ran_full(
+                                outcome.code, continues=continues, answered=answered
+                            )
                         ):
                             return await self._end_full(
                                 full_origin,
@@ -314,7 +332,7 @@ class RegistryCodeInference:
                 request = recorded.request
                 if request.failure is not None:
                     if full_origin is not None and _ran_full(
-                        request.failure, continues=continues, turn=turn
+                        request.failure, continues=continues, answered=answered
                     ):
                         return await self._end_full(
                             full_origin,
@@ -419,6 +437,43 @@ class RegistryCodeInference:
         )
         return None
 
+    async def _record_stopped(
+        self,
+        stopped: ProviderRequestStopped,
+        *,
+        inference_origin: ContextInferenceOrigin,
+        turn: int,
+        progress_limit: int,
+        requested_at: OccurredAt,
+        admission_deadline: LocalDeadline,
+    ) -> None:
+        """Keep what a request the Host stop ended had spent.
+
+        The stop decides how the request ended, so a record that does not go
+        through never turns it into a failure of the inference.
+        """
+
+        try:
+            await record_inference_request(
+                self.writer,
+                context_id=self.context_id,
+                inference_origin=inference_origin,
+                turn=turn,
+                outcome=stopped,
+                progress_limit=progress_limit,
+                requested_at=requested_at,
+                occurred_at=self.clock(),
+                admission_deadline=admission_deadline,
+            )
+        except Exception as error:
+            logger.opt(exception=error).warning(
+                "[context-inference] a stopped model request was not recorded; "
+                "context_id={} inference_id={} turn={}",
+                self.context_id,
+                inference_origin.operation_id,
+                turn,
+            )
+
     async def _end_full(
         self,
         origin: ContextInferenceOrigin,
@@ -438,14 +493,14 @@ class RegistryCodeInference:
         return Success(CodeInferenceCompletion(completion=None, receipt=None))
 
 
-def _ran_full(code: ProviderErrorCode, *, continues: bool, turn: int) -> bool:
+def _ran_full(code: ProviderErrorCode, *, continues: bool, answered: bool) -> bool:
     """Whether a failed request ends its inference as full.
 
-    A continued inference refused at its first request has had its
-    Maintenance: the refusal is then its failure.
+    A continued inference refused before any answer has had its Maintenance:
+    the refusal is then its failure.
     """
 
-    return code is ProviderErrorCode.CONTEXT_OVERFLOW and (turn > 0 or not continues)
+    return code is ProviderErrorCode.CONTEXT_OVERFLOW and (answered or not continues)
 
 
 def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:

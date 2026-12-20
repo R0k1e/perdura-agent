@@ -23,6 +23,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     ExecutePythonTurn,
     OutputLimitTurn,
@@ -32,18 +33,29 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.runtime_diagnostics import (
+    RuntimeDiagnosticCode,
+    RuntimeDiagnosticDraft,
+)
+from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, RunId
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 _BROKEN = "total = (1 + "
+_OVERLOADED = ProviderRefusal(
+    status=503,
+    body={"error": {"message": "The model is overloaded.", "type": "overloaded"}},
+)
 
 
 @pytest.fixture(autouse=True)
@@ -283,6 +295,81 @@ async def test_a_request_the_provider_refuses_is_recorded(
         assert len(turns) == 2
         assert turns[1]["code_run"] is None
         assert turns[1]["text"] is None
+
+
+async def test_a_request_stopped_during_its_retries_is_recorded_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Hosts stop while the request waits to retry; the third is answered."""
+
+    await set_instance_settings(
+        tmp_path,
+        (
+            "--retry",
+            json.dumps({"max_attempts": 5, "wait_min": 50.0, "wait_max": 50.0}),
+        ),
+    )
+    retries = 0
+    publish = BindableRuntimeDiagnosticSink.publish
+
+    def observe(
+        self: BindableRuntimeDiagnosticSink, diagnostic: RuntimeDiagnosticDraft
+    ) -> None:
+        nonlocal retries
+        retries += diagnostic.code is RuntimeDiagnosticCode.INFERENCE_RETRY
+        publish(self, diagnostic)
+
+    monkeypatch.setattr(BindableRuntimeDiagnosticSink, "publish", observe)
+
+    async def wait_for_retry(number: int) -> None:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while retries < number:
+                await anyio.sleep(0.02)
+
+    script = (
+        code_tool_turn("Add.", "total = 3\ntotal"),
+        _OVERLOADED,
+        _OVERLOADED,
+        "Done.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Add one and two")
+            await wait_for_retry(1)
+        async with open_lane_host(tmp_path) as host:
+            runtime = host_server_state(host.app).services.runtime
+            await runtime.snapshot(ContextId(context))
+            await wait_for_retry(2)
+            stopped = await _state(host, context)
+            (run,) = stopped.runs
+            assert run.phase is RunPhase.QUEUED
+            assert [len(turn.usages) for turn in stopped.code_runs.turns] == [1, 1]
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            await server.services.runtime.snapshot(ContextId(context))
+            state = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: all(
+                    run.phase in SETTLED_RUN_PHASES for run in snapshot.runs
+                ),
+                what="the stopped request to be answered",
+            )
+            turns = await _turns(host, context, str(run.invocation.run_id))
+        (run,) = state.runs
+        assert run.phase is RunPhase.SUCCEEDED
+        assert [turn.finish_reason for turn in state.code_runs.turns] == [
+            "tool_calls",
+            "error",
+            "error",
+            "stop",
+        ]
+        assert sum(len(turn.usages) for turn in state.code_runs.turns) == len(
+            inference.received_payloads
+        )
+        assert len(turns) == 4
+        assert len(state.code_runs.settled) == 1
 
 
 class _CutCorrection(BaseModel):

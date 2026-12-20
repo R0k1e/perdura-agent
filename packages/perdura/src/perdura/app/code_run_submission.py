@@ -13,6 +13,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.provider import ModelCompletion, ProviderError
+from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
 from perdura.kernel.context.code_run_definitions import (
     END_FULL_INFERENCE,
     END_INFERENCE,
@@ -426,7 +427,7 @@ async def record_inference_request(
     context_id: ContextId,
     inference_origin: ContextInferenceOrigin,
     turn: int,
-    outcome: tuple[ModelCompletion, str] | ProviderError,
+    outcome: tuple[ModelCompletion, str] | ProviderError | ProviderRequestStopped,
     progress_limit: int,
     requested_at: OccurredAt,
     occurred_at: OccurredAt,
@@ -434,20 +435,22 @@ async def record_inference_request(
 ) -> None:
     """Record a model request that led to no code and no end.
 
-    ``outcome`` is the answer with why it cannot run, or the failure. A
-    request that reached no provider has nothing to record.
+    ``outcome`` is the answer with why it cannot run, the failure, or the Host
+    stop that ended the request. A request none of whose provider calls ended
+    has nothing to record.
     """
 
-    if isinstance(outcome, ProviderError):
-        if not outcome.calls():
+    if not isinstance(outcome, tuple):
+        calls = outcome.calls() if isinstance(outcome, ProviderError) else outcome.calls
+        if not calls:
             return
         request = InferenceRequestRecorded(
             context_id=context_id,
             inference_origin=inference_origin,
             inference_turn=turn,
             requested_at=requested_at,
-            failure=outcome.code,
-            calls=outcome.calls(),
+            failure=calls[-1].code,
+            calls=calls,
         )
     else:
         completion, problem = outcome

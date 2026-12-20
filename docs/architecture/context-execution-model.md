@@ -286,8 +286,8 @@ no-progress limit as its cause.
 
 Every model request is recorded once, with the usage of each provider call it
 made. A request that neither submitted code nor ended the inference, because
-its answer could not run or it failed, commits `inference.request_recorded`
-under its turn. A Host that restarts the inference replays these turns like the
+its answer could not run, it failed, or a Host stop ended it between retries,
+commits `inference.request_recorded` under its turn. A Host that restarts the inference replays these turns like the
 others.
 
 The messages of one inference only grow. Before each later request the Runtime
