@@ -69,12 +69,15 @@ from perdura.app.plugin.catalog import PluginCatalogRuntime, require_catalog_pac
 from perdura.app.plugin.configuration import (
     lifted_credential_secret_name,
     normalize_plugin_configuration,
+    plugin_configuration_refusal,
     plugin_credential_secret_name,
+    refused_configuration_view,
     reject_operator_owned_plugin_fields,
     require_removable_plugin_entries,
     validate_agent_config_fields,
 )
 from perdura.app.plugin.disable_policy import require_context_disable_allowed
+from perdura.app.plugin.package import PortablePluginPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_config_view import plugin_config_view
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -95,6 +98,7 @@ from perdura.contracts.dashboard.context_plugins import (
     DashboardContextPluginConfigView,
     DashboardContextPluginListView,
 )
+from perdura.contracts.dashboard.plugins import DashboardRefusedPluginConfigView
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextPluginConfiguration
@@ -369,6 +373,43 @@ class ContextPluginUseCases:
         package = self._plugins.exact_pinned_package(self._runtime, selected.binding)
         return selected, registry, owner, package
 
+    def _refused(
+        self,
+        configuration: ResolvedContext,
+        name: PluginName,
+        registry: PluginRegistry,
+        owner: str,
+        package: PortablePluginPackage,
+    ) -> DashboardRefusedPluginConfigView | None:
+        """The Context's saved configuration a shipped Builtin does not accept."""
+
+        builtin = registry.plugin_package(str(name), str(package.manifest.version))
+        saved = next(
+            (
+                item.config
+                for item in configuration.configuration_scopes[-1].configurations
+                if item.name == name
+            ),
+            None,
+        )
+        if (
+            saved is None
+            or builtin is None
+            or saved.content_digest == package.content_digest
+            or self._runtime.state.plugins.package(name, package.manifest.version)
+            is not None
+        ):
+            return None
+        refusal = plugin_configuration_refusal(
+            registry,
+            builtin,
+            saved,
+            provider_owner=owner,
+        )
+        if refusal is None:
+            return None
+        return refused_configuration_view(refusal, saved)
+
     async def _read(
         self,
         state: ContextState,
@@ -449,6 +490,9 @@ class ContextPluginUseCases:
             ),
             inheritance_units=units,
             gateway_connections=tuple(connections),
+            refused_configuration=self._refused(
+                configuration, name, registry, owner, package
+            ),
         )
         return DashboardContextPluginConfigView(
             context_id=state.record.context_id,
