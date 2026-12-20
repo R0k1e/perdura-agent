@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context import StepKernelCtx, originating_run
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.held_grant import HeldObservation, grant_held_resource
 from perdura.abi.execution.operation_identity import OperationId
@@ -603,7 +603,7 @@ class IMSetupDriver:
                 operation=IMOperation.SETUP_SETTLE.value,
                 kind=SetupRoundKind.SETTLEMENT,
                 context_id=ctx.context_id,
-                run_id=ctx.run_id,
+                run_id=originating_run(ctx),
                 operations=run_operations,
             ),
             status,
@@ -695,7 +695,7 @@ class IMSetupDriver:
             name=status.name,
         )
         context_id = ctx.context_id
-        run_id = ctx.run_id
+        run_id = originating_run(ctx)
         operation_id = OperationId(
             f"handle:im-setup:{context_id}:{secrets.token_hex(_OPERATION_ID_BYTES)}"
         )
@@ -857,7 +857,7 @@ class IMSetupDriver:
             operation=IMOperation.SETUP_SETTLE.value,
             kind=SetupRoundKind.SETTLEMENT,
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
+            run_id=originating_run(ctx),
             operations=run_operations,
             after_operation_id=after_operation_id,
         )

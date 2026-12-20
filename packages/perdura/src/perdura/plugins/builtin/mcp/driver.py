@@ -42,7 +42,7 @@ from perdura.abi.execution.agent_failure import (
     call_outcome_sentence,
     failure_clause,
 )
-from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context import StepKernelCtx, originating_run
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextHostOperation,
@@ -1866,7 +1866,9 @@ class MCPDriver(ResourceDriver):
     ) -> PreparedEffectPort:
         request = MCPSessionRequest.model_validate(arguments)
         if not self.mcp_session_is_owned(
-            context_id=ctx.context_id, session_id=request.session_id, run_id=ctx.run_id
+            context_id=ctx.context_id,
+            session_id=request.session_id,
+            run_id=originating_run(ctx),
         ):
             raise RuntimeError("MCP close requires this Context's held session")
         if self._sessions[request.session_id].server_name != request.server_name:
@@ -2576,7 +2578,7 @@ class MCPDriver(ResourceDriver):
         self,
         future: asyncio.Future[Any],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: McpCallIdentity,
