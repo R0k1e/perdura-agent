@@ -91,6 +91,7 @@ from perdura.app.personal_instance_administration import (
 )
 from perdura.app.reclaimed_workspace_reopening import ReclaimedWorkspaceSender
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
+from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import (
@@ -796,7 +797,7 @@ class ContextHostOperations:
         return self._messages.workspace_sender(caller)
 
     async def result_attachment(
-        self, caller: ContextCaller, version_id: MessageId
+        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
     ) -> ResourceAttachment:
         return await self._messages.result_attachment(caller, version_id)
 

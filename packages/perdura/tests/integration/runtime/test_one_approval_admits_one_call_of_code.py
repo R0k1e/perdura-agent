@@ -99,19 +99,26 @@ async def _transfers(
     )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program interpolates a repr-quoted local fixture URL.",
+)
 async def test_one_approval_lets_one_of_two_code_runs_proceed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
-        fetch = _fetch(origin.url("/hello"))
         async with scripted_inference(
             tmp_path,
             monkeypatch,
             (
-                code_tool_turn("Fetch the sheet.", fetch, background=True),
+                code_tool_turn(
+                    "Fetch the sheet.", _fetch(origin.url("/hello")), background=True
+                ),
                 "The first fetch asks.",
-                code_tool_turn("Fetch it again.", fetch, background=True),
+                code_tool_turn(
+                    "Fetch it again.", _fetch(origin.url("/hello")), background=True
+                ),
                 "The second fetch asks.",
                 "One fetch ended.",
                 "The other fetch ended.",

@@ -144,7 +144,7 @@ def _released_proxy_environment(
     return {name: host[name] for name in PROXY_ENVIRONMENT_NAMES if name in host}
 
 
-def file_boundary_config(profile: SandboxProfile | None) -> dict[str, Any]:
+def file_boundary_config(profile: SandboxProfile | None) -> dict[str, object]:
     """What the in-process file check needs of one profile."""
 
     applied = SandboxProfile(profile_id="none") if profile is None else profile

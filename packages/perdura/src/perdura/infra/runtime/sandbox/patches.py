@@ -29,7 +29,6 @@ from typing import (
     Final,
     Never,
     Protocol,
-    cast,
     runtime_checkable,
 )
 
@@ -358,8 +357,12 @@ def _sys_path_read_roots() -> list[str]:
     return roots
 
 
+# What ``build_patch_config`` sends to this process.
+type _PatchConfig = dict[str, Any]
+
+
 def _init_patch_runtime(
-    cfg: dict[str, Any], ctx: SandboxProcessContext
+    cfg: _PatchConfig, ctx: SandboxProcessContext
 ) -> tuple[str, list[str]]:
     mimetypes.init()
     ctx.patch.update(cfg)
@@ -562,9 +565,7 @@ def _build_workdir_confinement_checker(
     return _check
 
 
-def _configured_checker(
-    cfg: Mapping[str, Any], tmp_roots: list[str]
-) -> _ConfinementChecker:
+def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _ConfinementChecker:
     """The check one boundary configuration asks for."""
 
     def roots(key: str) -> list[str]:
@@ -597,9 +598,7 @@ def _configured_checker(
     )
 
 
-def code_run_file_check(
-    boot: Mapping[str, Any], limit: Mapping[str, Any]
-) -> _ConfinementChecker:
+def code_run_file_check(boot: _PatchConfig, limit: _PatchConfig) -> _ConfinementChecker:
     """Hold one CodeRun's file functions below what its process may do.
 
     It decides for Python's file functions only. The process's OS sandbox
@@ -647,14 +646,15 @@ def _limit_uncaptured_mutations() -> None:
             check = _running_file_limit()
             if check is not None:
                 path = args[position] if len(args) > position else kwargs[name]
-                if not isinstance(path, str | bytes | os.PathLike) or any(
+                given = path.__fspath__() if isinstance(path, os.PathLike) else path
+                if not isinstance(given, str | bytes) or any(
                     kwargs.get(key) is not None for key in ("dir_fd", "dst_dir_fd")
                 ):
                     raise PermissionError(
                         f"os.{function} needs a path while this code's file "
                         "permissions are narrower than its process's"
                     )
-                check(cast("str", path), is_write=True)
+                check(given, is_write=True)
             return native(*args, **kwargs)
 
         return call
@@ -1662,7 +1662,7 @@ def _install_interception_patches(
 
 
 def install_patches(
-    cfg: dict[str, Any], ctx: SandboxProcessContext
+    cfg: _PatchConfig, ctx: SandboxProcessContext
 ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     """Apply sandbox runtime patches to the sandbox subprocess.
 
@@ -1824,7 +1824,7 @@ def _resource_limit(patch_cfg: dict[str, object], key: str) -> float:
 
 
 def install_rlimits(
-    patch_cfg: dict[str, Any],
+    patch_cfg: _PatchConfig,
 ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     """Apply OS-level resource limits to the current process (sandbox subprocess).
 

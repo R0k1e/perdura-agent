@@ -42,6 +42,11 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
 
 _TOOL = "events.subscribe"
@@ -165,6 +170,10 @@ refused""",
         assert (item.run_id, item.step_id, item.step_seq) == (None, None, None)
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program waits for a repr-quoted path of this test.",
+)
 async def test_a_late_refusal_fails_only_the_code_that_made_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
