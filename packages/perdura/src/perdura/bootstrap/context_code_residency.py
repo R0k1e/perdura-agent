@@ -132,6 +132,7 @@ from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
     interaction_request_lifecycle,
 )
+from perdura.app.plugin_host.code_run_tool_surface import code_run_tools
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
@@ -483,9 +484,6 @@ class WorkCancelRequest(WorkCompletionRequest):
 
 
 _TIMER_SOURCES = (TimerAtSource, TimerEverySource, TimerCronSource)
-# The events surface a CodeRun can register: subscriptions and the sources
-# the CodeRun path watches. File and webhook sources stay on the Step path.
-_CODE_RUN_EVENT_MODULES = frozenset({"events", "events.source.timer"})
 
 _CREATION_OPERATIONS = frozenset(
     {ContextHostOperation.CREATE.value, ContextHostOperation.OPEN.value}
@@ -3081,21 +3079,9 @@ class ContextCodeRuntimeFactory:
             selected = runtime.configurations.runtime_for(configuration)
             registry = selected.registry
             tools = registry.build_context_tool_docs_snapshot(configuration).tool_specs
-            native_tools = tuple(
-                tool
-                for tool in tools
-                if (tool.module, tool.name)
-                in {
-                    ("work", "create"),
-                    ("web", "download"),
-                    ("agents", "create"),
-                    ("workspace", "open"),
-                }
-                or tool.module in _CODE_RUN_EVENT_MODULES
-                or (tool.module, tool.name)
-                in {("events.source", "work_item"), ("events.source", "messages")}
+            modules = registry.build_module_specs_for(
+                link_map_for_tools(code_run_tools(tools))
             )
-            modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
             for directory in (artifacts, media, runtime_root / "package-cache"):
                 make_directories(directory)
 
