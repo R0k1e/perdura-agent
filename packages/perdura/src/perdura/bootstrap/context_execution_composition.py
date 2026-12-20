@@ -282,6 +282,7 @@ def compose_context_execution_supervisor(
                 admission_deadline=execution_deadline,
                 execution=bootstrap.runtime.step_execution,
                 workspace_routes=code_runtime_factory.workspace_routes,
+                changed_sources=code_runtime_factory.changed_sources,
                 state_access=context_actors,
             )
             if code_runtime_factory is not None

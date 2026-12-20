@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.abi.execution.run_owned_operations import (
     WorkCancellationOutcome,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.kernel.context.change import ContextChanged
@@ -136,6 +137,10 @@ class CompleteWorkItem(WorkExecutionTrace):
     files: tuple[PublicationFile, ...] = ()
     title: str | None = None
     returned: WorkReturn | None = None
+    # The source versions the result rests on, compared before it committed.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -195,6 +200,9 @@ class WorkCompleted(WorkExecutionTrace):
     publication: ResultPublication | None = None
     returned: WorkReturn | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
     context_change: ContextChanged | None = Field(
         default=None, exclude_if=lambda value: value is None

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationAuthorizationState,
@@ -132,6 +133,10 @@ class SyscallSucceeded(BaseModel):
     )
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
+    )
+    # The external sources the operation read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
 
 
@@ -264,6 +269,7 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
             error=None,
             shell_execution=succeeded.shell_execution,
             value_ref=succeeded.value_ref,
+            sources=succeeded.sources,
         )
     settlement_outcome = SETTLEMENT_OUTCOME_BY_MESSAGE.get(message.meta.name)
     if settlement_outcome is not None:
@@ -318,6 +324,7 @@ def _reduce_settlement(
     error: SyscallError | None,
     shell_execution: ShellExecutionInterval | None,
     value_ref: ResultValueRef | None = None,
+    sources: tuple[SourceRead, ...] = (),
 ) -> NativeOperationState:
     existing = state.get(operation_id)
     if existing is None:
@@ -351,6 +358,8 @@ def _reduce_settlement(
         settled = settled.model_copy(update={"shell_execution": shell_execution})
     if value_ref is not None:
         settled = settled.model_copy(update={"value_ref": value_ref})
+    if sources:
+        settled = settled.model_copy(update={"sources": sources})
     return state.replace(settled)
 
 

@@ -150,6 +150,7 @@ def decide_complete_work_item(
         step_id=command.step_id,
         work_item_id=command.work_item_id,
         returned=command.returned,
+        sources=command.sources,
         result=WorkResultVersion(
             **command.result.model_dump(),
             version=len(item.results) + 1,

@@ -120,6 +120,7 @@ class ResidentCodeRunExecutor:
                 stdout_tail=result.stdout_tail,
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
+                source_reads=result.source_reads,
                 context_notes=notes,
             )
         if result.exit is CodeRunExit.CANCELLED:
@@ -130,6 +131,7 @@ class ResidentCodeRunExecutor:
                 stdout_tail=result.stdout_tail,
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
+                source_reads=result.source_reads,
                 context_notes=notes,
             )
         if result.exit is not CodeRunExit.SUCCEEDED:
@@ -150,6 +152,7 @@ class ResidentCodeRunExecutor:
                 stdout_tail=result.stdout_tail,
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
+                source_reads=result.source_reads,
                 context_notes=notes,
             )
         value = result.value
@@ -174,6 +177,7 @@ class ResidentCodeRunExecutor:
             stdout_tail=result.stdout_tail,
             stderr_tail=result.stderr_tail,
             context_edit=edit,
+            source_reads=result.source_reads,
             context_notes=notes,
         )
 

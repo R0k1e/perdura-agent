@@ -48,6 +48,7 @@ from perdura.abi.execution.tool_outcome import (
 from perdura.abi.execution.verification import CheckFailed
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.security import secret_parameter_names
+from perdura.abi.tool.based_on import based_on_scope, source_references
 from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.definition import ToolCallOutcome, ToolGistContractError
 from perdura.abi.tool.handle import BaseHandle
@@ -580,11 +581,15 @@ async def invoke_visible_tool_async(
                 key: await resolve_submitted(value)
                 for key, value in call_kwargs.items()
             }
-            result = fn(*call_args, **call_kwargs)
-            if inspect.isawaitable(result):
-                raw_result = await result
-            else:
-                raw_result = result
+            references: tuple[str, ...] = ()
+            if invocation is not None and invocation.effect is ToolEffect.MUTATE:
+                references = source_references(call_kwargs.pop("based_on", None))
+            with based_on_scope(references):
+                result = fn(*call_args, **call_kwargs)
+                if inspect.isawaitable(result):
+                    raw_result = await result
+                else:
+                    raw_result = result
             outcome = _split_tool_outcome(
                 raw_result, tool_name=tool_name, contract_payload=contract_payload
             )

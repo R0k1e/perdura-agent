@@ -3,6 +3,7 @@
 from typing import Self
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
@@ -33,6 +34,10 @@ class NativeOperationRecord(OperationRecord):
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
     )
+    # The external sources this operation read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _require_native_source(self) -> Self:
@@ -58,6 +63,7 @@ class NativeOperationRecord(OperationRecord):
                     "host_handle_source_operation_id",
                     "shell_execution",
                     "value_ref",
+                    "sources",
                 }
             )
         )

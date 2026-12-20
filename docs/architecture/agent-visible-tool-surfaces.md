@@ -893,7 +893,8 @@ as a catch-all. `CheckFailed` stays `verify.CheckFailed`.
 `needs_decision`, commits the namespace and wakes the Agent's own model once
 for that settlement; it never wakes another Agent. `StaleSource` is raised into
 the code when an effect or `item.complete` that declared `based_on=[refs]`
-finds a source version changed since it was read. Work that cannot be done is
+finds a source version changed since it was read; it is an `OperationFailed`,
+so code that handles that failure handles this one too. Work that cannot be done is
 settled with `await item.cancel(result="failed", note=...)`, and the
 delegator's `await item` raises with that note. A completed result that
 contains the finished parts is a legal completion when one required part

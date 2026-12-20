@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from perdura.abi.execution.source_version import SourceRead, bounded_reads, latest_reads
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import MessageId, OccurredAt, RunId
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
@@ -24,6 +25,7 @@ INSTRUCTIONS_KIND = "instructions"
 ENTRY_TEXT_CHARS = 200_000
 ENTRY_KIND_CHARS = 64
 ENTRY_SOURCE_LIMIT = 64
+ENTRY_READ_LIMIT = 256
 # The newest requests a Context keeps while no Maintenance has claimed them.
 MAINTENANCE_REQUEST_LIMIT = 16
 MAINTENANCE_REASON_CHARS = 500
@@ -61,6 +63,11 @@ class ContextEntry(BaseModel):
     kind: str = Field(min_length=1, max_length=ENTRY_KIND_CHARS)
     text: str = Field(max_length=ENTRY_TEXT_CHARS)
     sources: tuple[str, ...] = Field(default=(), max_length=ENTRY_SOURCE_LIMIT)
+    # The external sources the text rests on, each with the version it was
+    # written from. A rewrite keeps them.
+    reads: tuple[SourceRead, ...] = Field(
+        default=(), max_length=ENTRY_READ_LIMIT, exclude_if=lambda value: not value
+    )
     # The snapshot version at which this text was set.
     version: int = Field(default=0, ge=0)
 
@@ -261,6 +268,46 @@ class ContextSegmentEdit(BaseModel):
     entries: tuple[ContextEditEntry, ...] = Field(default=(), max_length=_EDIT_LIMIT)
 
 
+class CitedReads(BaseModel):
+    """The source versions one reference of an edit rested on when it settled."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reference: str
+    reads: tuple[SourceRead, ...]
+
+
+class EditSources(BaseModel):
+    """The recorded reads behind one context edit, resolved at its settlement."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    cited: tuple[CitedReads, ...] = ()
+    # The versions the editing inference itself read: an entry it rewrote
+    # rests on these where it already rested on the same source.
+    renewed: tuple[SourceRead, ...] = ()
+
+    def reads_for(
+        self, earlier: tuple[SourceRead, ...], sources: tuple[str, ...] | None
+    ) -> tuple[SourceRead, ...]:
+        """What an edited entry rests on: what it did before, and what it cites."""
+
+        renewed = {read.source: read for read in self.renewed}
+        kept = tuple(renewed.get(read.source, read) for read in earlier)
+        held = {read.source for read in kept}
+        cited = tuple(
+            read
+            for item in self.cited
+            if sources is not None and item.reference in sources
+            for read in item.reads
+            if read.source not in held
+        )
+        return bounded_reads(latest_reads((*kept, *cited)), ENTRY_READ_LIMIT)
+
+
+NO_EDIT_SOURCES = EditSources()
+
+
 class ContextEdit(BaseModel):
     """What one CodeRun's code left in ``me.context``, against what it read."""
 
@@ -293,7 +340,9 @@ def assemble_sections(
 __all__ = [
     "ENTRY_TEXT_CHARS",
     "INSTRUCTIONS_KIND",
+    "NO_EDIT_SOURCES",
     "STORED_SEGMENTS",
+    "CitedReads",
     "ContextEdit",
     "ContextEditEntry",
     "ContextEntry",
@@ -302,6 +351,7 @@ __all__ = [
     "ContextSectionsHead",
     "ContextSegment",
     "ContextSegmentEdit",
+    "EditSources",
     "MaintenanceRequest",
     "StagedMaintenance",
     "StateOverride",

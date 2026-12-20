@@ -7,7 +7,7 @@ import resource
 import secrets
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import IO, Any, overload
@@ -17,7 +17,10 @@ from perdura.abi.execution.file_content_capture import (
     FileContentCapture,
     capture_file_content,
 )
-from perdura.abi.execution.file_read_capture import CapturedFileRead
+from perdura.abi.execution.file_read_capture import (
+    CapturedFileRead,
+    CapturedSourceReads,
+)
 from perdura.abi.execution.file_write_capture import (
     CapturedFileWrite,
     GroundedWriteGrant,
@@ -25,6 +28,12 @@ from perdura.abi.execution.file_write_capture import (
 )
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
 from perdura.abi.execution.show_operations import SHOW_OPERATIONS
+from perdura.abi.execution.source_version import (
+    SourceRead,
+    SourceVersion,
+    SourceVersionKind,
+    bounded_reads,
+)
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
@@ -199,6 +208,14 @@ class SubmissionScope:
     `_FILE_READ_OPS`, the write-capture design applied to the read
     direction. Never a second ledger.
     """
+    _source_digests: dict[str, str] = field(default_factory=dict)
+    """What this code last knew of each source file it read: its digest.
+
+    A later write by the same code moves it on, so acting on a file this code
+    itself rewrote is not acting on an old version.
+    """
+    _unreported_reads: list[tuple[str, str]] = field(default_factory=list)
+    """The (path, digest) versions the Host has not been told of yet."""
     _step_workdir_delta: WorkdirSnapshotDelta | None = None
     """This Step's delta, computed at most once however many times it is read.
 
@@ -296,7 +313,25 @@ class SandboxSubprocessResources:
     _real_open_for_write_capture: Callable[..., IO[bytes]] | None = None
     _real_stat_for_write_capture: Callable[[str], os.stat_result] | None = None
     _write_capture_threshold_bytes: int = DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES
-    _write_capture_suppressed: bool = False
+    runtime_code_roots: tuple[str, ...] = ()
+    """The interpreter, its packages and the Runtime's own files.
+
+    Importing a module opens files here, and none of them is a source an
+    Agent's conclusion rests on.
+    """
+    owns_plugin_file: Callable[[str], bool] | None = None
+    """Whether a path belongs to a loaded Plugin package; bound with the tools.
+
+    This module starts before a temporary directory can be written, which the
+    package loader needs, so the loader is not imported here.
+    """
+    _capture_suppression: ContextVar[bool] = field(
+        default_factory=lambda: ContextVar(
+            "perdura_write_capture_suppressed", default=False
+        ),
+        repr=False,
+        compare=False,
+    )
     """True only while `_sandboxed_rmtree` is running its own real removal.
 
     `shutil.rmtree`'s own implementation removes each file and the directory
@@ -306,6 +341,10 @@ class SandboxSubprocessResources:
     redundantly and sometimes with an fd-relative path this checker cannot
     resolve, for every file and subdirectory rmtree removes internally.
     """
+
+
+# One report names this many file versions; more are counted without a version.
+SOURCE_READS_PER_REPORT = 1000
 
 
 def build_invocation_key(*, step_id: str, invocation_ordinal: int) -> str:
@@ -345,6 +384,8 @@ class SandboxProcessContext(SandboxSubprocessResources):
     _pending_write_index = _Scoped[dict[str, int]]()
     _uncarried_resolved_writes = _Scoped[list[int]]()
     _step_file_reads = _Scoped[list[CapturedFileRead]]()
+    _source_digests = _Scoped[dict[str, str]]()
+    _unreported_reads = _Scoped[list[tuple[str, str]]]()
     _step_workdir_delta = _Scoped[WorkdirSnapshotDelta | None]()
     _current_source_code = _Scoped[str | None]()
 
@@ -574,6 +615,8 @@ class SandboxProcessContext(SandboxSubprocessResources):
     ) -> None:
         if sha256 is not None:
             self.register_grounded_write_grant(path=path, sha256=sha256)
+            if path in self._source_digests:
+                self._note_source(path, sha256)
 
     def _read_capturable_content(self, path: str) -> FileContentCapture:
         if (
@@ -596,6 +639,19 @@ class SandboxProcessContext(SandboxSubprocessResources):
             real_open=self._real_open_for_write_capture,
             real_stat=self._real_stat_for_write_capture,
         )
+
+    @property
+    def _write_capture_suppressed(self) -> bool:
+        """Whether this thread and task is inside one of its own internal calls.
+
+        Another thread's internal call must neither hide what Agent code does
+        here nor restore its own earlier value over this one.
+        """
+        return self._capture_suppression.get()
+
+    @_write_capture_suppressed.setter
+    def _write_capture_suppressed(self, value: bool) -> None:
+        self._capture_suppression.set(value)
 
     def write_capture_active(self) -> bool:
         """Whether the current call should ledger a captured write.
@@ -748,6 +804,8 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self._carried_write_operation_ids = set()
         self._pending_write_index = {}
         self._uncarried_resolved_writes = []
+        self._source_digests = {}
+        self._unreported_reads = []
 
     def resolved_step_file_writes(self) -> list[dict[str, Any]]:
         """Finalize any still-open write and return the whole Step ledger, JSON-safe.
@@ -881,7 +939,68 @@ class SandboxProcessContext(SandboxSubprocessResources):
             )
         )
         self.register_grounded_write_grant(path=path, sha256=content_hash)
+        if self._is_source_file(path):
+            self._note_source(path, content_hash)
         return operation_id
+
+    def _note_source(self, path: str, digest: str) -> None:
+        if self._source_digests.get(path) != digest:
+            self._source_digests[path] = digest
+            self._unreported_reads.append((path, digest))
+
+    def _is_source_file(self, path: str) -> bool:
+        """Whether reading this file reads a source, not the Runtime's own code."""
+
+        return (
+            "__pycache__" not in path.split(os.sep)
+            and not any(
+                path == root or path.startswith(root + os.sep)
+                for root in self.runtime_code_roots
+            )
+            and not (self.owns_plugin_file is not None and self.owns_plugin_file(path))
+        )
+
+    def take_source_reads(self) -> CapturedSourceReads | None:
+        """The file versions read since the last report, as one record."""
+
+        if not self._unreported_reads:
+            return None
+        reads = tuple(
+            SourceRead(
+                source=path,
+                version=SourceVersion(kind=SourceVersionKind.DIGEST, value=digest),
+            )
+            for path, digest in self._unreported_reads
+        )
+        self._unreported_reads = []
+        return CapturedSourceReads(
+            operation_id=self.next_operation_id(),
+            reads=bounded_reads(reads, SOURCE_READS_PER_REPORT),
+        )
+
+    def settle_written_sources(self, references: tuple[str, ...]) -> None:
+        """Note what each referenced file this code wrote holds now.
+
+        A call that rests on such a file is compared with this version, so it
+        must cross with that call rather than when the code ends.
+        """
+
+        written = {entry.path for entry in self._step_file_writes}
+        for path in written.intersection(references):
+            pending = path in self._pending_write_index
+            if pending:
+                captured = self._read_capturable_content(path)
+                self._resolve_pending_entries_for_path(
+                    path,
+                    after_status=captured.status,
+                    after_text=captured.text,
+                    after_sha256=captured.sha256,
+                )
+            if pending or path not in self._source_digests:
+                with suppress(OSError):
+                    content = self.capture_read_content(path)
+                    if content is not None:
+                        self._note_source(path, content[0])
 
     def resolved_step_file_reads(self) -> list[dict[str, Any]]:
         """This Step's whole read-capture ledger, JSON-safe, flushed once.

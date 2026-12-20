@@ -14,6 +14,7 @@ from perdura.abi.plugin.channel import (
     ChannelOperation,
 )
 from perdura.abi.plugin.security import OpaqueSecretRef
+from perdura.abi.tool.based_on import based_on_scope, source_references
 from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.reply_anchor import reply_anchor_message_id
@@ -147,9 +148,12 @@ async def send_to_channel(
     implicit_reply_to_message_id: str = "",
     files: list[str] | None = None,
     alert: bool = False,
+    based_on: object | None = None,
 ) -> CommunicationMessageHandle:
     """Commit one communication Message and return its canonical identity Handle.
 
+    ``based_on`` names the sources the text rests on; the Message is not sent
+    when one of them changed since it was read.
     ``alert`` marks the Message as news its Dashboard reader is notified of.
     """
 
@@ -164,7 +168,8 @@ async def send_to_channel(
         "files": list(files or ()),
         "alert": alert,
     }
-    result = await get_sandbox_ctx().sys_call(ChannelOperation.SEND.value, payload)
+    with based_on_scope(source_references(based_on)):
+        result = await get_sandbox_ctx().sys_call(ChannelOperation.SEND.value, payload)
     return communication_message_handle(result)
 
 
