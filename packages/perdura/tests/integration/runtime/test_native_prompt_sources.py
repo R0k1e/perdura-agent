@@ -17,10 +17,15 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from helpers.builtin_plugins import builtin_registry
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    personal_context_id,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ProviderRefusal,
@@ -28,6 +33,7 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
+from mcp.server.fastmcp import FastMCP
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_workspace_root,
@@ -343,6 +349,69 @@ async def test_the_stated_permissions_are_the_ones_code_meets(
                 for name in ("me.workspace", "me.agentdir", "me.userdir")
             )
             assert (*stated, network.endswith("allowed")) == written
+
+
+def _counting_server() -> FastMCP:
+    server = FastMCP("counting", stateless_http=True)
+
+    @server.tool()
+    def add_one(value: int) -> int:
+        return value + 1
+
+    return server
+
+
+async def test_the_request_names_the_mcp_servers_connected_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ahead = "mcp_counting: MCP server 'counting', "
+    async with (
+        running_mcp_fixture(_counting_server()) as url,
+        scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                code_tool_turn(
+                    "Call it.",
+                    "(await mcp_counting.call('add_one', value=41))['content']",
+                ),
+                "Done.",
+                "Nothing more.",
+            ),
+        ) as inference,
+        open_lane_host(tmp_path) as host,
+    ):
+        context = await permitted_workspace_context(host)
+        path = f"/ui-api/v1/contexts/{context}/plugins/tool-mcp/config"
+        current = await host.http.get(path)
+        assert current.status_code == 200, current.text
+        declared = await host.http.patch(
+            path,
+            json={
+                "expected_revision": current.json()["revision"],
+                "values": {
+                    "servers": [
+                        {"name": "counting", "transport": "streamable-http", "url": url}
+                    ],
+                    "mcp_eager_activation": True,
+                },
+                "removals": [],
+            },
+            headers=headers("declare-the-server", "declare-the-server"),
+        )
+        assert declared.status_code == 200, declared.text
+        called = _value(await _run_code(host, context, "Call the server"))
+        assert {"type": "text", "text": "42"} in called
+        # The next inference states what the first code connected.
+        await converse(host, context, "And now?")
+        stated = [
+            line
+            for payload in inference.received_payloads
+            for line in _request(payload)[1].splitlines()
+            if line.startswith(ahead)
+        ]
+        assert stated[0] == ahead + "connects when this Agent's code first runs"
+        assert stated[-1] == ahead + "connected"
 
 
 async def test_memory_reaches_the_request_by_index_and_by_message(

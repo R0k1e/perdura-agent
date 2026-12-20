@@ -55,7 +55,6 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.abi.plugin.runtime_settings import MCPSettingsView
 from perdura.abi.plugin.sandbox_bindings import ToolClassSpec
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
@@ -132,7 +131,9 @@ from perdura.infra.runtime.context_submission_files import (
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
-from perdura.infra.runtime.execution.eager_mcp_activation import mcp_public_name
+from perdura.infra.runtime.execution.eager_mcp_activation import (
+    mcp_servers_connected_ahead,
+)
 from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
@@ -551,17 +552,14 @@ def _mcp_to_connect_ahead(
 ) -> dict[str, str]:
     """The configured MCP servers a Context connects ahead, by Handle name."""
 
-    settings = MCPSettingsView.model_validate(
+    return mcp_servers_connected_ahead(
         project_context_runtime_config(
             PluginName(_TOOL_MCP_PLUGIN),
             configuration=configuration,
             registry=registry,
             secret_backend=runtime.secret_backend,
-        ).read_plugin_config_payload(_TOOL_MCP_PLUGIN)
+        )
     )
-    if not settings.mcp_eager_activation:
-        return {}
-    return {mcp_public_name(server.name): server.name for server in settings.servers}
 
 
 @dataclass(frozen=True)
