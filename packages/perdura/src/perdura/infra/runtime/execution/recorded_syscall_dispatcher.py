@@ -167,6 +167,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
@@ -1514,20 +1515,30 @@ class RecordedSandboxSyscallDispatcher:
                 continue
             operation_ids.append(operation.operation_id)
         for operation_id in operation_ids:
-            # Each continued call is its own call: an Allow once it takes is
-            # not read by the next one, except by the subscription it registers.
-            async with self._operation_lock(operation_id):
-                with bind_approval_grants(
-                    self._approval_grants,
-                    str(self._context_id),
-                    state.record.permission_goal_epoch,
-                    workspace=state.workspace_grants,
-                    subscription=_registered_subscription(
-                        str(state.operations.require(operation_id).request.name),
-                        str(operation_id),
-                    ),
-                ):
-                    await self._continue_pre_effect_locked(operation_id)
+            await self.continue_pre_effect_authorization(operation_id)
+
+    async def continue_pre_effect_authorization(
+        self, operation_id: OperationId
+    ) -> None:
+        """Finish one granted pre-effect call, of a Step or of code that ended.
+
+        The continued call is its own call: an Allow once it takes is not read
+        by the next one, except by the subscription it registers.
+        """
+
+        state = self._access.resident_state(self._context_id)
+        async with self._operation_lock(operation_id):
+            with bind_approval_grants(
+                self._approval_grants,
+                str(self._context_id),
+                state.record.permission_goal_epoch,
+                workspace=state.workspace_grants,
+                subscription=_registered_subscription(
+                    str(state.operations.require(operation_id).request.name),
+                    str(operation_id),
+                ),
+            ):
+                await self._continue_pre_effect_locked(operation_id)
 
     async def _continue_pre_effect_locked(self, operation_id: OperationId) -> None:
         state = self._access.resident_state(self._context_id)
@@ -1631,7 +1642,12 @@ class RecordedSandboxSyscallDispatcher:
             if operation.phase is not OperationPhase.REQUEST_COMMITTED:
                 return
         self._restore_granted_sandbox_entries(state, operation)
-        step_id = self._origin_step(state, operation)
+        origin = operation.origin
+        step_id = (
+            StepId(str(origin.claim_message_id))
+            if isinstance(origin, CodeRunOperationOrigin)
+            else self._origin_step(state, operation)
+        )
         if step_id is None:
             await self._settle_pre_effect(
                 operation,
@@ -1662,6 +1678,9 @@ class RecordedSandboxSyscallDispatcher:
             tool_effect=operation.request.tool_effect,
             arguments=arguments,
             based_on=operation.request.based_on,
+            code_run_origin=(
+                origin if isinstance(origin, CodeRunOperationOrigin) else None
+            ),
         )
         canonical = operation.request.model_copy(update={"arguments": arguments})
         with bind_effect_deadline(clock_budget):
@@ -2110,7 +2129,9 @@ class RecordedSandboxSyscallDispatcher:
                 "Effect start requires the current operation source"
             )
         if isinstance(origin, CodeRunOperationOrigin):
-            claim = state.code_runs.running_claim(origin.claim_message_id)
+            claim = state.code_runs.running_claim(
+                origin.claim_message_id
+            ) or calling_code(state, operation)
             if (
                 claim is None
                 or claim.claim_id != origin.claim_message_id

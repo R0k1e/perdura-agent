@@ -46,7 +46,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.interrupted_step_recovery import settle_interrupted_operation
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_CANCELLED
 from perdura.primitive.identities import InstanceId, OccurredAt, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
@@ -185,7 +184,7 @@ async def test_a_card_expires_with_the_last_call_that_waits_on_it(
 
 
 @pytest.mark.parametrize("from_code", [True, False])
-async def test_a_stopped_host_ends_the_wait_of_code_only(
+async def test_a_stopped_host_leaves_the_waiting_call_open(
     tmp_path: Path, from_code: bool
 ) -> None:
     boundary = NativeRunOperationBoundary(tmp_path)
@@ -204,11 +203,7 @@ async def test_a_stopped_host_ends_the_wait_of_code_only(
     decision = settle_interrupted_operation(
         boundary.state.operations.require(_CALL), occurred_at=OccurredAt(12)
     )
-    if from_code:
-        assert decision.command is not None
-        assert decision.command.name == RECORD_SYSCALL_CANCELLED
-    else:
-        assert decision.command is None
+    assert decision.command is None
 
 
 async def test_a_call_of_code_has_no_run_to_borrow(tmp_path: Path) -> None:

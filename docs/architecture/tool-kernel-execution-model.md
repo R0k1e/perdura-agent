@@ -227,17 +227,33 @@ Every check asks one rule whether the origin of an Operation is live
 (`validate_live_operation_permission_origin`). The Context must be open and not
 paused, its goal epoch unchanged, and the Operation requested or executing. A
 Step then proves itself with its Run. A CodeRun proves itself with its running
-claim, the current instructions revision and no requested cancellation. An
-origin that proves neither is refused; it never falls back to the authority of
-its Context. A card that a CodeRun's call raises names the CodeRun and no Run,
+claim, the current instructions revision and no requested cancellation. A call
+that waited for an approval when its code ended proves itself with the settled
+claim (`calling_code`), under the same instructions revision and goal epoch. An
+origin that proves none of these is refused; it never falls back to the
+authority of its Context. A card that a CodeRun's call raises names the CodeRun and no Run,
 and is admitted only with that live Operation. Two calls of code that ask for
 the same authority share one card, and code never waits on the card of a Run.
+
+The run loop of an open Context continues a call that its ended code left
+waiting. It starts when a person answers, and once more when the Host starts.
+The call runs through the same recorded dispatcher, without a process: the Host
+reads the files it names under the current policy. Every check runs again under
+the lock just before the effect, including the sources in `based_on`. Nobody
+awaits such a call, so one that lacks something then fails with that cause
+instead of asking again. Its terminal record is an Inbox input that names the
+call, its outcome and the CodeRun, and says that the code has ended. A call
+that ends because a person cancelled the Context's work tells the model
+nothing. A pause, a Context cancel, a close and an instructions revision end the
+call, and its card can no longer be answered.
 
 A native channel send, card and history read check the external account and the
 person through the same requirements as a Step
 (`channel_target_requirements`). A message from code to a Channel with an
 external member commits only with a delivery target bound to the checked
-account.
+account. Delivery refuses an account whose use was revoked; a send or a card
+from code therefore checks that revocation itself and fails, rather than
+report a message that never leaves.
 
 `web.request` prepares the actual endpoint and declared HTTP access level; its
 redirects and concrete transport connections re-enter endpoint object admission.

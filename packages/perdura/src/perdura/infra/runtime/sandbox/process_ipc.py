@@ -43,6 +43,7 @@ from perdura.abi.execution.sandbox_submission import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    RecordedSyscallCancelled,
     RecordedSyscallFailure,
     RecordedSyscallOutcomeUnknown,
     SandboxSyscallReply,
@@ -60,6 +61,7 @@ from perdura.abi.execution.syscall_wait import (
 )
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
+from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.tool.documentation_snapshot import (
     canonical_code_attribute_call_targets,
 )
@@ -745,7 +747,7 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     The result is applied after every call this CodeRun made, so its last
     syscalls are recorded before its end. A call of a CodeRun beside it, such
     as one awaiting a person's answer, does not hold it. A call of this code
-    that still waits for an approval ends now: nobody is left to use it.
+    that still waits for an approval stays open and is waited for here no more.
     """
 
     token = str(msg.get("submission_token"))
@@ -1245,13 +1247,22 @@ async def handle_syscall(
                 except AuthorizationWaitSuspended:
                     # The operation stays at its recorded phase. A result would
                     # finish the call, and a normal return would grant it.
-                    logger.info(
-                        "[sandbox.syscall] operation_id={} host stop suspended "
-                        "the authorization wait; no result sent",
-                        request.operation_id,
+                    if code_end is None or provider_stop_marked():
+                        logger.info(
+                            "[sandbox.syscall] operation_id={} host stop suspended "
+                            "the authorization wait; no result sent",
+                            request.operation_id,
+                        )
+                        proc.abandon_step_for_suspended_authorization()
+                        return
+                    # The code that waited is ending and its process stays. Any
+                    # cleanup code still awaiting the call stops waiting too.
+                    reply = SandboxSyscallReply(
+                        operation_id=request.operation_id,
+                        outcome=RecordedSyscallCancelled(
+                            error=_authorization_still_open(request)
+                        ),
                     )
-                    proc.abandon_step_for_suspended_authorization()
-                    return
                 except SyscallHandlerStepAbort as abort:
                     # The operation already reached its terminal fact, so the
                     # sandbox must still receive that fact's reply: a repeated
@@ -1315,6 +1326,25 @@ async def handle_syscall(
     finally:
         proc._pending_operation_ids.discard(str(request.operation_id))
         proc._abandoned_waits.pop(str(request.operation_id), None)
+
+
+def _authorization_still_open(request: SandboxSyscallRequest) -> SyscallError:
+    """What code that is ending reads of a call that goes on waiting without it."""
+
+    return SyscallError(
+        category=SyscallErrorCategory.POLICY,
+        code=SyscallErrorCode("authorization_wait_left_open"),
+        developer=DeveloperDiagnostic(
+            summary="The code ended; its call still waits for an approval"
+        ),
+        agent_sentence=stated_text_sentence(
+            None,
+            "its code ended before a decision, and an approval still continues it",
+            FailureClause.DID_NOT_COMPLETE,
+            subject="This call",
+        ),
+        details={"operation_id": str(request.operation_id)},
+    )
 
 
 def _syscall_boundary_error(

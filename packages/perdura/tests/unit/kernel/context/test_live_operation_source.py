@@ -10,21 +10,32 @@ from pathlib import Path
 import pytest
 from helpers.live_code_run import CODE_CLAIM, CODE_RUN, code_call, with_operation
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeRunOperationOrigin,
+    OperationAuthorization,
+    OperationAuthorizationState,
     OperationOutcome,
+    OperationOutcomeCertainty,
     OperationPhase,
+    SyscallName,
 )
-from perdura.kernel.context.code_run_state import CodeGoalRevision
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunOperationSummary,
+    CodeRunOutcome,
+    CodeRunSettlement,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import (
     operation_source,
     validate_live_operation_permission_origin,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.authorization import authorization_wait_resumable
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -194,6 +205,132 @@ def test_only_the_work_of_a_handle_outlives_its_code(
     )(_code(running=())(state))
     epoch = state.record.permission_goal_epoch
     assert _is_live(state, goal_epoch=epoch) is live
+
+
+def _summary(
+    name: str, certainty: OperationOutcomeCertainty
+) -> CodeRunOperationSummary:
+    return CodeRunOperationSummary(
+        operation_id=OperationId("beside"),
+        name=SyscallName(name),
+        outcome=None,
+        certainty=certainty,
+    )
+
+
+def _after_its_code(
+    state: ContextState,
+    outcome: CodeRunOutcome = CodeRunOutcome.CANCELLED,
+    *beside: CodeRunOperationSummary,
+) -> ContextState:
+    """The same call, waiting for an approval, once its code has settled."""
+
+    (claim,) = state.code_runs.running
+    state = _code(
+        running=(),
+        pending=(),
+        settled=(CodeRunSettlement(claim=claim, outcome=outcome, operations=beside),),
+    )(state)
+    return _call(
+        phase=OperationPhase.REQUEST_COMMITTED,
+        authorization=OperationAuthorization(
+            state=OperationAuthorizationState.AWAITING,
+            goal_epoch=state.record.permission_goal_epoch,
+            request_message_ids=(MessageId("card"),),
+        ),
+    )(state)
+
+
+def _continues(state: ContextState) -> bool:
+    return authorization_wait_resumable(state, state.operations.require(_CALL))
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        CodeRunOutcome.SUCCEEDED,
+        CodeRunOutcome.FAILED,
+        CodeRunOutcome.CANCELLED,
+        CodeRunOutcome.INTERRUPTED,
+    ],
+)
+def test_a_waiting_call_outlives_its_code_but_asks_no_more(
+    tmp_path: Path, outcome: CodeRunOutcome
+) -> None:
+    state = _after_its_code(_state(tmp_path, "code"), outcome)
+    epoch = state.record.permission_goal_epoch
+    assert _continues(state)
+    assert _is_live(state, goal_epoch=epoch, require_interactive=False)
+    assert not _is_live(state, goal_epoch=epoch)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param(_record(lifecycle=ContextLifecycle.CLOSING), id="closing"),
+        pytest.param(_record(paused=True), id="paused"),
+        pytest.param(_record(permission_goal_epoch=7), id="another-goal"),
+        pytest.param(
+            _record(
+                control_action=ContextControlAction.CANCEL,
+                control_occurred_at=OccurredAt(10_000_000_000),
+            ),
+            id="cancelled",
+        ),
+        pytest.param(_code(goal_revision=CodeGoalRevision(value=1)), id="revised"),
+        pytest.param(_code(settled=()), id="unknown-code"),
+        pytest.param(_call(authorization=None), id="never-asked"),
+    ],
+)
+def test_a_stopped_context_ends_the_call_its_code_left(
+    tmp_path: Path, broken: Callable[[ContextState], ContextState]
+) -> None:
+    state = _after_its_code(_state(tmp_path, "code"))
+    assert _continues(state)
+    assert not _continues(broken(state))
+
+
+@pytest.mark.parametrize(
+    ("outcome", "name", "certainty", "continues"),
+    [
+        (
+            CodeRunOutcome.INTERRUPTED,
+            "web.fetch",
+            OperationOutcomeCertainty.MAY_HAVE_RUN,
+            False,
+        ),
+        (
+            CodeRunOutcome.INTERRUPTED,
+            "web.fetch",
+            OperationOutcomeCertainty.NOT_STARTED,
+            True,
+        ),
+        (
+            CodeRunOutcome.INTERRUPTED,
+            min(WAIT_ONLY_SYSCALLS),
+            OperationOutcomeCertainty.MAY_HAVE_RUN,
+            True,
+        ),
+        (
+            CodeRunOutcome.FAILED,
+            "web.fetch",
+            OperationOutcomeCertainty.MAY_HAVE_RUN,
+            True,
+        ),
+    ],
+    ids=["unknown-effect", "unstarted-effect", "only-a-wait", "not-interrupted"],
+)
+def test_an_unknown_effect_of_interrupted_code_ends_its_other_calls(
+    tmp_path: Path,
+    outcome: CodeRunOutcome,
+    name: str,
+    certainty: OperationOutcomeCertainty,
+    continues: bool,
+) -> None:
+    state = _after_its_code(
+        _state(tmp_path, "code"), outcome, _summary(name, certainty)
+    )
+    assert _continues(state) is continues
 
 
 def test_an_origin_without_an_execution_cannot_be_asked(tmp_path: Path) -> None:

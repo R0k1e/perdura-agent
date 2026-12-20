@@ -46,9 +46,13 @@ def authorized_host_file(
     compiled: CompiledRunSandboxProfile,
     constructor_roots: tuple[Path, ...],
     revision: object,
+    ownership: tuple[PermissionRequirement, ...] = (),
+    approved_earlier: bool = True,
 ) -> Iterator[tuple[HeldFilesystemTarget, VerifiedRoute]]:
     """Hold one file the Context may read, proven to be the source it names.
 
+    By default an earlier approval admitted the read, so only a denial refuses
+    it. ``approved_earlier=False`` requires the permission to hold now.
     ``replaced`` is the refusal when the path leads to another source by now.
     """
 
@@ -119,9 +123,9 @@ def authorized_host_file(
             target,
             required_access=FileAccess.READ_ONLY,
             extent=FilesystemObjectExtent.EXACT,
-            ownership=(),
+            ownership=ownership,
             revision=revision,
-            approved_earlier=True,
+            approved_earlier=approved_earlier,
         )
         if not isinstance(granted, Success):
             refusal = granted.failure()

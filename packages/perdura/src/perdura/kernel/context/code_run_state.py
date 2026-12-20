@@ -244,6 +244,15 @@ class CodeRunOperationSummary(BaseModel):
     outcome: OperationOutcome | None
     certainty: OperationOutcomeCertainty
 
+    @property
+    def waits_for_approval(self) -> bool:
+        """Whether it outlives its CodeRun: only a waiting call is unstarted then."""
+
+        return (
+            self.outcome is None
+            and self.certainty is OperationOutcomeCertainty.NOT_STARTED
+        )
+
 
 class CodeRunStopPoint(BaseModel):
     """Where a CodeRun was when its process stopped running it."""

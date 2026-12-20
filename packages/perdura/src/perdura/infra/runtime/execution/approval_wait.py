@@ -91,14 +91,9 @@ def _code_has_ended() -> bool:
     return event is not None and event.is_set()
 
 
-def _cancelled_with_its_code(
-    requirements: tuple[PermissionRequirement, ...],
-    disclosure: PermissionDisclosureContext,
-) -> PermissionCancelledError:
-    return PermissionCancelledError(
-        requirements,
-        disclosure=disclosure,
-        refusal="The code that asked for this authorization ended before a decision.",
+def _suspended_with_its_code() -> AuthorizationWaitSuspended:
+    return AuthorizationWaitSuspended(
+        "the code that waited for this authorization ended before a decision"
     )
 
 
@@ -121,6 +116,9 @@ async def finish_posted_approvals(
     Context's current goal. Always allow is persisted when
     ``remember_always`` is wired. Deny raises a final refusal that names the
     boundary and carries what the person told the Agent.
+
+    A Host stop, or the end of the code that asks, suspends only this wait:
+    the call and its card stay open, and a later decision continues the call.
     """
 
     pending = set(message_ids)
@@ -150,14 +148,12 @@ async def finish_posted_approvals(
                 raise AuthorizationWaitSuspended(
                     "host stop suspended the authorization wait before a decision"
                 )
-            if _code_has_ended():
-                raise _cancelled_with_its_code(requirements, disclosure)
             async with coordinator.hold():
                 state = await snapshot()
                 try:
                     validate_source(state)
                 except CodeRunCancelled as error:
-                    raise _cancelled_with_its_code(requirements, disclosure) from error
+                    raise _suspended_with_its_code() from error
                 except (ContextCommandRefused, ContextAccessDenied) as error:
                     raise PermissionUnavailableError(
                         requirements,
@@ -196,6 +192,10 @@ async def finish_posted_approvals(
                 ):
                     break
             if pending:
+                # Read last: a Context that closed or works under another goal
+                # ends the call, and an answer already given is taken.
+                if _code_has_ended():
+                    raise _suspended_with_its_code()
                 await _receive_or_stop(subscription)
     if bound.cancelled_caught:
         raise PermissionWaitDeferredError(

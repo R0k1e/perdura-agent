@@ -68,8 +68,8 @@ def bind_code_end(event: anyio.Event) -> Iterator[None]:
 def bound_code_end() -> anyio.Event | None:
     """The event set when the code that made this syscall ended, if bound.
 
-    Only a wait for a person's approval ends with it: the effect has not
-    started, and nobody would read the answer. Any other call finishes.
+    Only a wait for a person's approval stops with it. The call itself stays
+    open, and the approval continues it later. Any other call finishes.
     """
 
     return _code_ended.get()

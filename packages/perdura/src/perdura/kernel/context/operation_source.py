@@ -11,11 +11,14 @@ from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
     CodeRunOperationOrigin,
+    OperationOutcomeCertainty,
     OperationPhase,
     OperationRecord,
     StepOperationOrigin,
 )
+from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
+from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -72,8 +75,121 @@ def operation_source(
     raise ContextCommandRefused("This operation has no execution that can be asked")
 
 
+def calling_code(
+    state: ContextState, operation: OperationRecord
+) -> CodeRunClaim | None:
+    """The claim a call of code still acts for: its running one, or its ended one.
+
+    The end of the code ends only its waiting. A call that waits for an
+    approval, or runs on one, is durable: it stays the call of the claim that
+    made it, until its Context is closed, paused or cancelled, or works under
+    other instructions. Code the Host lost while an effect of it may have run
+    leaves none of its calls open.
+    """
+
+    origin = operation.origin
+    record = state.record
+    if not isinstance(origin, CodeRunOperationOrigin) or operation.run_id is not None:
+        return None
+    queue = state.code_runs
+    claim = queue.running_claim(origin.claim_message_id)
+    ended = (
+        None
+        if claim is not None
+        else next(
+            (
+                settlement
+                for settlement in reversed(queue.settled)
+                if settlement.claim.claim_id == origin.claim_message_id
+            ),
+            None,
+        )
+    )
+    if ended is not None:
+        authorization = operation.authorization
+        if (
+            authorization is None
+            or authorization.goal_epoch != record.permission_goal_epoch
+            or (
+                ended.outcome is CodeRunOutcome.INTERRUPTED
+                and any(
+                    call.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+                    and call.name not in WAIT_ONLY_SYSCALLS
+                    for call in ended.operations
+                )
+            )
+        ):
+            return None
+        claim = ended.claim
+    if (
+        claim is None
+        or operation.phase
+        not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+        or record.lifecycle is not ContextLifecycle.OPEN
+        or record.opened_message_id is None
+        or record.paused
+        or claim.context_id != record.context_id
+        or claim.goal_revision != queue.goal_revision.value
+        or _stopped_since_request(state, operation)
+    ):
+        return None
+    return claim
+
+
+def _stopped_since_request(state: ContextState, operation: OperationRecord) -> bool:
+    """Whether a person cancelled the Context's work after this call began."""
+
+    record = state.record
+    return (
+        record.control_action is ContextControlAction.CANCEL
+        and record.control_occurred_at is not None
+        and record.control_occurred_at >= operation.requested_at
+    )
+
+
+def tells_its_own_end(state: ContextState, operation: OperationRecord) -> bool:
+    """Whether the end of a call reaches the model as an input of its own.
+
+    Nobody awaits a call that outlived its code. One that ends because a
+    person stopped the Context's work tells nobody: it must not start new work.
+    """
+
+    return (
+        state.record.lifecycle is ContextLifecycle.OPEN
+        and outlived_its_code(state, operation)
+        and not _stopped_since_request(state, operation)
+    )
+
+
+def outlived_its_code(state: ContextState, operation: OperationRecord) -> bool:
+    """Whether a call waited for an approval and its code has ended by now."""
+
+    origin = operation.origin
+    return (
+        isinstance(origin, CodeRunOperationOrigin)
+        and operation.run_id is None
+        and operation.authorization is not None
+        and state.code_runs.running_claim(origin.claim_message_id) is None
+    )
+
+
+def calls_left_by_code(state: ContextState) -> tuple[OperationRecord, ...]:
+    """The calls that still wait for an approval after their code ended."""
+
+    return tuple(
+        operation
+        for operation in state.current_operations.operations
+        if operation.phase is OperationPhase.REQUEST_COMMITTED
+        and outlived_its_code(state, operation)
+    )
+
+
 class CodeRunCancelled(ContextCommandRefused):
     """A person or a new goal cancelled the code whose call asks."""
+
+
+class DetachedCallCannotAsk(ContextCommandRefused):
+    """A person decided on this call after its code ended; it asks no more."""
 
 
 def validate_live_operation_permission_origin(
@@ -141,7 +257,12 @@ def _require_live_code(
             and operation.phase is OperationPhase.EXECUTING
         ):
             return
-        raise ContextCommandRefused("The code that made this call has ended")
+        if calling_code(current, operation) is None:
+            raise ContextCommandRefused("The code that made this call has ended")
+        # A call that outlives its code goes on, but nobody waits for it to ask.
+        if require_interactive:
+            raise DetachedCallCannotAsk("The code that made this call has ended")
+        return
     if submission.cancel_reason is not None:
         raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin

@@ -110,6 +110,7 @@ from perdura.kernel.communication.queries import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
+    DetachedCallCannotAsk,
     validate_live_operation_permission_origin,
 )
 from perdura.kernel.context.permissions import escalation_item, object_covers
@@ -795,6 +796,12 @@ class RunInteractionOperations:
                     self.communication.operation_origin,
                     state,
                 )
+            except DetachedCallCannotAsk as error:
+                # What the Context may not do now ends the call; the decision
+                # it had does not stand for another one.
+                raise PermissionDeniedError(
+                    vector, disclosure=disclosure, refusal=decision.refusal
+                ) from error
             except ContextCommandRefused as error:
                 raise PermissionUnavailableError(
                     vector,

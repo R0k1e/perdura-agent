@@ -99,6 +99,10 @@ from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.registration import action_program
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import (
+    calls_left_by_code,
+    outlived_its_code,
+)
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
@@ -335,6 +339,12 @@ class CodeRunHandleWork(Protocol):
     async def release_context(self, context_id: ContextId) -> None: ...
 
 
+class ContinueCodeCalls(Protocol):
+    """Finish the calls of ended code that a person decided on."""
+
+    async def __call__(self, context_id: ContextId) -> None: ...
+
+
 class ExecuteContextInference(Protocol):
     async def __call__(
         self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
@@ -465,6 +475,7 @@ class ContextRunLoop:
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
+        continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
@@ -491,6 +502,7 @@ class ContextRunLoop:
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
         self._code_work = code_work
+        self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
@@ -1586,7 +1598,8 @@ class ContextRunLoop:
     ) -> None:
         """Settle what this CodeRun left unsettled and nothing still runs.
 
-        A Handle whose work goes on records its own end, however its code ended.
+        A Handle whose work goes on records its own end, however its code
+        ended. A call that waits for an approval stays open for its answer.
         """
 
         for operation in state.current_operations.operations:
@@ -1604,6 +1617,42 @@ class ContextRunLoop:
                 )
                 if decision.command is not None:
                     await self._submit_retry(decision.command)
+
+    async def _settle_lost_code_calls(self, state: ContextState) -> None:
+        """End the calls of ended code that the last Host lost while they ran."""
+
+        for operation in state.current_operations.operations:
+            if operation.phase is OperationPhase.EXECUTING and outlived_its_code(
+                state, operation
+            ):
+                decision = self._operation_recovery(
+                    operation, occurred_at=self._clock()
+                )
+                if decision.command is not None:
+                    await self._submit_retry(decision.command)
+
+    async def _continue_calls(self, continue_calls: ContinueCodeCalls) -> None:
+        """Go on with the approved calls whose code has ended, as answers arrive."""
+
+        subscription = self._contexts.subscribe(self.context_id)
+        try:
+            while not self._stopping:
+                state = await self._contexts.current(self.context_id)
+                if state.record.lifecycle is not ContextLifecycle.OPEN:
+                    return
+                if calls_left_by_code(state):
+                    try:
+                        await continue_calls(self.context_id)
+                    except Exception:
+                        # The call is durable: the next change tries it again.
+                        logger.exception(
+                            "Calls of ended code could not continue; context_id={}",
+                            self.context_id,
+                        )
+                await subscription.receive()
+        finally:
+            with anyio.CancelScope(shield=True):
+                await subscription.aclose()
 
     async def _release_code_work(self) -> None:
         """Stop the Handles code left running, and settle what they leave open."""
@@ -2219,12 +2268,15 @@ class ContextRunLoop:
                             stopped_at=positions.get(str(claim.claim_id)),
                         )
                     )
+            await self._settle_lost_code_calls(state)
             await self._end_interrupted_maintenance()
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)
                 if self._code_runtime_factory is not None:
                     group.start_soon(self._run_code_queue, self._code_runtime_factory)
+                if self._continue_code_calls is not None:
+                    group.start_soon(self._continue_calls, self._continue_code_calls)
                 task_status.started()
                 while True:
                     remaining = None
@@ -2337,6 +2389,7 @@ class ContextExecutionSupervisor:
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
+        continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
@@ -2360,6 +2413,7 @@ class ContextExecutionSupervisor:
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
         self._code_work = code_work
+        self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
@@ -2448,6 +2502,7 @@ class ContextExecutionSupervisor:
             code_capacity=self._code_capacity,
             code_runtime_factory=self._code_runtime_factory,
             code_work=self._code_work,
+            continue_code_calls=self._continue_code_calls,
             execute_inference=self._execute_inference,
             operation_recovery=self._operation_recovery,
             transcript_presentation=self._transcript_presentation,

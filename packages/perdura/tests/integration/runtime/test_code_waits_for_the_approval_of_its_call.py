@@ -1,9 +1,13 @@
 """A call of code that needs approval waits for it, and sends at most once.
 
-Each test runs real code on a real Host. The chat's person has no rule, so the
-first message to them asks. The scripted transport counts what really left.
+The end of the code ends only its waiting: the call and its card stay open, and
+a later approval continues that same call. Each test runs real code on a real
+Host. The chat's person has no rule, so the first message to them asks. The
+scripted transport counts what really left.
 """
 
+import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -25,19 +29,50 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from helpers.streaming_origin import StreamingOrigin
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    OperationRecord,
+    SyscallErrorCategory,
+)
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
+    CancelCodeRun,
+    CodeRunCancelRequested,
+)
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    OccurredAt,
+    RuntimeComponentId,
+)
 from perdura.sdk import ContextId as SdkContextId
-from perdura.sdk import IdempotencyKey, PublicContextControlRequest
+from perdura.sdk import (
+    IdempotencyKey,
+    PublicContextControlRequest,
+    PublicWorkspaceArchiveRequest,
+)
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -53,12 +88,12 @@ _SAME_PROCESS = "import os\nos.getpid() == first_pid"
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Only the canonical Channel id is quoted into a fixed messaging program; no process or installer is generated.",
+    reason="Only the canonical Channel id and a fixture file name are quoted into a fixed messaging program; no process or installer is generated.",
 )
-def _send(channel_id: str, *, bound: str = "") -> str:
+def _send(channel_id: str, *, bound: str = "", options: str = "") -> str:
     """Send one message and name how the call ended."""
 
-    call = "await chat.send('Written by code')"
+    call = f"await chat.send('Written by code'{options})"
     return (
         "import asyncio, os\n"
         "first_pid = os.getpid()\n"
@@ -76,6 +111,16 @@ def _send(channel_id: str, *, bound: str = "") -> str:
         "    ended = 'refused'\n"
         "ended"
     )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program interpolates a repr-quoted local fixture URL and starts one download.",
+)
+def _start_download(url: str) -> str:
+    """Leave one download running."""
+
+    return f"download = web.download({url!r})\nawait download.state()\n"
 
 
 def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
@@ -109,6 +154,17 @@ def _send_outcomes(settled: CodeRunSettlement) -> tuple[OperationOutcome | None,
     )
 
 
+def _send_call(state: ContextState) -> OperationRecord:
+    """The one send the code of this Context asked for."""
+
+    (operation,) = (
+        item
+        for item in state.operations.operations
+        if item.request.name == ChannelOperation.SEND.value and item.run_id is None
+    )
+    return operation
+
+
 @dataclass(frozen=True)
 class _Chat:
     """One workspace whose code may use the account but must ask for the person."""
@@ -124,6 +180,12 @@ class _Chat:
             _FROM_CODE in str(content)
             for _, content in self.transport.messages[self.delivered :]
         )
+
+    async def opens(self) -> None:
+        """Have a Host that just started load the Context, as any reader does."""
+
+        runtime = host_server_state(self.host.app).services.runtime
+        await runtime.contexts.current(ContextId(self.chat.context_id))
 
     async def ask(self, marker: str, code: str) -> None:
         self.inference.answer_when(marker, execute_python_turn("Run it.", code))
@@ -154,22 +216,131 @@ class _Chat:
         return state.code_runs.settled[count - 1]
 
     async def answer(
-        self, card: PostedCommunicationMessage, decision: str
+        self,
+        card: PostedCommunicationMessage,
+        decision: str,
+        *,
+        termination: str | None = None,
     ) -> tuple[int, str]:
         answered = await self.host.http.post(
             f"/api/v1/contexts/{self.chat.context_id}/channels/messages/respond",
             json={
                 "channel_id": str(card.channel_id),
                 "reply_to_message_id": str(card.message_id),
-                "response": {"intent": "approval", "decision": decision},
+                "response": {
+                    "intent": "approval",
+                    "decision": decision,
+                    **({} if termination is None else {"termination": termination}),
+                },
             },
             headers=headers(f"answer-{card.message_id}", f"answer-{card.message_id}"),
         )
         return answered.status_code, answered.text
 
-    async def decide(self, card: PostedCommunicationMessage, decision: str) -> None:
-        status, text = await self.answer(card, decision)
+    async def decide(
+        self,
+        card: PostedCommunicationMessage,
+        decision: str,
+        *,
+        termination: str | None = None,
+    ) -> None:
+        status, text = await self.answer(card, decision, termination=termination)
         assert status == 200, text
+
+    async def card_state(self, card: PostedCommunicationMessage) -> str:
+        """The state the Dashboard shows this card in."""
+
+        shown = await self.host.http.get(
+            f"/ui-api/v1/contexts/{self.chat.context_id}/channels/"
+            f"{card.channel_id}/messages"
+        )
+        assert shown.status_code == 200, shown.text
+        (message,) = (
+            item
+            for item in shown.json()["messages"]
+            if item["message_id"] == str(card.message_id)
+        )
+        return message["data"]["lifecycle"]["state"]
+
+    async def call_ended(self) -> OperationRecord:
+        """The send once it settled and the model was told of it."""
+
+        runtime = host_server_state(self.host.app).services.runtime
+        # A Host that just started opens the Context here.
+        await runtime.contexts.snapshot(ContextId(self.chat.context_id))
+        state = await self.wait(
+            lambda current: _send_call(current).phase is OperationPhase.SETTLED
+            and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+            "the code's call to end",
+        )
+        return _send_call(state)
+
+    async def expect_the_model_was_told(self, call: OperationRecord) -> None:
+        """One inference reads the end of a call whose code had ended before."""
+
+        state = await self.wait(
+            lambda current: any(
+                run.invocation.wake_message_id == call.terminal_message_id
+                and run.phase in SETTLED_RUN_PHASES
+                for run in current.runs
+            ),
+            "an inference to read how the call ended",
+        )
+        assert (
+            sum(
+                run.invocation.wake_message_id == call.terminal_message_id
+                for run in state.runs
+            )
+            == 1
+        )
+        told = [
+            payload
+            for payload in map(json.dumps, self.inference.received_payloads)
+            if str(call.terminal_message_id) in payload and "code_ended" in payload
+        ]
+        assert told
+
+    async def cancel_code(self) -> None:
+        """Cancel the running CodeRun and nothing else of its Context."""
+
+        runtime = host_server_state(self.host.app).services.runtime
+        context = ContextId(self.chat.context_id)
+        state = await runtime.contexts.current(context)
+        (claim,) = state.code_runs.running
+        command_id = CommandId(f"cancel-{claim.code_run_id}")
+        await runtime.contexts.submit(
+            context,
+            Command(
+                command_id=command_id,
+                name=CANCEL_CODE_RUN,
+                data=CancelCodeRun(
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=OccurredAt(time.time()),
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("test"),
+                    ),
+                    cancellation=CodeRunCancelRequested(
+                        code_run_id=claim.code_run_id,
+                        context_id=context,
+                        reason="This code is no longer needed",
+                    ),
+                ),
+            ),
+            deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+        )
+
+    async def control(self, action: str) -> None:
+        state = await self.wait(lambda _: True, "the current control revision")
+        controlled = await getattr(self.host.sdk.contexts, action)(
+            SdkContextId(self.chat.context_id),
+            PublicContextControlRequest(
+                expected_revision=state.record.control_revision
+            ),
+            idempotency_key=IdempotencyKey(f"{action}-this-agent"),
+        )
+        assert isinstance(controlled, Success), controlled
 
     async def expect_no_run_for_the_answer(
         self, card: PostedCommunicationMessage
@@ -187,17 +358,6 @@ class _Chat:
         assert not any(
             origin is not None and origin.message_id in answers for origin in origins
         )
-
-    async def cancel(self) -> None:
-        state = await self.wait(lambda _: True, "the current control revision")
-        cancelled = await self.host.sdk.contexts.cancel(
-            SdkContextId(self.chat.context_id),
-            PublicContextControlRequest(
-                expected_revision=state.record.control_revision
-            ),
-            idempotency_key=IdempotencyKey("stop-this-code"),
-        )
-        assert isinstance(cancelled, Success), cancelled
 
     async def revise_goal(self, instructions: str) -> None:
         path = f"/ui-api/v1/contexts/{self.chat.context_id}"
@@ -319,21 +479,39 @@ async def test_a_denied_call_sends_nothing(
         assert chat.sent() == 0
 
 
-async def test_withdrawing_the_account_ends_the_wait_for_the_person(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+_WITHDRAWN = {"live": False, "ended": True}
+
+
+@pytest.mark.parametrize("code_ended", _WITHDRAWN.values(), ids=_WITHDRAWN)
+async def test_an_approval_does_not_restore_a_withdrawn_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_ended: bool
 ) -> None:
     async with _chat(tmp_path, monkeypatch) as chat:
-        await chat.ask("send-it", _send(chat.chat.channel_id))
+        await chat.ask(
+            "send-it",
+            _send(chat.chat.channel_id, bound="1" if code_ended else ""),
+        )
         card = await chat.asked()
+        if code_ended:
+            await chat.settled(1)
         await set_rules(
             chat.host,
             chat.chat.context_id,
             {chat.chat.account: "none"},
             key="withdraw-the-account",
         )
-        ended = await chat.settled(1)
-        assert _send_outcomes(ended) == (OperationOutcome.CANCELLED,)
-        assert (await chat.answer(card, "approve"))[0] == 409
+        # Code that still runs under the wider authority is stopped.
+        await chat.settled(1)
+        assert await chat.card_state(card) == "awaiting_response"
+        await chat.decide(card, "approve")
+        call = await chat.call_ended()
+        assert call.outcome is OperationOutcome.FAILED
+        assert call.error is not None
+        assert call.error.category is SyscallErrorCategory.POLICY
+        await chat.expect_the_model_was_told(call)
+        assert await chat.card_state(card) == "answered"
+        state = await chat.wait(lambda _: True, "the cards")
+        assert len(_cards(state)) == 1
         assert chat.sent() == 0
 
 
@@ -344,8 +522,10 @@ async def test_a_new_goal_ends_the_wait_for_the_person(
         await chat.ask("send-it", _send(chat.chat.channel_id))
         card = await chat.asked()
         await chat.revise_goal("Do something else.")
-        ended = await chat.settled(1)
-        assert OperationOutcome.SUCCEEDED not in _send_outcomes(ended)
+        await chat.settled(1)
+        call = await chat.call_ended()
+        assert call.outcome is not OperationOutcome.SUCCEEDED
+        assert await chat.card_state(card) == "unanswerable"
         assert (await chat.answer(card, "approve"))[0] == 409
         assert chat.sent() == 0
 
@@ -376,26 +556,178 @@ async def test_the_person_who_asked_in_the_chat_is_asked_there(
         await chat.arrived(1)
 
 
-async def test_cancelling_waiting_code_ends_its_call_and_keeps_its_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def _end_the_code(chat: _Chat, how: str) -> PostedCommunicationMessage:
+    """Let the code end while its call waits, and return the card it waits on."""
+
+    ending = {"finished": "", "failed": "\nraise ValueError('not now')"}.get(how)
+    await chat.ask(
+        "send-it",
+        _send(chat.chat.channel_id)
+        if ending is None
+        else _send(chat.chat.channel_id, bound="1") + ending,
+    )
+    card = await chat.asked()
+    if how == "cancelled":
+        await chat.cancel_code()
+    ended = await chat.settled(1)
+    assert (
+        ended.outcome
+        is {
+            "cancelled": CodeRunOutcome.CANCELLED,
+            "failed": CodeRunOutcome.FAILED,
+            "finished": CodeRunOutcome.SUCCEEDED,
+        }[how]
+    ), ended.traceback
+    # The code is over; its call is not.
+    assert _send_outcomes(ended) == (None,)
+    assert await chat.card_state(card) == "awaiting_response"
+    return card
+
+
+@pytest.mark.parametrize("how", ["cancelled", "failed", "finished"])
+async def test_an_approval_continues_the_call_of_code_that_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     async with _chat(tmp_path, monkeypatch) as chat:
-        await chat.ask("note-the-process", "import os\nfirst_pid = os.getpid()")
-        assert (await chat.settled(1)).outcome is CodeRunOutcome.SUCCEEDED
-        await chat.ask("send-it", f"chat = me.get({chat.chat.channel_id!r})\n" + _WAIT)
-        card = await chat.asked()
-        await chat.cancel()
-        stopped = await chat.settled(2)
-        assert stopped.outcome is CodeRunOutcome.CANCELLED
-        assert _send_outcomes(stopped) == (OperationOutcome.CANCELLED,)
-        assert (await chat.answer(card, "approve"))[0] == 409
+        card = await _end_the_code(chat, how)
         await chat.ask("look-again", _SAME_PROCESS)
-        same = await chat.settled(3)
+        same = await chat.settled(2)
         assert same.value_excerpt == "True", same.traceback
+        assert chat.sent() == 0
+        await chat.decide(card, "approve")
+        call = await chat.call_ended()
+        assert call.outcome is OperationOutcome.SUCCEEDED, call.error
+        await chat.arrived(1)
+        await chat.expect_the_model_was_told(call)
+        await chat.expect_no_run_for_the_answer(card)
+        assert await chat.card_state(card) == "answered"
+        state = await chat.wait(lambda _: True, "the code that ran")
+        # The model was told; it was not asked to run the code again.
+        assert len(state.code_runs.settled) == 2
+        assert chat.sent() == 1
+
+
+@pytest.mark.parametrize("termination", [None, "cancel", "keep_blocked"])
+async def test_a_refusal_ends_the_call_of_code_that_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, termination: str | None
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        card = await _end_the_code(chat, "cancelled")
+        await chat.decide(card, "deny", termination=termination)
+        call = await chat.call_ended()
+        assert call.outcome is (
+            OperationOutcome.CANCELLED
+            if termination == "cancel"
+            else OperationOutcome.FAILED
+        )
+        await chat.expect_the_model_was_told(call)
+        assert await chat.card_state(card) == "answered"
         assert chat.sent() == 0
 
 
-_WAIT = "await chat.send('Written by code')"
+@pytest.mark.parametrize("action", ["cancel", "pause"])
+@pytest.mark.parametrize("code_ended", [False, True], ids=["live", "ended"])
+async def test_a_stopped_agent_does_not_continue_the_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, code_ended: bool
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        if code_ended:
+            card = await _end_the_code(chat, "finished")
+        else:
+            await chat.ask("send-it", _send(chat.chat.channel_id))
+            card = await chat.asked()
+        await chat.control(action)
+        call = await chat.call_ended()
+        assert call.outcome is not OperationOutcome.SUCCEEDED
+        assert await chat.card_state(card) == "unanswerable"
+        assert (await chat.answer(card, "approve"))[0] == 409
+        assert chat.sent() == 0
+
+
+@pytest.mark.parametrize("code_ended", [False, True], ids=["live", "ended"])
+async def test_a_closed_workspace_does_not_continue_the_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_ended: bool
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        if code_ended:
+            card = await _end_the_code(chat, "finished")
+        else:
+            await chat.ask("send-it", _send(chat.chat.channel_id))
+            card = await chat.asked()
+        current = await chat.wait(lambda _: True, "the current revision")
+        archived = await chat.host.sdk.workspaces.archive(
+            SdkContextId(chat.chat.context_id),
+            PublicWorkspaceArchiveRequest(expected_revision=current.record.revision),
+            wait_for_archived=True,
+            idempotency_key=IdempotencyKey("archive-this-workspace"),
+        )
+        assert isinstance(archived, Success), archived
+        state = await chat.wait(
+            lambda current: current.record.lifecycle is ContextLifecycle.CLOSED,
+            "the workspace to close",
+        )
+        assert _send_call(state).outcome in {
+            OperationOutcome.CANCELLED,
+            OperationOutcome.FAILED,
+        }
+        assert (await chat.answer(card, "approve"))[0] >= 400
+        assert chat.sent() == 0
+
+
+async def test_an_approval_does_not_send_what_rests_on_a_changed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        await chat.ask(
+            "send-it",
+            "from pathlib import Path\nbill = Path('bill.txt')\n"
+            "bill.write_text('total 100')\nbill.read_text()\n"
+            + _send(
+                chat.chat.channel_id,
+                bound="1",
+                options=", files=['bill.txt'], based_on=['bill.txt']",
+            ),
+        )
+        card = await chat.asked()
+        await chat.settled(1)
+        await chat.ask("correct-it", "bill.write_text('total 150')\nNone")
+        await chat.settled(2)
+        await chat.decide(card, "approve")
+        call = await chat.call_ended()
+        assert call.outcome is OperationOutcome.FAILED
+        assert call.error is not None
+        assert call.error.code == "stale_source"
+        assert chat.sent() == 0
+
+
+async def test_an_approval_sends_the_file_the_ended_code_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _chat(tmp_path, monkeypatch) as chat:
+        await chat.ask(
+            "send-it",
+            "from pathlib import Path\nbill = Path('bill.txt')\n"
+            "bill.write_text('total 100')\nbill.read_text()\n"
+            + _send(
+                chat.chat.channel_id,
+                bound="1",
+                options=", files=['bill.txt'], based_on=['bill.txt']",
+            ),
+        )
+        card = await chat.asked()
+        await chat.settled(1)
+        await chat.decide(card, "approve")
+        call = await chat.call_ended()
+        assert call.outcome is OperationOutcome.SUCCEEDED, call.error
+        await chat.arrived(1)
+        state = await chat.wait(lambda _: True, "the message")
+        (sent,) = (
+            message
+            for message in state.communication.messages
+            if getattr(message.content, "text", None) == _FROM_CODE
+        )
+        (attached,) = sent.attachments
+        assert attached.name == "bill.txt"
 
 
 async def test_a_call_still_sends_when_only_its_await_was_cancelled(
@@ -426,21 +758,60 @@ async def test_a_call_still_sends_when_only_its_await_was_cancelled(
         assert chat.sent() == 1
 
 
-async def test_a_host_stop_ends_the_waiting_call_without_sending(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+@pytest.mark.parametrize("restarts", [1, 2])
+async def test_a_restarted_host_waits_on_for_the_same_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str, restarts: int
 ) -> None:
     async with _store(tmp_path, monkeypatch) as store:
         async with store.opened() as chat:
             await chat.ask("send-it", _send(chat.chat.channel_id))
             card = await chat.asked()
+        for _ in range(restarts - 1):
+            async with store.opened(first=False) as reopened:
+                await reopened.opens()
+                await reopened.settled(1)
         async with store.opened(first=False) as reopened:
-            ended = await reopened.settled(1)
-            assert ended.outcome is CodeRunOutcome.INTERRUPTED
-            assert _send_outcomes(ended) == (OperationOutcome.CANCELLED,)
-            assert (await reopened.answer(card, "approve"))[0] == 409
-            await reopened.ask("look-again", "'still here'")
-            assert (await reopened.settled(2)).value_excerpt == "'still here'"
-            assert reopened.sent() == 0
+            if restarts == 1:
+                await reopened.opens()
+                ended = await reopened.settled(1)
+                assert ended.outcome is CodeRunOutcome.INTERRUPTED
+                assert _send_outcomes(ended) == (None,)
+            assert await reopened.card_state(card) == "awaiting_response"
+            await reopened.decide(card, decision)
+            call = await reopened.call_ended()
+            await reopened.expect_the_model_was_told(call)
+            if decision == "approve":
+                assert call.outcome is OperationOutcome.SUCCEEDED, call.error
+                await reopened.arrived(1)
+            else:
+                assert call.outcome is OperationOutcome.FAILED
+            assert await reopened.card_state(card) == "answered"
+            assert reopened.sent() == (1 if decision == "approve" else 0)
+        async with store.opened(first=False) as again:
+            # The store holds the end of the call, so nothing continues it.
+            assert (await again.call_ended()).outcome is call.outcome
+            assert again.sent() == 0
+
+
+async def test_an_unknown_effect_of_the_interrupted_code_ends_its_waiting_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with StreamingOrigin() as origin:
+        async with _store(tmp_path, monkeypatch) as store:
+            async with store.opened() as chat:
+                await chat.ask(
+                    "send-it",
+                    _start_download(origin.url("/gated?count=2&size=65536"))
+                    + _send(chat.chat.channel_id),
+                )
+                card = await chat.asked()
+            async with store.opened(first=False) as reopened:
+                call = await reopened.call_ended()
+                assert call.outcome is OperationOutcome.CANCELLED
+                assert await reopened.card_state(card) == "unanswerable"
+                assert (await reopened.answer(card, "approve"))[0] == 409
+                assert reopened.sent() == 0
 
 
 async def test_two_waiting_calls_share_one_card_and_each_sends_once(

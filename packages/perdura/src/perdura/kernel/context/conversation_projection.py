@@ -52,6 +52,7 @@ from perdura.kernel.context.messages import (
     ConversationInputAssigned,
     RunAdmitted,
 )
+from perdura.kernel.context.operation_source import calling_code, tells_its_own_end
 from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_installation import (
@@ -131,14 +132,18 @@ def awaited_message_id(operation: OperationRecord) -> str | None:
 
 
 def _awaits_now(state: ContextState, operation: OperationRecord) -> bool:
-    """Whether live code of the current goal still waits in this operation."""
+    """Whether live code of the current goal still waits in this operation.
+
+    A call that outlived its code waits on for its approval by itself.
+    """
 
     if not isinstance(origin := operation.origin, CodeRunOperationOrigin):
         return False
     active = state.code_runs.running_claim(origin.claim_message_id)
+    if active is None:
+        return calling_code(state, operation) is not None
     return (
-        active is not None
-        and active.goal_revision == state.code_runs.goal_revision.value
+        active.goal_revision == state.code_runs.goal_revision.value
         and operation.phase
         in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
     )
@@ -439,6 +444,12 @@ def project_conversation_input(
         return _own_input(state, position=position, message=message)
     if isinstance(message.data, SyscallSucceeded):
         state = _consume_awaited_input(state, message.data)
+    if isinstance(message.data, SyscallSucceeded | SyscallSettledInError):
+        operation = state.operations.require(message.data.operation_id)
+        if tells_its_own_end(state, operation):
+            # An open Run is not delivered this, so no Run holds it.
+            return _own_input(state, position=position, message=message, held=False)
+        return state
     if message.meta.name in SOURCE_FAILURE_MESSAGE_NAMES:
         # A source stated refused, unavailable or restored is news the Agent
         # acts on, so it opens an execution the way a directed message does.
@@ -502,15 +513,19 @@ def project_conversation_input(
 
 
 def _own_input(
-    state: ContextState, *, position: LogPosition, message: Message
+    state: ContextState, *, position: LogPosition, message: Message, held: bool = True
 ) -> ContextState:
-    """A Context's own runtime fact as an execution input, like a firing."""
+    """A Context's own runtime fact as an execution input, like a firing.
+
+    ``held`` gives it to the Run that is open now, when there is one.
+    """
 
     owner = next(
         (
             run
             for run in state.open_runs()
-            if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
+            if held
+            and run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
             and not is_idle_maintenance(run.invocation)
         ),
         None,

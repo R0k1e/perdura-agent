@@ -4,6 +4,7 @@ from typing import TypedDict
 
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationRecord
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -52,6 +53,24 @@ def code_run_security(
     if origin is None:
         return {}
     return explicit_run_security(state.run(origin.run_id).configuration)
+
+
+def code_call_security(
+    state: ContextState, operation: OperationRecord
+) -> RunSecurityOverrides:
+    """The flags a call of code was made under, also after that code ended."""
+
+    origin = operation.origin
+    if not isinstance(origin, CodeRunOperationOrigin):
+        raise ValueError("Only a call of code has the flags of its CodeRun")
+    record = next(
+        item
+        for item in reversed(state.code_runs.records)
+        if item.claim_id == origin.claim_message_id
+    )
+    if record.run_id is None:
+        return {}
+    return explicit_run_security(state.run(record.run_id).configuration)
 
 
 def with_run_security(
