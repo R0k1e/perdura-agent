@@ -386,8 +386,9 @@ async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
 async def test_a_call_of_code_has_no_run_to_borrow(tmp_path: Path) -> None:
     boundary = NativeRunOperationBoundary(tmp_path)
     executor = code_executor(boundary, _TOOL, operation_id=_CALL)
+    assert executor.caller.run_id is None
     with pytest.raises(ContextAccessDenied):
-        _ = executor.caller
+        _ = executor.run_id
     assert isinstance(executor.operation_origin, CodeRunOperationOrigin)
     with pytest.raises(ValueError, match="origin"):
         replace(executor, origin_run_id=boundary.template.origin_run_id)

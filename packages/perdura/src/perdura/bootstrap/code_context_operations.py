@@ -7,11 +7,11 @@ creates and sends with the Context's own identity.
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import Never
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
+    CONTEXT_CREATION_OPERATIONS,
     ContextCaller,
     ContextCreateOptions,
     ContextDelegateRequest,
@@ -21,6 +21,7 @@ from perdura.abi.execution.context_operations import (
     ContextRequest,
     ContextSendRequest,
     ContextTargetRequest,
+    DeliveredFile,
     validate_context_request,
 )
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -50,7 +51,7 @@ from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_delegation import Attach
-from perdura.app.plugin_host.code_run_tool_surface import CODE_RUN_OPERATIONS
+from perdura.app.plugin_host.code_run_tool_surface import absent_operations
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
@@ -67,6 +68,17 @@ from perdura.kernel.run.runtime_projection import (
 )
 from perdura.primitive.identities import ContextId
 
+# What code does with its Context's own identity. The rest is prepared as for a
+# Step, under the same checks.
+_PREPARED_HERE = frozenset(
+    {
+        *CONTEXT_CREATION_OPERATIONS,
+        ContextHostOperation.SEND,
+        ContextHostOperation.DELEGATE,
+        ContextHostOperation.HISTORY,
+        ContextHostOperation.CAPABILITIES,
+    }
+)
 _READS = frozenset({ContextHostOperation.HISTORY, ContextHostOperation.CAPABILITIES})
 
 
@@ -78,15 +90,15 @@ def require_available_to_code(
     *,
     caller: ContextId,
 ) -> None:
-    """Refuse a public call that no registered callable offers this Agent."""
+    """Refuse a call that no Tool or Handle offers code of this Agent."""
 
-    if name not in CODE_RUN_OPERATIONS:
+    if name in absent_operations(registry):
+        raise ContextAccessDenied(f"{name} is not available to code")
+    availability = registry.resolve_syscall_availability(name)
+    if availability is None:
         # Internal to ``me`` and Handles; its typed preparation decides.
         return
-    availability = registry.resolve_syscall_availability(name)
-    if availability is None or not availability.allows(
-        configuration.layer, caller=caller, arguments=arguments
-    ):
+    if not availability.allows(configuration.layer, caller=caller, arguments=arguments):
         raise ContextAccessDenied(f"{name} is not available to this Agent and target")
 
 
@@ -111,6 +123,10 @@ class CodeContextOperations:
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         validate_context_request(operation, request)
+        if operation not in _PREPARED_HERE:
+            return await self.runtime.authorities.operations.prepare(
+                operation, request, ctx=ctx
+            )
         target_id = (
             request.context_id
             if isinstance(request, ContextTargetRequest)
@@ -191,8 +207,10 @@ class CodeContextOperations:
         request: ContextFetchRequest,
         *,
         preparation: bool,
-    ) -> Never:
-        raise PermissionError("A delivered file is fetched by a Step")
+    ) -> DeliveredFile:
+        return await self.runtime.authorities.operations.delivered_file(
+            caller, request, preparation=preparation
+        )
 
     async def _current_held(
         self, operation: ContextHostOperation, request: ContextRequest

@@ -102,6 +102,7 @@ from perdura.contracts.dashboard.plugins import DashboardRefusedPluginConfigView
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextPluginConfiguration
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
@@ -566,7 +567,6 @@ class ContextPluginUseCases:
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
-            run = source.run(caller.run_id)
             configuration = await self._queries.configuration_for_held(state)
 
             async def submit(command: Command) -> AppendReceipt:
@@ -582,7 +582,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=run.responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 submit,
                 agent=True,
@@ -637,7 +637,6 @@ class ContextPluginUseCases:
                 is not None
             ):
                 return registration
-            run = source.run(caller.run_id)
             configuration = await self._queries.configuration_for_held(state)
             _selected, registry, _owner, _package = self._selection(
                 configuration, plugin
@@ -692,7 +691,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=run.responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 submit,
                 agent=False,
@@ -1563,7 +1562,6 @@ class ContextPluginUseCases:
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
-            run = source.run(caller.run_id)
             configuration = await self._queries.configuration_for_held(state)
             await self._binding_held(
                 state,
@@ -1573,7 +1571,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=run.responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 lambda command: self._agent.submit_target(
                     caller, target_context_id, command

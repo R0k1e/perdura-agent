@@ -3484,7 +3484,7 @@ class ShellDriver(ResourceDriver):
                             else cwd,
                             cwd=cwd,
                             context_id=ctx.context_id,
-                            run_id=originating_run(ctx),
+                            run_id=ctx.run_id,
                             process_boundary=ctx.process_boundary,
                             sandbox_profile=plan.profile,
                             filesystem_plan=plan,

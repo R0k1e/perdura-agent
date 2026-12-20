@@ -187,9 +187,7 @@ class ContextInferenceFacts:
             else tuple(_input_messages(state, input_message_id, anchor))
         )
         return InferenceFacts(
-            capabilities=code_run_capabilities(
-                registry, tool_docs, module_order=_MODULE_ORDER
-            ),
+            capabilities=code_run_capabilities(tool_docs, module_order=_MODULE_ORDER),
             plane=plane,
             permissions=permission_lines(authority),
             granted=tuple(

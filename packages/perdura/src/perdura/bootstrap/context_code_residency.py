@@ -1,6 +1,6 @@
 """Open the independent Context Python residency with the Host's sandbox policy."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -54,6 +54,7 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.sandbox_bindings import ToolClassSpec
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.communication_message import (
@@ -83,9 +84,7 @@ from perdura.app.context_delegation import (
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.plugin_host.code_run_tool_surface import (
-    CODE_RUN_INTERNAL_OPERATIONS,
-    CODE_RUN_OPERATIONS,
-    code_run_tools,
+    code_run_tool_docs,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
@@ -201,7 +200,6 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.operation_source import (
-    CodeRunCaller,
     calling_code,
     calls_left_by_code,
 )
@@ -484,8 +482,13 @@ class CodeCallOperations(Protocol):
 _DOWNLOAD = "web.download"
 _DOWNLOAD_CANCEL = "web.download_cancel"
 
-# The operations of code that the drivers carry out, as they do for a Step.
-_CARRIED_BY_DRIVERS = CODE_RUN_OPERATIONS | CODE_RUN_INTERNAL_OPERATIONS
+_AWAIT_COMPLETION = "work.await_completion"
+
+# What this module answers itself. The drivers carry out every other
+# operation of code, as they do for a Step.
+_ANSWERED_HERE = frozenset(
+    {AWAIT_MESSAGE_REPLY, OBJECT_GET, CONTEXT_READ, MAINTAIN, _AWAIT_COMPLETION}
+)
 
 
 @dataclass(frozen=True)
@@ -495,9 +498,7 @@ class _CodeSubmissionFiles:
     publications: PublicationFiles
     policy: CurrentFilePolicy
 
-    async def read_held(
-        self, caller: ContextCaller | CodeRunCaller, path: str
-    ) -> SubmissionFile:
+    async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile:
         if caller.context_id != self.policy.context_id:
             raise PermissionError("Publication belongs to another Context")
         file = await to_thread.run_sync(self.publications.read, path, self.policy)
@@ -559,7 +560,7 @@ class ContextCodeEffects:
         even when the Host stops before the driver is reached.
         """
 
-        return name in _CARRIED_BY_DRIVERS and name not in WAIT_ONLY_SYSCALLS
+        return name not in _ANSWERED_HERE and name not in WAIT_ONLY_SYSCALLS
 
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the calling code."""
@@ -586,13 +587,13 @@ class ContextCodeEffects:
         try:
             if request.based_on:
                 effects = await effects._resting_on(request, operation_id)
-            if request.name in _CARRIED_BY_DRIVERS:
-                outcome = await effects._through_drivers(
-                    request, operation_id, origin, step_id, deadline
-                )
-            else:
+            if request.name in _ANSWERED_HERE:
                 outcome = await effects._perform(
                     request, operation_id, origin, deadline
+                )
+            else:
+                outcome = await effects._through_drivers(
+                    request, operation_id, origin, step_id, deadline
                 )
         except SourceRefused as refusal:
             return RecordedSyscallFailure(error=refusal.error)
@@ -864,7 +865,7 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name == "work.await_completion":
+        if request.name == _AWAIT_COMPLETION:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("WorkItem waiting requires a CodeRun claim")
@@ -1307,7 +1308,9 @@ class _ResidentCodeRuns:
         contexts: ContextSupervisor,
         owner: ContextId,
         value_limit: int,
+        is_current: Callable[[ContextState], Awaitable[bool]],
     ) -> None:
+        self._is_current = is_current
         self._value_limit = value_limit
         self._execute = execute
         self._process = process
@@ -1367,6 +1370,21 @@ class _ResidentCodeRuns:
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return self._process.code_run_positions()
+
+    async def is_current(self, state: ContextState) -> bool:
+        return await self._is_current(state)
+
+
+def _started_with(
+    configuration: ResolvedContext, registry: PluginRegistry
+) -> tuple[object, ...]:
+    """What of a Context's configuration its process keeps from its start."""
+
+    return (
+        configuration.settings.user_timezone,
+        [(plugin.name, plugin.binding) for plugin in configuration.plugins],
+        code_run_tool_docs(registry, configuration),
+    )
 
 
 @dataclass(frozen=True)
@@ -1456,6 +1474,8 @@ class ContextCodeRuntimeFactory:
                 registry.resolve_visible_tool_result_owner(tool_name)
             ),
             result_authority=registry.resolve_callable_result_authority,
+            secret_parameters=registry.resolve_syscall_secret_parameters,
+            callable_documentation=registry.resolve_callable_documentation,
             hook_registry=registry.hook_registry,
             clock=runtime.clock,
             origin_resolver=step_operation_origin,
@@ -1569,10 +1589,9 @@ class ContextCodeRuntimeFactory:
             )
             selected = runtime.configurations.runtime_for(configuration)
             registry = selected.registry
-            tools = registry.build_context_tool_docs_snapshot(configuration).tool_specs
-            modules = registry.build_module_specs_for(
-                link_map_for_tools(code_run_tools(tools))
-            )
+            tool_docs = code_run_tool_docs(registry, configuration)
+            links = link_map_for_tools(tool_docs.tool_specs)
+            modules = registry.build_module_specs_for(links)
             for directory in (artifacts, media, runtime_root / "package-cache"):
                 make_directories(directory)
 
@@ -1596,6 +1615,11 @@ class ContextCodeRuntimeFactory:
                 context_id=owner,
                 run_id=None,
                 builtin_module_specs=tuple(modules),
+                top_level_tool_specs=tuple(
+                    ToolClassSpec.model_validate(spec)
+                    for spec in registry.build_top_level_tool_specs_for(links)
+                ),
+                tool_docs_snapshot=tool_docs,
                 handle_classes=registry.handle_classes,
                 storage_available=runtime.storage_available,
                 shared_blob_owners_root=instance_shared_blob_owners_root(root),
@@ -1697,6 +1721,14 @@ class ContextCodeRuntimeFactory:
                     user_timezone=user_timezone,
                 )
 
+            async def started_as_now(state: ContextState) -> bool:
+                async with runtime.coordinator.hold():
+                    current = await runtime.configurations.configuration_for_held(state)
+                    return _started_with(
+                        current,
+                        runtime.configurations.runtime_for(current).registry,
+                    ) == _started_with(configuration, registry)
+
             async def file_limit(
                 submission: CodeRunSubmission,
             ) -> CodeRunFileLimit | None:
@@ -1732,6 +1764,7 @@ class ContextCodeRuntimeFactory:
                 runtime.contexts,
                 owner,
                 runtime.security.max_var_value_len,
+                started_as_now,
             )
         finally:
             with CancelScope(shield=True):
