@@ -28,6 +28,7 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -166,9 +167,7 @@ class ContextAgentWorkspaces:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=source.run(
-                                    caller.run_id
-                                ).responsible_endpoint_id,
+                                endpoint_id=caller_endpoint(source, caller),
                             ),
                         ),
                     ),

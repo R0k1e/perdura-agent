@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import builtins
+import concurrent.futures
+import concurrent.futures.thread
+import contextvars
 import ctypes
 import ctypes.util
 import functools
@@ -17,8 +20,10 @@ import socket as _socket
 import stat
 import subprocess
 import sys
+import threading
 import types
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
@@ -663,6 +668,47 @@ def _limit_uncaptured_mutations() -> None:
         os.__dict__[function] = limited(function, position, name)
 
 
+class _SubmissionThread(threading.Thread):
+    """A thread that runs in the context of the code that started it."""
+
+    def start(self) -> None:
+        if CURRENT_SUBMISSION_SCOPE.get() is not None:
+            self._submission = contextvars.copy_context()
+        super().start()
+
+    def run(self) -> None:
+        context = getattr(self, "_submission", None)
+        if context is None:
+            super().run()
+        else:
+            context.run(super().run)
+
+
+class _SubmissionThreadPoolExecutor(ThreadPoolExecutor):
+    """A pool whose calls run in the context of the code that submits them."""
+
+    def submit[**P, T](
+        self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[T]:
+        if CURRENT_SUBMISSION_SCOPE.get() is None:
+            return super().submit(fn, *args, **kwargs)
+        context = contextvars.copy_context()
+        return super().submit(functools.partial(context.run, fn, *args, **kwargs))
+
+
+def _carry_the_submission_into_threads() -> None:
+    """Run a thread or pooled call that code starts in that code's context.
+
+    A plain thread or an executor does not copy the caller's context, so a
+    file it writes would name no CodeRun and escape that CodeRun's file limit.
+    Outside a submission nothing changes.
+    """
+
+    threading.__dict__["Thread"] = _SubmissionThread
+    for module in (concurrent.futures, concurrent.futures.thread):
+        module.__dict__["ThreadPoolExecutor"] = _SubmissionThreadPoolExecutor
+
+
 def _running_file_limit() -> _ConfinementChecker | None:
     """The limit of the CodeRun whose code calls, None for the runtime's own."""
 
@@ -1131,7 +1177,12 @@ def _build_patch_os_open(
             # above for the `os.open` entry point (OPEN-POLICY-001/
             # CANDIDATE-A: no path-based secret handling).
             resolved = resolve_capture_path(path)
-            captured = ctx.capture_read_content(resolved)
+            try:
+                captured = ctx.capture_read_content(resolved)
+            except IsADirectoryError:
+                # `os.open`, unlike `open`, opens a directory. That reads no
+                # content, so there is none to record.
+                captured = None
             if captured is not None:
                 content_hash, byte_size = captured
                 ctx.record_captured_read(
@@ -1714,6 +1765,7 @@ def install_patches(
         write_capture_threshold_bytes=int(raw_threshold),
     )
     _limit_uncaptured_mutations()
+    _carry_the_submission_into_threads()
     python_file_io.install_python_file_io(ctx, check_workdir_confinement)
 
 

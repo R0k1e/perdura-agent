@@ -40,7 +40,7 @@ from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
 from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
-from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
+from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe, absent_tools
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_FILENAME_PREFIX,
     CODE_RUN_POSITIONS_FILE,
@@ -66,7 +66,7 @@ from perdura.infra.runtime.sandbox.process_state import (
     SubmissionScope,
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_arguments
-from perdura.infra.runtime.sandbox.syscall_bus import write_msg
+from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus, write_msg
 from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,
@@ -248,6 +248,9 @@ class CodeRunHost:
             "me": self.me,
             "__track_line__": make_track_line(self.ctx),
         }
+        docs = SandboxCtxBus(self.ctx).tool_docs_snapshot
+        if docs is not None:
+            bindings.update(absent_tools(docs.absent_names, ns))
         for name, value in bindings.items():
             if callable(update):
                 update(name, value)
