@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
+from anyio import to_thread
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.workdir import attachment_absolute_path
@@ -64,6 +66,9 @@ from perdura.app.prepared_communication_targets import (
     channel_owner_context,
     channel_target_requirements,
     setup_person_for_conversation,
+)
+from perdura.infra.runtime.execution.attachment_materialization import (
+    materialize_context_attachments,
 )
 from perdura.infra.runtime.execution.run_work_operations import RunMessageContext
 from perdura.kernel.communication.channel_commands import (
@@ -289,7 +294,12 @@ class RunCommunicationOperations:
         )
 
     async def prepare_channel(
-        self, operation: ChannelOperation, arguments: JsonObject, ctx: StepKernelCtx
+        self,
+        operation: ChannelOperation,
+        arguments: JsonObject,
+        ctx: StepKernelCtx,
+        *,
+        instance_root: Path,
     ) -> PreparedEffectPort:
         if operation in {
             ChannelOperation.ATTACH_IM_SESSION,
@@ -380,7 +390,9 @@ class RunCommunicationOperations:
         )
         return PreparedEffect(
             provider_input=PreparedChannelHistory(operation=operation, intent=intent),
-            _execute=self._execute_channel_history,
+            _execute=partial(
+                self._execute_channel_history, instance_root=instance_root
+            ),
             requirements=requirements,
             ownership=ownership,
         )
@@ -442,15 +454,20 @@ class RunCommunicationOperations:
         return self._channel_send_receipt(posted)
 
     async def _execute_channel_history(
-        self, prepared: PreparedChannelHistory, ctx: StepKernelCtx
+        self,
+        prepared: PreparedChannelHistory,
+        ctx: StepKernelCtx,
+        *,
+        instance_root: Path,
     ) -> JsonObject:
         intent = prepared.intent
         state = self.context.snapshot()
         self.require_member(intent.channel_id)
-        return channel_history_page(
+        return await channel_history_page(
             state,
             prepared.operation,
             intent,
+            instance_root=instance_root,
             private_root=self.filesystem_projection.shared_root,
         )
 
@@ -1114,14 +1131,32 @@ class RunCommunicationOperations:
         )
 
 
-def channel_history_page(
+async def channel_history_page(
     state: ContextState,
     operation: ChannelOperation,
     intent: ChannelHistoryIntent,
     *,
+    instance_root: Path,
     private_root: Path,
 ) -> JsonObject:
     """One page of a Channel's messages, or of one reply thread in it."""
+
+    async def materialize(messages: tuple[PostedCommunicationMessage, ...]) -> None:
+        attachments = tuple(
+            attachment for message in messages for attachment in message.attachments
+        )
+        if attachments:
+            await to_thread.run_sync(
+                partial(
+                    materialize_context_attachments,
+                    state=state,
+                    instance_root=instance_root,
+                    context_id=state.record.context_id,
+                    private_root=private_root,
+                    only_missing=True,
+                    selected_attachments=attachments,
+                )
+            )
 
     before = MessageId(intent.cursor) if intent.cursor else None
     if operation is ChannelOperation.MESSAGES:
@@ -1131,6 +1166,7 @@ def channel_history_page(
             limit=intent.limit,
             before_message_id=before,
         )
+        await materialize(page.messages)
         return {
             "messages": [
                 agent_channel_message_view(
@@ -1152,6 +1188,7 @@ def channel_history_page(
         limit=intent.limit,
         cursor=before,
     )
+    await materialize((page.root, *page.replies))
     return {
         "root": agent_channel_message_view(
             page.root,

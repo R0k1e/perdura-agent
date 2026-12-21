@@ -1017,7 +1017,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if owner is None:
                 return (
                     await self._communication().prepare_channel(
-                        operation, arguments, ctx
+                        operation, arguments, ctx, instance_root=self.instance_root
                     ),
                     False,
                 )

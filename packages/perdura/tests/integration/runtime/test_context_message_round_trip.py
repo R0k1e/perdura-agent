@@ -74,10 +74,16 @@ assert Path(row['attachments'][0]['path']).read_text() == 'ack bytes'
 
 
 def _done(state: ContextState) -> bool:
-    return bool(state.runs) and (
-        state.runs[-1].phase is RunPhase.FAILED
-        or (
-            bool(state.code_runs.settled) and state.runs[-1].phase is RunPhase.SUCCEEDED
+    return any(
+        code.outcome is not CodeRunOutcome.SUCCEEDED for code in state.code_runs.settled
+    ) or (
+        bool(state.runs)
+        and (
+            state.runs[-1].phase is RunPhase.FAILED
+            or (
+                bool(state.code_runs.settled)
+                and state.runs[-1].phase is RunPhase.SUCCEEDED
+            )
         )
     )
 
@@ -169,26 +175,43 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             )
             assert created.status_code == 200, created.text
             owner = ContextId(created.json()["context_id"])
-            parent = await wait_for_context_state(
-                server,
-                context_id=str(owner),
-                predicate=_done,
-                what="the parent to read and acknowledge the child reply",
-            )
-            (child_id,) = server.services.runtime.state.contexts.descendant_context_ids(
-                owner
-            )
-            child = await wait_for_context_state(
-                server,
-                context_id=str(child_id),
-                predicate=_done,
-                what="the child to read the anchored acknowledgment",
-            )
-            for state in (parent, child):
+
+            async def await_reply_round_trip(context_id: ContextId) -> ContextState:
+                state = await wait_for_context_state(
+                    server,
+                    context_id=str(context_id),
+                    predicate=_done,
+                    what="the Context to read its canonical reply",
+                )
+                for code in state.code_runs.settled:
+                    assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
                 assert not state.steps
                 assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED]
-                (code,) = state.code_runs.settled
-                assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+                assert len(state.code_runs.settled) == 1
+                return state
+
+            parent: ContextState | None = None
+            child: ContextState | None = None
+            child_id: ContextId | None = None
+
+            async def await_parent() -> None:
+                nonlocal parent
+                parent = await await_reply_round_trip(owner)
+
+            async def await_child() -> None:
+                nonlocal child, child_id
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not (
+                        children := runtime.state.contexts.descendant_context_ids(owner)
+                    ):
+                        await anyio.sleep(0.02)
+                (child_id,) = children
+                child = await await_reply_round_trip(child_id)
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(await_parent)
+                group.start_soon(await_child)
+            assert parent is not None and child is not None and child_id is not None
             parent_value = parent.code_runs.settled[0].value_excerpt
             child_value = child.code_runs.settled[0].value_excerpt
             assert parent_value is not None and literal_eval(parent_value) == "pong"
