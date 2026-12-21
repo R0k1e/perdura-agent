@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-observer-wait-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime plan dated 2026-12-18, including P7-6 migration of no-Mailbox suspension tests. Migrate explicit file event and observer recovery, persistent browser page, download start and native search Handle contracts. Default instruction-file wake tests intentionally remain legacy until P7-7 because v7 rereads instruction files on inference."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "f84734c313e602d9f463e8dc993968adeaa14b49" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Explicit file events retain restart, physical directory identity, lost notification recovery and observer supervision evidence on native Inference and CodeRun."
+acceptance = ["File-event tests preserve exactly-once fire and wake identities, symlink-resolved directory identity, permission and observer isolation assertions on the native path after native events integration."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Long-lived page and asynchronous download and search tests prove native idle and wait semantics with the original transport, timeout, identity, provider and permission assertions."
+acceptance = ["Native code settles or awaits real Handle results, with the original synchronization proving a held backend or transfer outlives the submitting CodeRun, without a parked Step.", "Browser activity between requests retains the same revocation, pause and own-error behavior. Performance variants preserve thresholds and exclusion markers."]
+
+[change.contract.autonomy]
+allowed = ["Migrate only the eight selected no-Mailbox integration test files and their test-local observation functions; preserve actual public and durable evidence"]
+requires_confirmation = ["Changing product code or authorization rules", "Changing a decision listed in the plan's section 16", "Removing acceptance evidence without its native replacement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Replace explicit file and observer park boundaries with real native idle/wake observation; use native awaited Handles for browser and web cases. Validate independent web tests first, then file-event cases against admitted native Events support; do not run dependent tests against absent capabilities."
