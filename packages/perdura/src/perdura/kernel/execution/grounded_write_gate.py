@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from perdura.abi.execution.file_write_capture import (
@@ -46,6 +47,16 @@ def _recorded_size(value: object) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _recorded_digest(value: object) -> str | None:
+    # Earlier read records accepted opaque content hashes. Keep those facts
+    # in the ledger without treating them as comparable SHA-256 byte versions.
+    return (
+        value
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+        else None
+    )
+
+
 def _show_content_hash(
     operation: OperationRecord, *, threshold_bytes: int | None
 ) -> str | None:
@@ -58,8 +69,8 @@ def _show_content_hash(
         return None
     if value.get("observed_content") is False:
         return None
-    sha256 = value.get("sha256")
-    if not isinstance(sha256, str):
+    sha256 = _recorded_digest(value.get("sha256"))
+    if sha256 is None:
         return None
     content_bytes = value.get("content_bytes")
     if _over_threshold(content_bytes, threshold_bytes):
@@ -87,10 +98,10 @@ def _observed_digest(
         return None
     arguments = operation.request.arguments
     if str(operation.request.name) == "file.read" and isinstance(arguments, dict):
-        digest = arguments.get("content_hash")
+        digest = _recorded_digest(arguments.get("content_hash"))
         size = arguments.get("byte_size")
         if (
-            isinstance(digest, str)
+            digest is not None
             and isinstance(size, int)
             and not _over_threshold(size, threshold_bytes)
         ):
@@ -105,8 +116,7 @@ def _written_digest(operation: OperationRecord) -> str | None:
     arguments = operation.request.arguments
     if not isinstance(arguments, dict):
         return None
-    digest = arguments.get("after_sha256")
-    return digest if isinstance(digest, str) else None
+    return _recorded_digest(arguments.get("after_sha256"))
 
 
 def _memory_write_seeds(
@@ -129,13 +139,12 @@ def _memory_write_seeds(
         return ()
     grants: list[GroundedWriteVersion] = []
     document_file = value.get("document_file")
-    sha256 = value.get("sha256")
+    sha256 = _recorded_digest(value.get("sha256"))
     content_bytes = value.get("content_bytes")
     if (
         isinstance(document_file, str)
         and document_file.strip()
-        and isinstance(sha256, str)
-        and sha256
+        and sha256 is not None
         and not _over_threshold(content_bytes, threshold_bytes)
     ):
         grants.append(
@@ -147,13 +156,12 @@ def _memory_write_seeds(
         )
     granted_paths: set[str] = {grant.path for grant in grants}
     index_file = value.get("index_file")
-    index_sha256 = value.get("index_sha256")
+    index_sha256 = _recorded_digest(value.get("index_sha256"))
     index_content_bytes = value.get("index_content_bytes")
     if (
         isinstance(index_file, str)
         and index_file.strip()
-        and isinstance(index_sha256, str)
-        and index_sha256
+        and index_sha256 is not None
         and not _over_threshold(index_content_bytes, threshold_bytes)
     ):
         resolved = index_file
@@ -172,13 +180,12 @@ def _memory_write_seeds(
             if not isinstance(item, dict):
                 continue
             extra_path = item.get("path")
-            extra_sha = item.get("sha256")
+            extra_sha = _recorded_digest(item.get("sha256"))
             extra_bytes = item.get("content_bytes")
             if not (
                 isinstance(extra_path, str)
                 and extra_path.strip()
-                and isinstance(extra_sha, str)
-                and extra_sha
+                and extra_sha is not None
             ):
                 continue
             if _over_threshold(extra_bytes, threshold_bytes):
