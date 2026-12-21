@@ -59,6 +59,15 @@ def run_flags(run: RunRecord) -> RequestFlags:
     return explicit_run_security(run.configuration)
 
 
+def admitted_request_flags(state: ContextState, run_id: RunId) -> RequestFlags:
+    """Resolve native request authority, with an explicit old-record fallback."""
+
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    return (
+        run_flags(state.run(run_id)) if admission is None else admission.request_flags
+    )
+
+
 def narrowest_flags(
     candidates: Iterable[RequestFlags], *, instance: RequestFlags
 ) -> RequestFlags:
@@ -130,7 +139,11 @@ def work_flags(
         if recorded is not None:
             return recorded
     requested = requesting_run(state, run_id, subscription_id)
-    return RequestFlags() if requested is None else run_flags(state.run(requested))
+    return (
+        RequestFlags()
+        if requested is None
+        else admitted_request_flags(state, requested)
+    )
 
 
 def submitting_request(
@@ -163,7 +176,7 @@ def submitted_now_security(
 ) -> RequestFlags:
     """The flags code this Run submits now would run under."""
 
-    flags = run_flags(run)
+    flags = admitted_request_flags(state, run.invocation.run_id)
     limit = limit_beside_running_code(state, flags, instance=instance)
     return flags if limit is None else limit.flags
 

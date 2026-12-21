@@ -62,6 +62,12 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ActorStatePartition.CONTEXT_INFERENCE_TURN: PersistedStructure(
         digest="209974748548475b1b0bf8714f90f84d77770b5cf0927df242f4c28481895114"  # pragma: allowlist secret
     ),
+    ActorStatePartition.CONTEXT_INFERENCE_ADMISSION: PersistedStructure(
+        digest="f2034e5488614ded5eed29ea05c9e1973746a7dda4b8c118e5f5fc4894d0370e"  # pragma: allowlist secret
+    ),
+    MessageName("inference.admitted"): PersistedStructure(
+        digest="f2034e5488614ded5eed29ea05c9e1973746a7dda4b8c118e5f5fc4894d0370e"  # pragma: allowlist secret
+    ),
     ActorStatePartition.CONTEXT_CODE_RUN_ACTIVE: PersistedStructure(
         digest="e34675e53b680b9e5cd89d578ae2c1b90f34c8a04dd3009dcfd5106e4738d4ff"  # pragma: allowlist secret
     ),

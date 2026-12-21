@@ -35,6 +35,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
     CONTEXT_HISTORY_BLOB,
+    CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_INFERENCE_NOTE,
     CONTEXT_INFERENCE_TURN,
     CONTEXT_MAINTAINED_HISTORY,
@@ -498,6 +499,12 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_INFERENCE_ADMISSION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_INFERENCE_ADMISSION.segment(state.code_runs.admissions),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_INFERENCE_NOTE.partition,
                 read_segments=lambda state: (
                     CONTEXT_INFERENCE_NOTE.segment(state.code_runs.notes),
@@ -687,6 +694,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_CODE_RUN_RECORD.partition,
         CONTEXT_INFERENCE_NOTE.partition,
         CONTEXT_INFERENCE_TURN.partition,
+        CONTEXT_INFERENCE_ADMISSION.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
         CONTEXT_DELEGATION.partition,
@@ -955,6 +963,7 @@ def _current_fields(
                     key=lambda turn: turn.seq,
                 )
             ),
+            admissions=CONTEXT_INFERENCE_ADMISSION.payloads(materialization),
         ),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)

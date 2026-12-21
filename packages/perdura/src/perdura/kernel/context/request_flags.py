@@ -64,9 +64,9 @@ from perdura.kernel.execution.step_report_body import STEP_REPORT, StepReport
 from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
 from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.runtime_projection import (
+    admitted_request_flags,
     narrowest_flags,
     requesting_run,
-    run_flags,
     subscription_flags,
 )
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
@@ -118,7 +118,9 @@ def configurations_read_for_flags(
     return tuple(
         item
         for item in _sources(state, input_message_id, recovery_of)
-        if not isinstance(item, RequestFlags) and state.run(item).request_flags is None
+        if not isinstance(item, RequestFlags)
+        and state.code_runs.admission_for_legacy_run(item) is None
+        and state.run(item).request_flags is None
     )
 
 
@@ -200,10 +202,15 @@ def _opening_flags(state: ContextState) -> RequestFlags:
 
 
 def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
-    run = state.run(run_id)
-    if run.permission_goal_epoch != state.record.permission_goal_epoch:
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    epoch = (
+        state.run(run_id).permission_goal_epoch
+        if admission is None
+        else admission.permission_goal_epoch
+    )
+    if epoch != state.record.permission_goal_epoch:
         return _OWN
-    return run_flags(run)
+    return admitted_request_flags(state, run_id)
 
 
 def _known(state: ContextState, run_id: RunId | None) -> tuple[RunId, ...]:

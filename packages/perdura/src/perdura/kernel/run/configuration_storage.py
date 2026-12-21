@@ -3,17 +3,11 @@
 from __future__ import annotations
 
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.unread_configuration import configuration_identity
 from perdura.kernel.run.models import RunFacts, RunRecord
-from pydantic import BaseModel, ConfigDict, Field
-
-
-class RunConfigurationRef(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    size: int = Field(gt=0)
+from pydantic import BaseModel, ConfigDict
 
 
 def configuration_ref(configuration: ResolvedContext) -> RunConfigurationRef:

@@ -57,6 +57,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_CODE_RUN_RECORD = "context.code_run_record"
     CONTEXT_INFERENCE_NOTE = "context.inference_note"
     CONTEXT_INFERENCE_TURN = "context.inference_turn"
+    CONTEXT_INFERENCE_ADMISSION = "context.inference_admission"
     CONTEXT_NAMESPACE_VIEW = "context.namespace_view"
     CONTEXT_RECLAIM_ARCHIVE = "context.reclaim_archive"
     CONTEXT_DELEGATION = "context.delegation"
@@ -124,6 +125,7 @@ def accepts_partition_catalog(
         ActorStatePartition.CONTEXT_CODE_RUN_RECORD,
         ActorStatePartition.CONTEXT_INFERENCE_NOTE,
         ActorStatePartition.CONTEXT_INFERENCE_TURN,
+        ActorStatePartition.CONTEXT_INFERENCE_ADMISSION,
         ActorStatePartition.CONTEXT_NAMESPACE_VIEW,
         ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE,
         ActorStatePartition.CONTEXT_DELEGATION,

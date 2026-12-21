@@ -22,6 +22,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
+    InferenceAdmission,
     InferenceNote,
     InferenceTurnRecord,
     NamespaceView,
@@ -123,6 +124,11 @@ CONTEXT_INFERENCE_TURN = keyed_partition_contract(
     ActorStatePartition.CONTEXT_INFERENCE_TURN,
     InferenceTurnRecord,
     lambda item: actor_state_record_key(str(item.message_id)),
+)
+CONTEXT_INFERENCE_ADMISSION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_INFERENCE_ADMISSION,
+    InferenceAdmission,
+    lambda item: actor_state_record_key(str(item.origin.operation_id)),
 )
 CONTEXT_INFERENCE_NOTE = keyed_partition_contract(
     ActorStatePartition.CONTEXT_INFERENCE_NOTE,
@@ -408,6 +414,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CODE_RUN_RECORD,
             CONTEXT_INFERENCE_NOTE,
             CONTEXT_INFERENCE_TURN,
+            CONTEXT_INFERENCE_ADMISSION,
             CONTEXT_NAMESPACE_VIEW,
             CONTEXT_RECLAIM_ARCHIVE,
             CONTEXT_DELEGATION,

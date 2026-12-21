@@ -513,7 +513,10 @@ class ContextRuntimeQueries:
         its configuration is lost the state says so, and `run_flags` answers.
         """
 
-        if run_id is None or state.run(run_id).request_flags is not None:
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or state.run(run_id).request_flags is not None
+        ):
             return state
         run = state.run(run_id)
         try:

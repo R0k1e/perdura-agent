@@ -53,6 +53,7 @@ from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.unread_configuration import (
+    StoredRunConfigurationInvalid,
     UnreadRunConfiguration,
     configuration_digest,
 )
@@ -247,6 +248,23 @@ class ContextState(BaseModel):
                 if configuration_digest(configuration) not in held
             ),
         )
+
+    def inference_configuration(self, digest: str) -> ResolvedContext:
+        """Resolve an admitted configuration by its content identity."""
+
+        by_digest = _CONFIGURATIONS_BY_DIGEST.of(
+            self,
+            lambda: {
+                configuration_digest(configuration): configuration
+                for configuration in _INDEXES.of(
+                    self, lambda: _index(self)
+                ).configurations
+            },
+        )
+        try:
+            return by_digest[digest]
+        except KeyError as error:
+            raise StoredRunConfigurationInvalid(digest) from error
 
     def with_read_configuration(self, configuration: ResolvedContext) -> ContextState:
         """The same state, its Runs that name this configuration holding its body."""
@@ -1368,6 +1386,9 @@ def _pending_assignments(
 
 
 _INDEXES: DerivedIndex[ContextState, _ExecutionIndex] = DerivedIndex()
+_CONFIGURATIONS_BY_DIGEST: DerivedIndex[ContextState, dict[str, ResolvedContext]] = (
+    DerivedIndex()
+)
 
 
 def _carry_execution_index(
