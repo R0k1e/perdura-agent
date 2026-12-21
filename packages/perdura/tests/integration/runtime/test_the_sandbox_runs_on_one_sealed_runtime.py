@@ -89,7 +89,8 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
                             permissions=owned_context_permissions(),
                         )
                         reports.append(run.output)
-        assert inference.request_count == 8
+        # Each native final expression is followed by a tool-result completion.
+        assert inference.request_count == 12
 
     assert len(reports) == 4
     runtime_roots = set()

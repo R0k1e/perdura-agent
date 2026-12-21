@@ -33,6 +33,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.json import JsonObject
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client
 
@@ -141,6 +142,14 @@ async def _refusals_observation(
                     permissions=owned_context_permissions(),
                     inference=inference,
                 )
+                settlements = [
+                    run.state.code_runs.settlement(record.code_run_id)
+                    for record in run.state.code_runs.records
+                ]
+                assert settlements and all(
+                    item is not None and item.outcome is CodeRunOutcome.SUCCEEDED
+                    for item in settlements
+                ), settlements
                 return await read_written_json_object(
                     store_root,
                     ContextId(run.context_id),
