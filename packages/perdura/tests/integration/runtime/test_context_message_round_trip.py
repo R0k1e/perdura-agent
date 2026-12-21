@@ -37,6 +37,7 @@ pytestmark = [
 
 _PARENT = "Wait for a child text reply"
 _CHILD = "Reply to the parent message with pong."
+_CHILD_INITIAL_NOTE = "I understand my instructions."
 
 _PARENT_CODE = f"""
 from pathlib import Path
@@ -156,6 +157,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
         monkeypatch,
         (
             code_tool_turn("Send and await a reply.", _PARENT_CODE, wait=120),
+            _CHILD_INITIAL_NOTE,
             code_tool_turn("Answer and await acknowledgment.", _CHILD_CODE, wait=120),
             "Done.",
             "Done.",
@@ -177,7 +179,9 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             assert created.status_code == 200, created.text
             owner = ContextId(created.json()["context_id"])
 
-            async def await_reply_round_trip(context_id: ContextId) -> ContextState:
+            async def await_reply_round_trip(
+                context_id: ContextId, *, run_count: int
+            ) -> ContextState:
                 state = await wait_for_context_state(
                     server,
                     context_id=str(context_id),
@@ -187,7 +191,9 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
                 for code in state.code_runs.settled:
                     assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
                 assert not state.steps
-                assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED]
+                assert [run.phase for run in state.runs] == [
+                    RunPhase.SUCCEEDED
+                ] * run_count
                 assert len(state.code_runs.settled) == 1
                 return state
 
@@ -197,7 +203,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
 
             async def await_parent() -> None:
                 nonlocal parent
-                parent = await await_reply_round_trip(owner)
+                parent = await await_reply_round_trip(owner, run_count=1)
 
             async def await_child() -> None:
                 nonlocal child, child_id
@@ -220,7 +226,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
                 finally:
                     await activity.aclose()
                 assert child_id is not None
-                child = await await_reply_round_trip(child_id)
+                child = await await_reply_round_trip(child_id, run_count=2)
 
             async with anyio.create_task_group() as group:
                 group.start_soon(await_parent)
@@ -246,7 +252,23 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             assert response.channel_id == request.channel_id == ack.channel_id
             assert response.reply_to == request.message_id
             assert ack.reply_to == response.message_id
-            assert inference.request_count == 4
+            opening, answered = child.runs
+            opening_input = opening.invocation.input_message_id
+            assert opening_input is not None and child.is_opening_input(opening_input)
+            assert opening.invocation.communication_origin is None
+            assert answered.invocation.input_message_id == request.message_id
+            assert child.code_runs.records[0].run_id == answered.invocation.run_id
+            (initial_note,) = tuple(
+                note
+                for note in child.code_runs.notes
+                if note.inference_id == opening.invocation.operation_id
+            )
+            assert initial_note.text == _CHILD_INITIAL_NOTE
+            ping = child.conversation_input(request.message_id)
+            assert ping is not None
+            assert ping.assigned_run_id == answered.invocation.run_id
+            assert child.inbox.has_consumed(ping.message_id)
+            assert inference.request_count == 5
             assert inference.exhausted_requests == 0
             execution_ids = {
                 str(run.invocation.run_id)
@@ -294,9 +316,11 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             )
             assert _one_reply_claim(recovered_parent, "pong") == response
             assert _one_reply_claim(recovered_child, "ack") == ack
+            assert recovered_child.conversation_input(ping.message_id) == ping
+            assert recovered_child.inbox.has_consumed(ping.message_id)
             assert [
                 item
                 for item in recovered_parent.conversation_inputs
                 if item.source_context_id == child_id
             ] == received
-            assert inference.request_count == 4
+            assert inference.request_count == 5
