@@ -136,7 +136,6 @@ from perdura.bootstrap.context_background_services import (
 )
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_composition import (
-    compose_context_continuation,
     compose_context_execution_supervisor,
     compose_context_python_runtime,
 )
@@ -1796,12 +1795,6 @@ async def _open_instance_runtime_capabilities(
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     completion_capture=completion_capture,
                 )
-                retained_front, continuation_planner = compose_context_continuation(
-                    context_actors=context.actors,
-                    inference_config=inference_config,
-                    bootstrap=bootstrap,
-                )
-
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
                     deliveries=delivery,
@@ -1814,8 +1807,6 @@ async def _open_instance_runtime_capabilities(
                     context_configurations=context.configurations,
                     python_runtime=python_runtime,
                     projection=projection,
-                    continuation_planner=continuation_planner,
-                    retained_front=retained_front,
                     execution_authorities=context.execution_authorities,
                     context_admission=context.admission,
                     execution_deadline=execution_deadline,
