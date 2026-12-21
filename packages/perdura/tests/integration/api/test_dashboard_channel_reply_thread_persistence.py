@@ -8,7 +8,11 @@ import httpx
 import pytest
 from helpers.context_completion import wait_for_store_completion
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ChannelId, ContextId
@@ -22,13 +26,13 @@ _ROOT_MESSAGE_TEXT = "Root Message that carries the Context channel reply thread
 _REPLY_MESSAGE_TEXT = "One reply, so the root Message reports a reply summary."
 _OPEN_RUN = execute_python_turn(
     "Open a Context so its operator channel can accept messages.",
-    'return {"opened": True}',
+    return_expression('{"opened": True}'),
 )
 # The two posted Messages wake the Context's conversation once a Host has its
 # owners resident; the turn ends it without writing into the reply thread.
 _CONVERSATION_RUN = execute_python_turn(
     "Acknowledge the posted Messages without replying.",
-    'return {"acknowledged": True}',
+    return_expression('{"acknowledged": True}'),
 )
 
 
