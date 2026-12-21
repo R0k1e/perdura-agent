@@ -33,6 +33,19 @@ def historical_runs(state: ContextState) -> tuple[RunRecord, ...]:
     )
 
 
+def historical_open_runs(state: ContextState) -> tuple[RunRecord, ...]:
+    # Only indexed open legacy executions still own their lifecycle.
+    return tuple(
+        run
+        for run in state.open_runs()
+        if (
+            admission := state.code_runs.admission_for_legacy_run(run.invocation.run_id)
+        )
+        is None
+        or admission.lifecycle is None
+    )
+
+
 def inference_read_facts(state: ContextState) -> tuple[InferenceReadFacts, ...]:
     facts = {
         run.invocation.run_id: InferenceReadFacts(

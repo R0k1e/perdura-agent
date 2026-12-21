@@ -40,7 +40,7 @@ from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.received_message import RECEIVE_CONTEXT_MESSAGE
 from perdura.kernel.context.state import ContextState
@@ -744,3 +744,69 @@ async def test_a_message_from_before_flags_were_recorded_still_arrives(
             )
             assert arrived.request_flags is not None
             assert arrived.request_flags.sandbox is SandboxMode.READ_ONLY
+
+
+async def test_native_background_result_restores_its_narrow_request_after_new_input(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn("Count.", _HELD, background=True),
+                "It runs.",
+                "Still counting.",
+                code_tool_turn("Write it.", _write("continued.txt")),
+                "Noted.",
+            ),
+        ) as inference,
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(
+            host, folder, "workspace-write", SandboxMode.READ_ONLY
+        )
+
+        async def finished(count: int) -> ContextState:
+            return await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) >= count
+                and snapshot.code_runs.active_inference() is None,
+                what=f"{count} native Inferences to settle",
+            )
+
+        first = await finished(1)
+        assert first.runs == ()
+        assert (
+            first.code_runs.admissions[0].request_flags.sandbox is SandboxMode.READ_ONLY
+        )
+        assert first.code_runs.running
+        asked = await post_directed_message(host, context_id, "Are you there?")
+        second = await finished(2)
+        first_admission, ordinary = second.code_runs.admissions
+        assert ordinary.origin.input_message_id == asked
+        assert ordinary.request_flags.sandbox is None
+        assert (
+            second.inference_configuration(
+                ordinary.configuration_ref.sha256
+            ).settings.sandbox
+            is SandboxMode.WORKSPACE_WRITE
+        )
+        assert first_admission.lifecycle is not None
+        assert first_admission.lifecycle.phase is InferencePhase.SUCCEEDED
+
+        (folder / "release").touch()
+        ended = await finished(3)
+        assert ended.runs == ()
+        continued = ended.code_runs.admissions[-1]
+        assert continued.request_flags.sandbox is SandboxMode.READ_ONLY
+        assert len(ended.code_runs.settled) == 2
+        assert all(
+            item.outcome is CodeRunOutcome.SUCCEEDED for item in ended.code_runs.settled
+        )
+        assert ended.code_runs.settled[-1].value_excerpt == "True"
+        assert not (folder / "continued.txt").exists()
+        assert _states_refused(inference.received_payloads[-2])

@@ -49,6 +49,9 @@ from perdura.kernel.context.code_run_state import (
     CodeRunState,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
 )
 from perdura.kernel.context.conversation_projection import OWN_INPUTS
 from perdura.kernel.context.definitions import context_message_definitions
@@ -78,6 +81,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import (
@@ -283,6 +287,42 @@ def _state(
                 )
                 for identity in _SANDBOXES
             ),
+        }
+    )
+
+
+def _native_state(
+    *, layer: AgentRole = AgentRole.PERSONAL, goal_epoch: int = 0
+) -> ContextState:
+    state = _state(layer=layer, goal_epoch=goal_epoch)
+    admissions = tuple(
+        InferenceAdmission(
+            context_id=state.record.context_id,
+            origin=ContextInferenceOrigin(
+                run_id=run.invocation.run_id,
+                operation_id=run.invocation.operation_id,
+                input_message_id=MessageId(f"{run.invocation.run_id}-input"),
+            ),
+            admission_message_id=MessageId(f"{run.invocation.run_id}-admitted"),
+            admitted_at=_AT,
+            request_message_id=MessageId(f"{run.invocation.run_id}-input"),
+            configuration_ref=configuration_ref(run.configuration),
+            request_flags=run.request_flags or RequestFlags(),
+            permission_goal_epoch=run.permission_goal_epoch,
+            goal_revision=0,
+            responsible_endpoint_id=context_endpoint_id(_OWNER),
+            lifecycle=InferenceLifecycle(
+                phase=InferencePhase.SUCCEEDED,
+                terminal_message_id=run.transition_message_id,
+                settled_at=_AT,
+            ),
+        )
+        for run in state.runs
+    )
+    return state.model_copy(
+        update={
+            "runs": (),
+            "code_runs": state.code_runs.model_copy(update={"admissions": admissions}),
         }
     )
 
@@ -734,3 +774,73 @@ def test_code_beside_narrower_code_records_whose_flags_it_has() -> None:
     # What the limited code started goes on under its request's own flags.
     name, payload = _FACTS["code-result"]
     assert _carried(_with_fact(limited, name, payload("wide")), "input") == wide
+
+
+@pytest.mark.parametrize("layer", (AgentRole.PERSONAL, AgentRole.WORKSPACE))
+def test_native_inputs_use_their_own_recorded_authority_after_admission(layer) -> None:
+    state = _native_state(layer=layer)
+    narrow = RequestFlags(sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER)
+    posted = _with_messages(
+        state,
+        _message(dashboard_endpoint_id(_OWNER), request_flags=narrow),
+    )
+    assert not posted.runs
+    assert _carried(posted, "input") == narrow
+    assert _carried(posted, "narrow-ended") == RequestFlags(
+        sandbox=SandboxMode.READ_ONLY
+    )
+    assert (
+        configurations_read_for_flags(
+            posted, MessageId("narrow-ended"), recovery_of=None
+        )
+        == ()
+    )
+    ordinary = _with_messages(state, _message(dashboard_endpoint_id(_OWNER)))
+    assert _carried(ordinary, "input") == RequestFlags()
+
+
+def test_unnamed_native_input_keeps_the_latest_and_unfinished_request_flags() -> None:
+    state = _native_state().model_copy(
+        update={"operations": OperationState.model_construct(operations=())}
+    )
+    # The latest recorded request is wide; instance settings still narrow
+    # an input with unknown source.
+    assert _carried(state, "unknown") == RequestFlags()
+    narrow, wide = state.code_runs.admissions
+    active = narrow.model_copy(update={"lifecycle": InferenceLifecycle()})
+    state = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={"admissions": (wide, active)}
+            )
+        }
+    )
+    assert _carried(state, "unknown") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+
+
+def test_native_terminal_from_an_old_goal_does_not_carry_its_flags() -> None:
+    state = _native_state(goal_epoch=1)
+    assert _carried(state, "narrow-ended") == RequestFlags()
+
+
+def test_native_subscription_code_messages_carry_the_subscription_flags() -> None:
+    narrow = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    state = _native_state(layer=AgentRole.WORKSPACE)
+    action = state.code_runs.record(CodeRunId("narrow-action"))
+    assert action is not None
+    state = state.model_copy(
+        update={
+            "code_runs": state.code_runs.with_record(
+                action.model_copy(
+                    update={"subscription_id": SubscriptionId("narrow-watch")}
+                )
+            )
+        }
+    )
+    sent = _message(
+        context_endpoint_id(_OWNER), identity="sent", code_run_id="narrow-action"
+    )
+    reply = _message(context_endpoint_id(_HELPER), reply_to="sent")
+    state = _with_messages(state, sent, reply)
+    assert posted_flags(state, sent) == narrow
+    assert _carried(state, "input") == narrow

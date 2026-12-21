@@ -28,6 +28,7 @@ from perdura.kernel.context.current_state import (
     plan_context_state_commit,
     prepare_context_state_keys,
 )
+from perdura.kernel.context.inference_reading import historical_open_runs
 from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext
@@ -247,7 +248,8 @@ class ContextActor:
                 isinstance(state, CurrentContextState)
                 or loaded_at is None
                 or anyio.current_time() - loaded_at < self._history_idle_seconds
-                or state.open_runs()
+                or state.code_runs.active_inference() is not None
+                or historical_open_runs(state)
                 or state.has_active_step()
             ):
                 return

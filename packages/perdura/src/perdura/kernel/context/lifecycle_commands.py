@@ -13,6 +13,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_reading import historical_open_runs
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.open_lineage import require_open_ancestors
 from perdura.kernel.context.resolution import ContextLineage
@@ -23,7 +24,6 @@ from perdura.kernel.messaging.command import (
     FingerprintProjector,
     default_fingerprint_projector,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.task_grants import end_task_rules
 from perdura.primitive.identities import (
     CommandName,
@@ -144,9 +144,11 @@ def apply_context_lifecycle(
             )
         lifecycle = ContextLifecycle.CLOSING
     else:
-        if any(run.phase not in SETTLED_RUN_PHASES for run in state.runs):
+        if state.code_runs.active_inference() is not None or historical_open_runs(
+            state
+        ):
             raise ContextCommandRefused(
-                "Context lifecycle transition requires every owned Run to settle"
+                "Context lifecycle transition requires every owned execution to settle"
             )
         if isinstance(payload, ContextClosed):
             if record.lifecycle is not ContextLifecycle.CLOSING:
