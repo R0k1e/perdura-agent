@@ -14,13 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import code_tool_turn
+from helpers.queued_inference import code_tool_turn, written_report_return
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
-    json_object,
+    read_written_json_object,
     scripted_agent_host,
 )
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -166,10 +167,19 @@ _VERIFY_ORDERING = code_tool_turn(
     """await ready
 streams_started = True""",
 )
-_REPORT_PROGRAM = code_tool_turn(
-    "Report the results.",
-    """{"idle": idle, "busy": busy, "distinct": distinct, "streams_started": streams_started}""",
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Writes the fixed transfer timing report as JSON using the native report helper.",
 )
+def _report_program():
+    return code_tool_turn(
+        "Report the results.",
+        """report = {"idle": idle, "busy": busy, "distinct": distinct, "streams_started": streams_started}
+"""
+        + written_report_return(),
+    )
 
 
 @pytest.mark.anyio
@@ -194,12 +204,14 @@ async def test_a_start_costs_the_same_while_transfers_run(
             responses=(
                 _start_program(origin, measure=measure),
                 *verification,
-                _REPORT_PROGRAM,
-                "The transfer starts are measured.",
+                _report_program(),
             ),
         ) as (client, _inference):
             run = await execute_agent_program(client, "start downloads under load")
-        report = json_object(run.output, context="start latency run output")
+            assert run.output is True
+            report = await read_written_json_object(
+                tmp_path, ContextId(run.context_id), context="start latency run output"
+            )
 
     assert report["distinct"] == _IN_FLIGHT
     if not measure:

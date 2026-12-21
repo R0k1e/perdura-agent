@@ -13,12 +13,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import code_tool_turn
+from helpers.queued_inference import code_tool_turn, written_report_return
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
-    json_object,
+    read_written_json_object,
     scripted_agent_host,
 )
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -129,9 +130,14 @@ await release""",
     )
 
 
-_READ_PROGRAM = code_tool_turn(
-    "Read all the slow downloads after their shared wait resolves.",
-    """import os
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Writes the fixed download result report as JSON using the native report helper.",
+)
+def _read_program():
+    return code_tool_turn(
+        "Read all the slow downloads after their shared wait resolves.",
+        """import os
 
 report = {
     "start_seconds": start_seconds,
@@ -141,8 +147,9 @@ report = {
     "refusals": refusals,
     "sizes": [os.path.getsize(await download) for download in slow],
 }
-report""",
-)
+"""
+        + written_report_return(),
+    )
 
 
 @pytest.mark.anyio
@@ -166,12 +173,14 @@ async def test_starting_downloads_returns_handles_without_waiting(
             responses=(
                 _quick_program(origin),
                 _start_program(origin, measure),
-                _READ_PROGRAM,
-                "The transfer results are recorded.",
+                _read_program(),
             ),
         ) as (client, _inference):
             run = await execute_agent_program(client, "start many slow downloads")
-        report = json_object(run.output, context="many downloads run output")
+            assert run.output is True
+            report = await read_written_json_object(
+                tmp_path, ContextId(run.context_id), context="many downloads run output"
+            )
 
     assert report["handles"] == _SLOW_DOWNLOADS
     assert report["quick_size"] == len(_BODY)
