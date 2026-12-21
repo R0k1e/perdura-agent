@@ -15,6 +15,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -172,10 +173,11 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
         "        await workspace.plugins.disable(name)\n"
         "    except OperationFailed:\n"
         "        refused.append(name)\n"
-        "assert len(refused) == 4\n"
-        "return {}",
+        "assert len(refused) == 4\n" + return_expression("{}"),
     )
-    second = execute_python_turn("Continue after the refusals.", "return {}")
+    second = execute_python_turn(
+        "Continue after the refusals.", return_expression("{}")
+    )
     async with scripted_inference(
         tmp_path / "instance", monkeypatch, (first, second)
     ) as inference:

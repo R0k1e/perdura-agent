@@ -18,6 +18,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
@@ -61,7 +62,7 @@ report = {
 # retries a fenced block that has none until the acceptance budget exhausts.
 _RETURN_REPORT_PROGRAM = execute_python_turn(
     "Returning the report the previous Step observed.",
-    """return report""",
+    return_expression("report"),
 )
 
 
@@ -124,7 +125,9 @@ class _HeldSteps(QueuedInferenceServer):
         super().__init__(
             (
                 execute_python_turn("Record the first value.", "value = 1"),
-                execute_python_turn("Return the recorded value.", "return value"),
+                execute_python_turn(
+                    "Return the recorded value.", return_expression("value")
+                ),
             )
         )
         self.loop = asyncio.get_running_loop()
