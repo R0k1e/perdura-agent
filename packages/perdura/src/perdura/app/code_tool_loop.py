@@ -16,11 +16,13 @@ from typing import Protocol
 
 import anyio
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.notice.message_transform import AgentContentBlockKind
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.provider_stream_liveness import (
     ProviderRequestStopped,
@@ -34,10 +36,12 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunReleased,
     ReleaseCodeRun,
 )
+from perdura.kernel.context.code_run_shown import code_run_shown, shown_delivery
 from perdura.kernel.context.code_run_state import (
     CodeRunNameCollision,
     CodeRunOutcome,
     CodeRunSettlement,
+    CodeRunShown,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
@@ -46,6 +50,7 @@ from perdura.kernel.execution.agent_provider_message import (
     AgentProviderRole,
     required_reasoning,
 )
+from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -160,6 +165,14 @@ async def await_code_result(
     return None
 
 
+async def settled_code_run_shown(
+    access: CodeRunStateAccess, context_id: ContextId, settlement: CodeRunSettlement
+) -> tuple[CodeRunShown, ...]:
+    """What the code of a CodeRun settled inline showed, for its tool result."""
+
+    return code_run_shown(await access.current(context_id), settlement)
+
+
 async def code_run_name_collisions(
     access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
 ) -> tuple[CodeRunNameCollision, ...]:
@@ -200,7 +213,7 @@ def _unrun_calls_notice(calls_not_run: int) -> dict[str, object]:
 
 
 def answer_messages(
-    completion: ModelCompletion, result: str
+    completion: ModelCompletion, result: str | tuple[JsonObject, ...]
 ) -> tuple[AgentProviderMessage, ...]:
     """One answer and what it is told: its call's result, or the next message.
 
@@ -244,8 +257,13 @@ def render_code_tool_result(
     settlement: CodeRunSettlement | None,
     collisions: tuple[CodeRunNameCollision, ...] = (),
     calls_not_run: int = 0,
-) -> str:
-    """The code tool's result text: the outcome, or that it runs on."""
+    shown: tuple[CodeRunShown, ...] = (),
+) -> str | tuple[JsonObject, ...]:
+    """The code tool's result: the outcome, or that it runs on.
+
+    The images and PDF pages the code showed follow the outcome's text, so
+    the model sees them in the result of the call that showed them.
+    """
 
     if settlement is None:
         return json.dumps(
@@ -295,12 +313,24 @@ def render_code_tool_result(
             }
             for item in settlement.operations
         ]
+    # At most a limit of images; the request that carries this result decides
+    # whether they fit, and an inference that ran full hands them on.
+    delivery = shown_delivery(shown, media_chars=MEDIA_CHARS)
+    if shown:
+        body["shown"] = delivery.view()
     if settlement.progress_limited:
         body["note"] = (
             "Several consecutive CodeRuns made no progress; the code tool is "
             "unavailable for the rest of this turn."
         )
-    return json.dumps(body, ensure_ascii=False)
+    text = json.dumps(body, ensure_ascii=False)
+    media = delivery.media
+    if not media:
+        return text
+    return (
+        {"type": AgentContentBlockKind.TEXT.value, "text": text},
+        *(block.model_dump(mode="json") for block in media),
+    )
 
 
 __all__ = [
@@ -310,4 +340,5 @@ __all__ = [
     "code_run_name_collisions",
     "render_code_tool_result",
     "render_rejected_answer",
+    "settled_code_run_shown",
 ]
