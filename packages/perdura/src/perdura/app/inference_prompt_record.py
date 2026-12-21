@@ -90,7 +90,7 @@ async def record_inference_prompt(
     *,
     context_id: ContextId,
     run_id: RunId,
-    inference_id: OperationId | None = None,
+    inference_id: OperationId,
     turn: int = 0,
     maintenance: bool = False,
     model_id: str,
@@ -100,11 +100,9 @@ async def record_inference_prompt(
     requested_at: OccurredAt,
     deadline: LocalDeadline,
 ) -> None:
-    """Commit what is about to be sent; without an inference it is a naming request."""
+    """Commit what is about to be sent by the current inference."""
 
-    if inference_id is None:
-        purpose = InferencePromptPurpose.NAMING
-    elif maintenance:
+    if maintenance:
         purpose = InferencePromptPurpose.MAINTENANCE
     else:
         purpose = InferencePromptPurpose.REPLY

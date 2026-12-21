@@ -71,13 +71,6 @@ class PendingConversationDispatcher(Protocol):
     ) -> None: ...
 
 
-class ConversationRunNaming(Protocol):
-    async def name_new_runs(
-        self, context_id: ContextId, task_group: TaskGroup
-    ) -> None: ...
-    def in_flight(self, context_id: ContextId) -> bool: ...
-
-
 class _PrimedScheduleReconciler:
     """Give ScheduleService the synchronous startup result exactly once."""
 
@@ -212,7 +205,6 @@ class ContextObserverSupervisor:
         operation_recovery: OperationRecoveryCatchUp,
         source_bindings: EventSourceBindingRuntimePort,
         conversations: PendingConversationDispatcher,
-        naming: ConversationRunNaming,
         diagnostics: RuntimeDiagnosticSink,
         cleanup_timeout_seconds: float,
         restart_policy: ObserverRestartPolicy,
@@ -233,12 +225,6 @@ class ContextObserverSupervisor:
         self._operation_recovery = operation_recovery
         self._source_bindings = source_bindings
         self._conversations = conversations
-        self._naming = naming
-        # Naming runs beside the Runs it names and never holds up a close:
-        # its tasks live in their own group, cancelled when the supervisor
-        # closes.
-        self._naming_scope: anyio.CancelScope | None = None
-        self._naming_group: TaskGroup | None = None
         self._task_group: TaskGroup | None = None
         self._entries: dict[ContextId, _ContextServicesEntry] = {}
         # When each Context's observers last began a running lifetime: the
@@ -247,11 +233,6 @@ class ContextObserverSupervisor:
         self._opened_at: dict[ContextId, float] = {}
         self._closing = False
         self._closed = False
-
-    def naming_in_flight(self, context_id: ContextId) -> bool:
-        """Whether this Context's Run naming is still under way."""
-
-        return self._naming.in_flight(context_id)
 
     def opened_at(self, context_id: ContextId) -> float | None:
         """When this Host run last opened the Context's observers, if it has."""
@@ -265,7 +246,6 @@ class ContextObserverSupervisor:
             )
         task_group = anyio.create_task_group()
         self._task_group = await task_group.__aenter__()
-        await self._task_group.start(self._host_naming)
         return self
 
     async def __aexit__(
@@ -421,7 +401,6 @@ class ContextObserverSupervisor:
                     await self._conversations.dispatch_pending_context_conversation(
                         context_id
                     )
-                    await self._name_new_runs(context_id)
                     initial_due = await self._schedule_reconciler.reconcile(context_id)
                     lifetime.primed_reconciler.prime(initial_due)
                     await children.start(self._run_schedule, lifetime)
@@ -431,7 +410,7 @@ class ContextObserverSupervisor:
                     # coordinator awaits this start for one Context at a
                     # time. A failure there is any later reconcile's
                     # failure, reported rather than refusing the start.
-                    children.start_soon(self._run_fanout, lifetime, children)
+                    children.start_soon(self._run_fanout, lifetime)
                     self._opened_at[context_id] = time()
                     if not entry.started:
                         entry.started = True
@@ -463,8 +442,6 @@ class ContextObserverSupervisor:
         if self._closed:
             return
         self._closing = True
-        if self._naming_scope is not None:
-            self._naming_scope.cancel()
         first: Exception | None = None
         rest: list[Exception] = []
         for context_id in tuple(reversed(self._entries)):
@@ -490,27 +467,13 @@ class ContextObserverSupervisor:
             raise first
         self._closed = True
 
-    async def _host_naming(self, *, task_status: TaskStatus[None]) -> None:
-        with anyio.CancelScope() as scope:
-            self._naming_scope = scope
-            async with anyio.create_task_group() as group:
-                self._naming_group = group
-                task_status.started()
-                await anyio.sleep_forever()
-
-    async def _name_new_runs(self, context_id: ContextId) -> None:
-        group = self._naming_group
-        if group is None or self._closed or self._closing:
-            return
-        await self._naming.name_new_runs(context_id, group)
-
-    async def _run_fanout(self, entry: _ObserverLifetime, children: TaskGroup) -> None:
+    async def _run_fanout(self, entry: _ObserverLifetime) -> None:
         # An idle Context's log may never advance again, and its active
         # subscriptions still need their watcher and first reading. Reconciling
         # here keeps this one task the only caller, so no two reconciles overlap;
         # an advance committed meanwhile waits in the subscription.
         await self._source_bindings.reconcile(entry.context_id)
-        await self._fanout(entry, children)
+        await self._fanout(entry)
 
     async def _run_schedule(
         self, entry: _ObserverLifetime, *, task_status: TaskStatus[None]
@@ -524,7 +487,7 @@ class ContextObserverSupervisor:
         task_status.started()
         await self._consume_delivery(entry)
 
-    async def _fanout(self, entry: _ObserverLifetime, children: TaskGroup) -> None:
+    async def _fanout(self, entry: _ObserverLifetime) -> None:
         while True:
             try:
                 through_position = await entry.subscription.receive()
@@ -540,7 +503,6 @@ class ContextObserverSupervisor:
             await self._conversations.dispatch_pending_context_conversation(
                 entry.context_id
             )
-            await self._name_new_runs(entry.context_id)
 
     @staticmethod
     async def _consume_delivery(entry: _ObserverLifetime) -> None:
@@ -643,7 +605,6 @@ __all__ = [
     "ContextLogAdvanceSubscriptionFactory",
     "ContextObserverSupervisor",
     "ContextObserverSupervisorPort",
-    "ConversationRunNaming",
     "EventSourceBindingRuntimePort",
     "ObserverQuarantine",
     "ObserverRestartPolicy",

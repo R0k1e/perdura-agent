@@ -26,7 +26,6 @@ from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ExecutePythonTurn,
-    NamingAnswer,
     ProviderRefusal,
     code_tool_turn,
     scripted_inference,
@@ -404,30 +403,6 @@ async def test_a_maintenance_request_is_recorded_as_one(
             )
             assert request["purpose"] == "maintenance"
             assert _read(request) == _sent(inference.received_payloads[-1])
-
-
-async def test_the_naming_request_is_recorded_beside_the_reply(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async with scripted_inference(tmp_path, monkeypatch, ("Hello.",)) as inference:
-        inference.naming_answers.append(NamingAnswer("A greeting"))
-        async with open_lane_host(tmp_path) as host:
-            context = await personal_context_id(host)
-            run_id = await converse(host, context, "Hello")
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context,
-                predicate=lambda state: any(
-                    state.recorded_name(run.invocation.run_id) for run in state.runs
-                ),
-                what="the name of the inference",
-            )
-            (naming,) = [
-                request
-                for request in await _requests(host, context, run_id)
-                if request["purpose"] == "naming"
-            ]
-            assert _read(naming) == _sent(inference.naming_payloads[0])
 
 
 async def test_an_image_is_recorded_by_reference(

@@ -1,135 +1,118 @@
-"""Personal reads idle once a handed-off job is delivered and announced.
-
-Personal hands a comparison to a workspace. The workspace completes a Work
-item with the file and waits; the delivered result reaches Personal as a
-notice. Personal tells the person, thanks the workspace, which then returns,
-and parks. The Dashboard reads Personal as idle, and automatic Run names
-expose no Host path.
-
-The workspace returns only after Personal has taken the delivery, so the
-delivery alone starts Personal's second Run. The person's request is the
-only Run named from a message. The workspace's return starts no third Run.
-"""
+"""Personal reads idle once explicitly delegated work is delivered and announced."""
 
 from pathlib import Path
 
-import anyio
 import pytest
 from helpers.conversation_runs import (
     converse,
     personal_context_id,
+    post_directed_message,
 )
+from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import (
-    NamingAnswer,
-    execute_python_turn,
-    scripted_inference,
-)
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
-_HAND_OFF = execute_python_turn(
-    "Hand the comparison to a workspace.",
-    'job = await workspace.open("Write the framework comparison.")\nreturn',
-)
-_CHILD_DELIVERS = execute_python_turn(
-    "Complete the comparison and wait for thanks.",
-    """from pathlib import Path
-comparison = await work.create(
-    "Write the framework comparison",
-    refs=[me.context],
-    done_when="The comparison file is ready to share.",
-)
-await comparison.start()
-path = Path(me.workspace) / "framework-comparison.md"
-path.write_text("# Comparison\\n")
-await comparison.complete(title="Framework comparison", files=[path])
-await suspend()""",
-)
-_CHILD_RETURNS = execute_python_turn("Thanked; return.", "return")
-_ANNOUNCE_AND_THANK = execute_python_turn(
-    "Tell the person, thank the workspace and park.",
-    """listed = await workspace.list(include_archived=True)
-await me.dashboard.send("The comparison is ready.")
-await listed[0].send("Thanks, the person has it.")
-await suspend()""",
-)
-
-
-def _named_automatically(state: ContextState, run: RunRecord) -> bool:
-    """The person's request and any message-started Run get names."""
-
-    return state.runs[0] is run or run.invocation.communication_origin is not None
-
-
-async def _progress(host: LaneHost, context_id: str) -> dict:
-    response = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
-    assert response.status_code == 200, response.text
-    return response.json()
+_CHILD_ROUTE = "instructions]\\nWrite the framework comparison."
 
 
 async def test_a_delivered_and_forwarded_handoff_reads_idle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = tmp_path / "instance"
-    turns = (
-        _HAND_OFF,
-        _CHILD_DELIVERS,
-        _ANNOUNCE_AND_THANK,
-        _CHILD_RETURNS,
-    )
-    async with scripted_inference(root, monkeypatch, turns) as inference:
-        for label in (
-            "Compare frameworks",
-            "Write the comparison",
-            "Comparison delivered",
-            "Thanks received",
-            "Spare",
-        ):
-            inference.naming_answers.append(NamingAnswer(run_name=label))
-        async with open_lane_host(root) as host:
+    with GoalRoutedInferenceServer(
+        (
+            code_tool_turn(
+                "Open the comparison Workspace.",
+                'job = await workspace.open("Write the framework comparison.")',
+            ),
+            "The Workspace is open.",
+            code_tool_turn(
+                "Assign the comparison.",
+                'item = await job.delegate("Compare two frameworks", done_when="The comparison file is ready to share.")',
+            ),
+            "The comparison is delegated.",
+            code_tool_turn(
+                "Tell the person and thank the Workspace.",
+                """await me.dashboard.send("The comparison is ready.")
+await job.send("Thanks, the person has it.")""",
+            ),
+            "The comparison is announced.",
+        )
+    ) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        inference.enqueue_for(_CHILD_ROUTE, "Ready for assigned work.")
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
             personal_id = await personal_context_id(host)
-            await converse(host, personal_id, "Compare two frameworks for me.")
-            parked = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=personal_id,
-                # Naming runs beside each Run and lands after it, so the park
-                # alone does not say the named Runs carry their names yet.
-                predicate=lambda state: inference.unserved_turns == 0
-                and not any(
-                    run.phase not in {RunPhase.WAITING, RunPhase.SUCCEEDED}
-                    for run in state.runs
-                )
-                and all(
-                    state.recorded_name(run.invocation.run_id) is not None
-                    for run in state.runs
-                    if _named_automatically(state, run)
-                ),
-                what="Personal to park and name its Runs once the delivery is announced",
+            await converse(host, personal_id, "Open a Workspace for the comparison")
+            (workspace_id,) = runtime.state.contexts.descendant_context_ids(
+                ContextId(personal_id)
             )
-            progress = await _progress(host, personal_id)
-            with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not progress["waits_only_for_reply"]:
-                    await anyio.sleep(0.3)
-                    progress = await _progress(host, personal_id)
-            detail = [
-                (run["phase"], run["name"], run["name_source"])
-                for run in progress["runs"]
-            ]
-            assert progress["waits_only_for_reply"], detail
-            named = {
-                str(run.invocation.run_id): _named_automatically(parked, run)
-                for run in parked.runs
-            }
-            assert len(progress["runs"]) == 2, detail
-            assert sum(named.values()) == 1, detail
-            assert [run["name_source"] for run in progress["runs"]] == [
-                "auto" if named[run["run_id"]] else None for run in progress["runs"]
-            ], detail
-            assert not any("/" in run["name"] for run in progress["runs"]), detail
+            opening = await wait_for_context_state(
+                server,
+                context_id=str(workspace_id),
+                predicate=lambda state: bool(state.runs)
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the Workspace's opening observation to settle",
+            )
+            assert not opening.work.items
+            inference.enqueue_for(
+                _CHILD_ROUTE,
+                code_tool_turn(
+                    "Complete the delegated comparison.",
+                    """entry = next(row for row in me.context.state if row["kind"] == "work_item" and "Compare two frameworks" in row["text"])
+item = me.get(entry["sources"][0])
+path = me.agentdir / "framework-comparison.md"
+path.write_text("# Comparison\\n")
+await item.complete(title="Framework comparison", files=[str(path)])""",
+                ),
+            )
+            inference.enqueue_for(_CHILD_ROUTE, "The comparison is complete.")
+            inference.enqueue_for(_CHILD_ROUTE, "You're welcome.")
+            await post_directed_message(
+                host, personal_id, "Compare two frameworks for me."
+            )
+            settled = await wait_for_context_state(
+                server,
+                context_id=personal_id,
+                predicate=lambda state: len(state.runs) == 3
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="Personal to receive exactly one delegated result and announce it",
+            )
+            child = await wait_for_context_state(
+                server,
+                context_id=str(workspace_id),
+                predicate=lambda state: len(state.runs) == 3
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the Workspace to acknowledge thanks",
+            )
+            assert len(settled.code_runs.settled) == 3
+            for code in settled.code_runs.settled:
+                assert code.outcome is CodeRunOutcome.SUCCEEDED, (
+                    code.traceback or code.detail
+                )
+            (completed,) = child.work.items
+            assert completed.phase.value == "completed"
+            assert len(child.results.versions) == 1
+            assert len(settled.inbox.frames_named(DELEGATION_SETTLED)) == 1
+            assert not settled.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            progress = await host.http.get(
+                f"/ui-api/v1/contexts/{personal_id}/progress"
+            )
+            assert progress.status_code == 200, progress.text
+            detail = progress.json()
+            assert detail["waits_only_for_reply"], detail
+            assert len(detail["runs"]) == 3
+            assert all(run["name_source"] is None for run in detail["runs"])
+            assert not settled.run_names
+            assert inference.request_count == 10
+            assert inference.exhausted_requests == 0

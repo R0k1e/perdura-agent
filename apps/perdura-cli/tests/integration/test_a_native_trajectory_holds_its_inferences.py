@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import json
 from pathlib import Path
+from time import time
 from zipfile import ZipFile
 
 import anyio
@@ -20,6 +21,7 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
+from helpers.conversation_state import conversation_of
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -27,21 +29,115 @@ from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ExecutePythonTurn,
-    NamingAnswer,
     ProviderRefusal,
     code_tool_turn,
-    execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.runtime_context import runtime_context
+from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.run_name import RunNameSource
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    StepOperationOrigin,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+)
+from perdura.abi.notice.message import (
+    Message,
+    MessageAuthority,
+    MessageMeta,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
-from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.persistence.context.layout import (
+    context_store_path,
+    context_store_root,
+    context_workspace_root,
+)
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime.execution import code_inference
-from perdura.kernel.context.inference_prompt_record import prompt_revision
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
-from pydantic import JsonValue, TypeAdapter
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+)
+from perdura.kernel.communication.models import ContextEndpointDescriptor
+from perdura.kernel.context.admission import admit_run, resolve_run_configuration
+from perdura.kernel.context.current_state import plan_context_state_commit
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    InferencePromptPurpose,
+    InferencePromptRecorded,
+    prompt_revision,
+)
+from perdura.kernel.context.messages import RunAdmitted
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.models import (
+    StepExecutionRecord,
+    StepOutput,
+    StepTerminal,
+    StepTerminalKind,
+)
+from perdura.kernel.execution.python_value import (
+    PythonValueProducer,
+    PythonValueProducerId,
+    PythonValueProducerKind,
+    PythonValueSlot,
+)
+from perdura.kernel.execution.step_decision import PARSER_VERSION
+from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.command import CommandFingerprint
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.commands import RunReturn
+from perdura.kernel.run.messages import (
+    RUN_STARTED,
+    STEP_EXIT_RECORDED,
+    STEP_STARTED,
+    RunStarted,
+    StepExitRecorded,
+    StepStarted,
+)
+from perdura.kernel.run.models import (
+    SETTLED_RUN_PHASES,
+    RunInvocation,
+    RunNameEntry,
+    RunNameRecord,
+)
+from perdura.kernel.run.naming_commands import RUN_NAMED, RunNamed
+from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.syscall.messages import (
+    SYSCALL_REQUESTED,
+    SYSCALL_SUCCEEDED,
+    SyscallRequested,
+    SyscallSucceeded,
+)
+from perdura.primitive.identities import (
+    CommandId,
+    CommandName,
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+    RuntimeComponentId,
+    StepId,
+    StepSeq,
+)
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
 
@@ -579,39 +675,272 @@ async def test_a_secret_masked_in_the_prompt_record_stays_masked(
     }
 
 
+async def _archived_step_base(
+    host: LaneHost, context_id: str
+) -> tuple[ContextState, EffectiveMessageDefinitionRegistry]:
+    """Commit historical execution facts without running the retired dispatcher."""
+    runtime = host_server_state(host.app).services.runtime
+    owner_id = ContextId(context_id)
+    initial = await runtime.context_snapshot(owner_id)
+    assert not initial.runs
+    definitions = runtime.contexts.artifacts_for(owner_id).message_definitions
+    # The caller exits its Host before this offline append.
+    return initial, definitions
+
+
+async def _seed_archived_step(
+    root: Path, initial: ContextState, definitions: EffectiveMessageDefinitionRegistry
+) -> None:
+    context_id = initial.record.context_id
+    assert initial.record.responsible_endpoint_id is not None
+    responsible = initial.communication.endpoint(
+        initial.record.responsible_endpoint_id
+    ).endpoint.descriptor
+    assert isinstance(responsible, ContextEndpointDescriptor)
+    lineage = ContextLineage(nodes=(initial.record,))
+    run_id = RunId("archived-run")
+    step_id = StepId("archived-step")
+    operation_id = OperationId("archived-model-call")
+    at = time()
+    source = RuntimeMessageSource(
+        kind=MessageSourceKind.RUNTIME,
+        content_authority=MessageAuthority.RUNTIME,
+        component_id=RuntimeComponentId("archived-trajectory-fixture"),
+    )
+
+    def fact(name: MessageName, data: BaseModel, key: str, offset: float) -> Message:
+        return Message(
+            meta=MessageMeta(
+                id=MessageId(key), name=name, source=source, at=OccurredAt(at + offset)
+            ),
+            data=data,
+        )
+
+    admitted = admit_run(
+        initial,
+        RunInvocation(
+            context_id=context_id,
+            run_id=run_id,
+            operation_id=OperationId("archived-admission"),
+        ),
+        lineage,
+        configuration=resolve_run_configuration(
+            initial, lineage, defaults=ExecutionSettings(default_model_id="fake-model")
+        ),
+        responsible=responsible,
+        system_recovery_ceiling=3,
+    )
+    run = admitted.run(run_id)
+    run = run.model_copy(
+        update={
+            "admitted_message_id": MessageId("archived-run-admitted"),
+            "admitted_at": OccurredAt(at),
+        }
+    )
+    started = StepProjection(
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        seq=StepSeq(0),
+        attempt=1,
+        started_message_id=MessageId("archived-step-started"),
+        started_at=OccurredAt(at + 0.002),
+        inbox_message_ids=(),
+    )
+    returned = FilesystemPythonValueRepository(
+        context_store_root(root, context_id)
+    ).write(
+        3,
+        producer=PythonValueProducer(
+            kind=PythonValueProducerKind.CONTEXT,
+            producer_id=PythonValueProducerId(str(context_id)),
+        ),
+        slot=PythonValueSlot.CONTEXT_RETURN_VALUE,
+        created_at=OccurredAt(at + 0.005),
+    )
+    output = StepOutput(value=returned)
+    execution = StepExecutionRecord(
+        canonical_code="return 3",
+        runtime_context=runtime_context(
+            context_id=context_id, run_id=run_id, step_id=step_id
+        ),
+        execution_result=output,
+        text_output="",
+        execution_ms=0,
+    )
+    terminal = StepTerminal(kind=StepTerminalKind.COMPLETED, output=output, error=None)
+    step = started.model_copy(
+        update={
+            "execution": execution,
+            "terminal": terminal,
+            "terminal_message_id": MessageId("archived-step-exit"),
+            "terminal_at": OccurredAt(at + 0.005),
+        }
+    )
+    request = SyscallRequest(
+        name=SyscallName("model.infer"),
+        result_authority=MessageAuthority.RUNTIME,
+        arguments={
+            "driver": {
+                "kind": "llm",
+                "model_id": "fake-model",
+                "description": "Addition",
+            },
+            "parser_version": PARSER_VERSION,
+        },
+    )
+    result = SyscallResult(
+        value=ModelCompletion(
+            content="Addition",
+            finish_reason="stop",
+            usage=UsageMetrics(input_tokens=10, output_tokens=5, total_tokens=15),
+        ).model_dump(mode="json")
+    )
+    operation = NativeOperationRecord(
+        host_handle_source_operation_id=None,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        origin=StepOperationOrigin(step_id=step_id),
+        request=request,
+        request_message_id=MessageId("archived-requested"),
+        requested_at=OccurredAt(at + 0.003),
+        deadline_at=None,
+        phase=OperationPhase.SETTLED,
+        outcome=OperationOutcome.SUCCEEDED,
+        terminal_message_id=MessageId("archived-succeeded"),
+        terminal_at=OccurredAt(at + 0.004),
+        result=result,
+    )
+    recorded_name = RunNameRecord(
+        name="Addition",
+        source=RunNameSource.AUTO,
+        model_id="fake-model",
+        usage=UsageMetrics(input_tokens=3, output_tokens=2, total_tokens=5),
+    )
+    messages = [{"role": "user", "content": "Name this recorded execution."}]
+    prompt = InferencePromptRecorded(
+        context_id=context_id,
+        run_id=run_id,
+        purpose=InferencePromptPurpose.NAMING,
+        model_id="fake-model",
+        requested_at=OccurredAt(at + 0.006),
+        messages=messages,
+        tools=[],
+        revision=prompt_revision(messages, []),
+    )
+    facts = (
+        fact(RUN_ADMITTED, RunAdmitted(run=run), "archived-run-admitted", 0),
+        fact(RUN_STARTED, RunStarted(run_id=run_id), "archived-run-started", 0.001),
+        fact(STEP_STARTED, StepStarted(step=started), "archived-step-started", 0.002),
+        fact(
+            SYSCALL_REQUESTED,
+            SyscallRequested(
+                operation_id=operation_id,
+                context_id=context_id,
+                run_id=run_id,
+                origin=operation.origin,
+                request=request,
+                deadline_at=None,
+                host_handle_source_operation_id=None,
+            ),
+            "archived-requested",
+            0.003,
+        ),
+        fact(
+            SYSCALL_SUCCEEDED,
+            SyscallSucceeded(operation_id=operation_id, result=result),
+            "archived-succeeded",
+            0.004,
+        ),
+        fact(
+            STEP_EXIT_RECORDED,
+            StepExitRecorded(
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+                attempt=1,
+                terminal=terminal,
+                execution=execution,
+                transition=RunReturn(value=returned),
+                phase=RunPhase.SUCCEEDED,
+            ),
+            "archived-step-exit",
+            0.005,
+        ),
+        fact(INFERENCE_PROMPT_RECORDED, prompt, "archived-naming-prompt", 0.006),
+        fact(
+            RUN_NAMED,
+            RunNamed(context_id=context_id, run_id=run_id, record=recorded_name),
+            "archived-named",
+            0.007,
+        ),
+    )
+    finished = run.model_copy(
+        update={
+            "phase": RunPhase.SUCCEEDED,
+            "attempt": 1,
+            "step_ids": (step_id,),
+            "started_at": OccurredAt(at + 0.001),
+            "settled_at": OccurredAt(at + 0.005),
+            "transition_message_id": MessageId("archived-step-exit"),
+            "transitioned_at": OccurredAt(at + 0.005),
+        }
+    )
+    resulting = admitted.with_execution(finished).model_copy(
+        update={
+            "steps": (step,),
+            "conversation": conversation_of((step,)),
+            "operations": initial.operations.model_copy(
+                update={"operations": (operation,)}
+            ),
+            "run_names": (RunNameEntry(run_id=run_id, record=recorded_name),),
+        }
+    )
+    owner = ActorStateOwnerId(str(context_id))
+    log = await SQLiteMessageLog.open(
+        context_store_path(root, context_id),
+        definitions=definitions,
+        scope=MessageScope.CONTEXT,
+        owner_id=owner,
+        existing_only=True,
+    )
+    try:
+        await log.commit_batch(
+            command_id=CommandId("archived-trajectory-fixture"),
+            command_name=CommandName("trajectory_fixture.archived"),
+            command_fingerprint=CommandFingerprint("a" * 64),
+            messages=facts,
+            state_plan=plan_context_state_commit(
+                initial,
+                resulting,
+                resulting_position=LogPosition(initial.log_position + len(facts)),
+                owner_id=owner,
+            ),
+        )
+    finally:
+        await log.close()
+
+
 async def test_old_steps_and_native_work_are_both_exported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    script = (
-        execute_python_turn("Add.", "return 3"),
-        code_tool_turn("Add again.", "total = 4\ntotal"),
-        "Four.",
-    )
+    script = (code_tool_turn("Add again.", "total = 4\ntotal"), "Four.")
     async with scripted_inference(root, monkeypatch, script) as inference:
-        inference.naming_answers.extend(
-            (NamingAnswer("Addition"), NamingAnswer("More addition"))
-        )
-        monkeypatch.delenv(_NATIVE, raising=False)
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
-            await converse(host, context_id, "Add one and two")
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: bool(state.run_names),
-                what="the first Run to be named",
-            )
-        monkeypatch.setenv(_NATIVE, "1")
+            initial, definitions = await _archived_step_base(host, context_id)
+        await _seed_archived_step(root, initial, definitions)
         async with open_lane_host(root) as host:
             await converse(host, context_id, "Add one more")
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: len(state.run_names) == 2,
-                what="the native Run to be named",
-            )
             shown = await _dashboard_tokens(host, context_id)
+            state = await host_server_state(host.app).services.runtime.context_snapshot(
+                ContextId(context_id)
+            )
+            assert len(state.run_names) == 1
+            archived_name = state.recorded_name(RunId("archived-run"))
+            assert archived_name is not None and archived_name.name == "Addition"
         received = len(inference.received_payloads)
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
 
@@ -623,15 +952,13 @@ async def test_old_steps_and_native_work_are_both_exported(
     assert len(_rows(files, "completions.jsonl")) == 1
     inferences = _rows(files, "inferences.jsonl")
     assert len(inferences) == 2
-    # Each naming request says which Inference it named; Steps have none.
     assert [
         prompt["names_inference_id"]
         for prompt in _prompts(files).values()
         if prompt["purpose"] == "naming"
-    ] == [None, inferences[0]["inference_id"]]
+    ] == [None]
     usage = _object(files, "canonical/usage.json")
-    # The requests that named both Runs were spent on this work too.
-    assert received == 3
+    assert received == 2
     assert usage["request_count"] == received + 2
     assert usage["step_count"] == usage["code_run_count"] == 1
     assert (usage["input_tokens"], usage["output_tokens"]) == shown

@@ -90,8 +90,8 @@ from perdura.primitive.identities import (
 )
 from returns.result import Result
 
-# A naming request starts beside its Inference and may be recorded just after a
-# short one settled.
+# A retained historical naming request may have been recorded just after its
+# Inference settled.
 _NAMING_GRACE_SECONDS = 30.0
 _REQUEST_SCAN = 50
 

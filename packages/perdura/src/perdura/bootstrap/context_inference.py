@@ -1,13 +1,12 @@
 """Bind each Run's inference to its selected Plugin provider registrations."""
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.ownership import contribution_owner_chain
-from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import (
     CodeSubmissionReader,
@@ -16,7 +15,6 @@ from perdura.app.code_run_submission import (
 from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.inference_prompt_record import record_inference_prompt
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
@@ -54,7 +52,7 @@ from perdura.kernel.run.maintenance_round import (
 )
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
-from returns.result import Failure, Result
+from returns.result import Failure
 
 
 @dataclass(frozen=True)
@@ -100,70 +98,6 @@ class ContextStepInputProviderFactory:
                 ),
                 retry=self.inference().retry,
             )
-        )
-
-
-@dataclass(frozen=True)
-class RunNamingInference:
-    """One tool-less completion through a Run's own provider registrations.
-
-    The naming of a Run uses its frozen driver and configuration, the same
-    owner chain its Steps use, and no tool: it is not a Step and records no
-    model.infer operation.
-    """
-
-    configurations: ContextRuntimeQueries
-    inference: Callable[[], SystemRuntimeConfig]
-    secret_values: Callable[[], Mapping[str, str]]
-    diagnostics: RuntimeDiagnosticSink
-    capture: CompletionCaptureConfig
-    writer: CodeSubmissionWriter
-    clock: Callable[[], OccurredAt]
-    admission_deadline: Callable[[], LocalDeadline]
-
-    async def complete(
-        self,
-        run: RunRecord,
-        messages: Sequence[LLMMessage],
-        *,
-        deadline: LocalDeadline,
-    ) -> Result[ModelCompletion, ProviderError]:
-        model_id = run.effective_model_id
-        if model_id is None:
-            raise ValueError("A Run without a model cannot be named")
-        registry = self.configurations.runtime_for(run.configuration).registry
-        service = LLMRegistry(
-            config_reader=self.inference,
-            provider_registry=registry.provider_registry,
-            secret_values_reader=self.secret_values,
-            diagnostic_sink=self.diagnostics,
-            capture=self.capture,
-        ).get(
-            model_id,
-            chain=contribution_owner_chain(
-                context_lineage=tuple(
-                    item.context_id for item in run.configuration.lineage
-                )
-            ),
-        )
-        await record_inference_prompt(
-            self.writer,
-            context_id=run.invocation.context_id,
-            run_id=run.invocation.run_id,
-            model_id=model_id,
-            messages=messages,
-            secret_values=self.secret_values(),
-            requested_at=self.clock(),
-            deadline=self.admission_deadline(),
-        )
-        return await service.complete(
-            messages,
-            deadline=deadline,
-            stream_idle_timeout_seconds=self.inference().retry.stream_idle_timeout_seconds,
-            model_name=model_id,
-            # Its diagnostics name no Run: a Run's own are the model requests
-            # it waits on, and nothing waits on its name.
-            context_id=run.invocation.context_id,
         )
 
 

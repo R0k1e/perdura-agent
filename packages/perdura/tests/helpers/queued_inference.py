@@ -54,7 +54,6 @@ from perdura.app.application_boundary import (
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
-from perdura.infra.setup.constants import SETUP_PROVIDER_TEST_INSTRUCTIONS
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import PrincipalId, RequestId
 from returns.result import Failure
@@ -260,25 +259,6 @@ class ProviderRefusal:
 
     status: int
     body: dict[str, object]
-
-
-@dataclass(frozen=True)
-class NamingAnswer:
-    """The answer to one tool-less naming request: a Run name, and maybe a title.
-
-    A naming request never takes a scripted turn: the server keeps those for
-    the Steps it is asked to drive, and answers a request that offers no tool
-    from its own naming queue.
-    """
-
-    run_name: str
-    context_title: str | None = None
-
-    def content(self) -> str:
-        answer: dict[str, str] = {"name": self.run_name}
-        if self.context_title is not None:
-            answer["title"] = self.context_title
-        return json.dumps(answer)
 
 
 @dataclass(frozen=True)
@@ -615,93 +595,6 @@ def _describe_last_message(payload: object) -> str:
     return f"[{last.get('role')}] {head}{elision}"
 
 
-_NO_NAMING_ANSWER = ProviderRefusal(
-    status=400,
-    body={
-        "error": {
-            "message": "no naming answer is enqueued for this request",
-            "type": "invalid_request_error",
-            "code": "naming_not_scripted",
-        }
-    },
-)
-
-
-def _text_completion(text: str, *, streamed: bool) -> tuple[bytes, str]:
-    """One Chat completion that answers with `text` and calls no tool."""
-
-    usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
-    if not streamed:
-        return (
-            json.dumps(
-                {
-                    "id": "chatcmpl-naming",
-                    "object": "chat.completion",
-                    "created": 1,
-                    "model": SCRIPTED_MODEL_ID,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": text},
-                            "finish_reason": "stop",
-                        }
-                    ],
-                    "usage": usage,
-                }
-            ).encode(),
-            "application/json",
-        )
-    chunk = {
-        "id": "chatcmpl-naming",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": SCRIPTED_MODEL_ID,
-        "choices": [
-            {
-                "index": 0,
-                "delta": {"role": "assistant", "content": text},
-                "finish_reason": None,
-            }
-        ],
-    }
-    terminal = {
-        "id": "chatcmpl-naming",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": SCRIPTED_MODEL_ID,
-        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        "usage": usage,
-    }
-    return (
-        (
-            f"data: {json.dumps(chunk)}\n\n"
-            f"data: {json.dumps(terminal)}\n\n"
-            "data: [DONE]\n\n"
-        ).encode(),
-        "text/event-stream",
-    )
-
-
-def _is_naming_request(payload: object) -> bool:
-    """A request that offers no tool, carries no tool result and is not the setup
-    inference check."""
-
-    if _requested_python_tool(payload) or not isinstance(payload, dict):
-        return False
-    messages = payload.get("messages")
-    if isinstance(messages, list) and any(
-        isinstance(message, dict) and message.get("role") == "tool"
-        for message in messages
-    ):
-        # An inference whose code tool was closed still carries its results.
-        return False
-    first = messages[0] if isinstance(messages, list) and messages else None
-    return not (
-        isinstance(first, dict)
-        and first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
-    )
-
-
 def _answers_a_report_return(payload: object) -> bool:
     """Whether a request's last message is the result of a native report call."""
 
@@ -813,14 +706,6 @@ class QueuedInferenceServer:
         # The conversation identity each scripted request named, in the order
         # of `received_payloads`; None when a request named none.
         self.received_session_ids: list[str | None] = []
-        # Tool-less naming requests, answered from `naming_answers` while
-        # `naming_released` is set. An empty queue refuses the request the way
-        # a provider refuses one, which a caller records nothing for.
-        self.naming_payloads: list[object] = []
-        self.naming_answers: deque[NamingAnswer | ProviderRefusal] = deque()
-        self.naming_released = threading.Event()
-        self.naming_released.set()
-        self.naming_requested = threading.Event()
         self._responses: deque[ScriptedTurn] = deque(responses)
         self._marked_answers: list[tuple[str, ScriptedTurn]] = []
         self._marked_answers_lock = threading.Lock()
@@ -886,30 +771,6 @@ class QueuedInferenceServer:
                     ).encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                if _is_naming_request(request_payload):
-                    outer.naming_payloads.append(request_payload)
-                    outer.naming_requested.set()
-                    outer.naming_released.wait(_SCRIPT_CONSUMED_TIMEOUT_SECONDS)
-                    answer = (
-                        outer.naming_answers.popleft()
-                        if outer.naming_answers
-                        else _NO_NAMING_ANSWER
-                    )
-                    if isinstance(answer, ProviderRefusal):
-                        body = json.dumps(answer.body).encode()
-                        content_type = "application/json"
-                        self.send_response(answer.status)
-                    else:
-                        body, content_type = _text_completion(
-                            answer.content(),
-                            streamed=not self.path.startswith(f"{UNSTREAMED_ROUTE}/"),
-                        )
-                        self.send_response(200)
-                    self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
@@ -1394,10 +1255,6 @@ class QueuedInferenceServer:
         self.received_payloads.clear()
         self.received_request_times.clear()
         self.received_session_ids.clear()
-        self.naming_payloads.clear()
-        self.naming_answers.clear()
-        self.naming_released.set()
-        self.naming_requested.clear()
         self.search_request_count = 0
         self.search_requests.clear()
         self.search_authorizations.clear()
@@ -1700,7 +1557,6 @@ __all__ = [
     "UNSTREAMED_ROUTE",
     "ExecutePythonTurn",
     "ItemCeilingTurn",
-    "NamingAnswer",
     "OutputLimitTurn",
     "ProviderRefusal",
     "ProviderRequest",

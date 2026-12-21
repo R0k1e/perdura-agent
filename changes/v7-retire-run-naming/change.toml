@@ -18,7 +18,7 @@ approved_base = "57abd0b1bc919cd32f5cd5d5763b2ff2798a744f" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "Only actual native inference requests run; a Context observer starts no automatic naming request and a settled Context is not held open to await a name."
-acceptance = ["Remove the RunNaming service, its dedicated provider, observer tasks and run.record_name writer; retain run.named fact decoding and existing names and usage in historical queries.", "Keep manual and persisted Context titles and instruction fallback. Retire purely automatic naming tests and fixture branches while keeping independent observer lifecycle, title edit and idle delegation behavior covered."]
+acceptance = ["Remove the RunNaming service, its dedicated provider, observer tasks and run.record_name writer; retain run.named fact decoding and existing names and usage in historical queries.", "Keep manual and persisted Context titles and instruction fallback. Delete test_a_workspace_is_named_in_the_requests_language.py (only automatic workspace naming) and test_a_run_is_named_at_most_once.py (only the retired naming service). Remove naming-only nodes and fixtures; retain independent observer lifecycle, title edit and idle delegation behavior. Replace live mixed legacy trajectory execution with archived Step, model completion, naming prompt and name facts, then run native work and export the combined store."]
 
 [change.contract.autonomy]
 allowed = ["Delete naming-only product and test machinery and update all direct call sites and historical reader comments."]
