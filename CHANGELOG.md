@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.4] - 2026-12-21
+
+- Host startup and Context reads assemble stored Context state off the main
+  event loop. Host readiness is reported to its supervisor before the startup
+  announcement, and concurrent status checks no longer obstruct startup.
+- Builtin Plugin upgrades preserve existing configuration, secret references
+  and permission admissions. Configuration a release cannot accept stays
+  recorded with its reason and can be restored by a compatible release.
+  A messaging account that cannot connect reports the failure while other
+  accounts and the Host continue running.
+- Shell commands begin after their process group is set, and shell sessions
+  stay open after strict shell options are enabled. Agent code can open
+  directory descriptors, and concurrent file path resolution does not
+  interrupt file access recording.
+- An optional Claude routing cache trial supports a one-hour cache lifetime
+  for the fixed routing boundary.
+- Update Vite and semver to versions that address security advisories.
+- Repository validation reclaims unused prepared Runtime build inputs within
+  its cache budget, protecting inputs still leased by running tests.
+
 ## [0.1.3] - 2026-12-16
 
 - Home loads the history needed by workspace activity cards, including after
