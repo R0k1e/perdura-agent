@@ -400,7 +400,17 @@ async def _invoke(
     kwargs: dict[str, object],
 ) -> object:
     scope = handle.scope()
+    native_timeout = None
+    if (
+        "timeout" in kwargs
+        and member.playwright_timeout
+        and member.adapter is not ResultAdapter.ASYNC_HANDLE
+        and get_sandbox_ctx().run_id is None
+    ):
+        native_timeout = kwargs.pop("timeout")
     arguments = bind_member_arguments(member, args, kwargs)
+    if native_timeout is not None:
+        arguments["timeout"] = native_timeout
     save_path = (
         _save_path(member, arguments)
         if member.adapter is ResultAdapter.SAVED_FILE

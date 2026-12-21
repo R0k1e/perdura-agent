@@ -21,7 +21,11 @@ page condition wait also checks at a cadence, which has a default and a floor.
 import math
 from dataclasses import dataclass
 
-from perdura.abi.execution.syscall_budget import SyscallBudget, SyscallCeiling
+from perdura.abi.execution.syscall_budget import (
+    SyscallBudget,
+    SyscallCeiling,
+    operation_limit_seconds,
+)
 from perdura.plugins.builtin.browser.locator_members import (
     LOCATOR_TOOL_MODULE,
     LocatorMember,
@@ -153,6 +157,20 @@ def durable_timeout(raw: object, *, call: str) -> DurableTimeout:
     )
 
 
+def native_timeout(raw: object, *, call: str, setting: float | None) -> DurableTimeout:
+    """Select the native operation limit once, keeping Playwright's milliseconds."""
+
+    named_ms = requested_timeout_ms(raw, call=call)
+    seconds = operation_limit_seconds(
+        _IN_STEP_CEILING,
+        stated=None if named_ms is None else named_ms / 1000,
+        setting=setting,
+    )
+    if seconds is None:
+        raise RuntimeError("the native browser ceiling must be bounded")
+    return DurableTimeout(playwright_ms=seconds * 1000, operation_seconds=seconds)
+
+
 class BrowserCallNotFinished(Exception):
     """An in-Step browser call Playwright stopped at its timeout.
 
@@ -208,6 +226,7 @@ __all__ = [
     "durable_counterpart",
     "durable_timeout",
     "member_ceiling",
+    "native_timeout",
     "not_finished",
     "requested_timeout_ms",
     "timeout_sentence",

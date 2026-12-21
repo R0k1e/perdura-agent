@@ -29,6 +29,7 @@ from perdura.plugins.builtin.browser.operation_budget import (
     durable_counterpart,
     durable_timeout,
     member_ceiling,
+    native_timeout,
     requested_timeout_ms,
 )
 
@@ -195,3 +196,15 @@ def test_wait_for_returns_a_durable_handle_with_an_optional_timeout() -> None:
 
     assert wait_for.signature.endswith("-> BrowserWaitHandle")
     assert "timeout: float | None = None" in wait_for.signature
+
+
+@pytest.mark.parametrize(
+    ("requested", "setting", "seconds"),
+    [(2000, 10, 2), (None, 3, 3), (None, None, 5)],
+)
+def test_native_wait_uses_the_shared_operation_limit(
+    requested: int | None, setting: float | None, seconds: float
+) -> None:
+    timeout = native_timeout(requested, call=_WAIT_FOR.operation, setting=setting)
+    assert timeout.operation_seconds == seconds
+    assert timeout.playwright_ms == seconds * 1000

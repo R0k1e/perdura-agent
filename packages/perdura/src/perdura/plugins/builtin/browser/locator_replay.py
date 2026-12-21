@@ -280,6 +280,7 @@ async def call_member(
     chain: object,
     arguments: object,
     deadline: LocalDeadline,
+    native_limit: DurableTimeout | None = None,
 ) -> dict[str, object]:
     """Replay `chain` on `root`, call `member` on what it reaches, and answer.
 
@@ -297,6 +298,8 @@ async def call_member(
             f"{member.operation}: {SAVE_PATH_PARAMETER} names a file the Task "
             "writes itself; the Host saves nothing at a path it is given"
         )
+    if native_limit is not None:
+        wire.pop("timeout", None)
     kwargs = bind_member_arguments(
         member, (), {name: rebuild(value, root) for name, value in wire.items()}
     )
@@ -311,16 +314,34 @@ async def call_member(
             "inside the frame first, for example with get_by_role(...)"
         )
     granted: list[float] = []
+    started = asyncio.get_running_loop().time()
+
+    def remaining_ms() -> float:
+        if native_limit is None:
+            return default_timeout_ms(
+                SyscallBudget.of(deadline, member_ceiling(member))
+            )
+        remaining = (
+            native_limit.playwright_ms
+            - (asyncio.get_running_loop().time() - started) * 1000
+        )
+        if remaining <= 0:
+            raise TimeoutError(f"{member.operation} exceeded its operation timeout")
+        return max(1, remaining)
 
     async def attempt() -> object:
         call_kwargs = dict(kwargs)
         if member.playwright_timeout:
             # Computed at each attempt, from what the Step has left then.
-            budget = SyscallBudget.of(deadline, member_ceiling(member))
-            call_kwargs["timeout"] = default_timeout_ms(budget)
+            call_kwargs["timeout"] = remaining_ms()
             granted.append(call_kwargs["timeout"])
         return await await_driver_result(
-            action(**call_kwargs), call_kwargs.get("timeout")
+            action(**call_kwargs),
+            (
+                remaining_ms()
+                if native_limit is not None and not member.playwright_timeout
+                else call_kwargs.get("timeout")
+            ),
         )
 
     try:
@@ -329,13 +350,13 @@ async def call_member(
                 target,
                 attempt,
                 call=member.operation,
-                settle_seconds=lambda: (
-                    SyscallBudget.of(deadline, member_ceiling(member)).allowed_ms / 1000
-                ),
+                settle_seconds=lambda: remaining_ms() / 1000,
             )
         else:
             result = await attempt()
     except PlaywrightTimeoutError as error:
+        if native_limit is not None:
+            raise TimeoutError(str(error)) from error
         if not granted:
             raise
         raise await _not_finished(
@@ -472,6 +493,7 @@ async def wait_member(
     chain: object,
     arguments: object,
     held_at_start: bool | None,
+    native_limit: DurableTimeout | None = None,
 ) -> dict[str, object]:
     """Run one explicitly supported Playwright wait and return its result.
 
@@ -482,7 +504,7 @@ async def wait_member(
 
     target: Any = replay(root, parse_chain(chain).steps) if chain else root
     summary, timeout = wait_metadata(member, arguments)
-    timeout_ms = timeout.playwright_ms
+    timeout_ms = (timeout if native_limit is None else native_limit).playwright_ms
     wait_kind = BrowserWaitKind(str(summary["wait_kind"]))
     value: object = None
 
