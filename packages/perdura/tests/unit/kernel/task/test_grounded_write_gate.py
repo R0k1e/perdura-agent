@@ -20,7 +20,12 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.kernel.execution.grounded_write_gate import grounded_write_grants
+from perdura.kernel.execution.grounded_write_gate import (
+    grants_for_known_versions,
+    grounded_write_grants,
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
+)
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.syscall.messages import (
     SYSCALL_REQUESTED,
@@ -648,6 +653,16 @@ def test_a_path_over_the_capture_threshold_produces_no_grant() -> None:
     )
 
     assert grants == ()
+    # Current-state preparation can apply a changed bound without reloading
+    # the Operation. The retained fact names the version and its measured size.
+    (operation,) = operations.operations
+    known = merge_grounded_write_versions(
+        (), operation_grounded_write_versions(operation)
+    )
+    assert grants_for_known_versions(known, threshold_bytes=1024 * 1024) == ()
+    assert grants_for_known_versions(known, threshold_bytes=2 * 1024 * 1024) == (
+        GroundedWriteGrant(path=path, sha256="b" * 64),
+    )
 
 
 def test_a_path_within_the_capture_threshold_still_grants() -> None:
