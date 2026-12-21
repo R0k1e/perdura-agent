@@ -305,7 +305,7 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 5 is the current one, reached by four
+format and the upgrade baseline. Revision 7 is the current one, reached by six
 adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
 to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
@@ -345,6 +345,19 @@ facts, excluding those already admitted as CodeRuns under either retained ID
 form. Held occurrences remain available for resume. The migration writes the
 keyed current-state projection and reseals the root on the unpublished copy;
 the fire facts keep their original bytes. Dispatch reads the current projection.
+The sixth (`work_terminal_upgrade`, revision 7) indexes every retained
+WorkItem terminal fact by its actual owner-local log position and terminal
+Message identity. It also records the actual request position of retained
+native WorkItem waits. New Context commits write the terminal projection in
+the same transaction as the fact, with immutable result publication references
+and the exact returned value or cancellation. The owner checks the required
+table and index at admission, and checks each returned record's identity and
+payload digest. A reader selects the first terminal after its owner-local
+cursor through the Context snapshot's position or reads one known terminal ID.
+Opening the Context does not assemble the historical terminals, and native
+waits and delegation settlement do not page the raw log to locate them.
+The migration preserves the source Message bytes and materializes the index
+on the unpublished copy.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

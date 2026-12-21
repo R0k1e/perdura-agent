@@ -204,10 +204,10 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="bed7a842b8963d369b022297627ced4d17f3e5a346fb63427ef6b6b475eefc8a"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_OPERATION: PersistedStructure(
-        digest="ee55112890dcc02f714bcb891894dad04a3d6c835aaf661f592e3e6413c67a0d"
+        digest="d0677154038d4f5ac825c5f7e8e9fc3a644a0a7c6f97bc38e2e38cb381bb1049"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CURRENT_OPERATION: PersistedStructure(
-        digest="ee55112890dcc02f714bcb891894dad04a3d6c835aaf661f592e3e6413c67a0d"  # pragma: allowlist secret
+        digest="d0677154038d4f5ac825c5f7e8e9fc3a644a0a7c6f97bc38e2e38cb381bb1049"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_PLUGIN_BINDING: PersistedStructure(
         digest="29e10ef37f96b3042df3172eb91f46312ea4c93185601cbfd1ba5417315b325e"

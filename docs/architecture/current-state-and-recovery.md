@@ -19,10 +19,16 @@ it is never reduced to reconstruct startup state.
 The native format has one Instance store and one store per Context. Logical
 ancestry lives in the Instance Context directory and Context metadata; it does
 not select nested storage roots. Stores outside the declared format and revision chain are refused without
-modification. The current SQLite revision is 5 and the admission baseline is 1, the first release format;
+modification. The current SQLite revision is 7 and the admission baseline is 1, the first release format;
 [Event log and storage](event-log-and-storage.md) owns the adjacent steps.
 A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
+
+The owning Context's Work terminal index belongs to this admitted storage
+revision. Native waits read an exact terminal from the indexed projection through
+their observed owner snapshot. It commits with the terminal Message and never
+requires assembling past terminal observations at Context open. An interrupted
+CodeRun's recorded wait cannot acquire a new position during restart.
 
 Instance recovery assembles `InstanceState` from bounded current-state records.
 `ContextSupervisor` opens a declared Context lazily and:

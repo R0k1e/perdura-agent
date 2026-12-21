@@ -24,6 +24,9 @@ from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
 )
+from perdura.infra.persistence.message_log.work_terminal_upgrade import (
+    materialize_work_terminal_index,
+)
 
 __all__ = [
     "CURRENT_MESSAGE_LOG_GENERATION",
@@ -33,6 +36,7 @@ __all__ = [
     "SQLiteMessageLog",
     "materialize_grounded_write_versions",
     "materialize_pending_event_firings",
+    "materialize_work_terminal_index",
     "pack_history_and_current_steps",
     "release_settled_input_and_prompt_copies",
     "retire_waits_and_event_actions",

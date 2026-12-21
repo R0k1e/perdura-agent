@@ -355,6 +355,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/state.py",
     "packages/perdura/src/perdura/kernel/context/work/models.py",
     "packages/perdura/src/perdura/kernel/context/work/records.py",
+    "packages/perdura/src/perdura/kernel/context/work/terminal.py",
     "packages/perdura/src/perdura/kernel/delivery/messages.py",
     "packages/perdura/src/perdura/kernel/delivery/models.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_cache.py",
