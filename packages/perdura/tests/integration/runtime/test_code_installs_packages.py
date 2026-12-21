@@ -54,7 +54,9 @@ buffer = io.BytesIO()
 with zipfile.ZipFile(buffer, "w") as archive:
     for name, data in members.items():
         archive.writestr(name, data)
-wheel = Path(me.workspace) / "ledgerprobe-1.0.0-py3-none-any.whl"
+# The private agent directory is writable even with a read-only sandbox.
+# The install itself is the effect the read-only case must refuse.
+wheel = Path(me.agentdir) / "ledgerprobe-1.0.0-py3-none-any.whl"
 wheel.write_bytes(buffer.getvalue())
 """
 
