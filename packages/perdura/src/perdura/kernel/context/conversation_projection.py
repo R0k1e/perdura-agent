@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.run_inbox_delivery import (
     InputClaim,
     InputClaimKind,
@@ -90,6 +91,31 @@ def conversation_origin_was_admitted(
     state: ContextState, origin: RunCommunicationOrigin
 ) -> bool:
     return state.has_conversation_origin(origin)
+
+
+def conversation_origin_can_be_admitted(
+    state: ContextState,
+    origin: RunCommunicationOrigin,
+    wake_message_id: MessageId | None,
+) -> bool:
+    """Admit an origin once, or explicitly resume its unconsumed input."""
+    if not conversation_origin_was_admitted(state, origin):
+        return True
+    record = state.record
+    if (
+        record.control_action is not ContextControlAction.RESUME
+        or record.control_execution_id is None
+        or wake_message_id is None
+        or wake_message_id != record.control_message_id
+        or state.inbox.has_consumed(state.inbox_id(origin.message_id))
+        or any(run.invocation.wake_message_id == wake_message_id for run in state.runs)
+    ):
+        return False
+    paused = state.run(record.control_execution_id)
+    return (
+        paused.phase is RunPhase.PAUSED
+        and paused.invocation.communication_origin == origin
+    )
 
 
 def is_completed_blocking_approval_reply(

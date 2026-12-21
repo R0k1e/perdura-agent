@@ -88,7 +88,7 @@ from perdura.kernel.context.control import (
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.conversation_projection import (
     conversation_candidate_runs,
-    conversation_origin_was_admitted,
+    conversation_origin_can_be_admitted,
 )
 from perdura.kernel.context.creation import (
     context_creation_commands,
@@ -596,7 +596,9 @@ def _decide_conversation(
     )
     if pending is None or not pending.unowned:
         raise ContextCommandRefused("Conversation input is absent or already assigned")
-    if origin is not None and conversation_origin_was_admitted(context, origin):
+    if origin is not None and not conversation_origin_can_be_admitted(
+        context, origin, request.invocation.wake_message_id
+    ):
         raise ContextCommandRefused(
             "Conversation origin already admitted its receiving Run"
         )

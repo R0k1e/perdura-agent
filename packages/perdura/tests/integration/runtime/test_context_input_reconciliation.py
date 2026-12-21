@@ -131,7 +131,8 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
             assert snapshot.steps == ()
             (pending,) = snapshot.conversation_inputs
             assert str(pending.message_id) == message_id
-            assert pending.assigned_run_id is None
+            assert pending.unowned
+            assert not snapshot.inbox.has_consumed(pending.message_id)
             await anyio.wait_all_tasks_blocked()
             assert inference.request_count == 0
             configuration = await host.http.get(f"/ui-api/v1/contexts/{owner}/settings")
@@ -166,6 +167,10 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
             assert resumed_run.phase is RunPhase.SUCCEEDED, resumed_run.error
             assert resumed_run.configuration.settings.user_timezone == "Asia/Tokyo"
             assert resumed_run.invocation.input_message_id == pending.message_id
+            assert (
+                resumed_run.invocation.wake_message_id
+                == settled.record.control_message_id
+            )
             (claimed,) = tuple(
                 item
                 for item in settled.conversation_inputs
@@ -182,6 +187,15 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
                 if getattr(message.content, "text", None) == "retained input handled"
             )
             assert reply.reply_to == pending.message_id
+            assert inference.request_count == 2
+        async with open_lane_host(root) as restarted:
+            recovered = await host_server_state(
+                restarted.app
+            ).services.runtime.context_snapshot(ContextId(owner))
+            assert [run.invocation.run_id for run in recovered.runs] == [
+                run.invocation.run_id for run in settled.runs
+            ]
+            assert recovered.conversation_input(pending.message_id) == claimed
             assert inference.request_count == 2
 
 
