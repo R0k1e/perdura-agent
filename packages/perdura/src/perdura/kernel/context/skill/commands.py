@@ -155,7 +155,9 @@ class _SkillMutation:
             and context.record.lifecycle is ContextLifecycle.OPEN
             and any(
                 run.invocation.run_id == request.run_id
-                and run.phase not in SETTLED_RUN_PHASES
+                # The next Run continues the Skills of the latest one, so code
+                # between two Runs changes them there.
+                and (run.phase not in SETTLED_RUN_PHASES or run is context.runs[-1])
                 for run in context.runs
             )
         )

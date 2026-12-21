@@ -20,6 +20,7 @@ from perdura.abi.plugin.permission import (
     CommandScriptSource,
     ContextPermissionObject,
     ExecutionEnvironmentPermissionObject,
+    FileAction,
     FilesystemObjectExtent,
     FilesystemPermissionObject,
     McpServerPermissionObject,
@@ -152,7 +153,7 @@ def _script_title(action: CommandAction, where: str) -> str | None:
 
 def leaving_title(
     items: tuple[AlwaysAllowEntry, ...],
-    action: CommandAction | WebRequestAction | SubscriptionAction | None,
+    action: CommandAction | WebRequestAction | SubscriptionAction | FileAction | None,
 ) -> str | None:
     """The one action a sandbox card asks for, in plain words.
 
@@ -185,12 +186,19 @@ def leaving_title(
 
 
 def permission_action_lines(
-    action: CommandAction | WebRequestAction | SubscriptionAction,
+    action: CommandAction | WebRequestAction | SubscriptionAction | FileAction,
 ) -> str:
     """The frozen action a card asks for, one fact per line."""
 
     if isinstance(action, WebRequestAction):
         return f"Request: {action.method} {action.url}"
+    if isinstance(action, FileAction):
+        return "\n".join(
+            (
+                f"File: {action.path}",
+                "Allow once covers this file until it is closed.",
+            )
+        )
     if (
         isinstance(action, SubscriptionAction)
         and action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
@@ -199,15 +207,16 @@ def permission_action_lines(
             (
                 f"Scheduled command: {action.subscription or action.target}",
                 f"Command: {action.target}",
-                "Allow once covers this scheduled command until it is cancelled "
-                "or the task ends.",
+                "Allow once covers this firing of the scheduled command and no "
+                "later one.",
             )
         )
     if isinstance(action, SubscriptionAction):
         return "\n".join(
             (
                 f"Watch: {action.target}",
-                "Allow once covers this watch until it is cancelled or the task ends.",
+                "Allow once covers the firings of this watch until it is cancelled, "
+                "and no other read.",
             )
         )
     runs_as = (

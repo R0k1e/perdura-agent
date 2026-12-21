@@ -47,7 +47,7 @@ def nearest_frame_owner(
     frame: types.FrameType | None,
     *,
     ignored_filenames: tuple[str, ...] = (),
-    agent_filename_prefix: str = AGENT_CODE_FILENAME,
+    agent_filename_prefix: str | tuple[str, ...] = AGENT_CODE_FILENAME,
 ) -> FrameOwner:
     """Who owns the nearest frame, outward from *frame*, that is not library code."""
 

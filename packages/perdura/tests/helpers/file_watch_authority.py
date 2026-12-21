@@ -7,9 +7,14 @@ from perdura.abi.plugin.events import FilesystemWatchSource
 from perdura.abi.plugin.permission import FilesystemObjectExtent
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.persistence.context.layout import ContextDirectories
+from perdura.infra.plugin.context_package_materialization import (
+    ContextPluginRuntimeView,
+)
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
+from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
     NativeFilesystemViews,
@@ -25,6 +30,7 @@ from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.run.models import RunRecord
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import ContextId, RunId
 
 from helpers.watch_storage_profile import watch_storage_profile
@@ -63,6 +69,14 @@ def prepared_host_watch_source(directory: Path) -> FilesystemWatchSource:
 class _CurrentPolicy(ContextRuntimeQueries):
     def __init__(self, coordinator: ContextAdmissionCoordinator):
         self.coordinator = coordinator
+        self.prepared: ResolvedContext | None = None
+        dispatcher = VFSDispatcher()
+        self.view = ContextPluginRuntimeView(
+            PluginRegistry(),
+            RuntimeDriverRegistry(dispatcher, browser_driver=None),
+            dispatcher,
+            (),
+        )
 
     async def run_with_configuration(self, run: RunRecord) -> RunRecord:
         return run
@@ -79,8 +93,24 @@ class _CurrentPolicy(ContextRuntimeQueries):
     async def configuration_for_held(
         self, state: ContextState, run_id: RunId | None = None
     ) -> ResolvedContext:
+        return await self.read_configuration_held(state, run_id)
+
+    async def read_configuration_held(
+        self, state: ContextState, run_id: RunId | None = None
+    ) -> ResolvedContext:
         self.coordinator.require_held()
         return (state.runs[-1] if run_id is None else state.run(run_id)).configuration
+
+    async def prepare_configuration(self, configuration: ResolvedContext) -> None:
+        # The fixture's storage compiler derives its profile without Plugins.
+        if self.coordinator.held_by_current_task():
+            raise AssertionError("Watch observation preparation holds admission")
+        self.prepared = configuration
+
+    def materialized_runtime(
+        self, configuration: ResolvedContext
+    ) -> ContextPluginRuntimeView | None:
+        return self.view if configuration == self.prepared else None
 
 
 class _CurrentFilesystem(CurrentRunFilesystem):
@@ -93,12 +123,21 @@ class _CurrentFilesystem(CurrentRunFilesystem):
         state = await self.runtime.snapshot(run.invocation.context_id)
         if state.run(run.invocation.run_id) != run:
             raise PermissionError("Watch fixture requires its actual Run")
-        roots = self.runtime.filesystem_roots(
-            run.invocation.context_id, run.invocation.run_id
-        )
+        return self._roots(run.invocation.context_id, run.invocation.run_id)
+
+    def context_projection_held(
+        self, configuration: ResolvedContext
+    ) -> ContextFilesystemProjection:
+        self.coordinator.require_held()
+        return self._roots(configuration.lineage[-1].context_id, None)
+
+    def _roots(
+        self, context_id: ContextId, run_id: RunId | None
+    ) -> ContextFilesystemProjection:
+        roots = self.runtime.filesystem_roots(context_id, run_id)
         return ContextFilesystemProjection(
-            context_id=run.invocation.context_id,
-            run_id=run.invocation.run_id,
+            context_id=context_id,
+            run_id=run_id,
             workdir=roots.workspace,
             shared_root=roots.shared,
             user_root=roots.workspace,

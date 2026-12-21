@@ -2434,7 +2434,7 @@ wheels = [
 
 [[package]]
 name = "perdura"
-version = "0.1.3"
+version = "0.1.4"
 source = { editable = "packages/perdura" }
 dependencies = [
     { name = "aiosqlite" },
@@ -2610,7 +2610,7 @@ sandbox-runtime = [
 
 [[package]]
 name = "perdura-abi"
-version = "0.1.3"
+version = "0.1.4"
 source = { editable = "packages/perdura-abi" }
 dependencies = [
     { name = "cel-python" },
@@ -2632,7 +2632,7 @@ requires-dist = [
 
 [[package]]
 name = "perdura-cli"
-version = "0.1.3"
+version = "0.1.4"
 source = { editable = "apps/perdura-cli" }
 dependencies = [
     { name = "anyio" },
@@ -2660,7 +2660,7 @@ requires-dist = [
 
 [[package]]
 name = "perdura-sdk"
-version = "0.1.3"
+version = "0.1.4"
 source = { editable = "packages/perdura-sdk" }
 dependencies = [
     { name = "httpx" },

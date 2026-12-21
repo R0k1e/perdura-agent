@@ -1029,7 +1029,10 @@ class ShellSessionHandle(SessionHandle):
                 "that it can change the session, and has no process group: "
                 "its timeout settles this Handle as timed out without stopping "
                 "the command or closing the session; the cancel method still refuses it; "
-                "it ends when it returns or when the session is closed. A "
+                "it ends when it returns or when the session is closed. After "
+                "set -e or set -u, a failure inside a sourced script, eval or "
+                "function ends that bash and so the session; any other failing "
+                "command only reports its exit code. A "
                 "multi-line script is input='''...'''. Delimit an embedded "
                 "script with the triple quote its text does not contain.\n"
                 "\n"
@@ -3484,7 +3487,7 @@ class ShellDriver(ResourceDriver):
                             else cwd,
                             cwd=cwd,
                             context_id=ctx.context_id,
-                            run_id=originating_run(ctx),
+                            run_id=ctx.run_id,
                             process_boundary=ctx.process_boundary,
                             sandbox_profile=plan.profile,
                             filesystem_plan=plan,

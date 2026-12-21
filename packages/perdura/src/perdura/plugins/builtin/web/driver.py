@@ -1133,16 +1133,16 @@ class WebRequestDriver:
                     "request_id": request_id,
                 },
             )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.request_cancel: run_id is required")
         record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
-        record_owner = str(record.run_id) if record is not None else ""
-        if record is None or record_owner != current_run_id:
+        if record is None or (record.context_id, record.run_id) != (
+            ctx.context_id,
+            ctx.run_id,
+        ):
             raise RuntimeError(
                 "WebRequestDriver.web_request_cancel: operation access denied; "
-                f"operation_id={operation_id!r} expected_run_id={current_run_id!r} "
-                f"actual_run_id={record_owner!r}"
+                f"operation_id={operation_id!r} "
+                f"expected={(ctx.context_id, ctx.run_id)!r} "
+                f"actual={None if record is None else (record.context_id, record.run_id)!r}"
             )
         if record.result is not None or record.error is not None:
             return {"ok": True, "cancelled": False, "request_id": request_id}

@@ -16513,6 +16513,28 @@
         "title": "FileAccess",
         "type": "string"
       },
+      "FileAction": {
+        "additionalProperties": false,
+        "description": "The file code opens, as the person sees it on a card.\n\nAllow once on it covers what code then does through that opened file,\nat the card's level, until the file is closed or the code's process ends.\nOpening the file again asks again.",
+        "properties": {
+          "kind": {
+            "const": "file",
+            "default": "file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileAction",
+        "type": "object"
+      },
       "FileChangeKind": {
         "description": "What a watched path did.\n\nA rename inside a watched root is a deletion of the old name and a creation\nof the new one. There is no `moved`: whether a rename could be reported as\none depended on the watch boundary happening to contain both of its ends,\nso it was never a uniform observation.",
         "enum": [
@@ -19993,6 +20015,7 @@
                 "discriminator": {
                   "mapping": {
                     "command": "#/components/schemas/CommandAction",
+                    "file": "#/components/schemas/FileAction",
                     "subscription": "#/components/schemas/SubscriptionAction",
                     "web_request": "#/components/schemas/WebRequestAction"
                   },
@@ -20007,6 +20030,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SubscriptionAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileAction"
                   }
                 ]
               },
@@ -23865,7 +23891,7 @@
       },
       "SubscriptionAction": {
         "additionalProperties": false,
-        "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A scheduled command asks when one of\nits firings is refused, and the card's items name the refused access.\nAllow once on it covers that subscription's observations and actions\nuntil it is cancelled or the current goal settles.",
+        "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A scheduled command asks when one of\nits firings is refused, and the card's items name the refused access.\nAllow once on a file watch covers that watch's own observations until it\nis cancelled, also after a restart, and no other read. Allow once on a\nscheduled command covers the one firing that asked.",
         "properties": {
           "kind": {
             "const": "subscription",

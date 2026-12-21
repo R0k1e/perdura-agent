@@ -21,10 +21,12 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
     ObjectPermissionRule,
     PermissionRuleLifetime,
 )
+from perdura.kernel.communication.queries import approval_answer
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.state import ContextState
@@ -135,6 +137,12 @@ def workspace_grant_fact(
     )
 
 
+def _was_allowed_once(state: ContextState, rule: ObjectPermissionRule) -> bool:
+    card = rule.approval_message_id
+    answer = None if card is None else approval_answer(state.communication, card)
+    return answer is not None and answer.decision is ApprovalDecision.APPROVE
+
+
 def inherited_workspace_grants(
     parent: ContextState, child_context_id: ContextId
 ) -> tuple[tuple[AlwaysAllowEntry, ...], tuple[ObjectPermissionRule, ...]]:
@@ -143,7 +151,8 @@ def inherited_workspace_grants(
     The sandbox leavings are copied as they are. A workspace-lifetime object
     rule of the parent's current epoch is copied as the child's own rule of
     its first epoch. Continuing rules are not copied: they reach the child
-    through its lineage.
+    through its lineage. Nor is a rule that Allow once left, which Steps and
+    older records of code still hold: that answer was for one call.
     """
 
     record = parent.record
@@ -161,6 +170,7 @@ def inherited_workspace_grants(
         if rule.lifetime is PermissionRuleLifetime.TASK
         and rule.owner_context_id == record.context_id
         and rule.goal_epoch == record.permission_goal_epoch
+        and not _was_allowed_once(parent, rule)
     )
     return parent.workspace_grants, rules
 

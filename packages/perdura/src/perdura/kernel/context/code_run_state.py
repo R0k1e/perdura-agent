@@ -23,6 +23,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.execution.models import StepProgress
@@ -233,6 +234,33 @@ class CodeRunLimit(BaseModel):
 
     flags: RequestFlags
     beside: CodeRunId
+
+
+class CodeRunShown(BaseModel):
+    """One image, PDF page or text page a CodeRun's code showed the model.
+
+    Copied from the fact its ``show`` call committed, so its reader rebuilds
+    exactly what was shown from this record alone.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    # What was shown, as the model reads it: a file and its media type, or the
+    # name of a shown value.
+    shown: str = Field(min_length=1)
+    # The shown file, for a file; what to show again to see it.
+    path: str | None = None
+    media: MediaRefBlock | None = None
+    text: str | None = None
+    # Where the next page of a text that did not fit starts.
+    next_offset: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> CodeRunShown:
+        if (self.media is None) == (self.text is None):
+            raise ValueError("A shown item is either media or a text page")
+        return self
 
 
 class CodeRunClaim(BaseModel):
@@ -458,6 +486,12 @@ class CodeRunRecord(BaseModel):
     work_item_ids: tuple[WorkItemId, ...] = ()
     limit: CodeRunLimit | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    # What its code showed the model, in the order it showed it. The reader
+    # of its settlement is given it once: in the code tool result, or with
+    # the input that reports its end.
+    shown: tuple[CodeRunShown, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
 
 

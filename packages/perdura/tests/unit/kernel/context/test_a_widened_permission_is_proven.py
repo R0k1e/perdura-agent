@@ -1,6 +1,7 @@
-"""A changed permission counts as wider only when every part of it is proven so."""
+"""Running code ends only for a change that takes back what its process holds."""
 
 import pytest
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
@@ -10,6 +11,8 @@ from perdura.abi.execution.sandbox_policy import (
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
+    NetworkEndpointPermissionObject,
+    NetworkNamespace,
     ObjectPermissionRule,
     PermissionConfiguration,
     PermissionLevel,
@@ -36,6 +39,7 @@ _INSTANCE = InstanceId("instance-review")
 _ROOT = ContextId("a" * 32)
 _LEAF = ContextId("b" * 32)
 _SHELL = AlwaysAllowEntry(kind=EscalationKind.SHELL_EXTERNAL, target="git")
+_FOLDER = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/reports")
 _HOST = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="billing.example:443")
 
 
@@ -131,6 +135,17 @@ def _secrets(*secrets: InstanceSecretBinding) -> ContextDeclarations:
 _READ = _rule(PermissionLevel.READ)
 _WRITE = _rule(PermissionLevel.READ_WRITE)
 _NONE = _rule(PermissionLevel.NONE)
+_TO_HOST = _WRITE.model_copy(
+    update={
+        "object": NetworkEndpointPermissionObject(
+            instance_id=_INSTANCE,
+            namespace=NetworkNamespace.TASK,
+            host="billing.example",
+            port=443,
+        )
+    }
+)
+_NO_HOST = _TO_HOST.model_copy(update={"level": PermissionLevel.NONE})
 
 
 @pytest.mark.parametrize(
@@ -141,24 +156,9 @@ _NONE = _rule(PermissionLevel.NONE)
         ),
         pytest.param(_policy(network=False), _policy(), id="network"),
         pytest.param(_policy(), _policy(always_allow=(_HOST,)), id="destination"),
-        pytest.param(_policy(), _policy(granted=(_SHELL,)), id="workspace-grant"),
-        pytest.param(_policy(), _policy(_rules(_READ)), id="account-granted"),
-        pytest.param(_policy(_rules(_READ)), _policy(_rules(_WRITE)), id="level"),
-        pytest.param(
-            _policy(_rules(_rule(_WRITE.level, lifetime=PermissionRuleLifetime.TASK))),
-            _policy(_rules(_WRITE)),
-            id="lifetime",
-        ),
-        pytest.param(_policy(_rules(_NONE)), _policy(), id="account-blocked"),
-        pytest.param(_policy(), _policy(_secrets(_secret("TOKEN"))), id="secret"),
-        pytest.param(
-            _policy(
-                ContextDeclarations(disabled_secrets=(SecretName("TOKEN"),)),
-                root=_secrets(_secret("TOKEN")),
-            ),
-            _policy(root=_secrets(_secret("TOKEN"))),
-            id="disabled-secret",
-        ),
+        pytest.param(_policy(), _policy(granted=(_FOLDER,)), id="workspace-grant"),
+        pytest.param(_policy(_rules(_NO_HOST)), _policy(), id="endpoint-blocked"),
+        pytest.param(_policy(), _policy(_rules(_TO_HOST)), id="endpoint-granted"),
     ],
 )
 def test_one_change_is_wider_in_one_direction_only(
@@ -177,84 +177,53 @@ def test_one_change_is_wider_in_one_direction_only(
             id="isolation-wider-network-closed",
         ),
         pytest.param(
-            _policy(always_allow=(_SHELL,)),
+            _policy(always_allow=(_FOLDER,)),
             _policy(always_allow=(_HOST,)),
             id="one-destination-for-another",
         ),
         pytest.param(
-            _policy(),
-            _policy(
-                _rules(
-                    _WRITE,
-                    _rule(PermissionLevel.NONE, account="support", identity="other"),
-                )
-            ),
-            id="one-account-granted-another-blocked",
-        ),
-        pytest.param(
+            _policy(_rules(_TO_HOST)),
             _policy(_rules(_WRITE)),
-            _policy(
-                ContextDeclarations(secret_bindings=(_secret("TOKEN"),)),
-            ),
-            id="secret-supplied-account-revoked",
-        ),
-        pytest.param(
-            _policy(_secrets(_secret("TOKEN"))),
-            _policy(_secrets(_secret("TOKEN", identity="second"))),
-            id="another-binding-under-the-name",
-        ),
-        pytest.param(
-            _policy(root=_secrets(_secret("TOKEN"))),
-            _policy(_secrets(_secret("TOKEN")), root=_secrets(_secret("TOKEN"))),
-            id="an-inherited-secret-hidden-by-another",
-        ),
-        pytest.param(
-            _policy(root=_secrets(_secret("TOKEN"))),
-            _policy(
-                ContextDeclarations(disabled_secrets=(SecretName("TOKEN"),)),
-                root=_secrets(_secret("TOKEN")),
-            ),
-            id="an-inherited-secret-disabled",
-        ),
-        pytest.param(
-            _policy(),
-            _policy(approval=ApprovalPolicy.NEVER),
-            id="approval-policy",
-        ),
-        pytest.param(
-            _policy(approval=ApprovalPolicy.NEVER),
-            _policy(),
-            id="approval-policy-back",
-        ),
-        pytest.param(
-            _policy(),
-            _policy(ContextDeclarations(disabled_plugins=(PluginName("web"),))),
-            id="plugin-disabled",
-        ),
-        pytest.param(
-            _policy(ContextDeclarations(disabled_plugins=(PluginName("web"),))),
-            _policy(),
-            id="plugin-enabled",
+            id="account-granted-endpoint-revoked",
         ),
     ],
 )
-def test_a_mixed_or_unread_change_is_not_proven_wider(
+def test_a_mixed_change_does_not_keep_what_the_process_holds(
     earlier: CurrentFilePolicy, later: CurrentFilePolicy
 ) -> None:
     assert not later.keeps_authority_of(earlier)
 
 
-def test_a_change_without_authority_keeps_it() -> None:
-    assert _policy(title="Sales 2026").keeps_authority_of(_policy())
-    assert _policy(
-        _rules(_rule(PermissionLevel.READ, identity="rewritten"))
-    ).keeps_authority_of(_policy(_rules(_READ)))
-
-
-def test_a_new_value_of_the_same_secret_keeps_authority() -> None:
-    assert _policy(_secrets(_secret("TOKEN", revision="2" * 32))).keeps_authority_of(
-        _policy(_secrets(_secret("TOKEN")))
-    )
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param(_policy(title="Sales 2026"), id="title"),
+        pytest.param(
+            _policy(
+                ContextDeclarations(settings=ExecutionSettings(user_timezone="UTC"))
+            ),
+            id="time-zone",
+        ),
+        pytest.param(_policy(approval=ApprovalPolicy.NEVER), id="approval-policy"),
+        pytest.param(_policy(always_allow=(_SHELL,)), id="host-run-command"),
+        pytest.param(_policy(_rules(_READ)), id="account"),
+        pytest.param(_policy(_rules(_NONE)), id="account-blocked"),
+        pytest.param(_policy(_secrets(_secret("TOKEN"))), id="secret"),
+        pytest.param(
+            _policy(ContextDeclarations(disabled_secrets=(SecretName("TOKEN"),))),
+            id="secret-disabled",
+        ),
+        pytest.param(
+            _policy(ContextDeclarations(disabled_plugins=(PluginName("web"),))),
+            id="plugin-disabled",
+        ),
+    ],
+)
+def test_what_the_host_checks_at_each_call_ends_no_code(
+    changed: CurrentFilePolicy,
+) -> None:
+    assert changed.keeps_authority_of(_policy())
+    assert _policy().keeps_authority_of(changed)
 
 
 __all__: list[str] = []
