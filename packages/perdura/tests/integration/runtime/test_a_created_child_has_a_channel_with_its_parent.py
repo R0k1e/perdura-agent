@@ -18,6 +18,8 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.execution_path import native_execution
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     execute_python_turn,
@@ -31,6 +33,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOrigin
+from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     Client,
@@ -47,6 +50,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 _ACTIVATION = "Send the parent-channel greeting now."
+_GREETING = "hello from the child Context"
+_OPENING = r"{\"opening\": {\"message_id\""
 _PARENT_CONTEXT = "me.context_id" if native_execution() else "me.context.context_id"
 
 _PARENT_START = execute_python_turn(
@@ -125,18 +130,24 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store_root = tmp_path / "parent-channel"
-    # Native child creation is inert until its parent sends a Message. Legacy
-    # creation itself starts the child. Neither opens a WorkItem.
+    # Native child creation may observe its opening privately. Its actual
+    # activation is a separate Message. Legacy creation starts the child Run.
     responses = (
         _PARENT_START,
         _CHILD_SEND,
-        (
-            "The child replied."
-            if native_execution()
-            else execute_python_turn("Ending after the child message.", "return")
-        ),
+        execute_python_turn("Ending after the child message.", "return"),
     )
-    async with scripted_inference(store_root, monkeypatch, responses):
+    async with scripted_inference(
+        store_root, monkeypatch, () if native_execution() else responses
+    ) as inference:
+        if native_execution():
+            # Match the typed current Message body, not its words in the
+            # parent's preceding code or the child's earlier observations.
+            text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
+            inference.answer_when(text_input + _ACTIVATION + r"\"", _CHILD_SEND)
+            inference.answer_when(text_input + _GREETING + r"\"", "The child replied.")
+            inference.answer_when(_OPENING, _PARENT_START)
+            inference.answer_when(_OPENING, "Ready for my parent's Message.")
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -164,6 +175,19 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                 )
                 assert isinstance(child_result, Success), child_result
                 child = child_result.unwrap()
+                if native_execution():
+                    assert isinstance(child.output, dict)
+                    reply = MessageId(str(child.output["message_id"]))
+                    parent_state = await wait_for_context_state(
+                        host_server_state(app),
+                        context_id=str(parent_context_id),
+                        predicate=lambda state: any(
+                            state.original_invocation(run).input_message_id == reply
+                            and run.phase is RunPhase.SUCCEEDED
+                            for run in state.runs
+                        ),
+                        what="the parent to observe the child's exact greeting",
+                    )
 
     assert child.status is RunOutcomeStatus.RETURNED, child.error
     assert isinstance(child.output, dict)
@@ -181,7 +205,7 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     )
     assert str(posted.channel_id) == child.output["channel_id"]
     assert posted.sender_endpoint_id == context_endpoint_id(child_context_id)
-    expected_parent_messages = ["hello from the child Context"]
+    expected_parent_messages = [_GREETING]
     if native_execution():
         expected_parent_messages.append(_ACTIVATION)
         activation_id = parent_report["activation_id"]
@@ -207,6 +231,19 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         activation = child.state.communication.posted_message(MessageId(activation_id))
         assert activation.sender_endpoint_id == context_endpoint_id(parent_context_id)
         assert str(activation.channel_id) == child.output["channel_id"]
+        expected_messages = {MessageId(activation_id), MessageId(reply_id)}
+        for state in (child.state, parent_state):
+            assert {
+                message.message_id
+                for message in state.communication.messages
+                if message.channel_id == activation.channel_id
+            } == expected_messages
+            assert state.work.items == ()
+        (opening,) = (
+            run for run in child.state.runs if run.invocation.run_id != executed.run_id
+        )
+        assert opening.phase is RunPhase.SUCCEEDED
+        assert child.state.code_runs.records_of(opening.invocation.run_id) == ()
     assert child.output["parent_messages"] == expected_parent_messages
     assert child.output["operator_channel_id"] != child.output["channel_id"]
     operator_messages = child.output["operator_messages"]
