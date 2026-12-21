@@ -8,12 +8,11 @@ from helpers.context_completion import (
     wait_for_store_outcome,
 )
 from helpers.conversation_runs import converse, permitted_personal_context
-from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
-    configure_local_provider,
     execute_python_turn,
     return_expression,
+    scripted_inference,
 )
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId
@@ -36,7 +35,7 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
     parent_turn = execute_python_turn(
         "Delegate the note to a worker.",
         'worker = await agents.create("Record the deploy window")\n'
-        'await worker.send("Record the deploy window")\n'
+        "await worker.send('Record the deploy' + ' window')\n"
         "worker_id = str(worker.context_id)\n"
         'report = {"worker": worker_id}\n' + return_expression("report"),
     )
@@ -56,10 +55,10 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
         'report = {"content": note["content"], "workspace": workspace_id}\n'
         + return_expression("report"),
     )
-    inference = GoalRoutedInferenceServer((parent_turn, parent_read_turn))
-    inference.enqueue_for("Record the deploy window", child_turn)
-    with inference:
-        await configure_local_provider(store_root, inference.port, monkeypatch)
+    async with scripted_inference(
+        store_root, monkeypatch, (parent_turn, parent_read_turn)
+    ) as inference:
+        inference.answer_when("Record the deploy window", child_turn)
         async with open_lane_host(store_root) as host:
             await permitted_personal_context(host)
             created = await host.sdk.contexts.create(
