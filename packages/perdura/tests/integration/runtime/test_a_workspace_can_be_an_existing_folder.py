@@ -1,25 +1,81 @@
 """A workspace on an existing Host folder works in it and never owns it."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import permitted_personal_context
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_root,
 )
-from perdura.primitive.identities import ContextId
+from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.run.models import RunPhase
+from perdura.primitive.identities import ContextId, MessageId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 _REPORT = "report.json"
+_CHILD_ACTIVATION = "Observe the child directories now."
+
+
+class _FolderInference(QueuedInferenceServer):
+    """Route concurrent child requests by Agent identity and current input."""
+
+    def __init__(
+        self, workspace_turns: Sequence[ScriptedTurn], child_turn: ScriptedTurn
+    ) -> None:
+        super().__init__(workspace_turns)
+        self.child_turn = child_turn
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        payload = request.payload
+        if isinstance(payload, dict):
+            messages = payload.get("messages")
+            if isinstance(messages, list) and len(messages) == 3:
+                stable = messages[1].get("content")
+                volatile = messages[2].get("content")
+                if (
+                    isinstance(stable, str)
+                    and stable.startswith("[Agent]\nContext ")
+                    and "role child." in stable.splitlines()[1]
+                    and isinstance(volatile, str)
+                    and "[Input]\n" in volatile
+                ):
+                    current = volatile.rsplit("[Input]\n", 1)[1]
+                    if current.startswith('{"opening":'):
+                        return "Ready to observe the shared folder."
+                    if current.startswith(('{"message_id":', '{"message":')) and (
+                        _CHILD_ACTIVATION in volatile
+                    ):
+                        return self.child_turn
+        return super()._answer_outside_the_script(request)
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -40,14 +96,33 @@ async def _create(host: LaneHost, key: str, folder: Path) -> str:
     return created.json()["context_id"]
 
 
-async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, object]:
-    await wait_for_context_state(
+async def _settled(
+    host: LaneHost,
+    context_id: str,
+    what: str,
+    *,
+    input_message_id: MessageId | None = None,
+) -> dict[str, object]:
+    settled = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda snapshot: run_outcome(snapshot).status
-        is not RunOutcomeStatus.PENDING,
+        is not RunOutcomeStatus.PENDING
+        and (
+            input_message_id is None
+            or snapshot.original_invocation(snapshot.runs[-1]).input_message_id
+            == input_message_id
+        ),
         what=what,
     )
+    if native_execution():
+        outcome = run_outcome(settled)
+        assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
+        records = settled.code_runs.records_of(settled.runs[-1].invocation.run_id)
+        assert records
+        for record in records:
+            code = settled.code_runs.settlement(record.code_run_id)
+            assert code is not None and code.outcome is CodeRunOutcome.SUCCEEDED
     return json.loads(
         (
             context_shared_root(host.store_root, ContextId(context_id)) / _REPORT
@@ -56,6 +131,10 @@ async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, obje
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent scripts read and modify the test-owned folder, write memory, create and activate a child and record paths; they launch no process or dependency installation.",
+)
 async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -81,9 +160,19 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             '(me.workspace / "notes.txt").write_text(before + "second line\\n")\n'
             'await wiki.write("shared.md", "insight", "Folder note", "folder-marker", description="Folder memory")\n'
             'child = await agents.create("Look at the folder")\n'
-            'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child_id": str(child.context_id)}\n'
+            + (
+                f"activation = await child.send({_CHILD_ACTIVATION!r})\n"
+                if native_execution()
+                else ""
+            )
+            + 'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child_id": str(child.context_id)}\n'
+            + (
+                "report['child_request_id'] = activation.message_id\n"
+                if native_execution()
+                else ""
+            )
             + report
-            + "return",
+            + return_expression(),
         ),
         execute_python_turn(
             "Observe the child's directories.",
@@ -91,15 +180,24 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             'report = {"workspace": str(me.workspace), "cwd": os.getcwd(), "agentdir": str(me.agentdir)}\n'
             + report,
         ),
-        execute_python_turn("Finish.", "return"),
+        execute_python_turn("Finish.", return_expression()),
         execute_python_turn(
             "Read the memory the other workspace wrote.",
             'note = await wiki.read(me.workspace / ".perdura" / "memory" / "shared.md")\n'
             'report = {"memory": note["content"]}\n' + report,
         ),
-        execute_python_turn("Finish.", "return"),
+        execute_python_turn("Finish.", return_expression()),
     )
-    async with scripted_inference(store_root, monkeypatch, turns):
+    server = (
+        _FolderInference(
+            (turns[0], turns[1], turns[4], turns[5]),
+            execute_python_turn(turns[2].summary, turns[2].code + return_expression()),
+        )
+        if native_execution()
+        else QueuedInferenceServer(turns)
+    )
+    with server:
+        await configure_local_provider(store_root, server.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             await permitted_personal_context(host)
             first_id = await _create(host, "folder-first", folder)
@@ -110,10 +208,62 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             assert first["listing"] == ["notes.txt", "src/app.py"]
             child_id = first["child_id"]
             assert isinstance(child_id, str)
-            child = await _settled(host, child_id, "the child in the folder workspace")
+            child_request_id = None
+            if native_execution():
+                request_id = first["child_request_id"]
+                assert isinstance(request_id, str)
+                child_request_id = MessageId(request_id)
+            child = await _settled(
+                host,
+                child_id,
+                "the child in the folder workspace",
+                input_message_id=child_request_id,
+            )
             assert child["workspace"] == resolved
             assert child["cwd"] == resolved
             assert not str(child["agentdir"]).startswith(resolved)
+            directory = host_server_state(host.app).services.runtime.state.contexts
+            child_entry = directory.entry(ContextId(child_id))
+            assert child_entry.intent.parent_context_id == ContextId(first_id)
+            if native_execution():
+                assert child_request_id is not None
+                child_state = await host.read(
+                    read_test_context_state, ContextId(child_id)
+                )
+                (child_run_id,) = {
+                    code.run_id for code in child_state.code_runs.records
+                }
+                assert child_run_id is not None
+                invocation = child_state.original_invocation(
+                    child_state.run(child_run_id)
+                )
+                assert invocation.input_message_id == child_request_id
+                incoming = child_state.conversation_input(child_request_id)
+                assert incoming is not None
+                assert incoming.source_context_id == ContextId(child_id)
+                assert incoming.source_message_id == child_request_id
+                parent_channel = parent_context_channel_id(
+                    ContextId(child_id), ContextId(first_id)
+                )
+                assert incoming.channel_id == parent_channel
+                activation = child_state.communication.posted_message(child_request_id)
+                assert activation.sender_endpoint_id == context_endpoint_id(
+                    ContextId(first_id)
+                )
+                assert activation.channel_id == parent_channel
+                assert tuple(
+                    message.message_id
+                    for message in child_state.communication.messages
+                    if message.channel_id == parent_channel
+                ) == (child_request_id,)
+                assert child_state.work.items == ()
+                (opening,) = (
+                    run
+                    for run in child_state.runs
+                    if run.invocation.run_id != child_run_id
+                )
+                assert opening.phase is RunPhase.SUCCEEDED
+                assert child_state.code_runs.records_of(opening.invocation.run_id) == ()
             assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
             assert (folder / ".perdura" / "memory" / "shared.md").is_file()
             assert {path.name for path in folder.iterdir()} == {
@@ -135,7 +285,23 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             }
 
             kept = _snapshot(folder)
-            # Its goal returned and nothing uses it, so Perdura archives it.
+            if native_execution():
+                # The continuing workspace stays open after its execution.
+                # Explicitly archive it before deleting its retained state.
+                lifecycle = await host.http.get(
+                    f"/ui-api/v1/workspaces/{first_id}/lifecycle"
+                )
+                assert lifecycle.status_code == 200, lifecycle.text
+                assert lifecycle.json()["lifecycle"] == ContextLifecycle.OPEN.value
+                archived = await host.http.post(
+                    f"/ui-api/v1/workspaces/{first_id}:archive",
+                    params={"wait_for_archived": "true"},
+                    json={"expected_revision": lifecycle.json()["revision"]},
+                    headers=headers("archive-folder", f"archive:{first_id}"),
+                )
+                assert archived.status_code == 200, archived.text
+            # The legacy returned goal is reclaimed; the native path above
+            # explicitly requested archival.
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=first_id,
@@ -206,9 +372,9 @@ async def test_a_started_context_works_in_its_prepared_folder_from_its_first_ste
     )
     turns = (
         execute_python_turn("Look at the prepared folder.", observe),
-        execute_python_turn("Finish.", 'return "done"'),
+        execute_python_turn("Finish.", return_expression('"done"')),
         execute_python_turn("Look at the own workspace.", observe),
-        execute_python_turn("Finish.", 'return "done"'),
+        execute_python_turn("Finish.", return_expression('"done"')),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:

@@ -32,6 +32,7 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
+from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
@@ -223,8 +224,8 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         if input_id is None or str(input_id) in seen:
             continue
         seen.add(str(input_id))
-        if state.inbox.has_frame(input_id):
-            frame = state.inbox.frame(input_id)
+        if state.inbox.has_frame(state.inbox_id(input_id)):
+            frame = input_frame(state, input_id)
             body = json.dumps(frame.payload, ensure_ascii=False, default=str)
             text = f"{frame.meta.name} {input_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
         else:

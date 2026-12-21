@@ -12,6 +12,7 @@ from pathlib import Path, PurePath
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.scope_write import ScopeArgument, ScopeJudgement
 from perdura.abi.execution.syscall_budget import SyscallCeiling
@@ -592,7 +593,11 @@ def _run_actor(
     An instance concept is read by every Job, so it also names the Job.
     """
 
-    by = f"process:context-{ctx.context_id}/run-{ctx.run_id}"
+    by = (
+        f"process:{require_run_owned_operations(ctx).code_author()}"
+        if ctx.run_id is None
+        else f"process:context-{ctx.context_id}/run-{ctx.run_id}"
+    )
     return MemoryActorEvent(by=by, at=datetime.now(UTC))
 
 

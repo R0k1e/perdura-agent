@@ -101,12 +101,17 @@ class InteractionRequestContent(BaseModel):
     subscription_id: SubscriptionId | None = None
 
     @property
+    def from_code(self) -> bool:
+        """Whether a call of code asked, for itself or through ``request_approval``."""
+
+        return self.run_id is None and self.subscription_id is None
+
+    @property
     def answered_each_time(self) -> bool:
         """Whether the code that asked uses this approval once and leaves no rule."""
 
         return (
-            self.run_id is None
-            and self.subscription_id is None
+            self.from_code
             and isinstance(self.request, ApprovalRequest)
             and any(
                 is_person_answered_object(requirement.object)
@@ -123,8 +128,7 @@ class InteractionRequestContent(BaseModel):
                 "its Context"
             )
         if (
-            self.run_id is None
-            and self.subscription_id is None
+            self.from_code
             and isinstance(self.request, ApprovalRequest)
             and len(
                 {

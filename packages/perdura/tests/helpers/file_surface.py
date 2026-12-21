@@ -61,6 +61,7 @@ def snapshot_file_surface():
         os.symlink,
         getattr(os, "chflags", None),
         os.path.realpath,
+        os.fchmod,
     )
 
 
@@ -95,6 +96,7 @@ def restore_file_surface(originals) -> None:
         real_symlink,
         real_chflags,
         real_realpath,
+        real_fchmod,
     ) = originals
     builtins.open = real_open
     io.open = real_io_open
@@ -124,5 +126,6 @@ def restore_file_surface(originals) -> None:
     os.readlink = real_readlink
     os.symlink = real_symlink
     os.path.realpath = real_realpath
+    os.fchmod = real_fchmod
     if real_chflags is not None:
         os.__dict__["chflags"] = real_chflags

@@ -57,6 +57,8 @@ from perdura.abi.plugin.host_egress import (
     http_destination,
 )
 from perdura.abi.plugin.network_permission import (
+    HeldEndpointAdmissionPort,
+    HeldEndpoints,
     NetworkPermissionAdmission,
     ResourceNetworkAdmissionPort,
     network_endpoint_requirement,
@@ -977,6 +979,22 @@ class TaskEgressAuthority(NetworkEgressPort):
         rebound = copy(self)
         rebound._admission = admission.live_or_resource_background(resource_is_open)
         return rebound
+
+    def holding(self, held: HeldEndpoints) -> NetworkEgressPort:
+        """Keep this route; admit what the resource holds without asking."""
+
+        admission = self._admission
+        if not isinstance(admission, HeldEndpointAdmissionPort):
+            return self
+        rebound = copy(self)
+        rebound._admission = admission.holding(held)
+        return rebound
+
+    def allowed_once(self) -> frozenset[tuple[str, int]]:
+        admission = self._admission
+        if not isinstance(admission, HeldEndpointAdmissionPort):
+            return frozenset()
+        return admission.allowed_once()
 
     @property
     def policy(self) -> NetworkStreamPolicy:

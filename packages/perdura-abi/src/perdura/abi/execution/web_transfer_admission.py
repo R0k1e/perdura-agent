@@ -68,12 +68,8 @@ class WebTransferAdmission(BaseModel):
         if self.code_run_claim_id is None:
             if self.run_id is None or self.step_id is None:
                 raise ValueError("Web transfer requires its actual Run and Step")
-        elif (
-            self.run_id is not None
-            or self.step_id is not None
-            or self.transfer_kind is not WebTransferKind.DOWNLOAD
-        ):
-            raise ValueError("A CodeRun download requires only its actual claim")
+        elif self.run_id is not None or self.step_id is not None:
+            raise ValueError("A CodeRun transfer requires only its actual claim")
         if (
             not isinstance(self.directory.object, FilesystemPermissionObject)
             or self.directory.object.extent is not FilesystemObjectExtent.DIRECTORY
