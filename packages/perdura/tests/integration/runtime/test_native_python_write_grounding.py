@@ -19,6 +19,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_workspace_root,
 )
+from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
 from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
@@ -176,10 +177,17 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
             _assert_succeeded(await _run_code(host, owner, "Edit", "Edited.", 1))
             assert existing.read_bytes() == b"observed"
         database = context_store_path(tmp_path, ContextId(owner))
+        instance_database = instance_message_log_path(tmp_path)
         if upgrade_from_v4:
             _as_revision_four(database)
+            with closing(sqlite3.connect(instance_database)) as connection, connection:
+                connection.execute("PRAGMA user_version = 4")
         async with open_lane_host(tmp_path) as host:
             assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
+            assert (
+                read_store_generation(instance_database)
+                == CURRENT_MESSAGE_LOG_GENERATION
+            )
             await host_server_state(host.app).services.runtime.current(ContextId(owner))
             restored = await wait_for_context_state(
                 host_server_state(host.app),
