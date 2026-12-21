@@ -47,6 +47,11 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from PIL import Image
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 
@@ -696,6 +701,25 @@ async def test_a_continued_inference_recalls_for_the_input_it_goes_on_with(
         assert "blue cabinet" in rest.rpartition("[Input]")[2]
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed reference reader interpolates only two Message identity strings as Python literals; it starts no process or installation.",
+)
+def _reference_price_code(pinned_id: str, live_id: str) -> str:
+    if not isinstance(pinned_id, str) or not isinstance(live_id, str):
+        raise ValueError("Reference identities must be strings")
+    return f"""\
+from hashlib import sha256
+
+files = tuple((me.agentdir / "reference-inputs").rglob("content"))
+def delivered(reference_id):
+    directory = sha256(reference_id.encode()).hexdigest()
+    return sorted(path.read_text(encoding="utf-8") for path in files if path.parent.name == directory)
+
+{{"pinned": delivered({pinned_id!r}), "live": delivered({live_id!r})}}
+"""
+
+
 async def test_code_opens_the_content_a_reference_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -785,17 +809,14 @@ async def test_code_opens_the_content_a_reference_names(
             live_id = attached.json()["reference_id"]
             await publish(b"bananas 2", first_version)
 
-            code = f"""\
-from hashlib import sha256
-
-files = tuple((me.agentdir / "reference-inputs").rglob("content"))
-def delivered(reference_id):
-    directory = sha256(reference_id.encode()).hexdigest()
-    return sorted(path.read_text(encoding="utf-8") for path in files if path.parent.name == directory)
-
-{{"pinned": delivered({pinned_id!r}), "live": delivered({live_id!r})}}
-"""
-            inference.load((code_tool_turn("Read the list.", code), "Read."))
+            inference.load(
+                (
+                    code_tool_turn(
+                        "Read the list.", _reference_price_code(pinned_id, live_id)
+                    ),
+                    "Read.",
+                )
+            )
             first_read = _value(await _run_code(host, reader, "Read the references"))
             assert first_read == {
                 "pinned": ["apples 4"],
@@ -816,7 +837,15 @@ def delivered(reference_id):
             )
             assert revoked.status_code == 200, revoked.text
 
-            inference.load((code_tool_turn("Read the list again.", code), "Read."))
+            inference.load(
+                (
+                    code_tool_turn(
+                        "Read the list again.",
+                        _reference_price_code(pinned_id, live_id),
+                    ),
+                    "Read.",
+                )
+            )
             second_read = _value(
                 await _run_code(host, reader, "Read the references again")
             )
