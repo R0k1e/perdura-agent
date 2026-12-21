@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-mechanical-returns"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue M2 of the approved v7 Runtime convergence plan with direct terminal return expressions in test scripts."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 Runtime convergence and test migration in parallel members on the trial branch."
+
+[change.contract]
+version = 1
+approved_base = "590ec9427047cb10304317c90497369fbfca0c14" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The seven selected integration scripts finish with the native terminal-expression helper while preserving their legacy assertions."
+acceptance = ["Each migrated script retains the original behavioral assertions on the legacy path.", "Native-path checks pass once the corresponding tool dependencies and parent members are admitted."]
+
+[change.contract.autonomy]
+allowed = ["Migrate direct terminal return expressions in the selected tests using the existing test helper."]
+requires_confirmation = ["Changing product behavior, test evidence, or the approved v7 design."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Apply the explicit terminal-expression helper to the seven scripts, retain their assertions, and run focused checks where the required runtime tools are present."
