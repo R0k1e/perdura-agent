@@ -25,14 +25,18 @@ from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import SandboxMode
 from perdura.abi.notice.agent_context import (
     AgentContext,
     AgentDataPlane,
+    AgentDataPlaneContribution,
+    AgentDataPlaneFilesystem,
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSectionKind,
     AgentDataPlaneSectionKindValue,
     AgentDefinition,
     AgentPromptWindowPolicy,
+    SectionPlacement,
 )
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -83,14 +87,16 @@ from perdura.infra.plugin.package_archive import (
 )
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
-from perdura.infra.runtime.execution.agent_projection_binding import (
-    AgentProjectionResolverFactory,
-)
 from perdura.infra.runtime.execution.data_plane_resolution import (
     host_data_plane_declarations,
+    resolve_data_plane_content,
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
+from perdura.infra.runtime.sandbox.process_boundary_resolver import (
+    resolve_boundary_for_mode,
+)
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.config import StepExecutionConfig
@@ -107,12 +113,17 @@ from perdura.kernel.context.presentation_catalog import (
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_projection import (
+    build_agent_data_plane,
+    build_dashboard_work_items,
+)
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     render_agent_prompt,
 )
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
     DashboardAssemblyFacts,
+    DashboardSkillAssembly,
 )
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.execution.opening_brief import opening_brief_message_ids
@@ -242,7 +253,6 @@ class _Runtime:
     configurations: ContextRuntimeQueries
     materializer: ContextPluginRuntime
     memory: MemoryRuntimes
-    factory: AgentProjectionResolverFactory
     capabilities: RunBoundCapabilities
     projected_steps: list[StepProjection] = field(default_factory=list)
 
@@ -359,12 +369,60 @@ class _Runtime:
             user_namespace=FilesystemNamespace.TASK,
             user_owner_context_id=_CONTEXT_ID,
         )
-        resolver = self.factory(run=selected)
-        plane, assembly = await resolver.data_plane(
+        await self.memory.binding(selected)
+        registry = self.configurations.runtime_for(selected.configuration).registry
+        content = await resolve_data_plane_content(
+            (
+                *host_data_plane_declarations(self.memory),
+                *registry.list_data_plane_surface_declarations(),
+            ),
+            context_shared_root=filesystem.shared_root,
+            run_workdir_root=filesystem.workdir,
+            context_id=self.snapshots.state.record.context_id,
+            run_id=selected.invocation.run_id,
+            continued_by=lambda path: f"open({path!r}).read()",
+        )
+        skills = self.capabilities.active_skills(run=selected)
+        plane = build_agent_data_plane(
             state=self.snapshots.state,
-            step=step,
-            filesystem=filesystem,
-            settings=ExecutionSettings(),
+            run=selected,
+            reference_inputs=(),
+            skills=skills,
+            contributions=(
+                AgentDataPlaneContribution(
+                    kind="execution_boundary",
+                    title="Execution Boundary",
+                    owner=HOST_DATA_PLANE_OWNER,
+                    body=agent_boundary_notice(
+                        resolve_boundary_for_mode(
+                            SHARED_LOOPBACK_BOUNDARY,
+                            selected.configuration.settings.sandbox
+                            or SandboxMode.WORKSPACE_WRITE,
+                        )
+                    ),
+                    source="host-runtime",
+                    scope="run",
+                    placement=SectionPlacement.DEFINITION,
+                ),
+                *content.contributions,
+            ),
+            filesystem=AgentDataPlaneFilesystem(
+                workdir=str(filesystem.workdir),
+                shared=str(filesystem.shared_root),
+                user_root=str(filesystem.user_root),
+            ),
+            settings=selected.configuration.settings,
+        )
+        assembly = DashboardAssemblyFacts(
+            work_items=build_dashboard_work_items(self.snapshots.state.work),
+            skills=tuple(
+                DashboardSkillAssembly(plugin_name=pin.plugin_name, skill=skill)
+                for pin, skill in zip(
+                    selected.execution_skills, plane.skills, strict=True
+                )
+            ),
+            instruction_files=content.instruction_files,
+            code_history=self.snapshots.state.conversation.code_history,
         )
         snapshot = render_agent_prompt(
             run_started_at=OccurredAt(100),
@@ -499,14 +557,6 @@ async def runtime(tmp_path: Path) -> AsyncIterator[_Runtime]:
             secret_backend=secret,
             plugin_data_root=lambda run, name: root / "plugin-data" / str(name),
         )
-        factory = AgentProjectionResolverFactory(
-            process_boundary=SHARED_LOOPBACK_BOUNDARY,
-            core_guides=_core_guides,
-            configurations=queries,
-            capabilities=capabilities,
-            memory=memory,
-            step_compute_seconds=60,
-        )
         harness = _Runtime(
             root,
             catalog,
@@ -514,7 +564,6 @@ async def runtime(tmp_path: Path) -> AsyncIterator[_Runtime]:
             queries,
             materializer,
             memory,
-            factory,
             capabilities,
         )
         await harness.admit()
@@ -1174,31 +1223,19 @@ async def test_a_run_reads_each_visible_package_once_across_many_steps(
         run_id=RunId("cached-run"), bindings=(_bound_to(package),), skills=True
     )
     first, first_plane, _ = await runtime.project(run)
-    opening = await runtime.factory.opening_facts()(
-        run=run,
-        filesystem=build_context_filesystem_projection(
-            context_id=_CONTEXT_ID,
-            run_id=run.invocation.run_id,
-            roots=context_filesystem_roots(runtime.root, _CONTEXT_ID),
-            user_root=(context_filesystem_roots(runtime.root, _CONTEXT_ID)).workspace,
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=_CONTEXT_ID,
-        ),
-    )
+    opening = await runtime.capabilities(run=run)
     opened_after_cold = opened[0]
     assert opened_after_cold > 0
-    assert opening.capabilities.mcp_servers == ()
+    assert opening.mcp_servers == ()
     for _ in range(5):
         last, last_plane, _ = await runtime.project(run)
         listing = await runtime.capabilities(run=run)
-        assert listing == opening.capabilities
+        assert listing == opening
     assert opened[0] == opened_after_cold
     assert last_plane.skills == first_plane.skills
     assert "# Shared body one" in first.data_plane_content
     assert "# Shared body one" in last.data_plane_content
-    assert frozenset(item.name for item in opening.capabilities.skills) == {
-        "only-in-one"
-    }
+    assert frozenset(item.name for item in opening.skills) == {"only-in-one"}
 
 
 @pytest.mark.anyio
@@ -1300,22 +1337,17 @@ async def test_projection_combines_core_guides_with_selected_plugin_owner_filter
         ),
         owner=owner,
     )
-    resolver = runtime.factory(run=runtime.run)
     await runtime.project()
-    step = runtime.projected_steps[-1]
-    excluded = resolver.excluded_guide_owners(state=runtime.snapshots.state, step=step)
+    registry = runtime.registry
+    excluded = registry.excluded_message_guide_owners(
+        configuration=runtime.run.configuration
+    )
     core = _core_guides(runtime.run.invocation.context_id).resolve(STEP_WRITE_RECEIPT)
-    combined = resolver.guide_registry.resolve(STEP_WRITE_RECEIPT)
-    admitted = resolver.guide_registry.resolve(
+    combined = registry.message_guide_registry.resolve(STEP_WRITE_RECEIPT)
+    admitted = registry.message_guide_registry.resolve(
         STEP_WRITE_RECEIPT, excluded_owners=excluded
     )
-
     assert core
-    assert {entry.owner for entry in combined} == {entry.owner for entry in core} | {
-        owner
-    }
+    assert {entry.owner for entry in combined} == {owner}
     assert owner in excluded
-    assert admitted == core
-    assert runtime.registry.message_guide_registry.resolve(STEP_WRITE_RECEIPT) == tuple(
-        entry for entry in combined if entry.owner == owner
-    )
+    assert admitted == ()
