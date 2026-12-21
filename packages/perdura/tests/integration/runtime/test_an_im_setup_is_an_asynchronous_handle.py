@@ -43,13 +43,19 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.native_communication_inference import (
+    NativeCommunicationInference,
+    wait_for_communication_code,
+)
 from helpers.queued_inference import (
     ExecutePythonTurn,
+    QueuedInferenceServer,
+    configure_local_provider,
     execute_python_turn,
-    scripted_inference,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -63,7 +69,14 @@ from perdura.abi.plugin.gateway import IMSetupSessionStartRequest, IMSetupSessio
 from perdura.infra.setup.gateway_sessions import GatewaySetupCoordinator
 from perdura.plugins.builtin.weixin.adapter import WeixinQRChallenge
 from perdura.primitive.identities import ContextId
-from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from perdura.sdk import (
+    ChannelId,
+    Client,
+    ContextCreateRequest,
+    ContextCreateSpec,
+    IdempotencyKey,
+    MessageRequest,
+)
 from perdura.sdk import (
     ContextId as SDKContextId,
 )
@@ -215,7 +228,22 @@ async def _run_setup_program(
     *,
     idempotency_key: str,
 ) -> dict[str, object]:
-    async with scripted_inference(store_root, monkeypatch, programs[:1]) as inference:
+    owner_request = "Connect my WeChat account."
+    foreign_request = "Try to continue another Context's setup session."
+    continuation = "Read the QR and stop the setup session."
+    if native_execution():
+        directed = NativeCommunicationInference()
+        directed.answer_when(
+            owner_request,
+            execute_python_turn(
+                programs[0].summary, programs[0].code.removesuffix("await suspend()")
+            ),
+        )
+        selected = directed
+    else:
+        selected = QueuedInferenceServer(programs[:1])
+    with selected as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -224,7 +252,7 @@ async def _run_setup_program(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        instructions="Connect my WeChat account.",
+                        instructions=owner_request,
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -261,10 +289,17 @@ async def _run_setup_program(
                     operation_id=str(source.operation_id),
                     session_id=identity["session_id"],
                 )
-                inference.enqueue_response(foreign_program)
+                if isinstance(inference, NativeCommunicationInference):
+                    await wait_for_communication_code(
+                        host_server_state(app), started.context_id, 1
+                    )
+                    assert not login.challenge_released.is_set()
+                    inference.answer_when(foreign_request, foreign_program)
+                else:
+                    inference.enqueue_response(foreign_program)
                 foreign_result = await client.contexts.create(
                     ContextCreateRequest(
-                        instructions="Try to continue another Context's setup session.",
+                        instructions=foreign_request,
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -289,6 +324,27 @@ async def _run_setup_program(
                     "settle_refused": True,
                     "refresh_refused": True,
                 }
+                if isinstance(inference, NativeCommunicationInference):
+                    assert len(programs) == 2
+                    inference.answer_when(continuation, programs[1])
+                    await _release_when_started(login)
+                    resumed = await client.channels.send_message(
+                        SDKContextId(started.context_id),
+                        ChannelId(started.channel_id),
+                        MessageRequest(message=continuation),
+                        idempotency_key=IdempotencyKey(idempotency_key + ":continue"),
+                    )
+                    assert isinstance(resumed, Success), resumed
+                    await wait_for_communication_code(
+                        host_server_state(app), started.context_id, 2
+                    )
+                    return dict(
+                        await read_written_json_object(
+                            store_root,
+                            ContextId(started.context_id),
+                            context="im setup session report",
+                        )
+                    )
                 for program in programs[1:]:
                     inference.enqueue_response(program)
                 await _release_when_started(login)
