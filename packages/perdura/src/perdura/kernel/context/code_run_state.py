@@ -118,6 +118,11 @@ class InferenceAdmission(BaseModel):
     origin: ContextInferenceOrigin
     admission_message_id: MessageId
     admitted_at: OccurredAt
+    # On upgraded native history this is the actual first provider request
+    # that proves the old admission ran as an Inference.
+    legacy_proof_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     request_message_id: MessageId
     communication_origin: RunCommunicationOrigin | None = None
     model_id: str | None = None

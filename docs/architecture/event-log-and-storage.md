@@ -334,7 +334,12 @@ which the Context tells its Agent once. An Inbox
 frame takes the current shape of its Message; a frame about a removed wait goes
 with its deliveries, and the settlement of an event `spawn` command is no longer
 a conversation input. The step reads each payload unpacked and writes it back
-packed, and the log is again untouched. Earlier development revisions were
+packed, and the log is again untouched. The Inference admission upgrade
+materializes keyed authority for historical native requests whose original
+Run admission and first non-naming provider request prove their identity,
+configuration reference and explicit request flags. The original log is
+unchanged; incomplete source histories retain their original read contract.
+Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
 rewriting its source bytes. A fresh

@@ -1,10 +1,11 @@
 """The raw record of one request to a model, as that model received it.
 
 A request is recorded just before it is sent, so a refused, interrupted or
-unanswered request has a record too. The record changes no state: the runtime
-never reads it, and the Dashboard, the trajectory export and raw history read
-it on request. The message log keeps its long texts once, by content, however
-many requests repeat them.
+unanswered request has a record too. Modern requests already have an immutable
+admission. A retained request that predates this admission can establish its
+historical authority when the original Run facts prove it. The runtime reads
+the resulting admission; the Dashboard, trajectory export and raw history
+read the request on demand. The message log keeps long texts once by content.
 """
 
 from enum import StrEnum
@@ -19,6 +20,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.inference_admission import retained_inference_admission
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -91,7 +93,18 @@ def _reduce(state: ContextState, message: Message) -> ContextState:
         or message.data.context_id != state.record.context_id
     ):
         raise ValueError("A request record belongs to the Context that sent it")
-    return state
+    if (
+        message.data.purpose is InferencePromptPurpose.NAMING
+        or message.data.inference_id is None
+    ):
+        return state
+    return retained_inference_admission(
+        state,
+        run_id=message.data.run_id,
+        inference_id=message.data.inference_id,
+        model_id=message.data.model_id,
+        evidence_message_id=message.meta.id,
+    )
 
 
 def _authorize(data: BaseModel, state: BaseModel) -> bool:
