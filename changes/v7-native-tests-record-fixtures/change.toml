@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-record-fixtures"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan and its P7-6 test migration. This member moves storage and operation tests that manufacture active Step records to real CodeRun fixtures, preserving the legacy storage-read evidence."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Context Actor and SQLite tests can submit operations owned by a committed CodeRun without creating a Step."
+acceptance = ["The tests for shared result bytes, operation index transitions, and changed record writes preserve their observable evidence with native operation ownership; tests of reading legacy records continue to exercise those records."]
+
+[change.contract.autonomy]
+allowed = ["Change test fixtures and tests that use them; preserve legacy read and recovery evidence"]
+requires_confirmation = ["Changing a user-visible product behavior", "Changing a decision listed in the runtime plan"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use real Context commands to submit and claim a CodeRun. Exercise the existing storage and operation assertions through that owner."
