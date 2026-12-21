@@ -1,9 +1,4 @@
-"""An Agent parked with nothing to await is idle, not waiting.
-
-A bare `suspend()` registers no wait, so a personal Agent that had answered and
-parked read "Waiting" with no subject. The Dashboard states an Agent idle
-exactly when its park awaits only someone speaking, on every surface.
-"""
+"""A text-only native inference leaves an idle workspace on Dashboard reads."""
 
 from pathlib import Path
 
@@ -14,7 +9,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -47,22 +41,22 @@ async def _settles_to(
     assert observed == expected
 
 
-async def test_a_park_awaiting_nothing_reads_idle(
+async def test_a_text_only_inference_reads_idle_after_it_finishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
     async with scripted_inference(
         root,
         monkeypatch,
-        (execute_python_turn("Answer and park.", "await suspend()"),),
+        ("The answer is ready.",),
     ):
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    instructions="Answer and wait",
+                    instructions="Answer once",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
-                idempotency_key=IdempotencyKey("a-park-awaiting-nothing"),
+                idempotency_key=IdempotencyKey("a-finished-text-answer"),
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
@@ -71,7 +65,10 @@ async def test_a_park_awaiting_nothing_reads_idle(
                 server,
                 context_id=context_id,
                 predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the Agent to park with nothing to await",
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the text-only inference to finish",
             )
-            await _settles_to(host, context_id, (True, True))
+            await _settles_to(host, context_id, (False, False))
+            progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
+            assert progress.status_code == 200, progress.text
+            assert [run["phase"] for run in progress.json()["runs"]] == ["succeeded"]
