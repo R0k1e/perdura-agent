@@ -221,11 +221,8 @@ from perdura.kernel.run.generation_recovery import (
     retained_generation_references,
 )
 from perdura.kernel.run.interrupted_step_recovery import (
-    InterruptedOperationRecovery,
-    cancel_unstarted_call,
     cancel_unstarted_operations,
     plan_interrupted_step_recovery,
-    settle_interrupted_operation,
 )
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
@@ -240,6 +237,11 @@ from perdura.kernel.run.runtime_projection import (
     same_runtime_binding,
     submitting_request,
     with_run_security,
+)
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    InterruptedOperationRecovery,
+    cancel_unstarted_call,
+    settle_interrupted_operation,
 )
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
