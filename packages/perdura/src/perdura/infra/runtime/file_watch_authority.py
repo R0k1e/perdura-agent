@@ -1155,13 +1155,11 @@ class FileWatchAuthority:
     ) -> AsyncIterator[dict[SubscriptionId, AuthorizedFileWatchSource]]:
         async with self.coordinator.hold():
             current = await self.contexts.current(state.record.context_id)
-            policy = await self.configurations.runtime_file_policy(current)
-            configuration = await self.configurations.configuration_for_held(current)
+            policy: CurrentFilePolicy | None = None
+            configuration: ResolvedContext | None = None
             # A watch code registered reads the Context's folders; one a Run
             # registered reads that Run's, which include its own workdir.
-            projections: dict[RunId | None, ContextFilesystemProjection] = {
-                None: self.filesystems.context_projection_held(configuration)
-            }
+            projections: dict[RunId | None, ContextFilesystemProjection] = {}
             selected: dict[SubscriptionId, _AuthorizedWatch] = {}
             try:
                 for record in records:
@@ -1177,12 +1175,27 @@ class FileWatchAuthority:
                     ):
                         continue
                     try:
+                        # A close can reach an observer before its lifetime
+                        # ends. No file authority is needed for an empty pass,
+                        # and a refused lineage makes this watch unavailable.
+                        if policy is None:
+                            policy = await self.configurations.runtime_file_policy(
+                                current
+                            )
+                        if configuration is None:
+                            configuration = (
+                                await self.configurations.configuration_for_held(
+                                    current
+                                )
+                            )
                         run_id = record.subscription.registered_by_run_id
-                        if run_id not in projections and run_id is not None:
-                            projections[
-                                run_id
-                            ] = await self.filesystems.projection_held(
-                                current.run(run_id)
+                        if run_id not in projections:
+                            projections[run_id] = (
+                                self.filesystems.context_projection_held(configuration)
+                                if run_id is None
+                                else await self.filesystems.projection_held(
+                                    current.run(run_id)
+                                )
                             )
                         projection = projections[run_id]
                         flagged = with_run_security(
