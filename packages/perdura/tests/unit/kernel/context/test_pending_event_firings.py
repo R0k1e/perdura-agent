@@ -30,6 +30,10 @@ from perdura.abi.plugin.events import (
     event_task_argument,
 )
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
+from perdura.infra.persistence.message_log.generation_materialization import (
+    plan_message_log_generation,
+    publish_message_log_upgrade,
+)
 from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
@@ -241,6 +245,9 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
             remove_pending_event_projection(connection)
             connection.execute("PRAGMA user_version = 5")
         assert read_store_generation(database) == 5
+        publish_message_log_upgrade(
+            database, plan=plan_message_log_generation(database)
+        )
 
     async with open_aging_context(tmp_path, reopen=True) as context:
         assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
