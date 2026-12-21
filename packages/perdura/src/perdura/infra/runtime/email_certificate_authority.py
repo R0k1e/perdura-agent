@@ -42,7 +42,9 @@ class EmailCertificateAuthority:
     ) -> AsyncIterator[AdmittedEmailCertificate]:
         async with self.coordinator.hold():
             state = await self.contexts.snapshot(execution.context_id)
-            run = state.run(execution.run_id)
+            run = await self.configurations.run_with_configuration(
+                state.run(execution.run_id)
+            )
             projection = await self.filesystems.projection_held(run)
             policy = await self.configurations.runtime_file_policy(state)
             authority = run_rebind_authority(state, run, file_policy=policy)

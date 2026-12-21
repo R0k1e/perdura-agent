@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import ExitStack, asynccontextmanager, closing
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 import anyio
 import uvicorn
@@ -391,14 +392,15 @@ class HostServed:
 class _InstanceOpenCheck:
     """Open every ready Context once before readiness, then stop the server."""
 
-    def __init__(self) -> None:
+    def __init__(self, instance_root: Path) -> None:
+        self._instance_root = instance_root
         self.report: InstanceOpenReport | None = None
         self.finished = anyio.Event()
 
     async def run(self, server_state: HostServerState) -> None:
         try:
             self.report = await open_every_context(
-                server_state.services.plugin_library_runtime
+                server_state.services.plugin_library_runtime, self._instance_root
             )
         finally:
             self.finished.set()
@@ -422,7 +424,7 @@ async def serve_bound_sockets(
         raise ValueError("HTTP serving requires at least one bound listener")
     dashboard_port = sockets[0].getsockname()[1]
     shutdown_clock = ShutdownClock()
-    open_check = _InstanceOpenCheck() if check_and_stop else None
+    open_check = _InstanceOpenCheck(paths.instance_dir) if check_and_stop else None
     app = await run_sync(
         partial(
             create_app,

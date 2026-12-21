@@ -135,11 +135,12 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
 
     It runs the generation gate Host start runs, without opening a store or
     taking the Instance lock, so a store the next start refuses is reported
-    before anyone starts the Host.
+    before anyone starts the Host. The store of one damaged Context does not
+    refuse the start, so it is named as the reason of a passing check.
     """
 
     try:
-        inspect_instance_store_generation_sync(instance_dir)
+        inspection = inspect_instance_store_generation_sync(instance_dir)
     except InstanceStoreGenerationRejected as error:
         return RuntimeCheckResult(
             name=INSTANCE_STORE_CHECK,
@@ -155,6 +156,11 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
         name=INSTANCE_STORE_CHECK,
         status=RuntimeCheckStatus.OK,
         detail=str(instance_dir),
+        reason="; ".join(
+            f"{item.relative_path.as_posix()}: {item.reason}"
+            for item in inspection.diagnostics
+        )
+        or None,
     )
 
 

@@ -101,7 +101,7 @@ from perdura.kernel.context.received_message import (
     ContextMessageReceived,
     ReceiveContextMessage,
 )
-from perdura.kernel.context.request_flags import posted_flags
+from perdura.kernel.context.request_flags import posted_flags, posting_request
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -1126,7 +1126,12 @@ class ContextConversationDispatcher:
                                 endpoints=endpoints,
                                 members=member_ids,
                                 attachments=attachments,
-                                request_flags=posted_flags(state, posted),
+                                request_flags=posted_flags(
+                                    await self._configurations.with_flags_of(
+                                        state, posting_request(state, posted)
+                                    ),
+                                    posted,
+                                ),
                                 routing=DeliveryRouting(
                                     source_context_id=source_context_id,
                                     source_message_id=posted.message_id,

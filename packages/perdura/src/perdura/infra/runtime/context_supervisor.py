@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -53,6 +54,9 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_record,
     read_result_read_records,
 )
+from perdura.infra.persistence.message_log.run_configuration import (
+    read_stored_run_configuration,
+)
 from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
@@ -101,6 +105,7 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -131,6 +136,7 @@ from perdura.kernel.messaging.message_log import (
     ActorCurrentStateInvalid,
     AppendReceipt,
     CommandCommitReceipt,
+    LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
     MessageLogOperationFailed,
     MessageLogPage,
@@ -157,6 +163,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
     RuntimeComponentId,
     StepId,
 )
@@ -464,6 +471,10 @@ class ContextSupervisor:
         """
         return (await self._owner(self._entry(context_id))).state
 
+    async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
+        """One Run with its configuration, which an ended Run holds unread."""
+        return await (await self._owner(self._entry(context_id))).read_run(run_id)
+
     async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
         """Read the recorded lifecycle for startup reconciliation without opening an owner."""
         return (await self.read_routing_metadata(context_id)).lifecycle
@@ -633,8 +644,34 @@ class ContextSupervisor:
     async def read_builtin_snapshot(
         self, context_id: ContextId
     ) -> ContextBuiltinSnapshot:
+        """What Host start reads of a Context before any owner opens.
+
+        The owner reads the same records when it opens, so a Context whose
+        records do not read is unavailable from here on.
+        """
+
         self._group()
         entry = self._entry(context_id)
+        opening = self._open_locks.setdefault(context_id, anyio.Lock())
+        async with opening:
+            if context_id in self._unavailable:
+                raise self._unavailable_error(context_id) from self._unavailable[
+                    context_id
+                ]
+            try:
+                return await self._stored_builtin_snapshot(context_id, entry)
+            except Exception as error:
+                self._opening_steps[context_id] = (
+                    _OpeningStep.STORE
+                    if isinstance(error, (LegacyRuntimeStateDetected, sqlite3.Error))
+                    else _OpeningStep.RECORDS
+                )
+                self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
+                raise self._unavailable_error(context_id) from error
+
+    async def _stored_builtin_snapshot(
+        self, context_id: ContextId, entry: ContextDirectoryEntry
+    ) -> ContextBuiltinSnapshot:
         materialization = await to_thread.run_sync(
             partial(
                 read_current_state_partitions,
@@ -684,6 +721,7 @@ class ContextSupervisor:
                 context_store_path(self._instance_root, context_id),
                 scope=MessageScope.CONTEXT,
                 partitions=(
+                    CONTEXT_RUN.partition,
                     CONTEXT_RUN_CONFIGURATION.partition,
                     CONTEXT_RUN_CONFIGURATION_PART.partition,
                 ),
@@ -1078,6 +1116,11 @@ class ContextSupervisor:
                 context_resources_root(self._instance_root, context_id)
             )
 
+            async def read_configuration(digest: str) -> ResolvedContext:
+                return await to_thread.run_sync(
+                    read_stored_run_configuration, path, digest
+                )
+
             async def history_loaded(state: ContextState) -> None:
                 # Interrupted preparation is discarded before the first write.
                 await to_thread.run_sync(
@@ -1118,6 +1161,7 @@ class ContextSupervisor:
                 stop_clock=self._stop_clock,
                 history_loaded=history_loaded,
                 history_load_slots=self._state_load_slots,
+                read_run_configuration=read_configuration,
             )
             async with actor.running():
                 self._actors[context_id] = actor

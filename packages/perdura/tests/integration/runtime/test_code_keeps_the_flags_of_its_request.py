@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import post_directed_message
+from helpers.conversation_runs import answered, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -26,16 +26,29 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.stored_configurations import (
+    admit_later_runs_under_another_configuration,
+    damage_run_configuration,
+    forget_request_flags,
+)
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.received_message import RECEIVE_CONTEXT_MESSAGE
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import ContextId
 from perdura.sdk import IdempotencyKey
 from returns.result import Success
 
@@ -551,3 +564,183 @@ await me.parent.send("The ledger changed")"""
             assert told.communication.messages[-1].request_flags is not None
             assert told.runs[-1].configuration.settings.sandbox is SandboxMode.READ_ONLY
             assert all(run.request_flags is not None for run in told.runs)
+
+
+_REPEATS = """from pathlib import Path
+
+async def ledger(event):
+    try:
+        Path("action.txt").write_text("written", encoding="utf-8")
+    except PermissionError:
+        return True
+    return False
+
+await events.subscribe(
+    events.source.timer.every(1.0, max_fires=1000), ledger, name="Ledger"
+)"""
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["stored", "lost"])
+async def test_code_of_a_request_from_before_flags_were_recorded(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    """Only the configuration of that request states its flags.
+
+    When it does not read, nothing knows what the code may do, so it does not
+    run. The work that goes on from it may do the least, and later requests
+    have their own flags.
+    """
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with scripted_inference(
+        root,
+        monkeypatch,
+        (execute_python_turn("Repeat it.", _REPEATS), *("Noted.",) * 200),
+    ):
+        async with open_lane_host(root) as host:
+            context_id = await _request(
+                host, folder, "workspace-write", SandboxMode.READ_ONLY
+            )
+            request = (await _requests(host, context_id, 1)).runs[0]
+            await admit_later_runs_under_another_configuration(host)
+        forget_request_flags(root, request)
+        if lost:
+            damage_run_configuration(root, request)
+
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app)
+            before = len(
+                runtime.services.runtime.resident_state(
+                    request.invocation.context_id
+                ).code_runs.settled
+            )
+            state = await wait_for_context_state(
+                runtime,
+                context_id=context_id,
+                predicate=lambda current: any(
+                    "settings of its request" in (item.detail or "")
+                    if lost
+                    else item.outcome is CodeRunOutcome.SUCCEEDED
+                    for item in current.code_runs.settled[before:]
+                ),
+                what="the code of the earlier request to end",
+            )
+            assert not (folder / "action.txt").exists()
+            if not lost:
+                assert state.code_runs.settled[-1].value_excerpt == "True"
+                return
+            told = await wait_for_context_state(
+                runtime,
+                context_id=context_id,
+                predicate=lambda current: any(
+                    run.phase is RunPhase.SUCCEEDED for run in current.runs[1:]
+                ),
+                what="the model to answer the end of that code",
+            )
+            assert {
+                run.configuration.settings.sandbox
+                for run in told.runs[1:]
+                if run.phase is RunPhase.SUCCEEDED
+            } == {SandboxMode.READ_ONLY}
+            asked = await post_directed_message(host, context_id, "Still there?")
+            replied = await wait_for_context_state(
+                runtime,
+                context_id=context_id,
+                predicate=lambda current: answered(current, asked),
+                what="the next message to be answered",
+            )
+            (later,) = (
+                run for run in replied.runs if run.invocation.input_message_id == asked
+            )
+            assert later.configuration.settings.sandbox is SandboxMode.WORKSPACE_WRITE
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["stored", "lost"])
+async def test_a_message_from_before_flags_were_recorded_still_arrives(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    """A child's message waits while the Host stops, and its Run states no flags."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    submit_held = ContextCommandAdmission.submit_held
+
+    async def not_yet(
+        self: ContextCommandAdmission,
+        context_id: ContextId,
+        command: Command,
+        *,
+        deadline: LocalDeadline,
+    ) -> AppendReceipt:
+        if command.name == RECEIVE_CONTEXT_MESSAGE:
+            raise ContextCommandRefused("The parent does not receive yet")
+        return await submit_held(self, context_id, command, deadline=deadline)
+
+    with DelegatedWorkInference(
+        *("Ready.",) * 40,
+        tasks={"count-the-ledger": 'await me.parent.send("The ledger changed")'},
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "Write the effect file",
+            execute_python_turn(
+                "Hand it over.",
+                "helper = await agents.create('Keep numbers')\n"
+                "await helper.delegate('count-' + 'the-ledger')\n"
+                "None",
+            ),
+        )
+        with monkeypatch.context() as patched:
+            patched.setattr(ContextCommandAdmission, "submit_held", not_yet)
+            async with open_lane_host(root) as host:
+                context_id = await _request(
+                    host, folder, "workspace-write", SandboxMode.READ_ONLY
+                )
+                await _settled(host, context_id, 1)
+                (child_id,) = (
+                    entry.intent.context_id
+                    for entry in host_server_state(
+                        host.app
+                    ).services.runtime.state.contexts.entries
+                    if str(entry.intent.parent_context_id) == context_id
+                )
+                child = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=str(child_id),
+                    predicate=lambda current: any(
+                        message.code_run_id is not None
+                        for message in current.communication.messages
+                    )
+                    and not current.code_runs.running
+                    and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                    what="the child to send its message",
+                )
+                (sent,) = (
+                    message.message_id
+                    for message in child.communication.messages
+                    if message.code_run_id is not None
+                )
+                await admit_later_runs_under_another_configuration(host)
+        for run in child.runs:
+            forget_request_flags(root, run)
+        if lost:
+            damage_run_configuration(root, child.runs[0])
+
+        async with open_lane_host(root) as host:
+            parent = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda current: any(
+                    message.message_id == sent
+                    for message in current.communication.messages
+                ),
+                what="the message to arrive",
+            )
+            (arrived,) = (
+                message
+                for message in parent.communication.messages
+                if message.message_id == sent
+            )
+            assert arrived.request_flags is not None
+            assert arrived.request_flags.sandbox is SandboxMode.READ_ONLY

@@ -11,6 +11,7 @@ running; its settlement later reaches the model through the Inbox.
 from __future__ import annotations
 
 import json
+import math
 from typing import Protocol
 
 import anyio
@@ -21,6 +22,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    provider_stop_marked,
+    wait_for_provider_stop,
+)
 from perdura.app.code_run_submission import CodeSubmissionReceipt, CodeSubmissionWriter
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.kernel.context.code_run_definitions import (
@@ -59,6 +65,28 @@ _SOURCE = RuntimeMessageSource(
 )
 
 
+async def _receive_until_stop(subscription: ContextLogAdvanceSubscription) -> None:
+    """Wait for the next commit, or end the inference with its Host."""
+
+    failures: list[Exception] = []
+
+    async def receive(scope: anyio.CancelScope) -> None:
+        try:
+            await subscription.receive()
+        except Exception as error:
+            failures.append(error)
+        scope.cancel()
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(receive, group.cancel_scope)
+        await wait_for_provider_stop(math.inf)
+        group.cancel_scope.cancel()
+    if failures:
+        raise failures[0]
+    if provider_stop_marked():
+        raise ProviderRequestStopped("The Host stopped while the code ran")
+
+
 class CodeRunStateAccess(Protocol):
     async def current(self, context_id: ContextId) -> ContextState: ...
 
@@ -78,6 +106,10 @@ async def await_code_result(
 
     Replaying a turn reads the same answer from the log: a settlement claimed
     inline, or a release that already moved the CodeRun to the background.
+
+    Raises:
+        ProviderRequestStopped: the Host stops. Its stop interrupts the code,
+            and the next start goes on with this inference.
     """
 
     if not receipt.awaited_inline:
@@ -94,7 +126,7 @@ async def await_code_result(
                 submission = state.code_runs.submission(code_run_id)
                 if submission is None or not submission.awaited_inline:
                     return None
-                await subscription.receive()
+                await _receive_until_stop(subscription)
     finally:
         with anyio.CancelScope(shield=True):
             await subscription.aclose()

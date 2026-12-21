@@ -76,11 +76,10 @@ class ContextTransportPreparation:
         self._coordinator.require_held()
         owner = self._owner(state, target)
         if isinstance(target, EmailDeliveryTarget):
-            await self._configurations.prepare_configuration(
-                self._configurations.run_configuration(
-                    state.run(target.route.execution.run_id)
-                )
+            configuration = await self._configurations.run_configuration(
+                state.run(target.route.execution.run_id)
             )
+            await self._configurations.prepare_configuration(configuration)
             return
         if owner is not None and owner.scope is OwnerScopeKind.CONTEXT:
             context_id = ContextId(owner.owner_id)
@@ -105,7 +104,7 @@ class ContextTransportPreparation:
             raise ValueError("Delivery policy requires its exact Context and target")
         owner = self._owner(state, target)
         if isinstance(target, EmailDeliveryTarget):
-            configuration = self._configurations.run_configuration(
+            configuration = self._configurations.resident_run_configuration(
                 state.run(target.route.execution.run_id)
             )
             return self._configurations.runtime_for(

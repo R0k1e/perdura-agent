@@ -284,6 +284,7 @@ async def compose_context_owners(
         materializer=context_packages,
         security=runtime.host_security,
         security_stamp=lambda: runtime.state.settings,
+        read_run=contexts.read_run,
         settled_run=lambda run: settled_run_configuration(
             run, registry=registry, catalog=runtime.state.plugins
         ),
@@ -547,6 +548,7 @@ def compose_context_execution_services(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
             inference_diagnostic=inference_diagnostic,
+            read_run=contexts.read_run,
         ),
         runtime=context_access,
         provisioning=provisioner,
