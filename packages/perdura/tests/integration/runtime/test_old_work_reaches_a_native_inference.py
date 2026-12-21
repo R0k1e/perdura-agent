@@ -27,7 +27,6 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mock_provider import execute_python_completion
-from helpers.native_active_run import start_native_run
 from helpers.queued_inference import (
     QueuedInferenceServer,
     code_tool_turn,
@@ -109,6 +108,8 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
+from perdura.kernel.execution.opening_brief import opening_brief_message_ids
+from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -126,9 +127,10 @@ from perdura.kernel.run.commands import (
     RecordStepExit,
     RunContinue,
     RunReturn,
+    StartRun,
     StartStep,
 )
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_STEP
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_RUN, START_STEP
 from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -262,12 +264,26 @@ async def _historical_run(
             queued = await runtime.snapshot(owner)
             run = queued.runs[-1]
             assert run.phase is RunPhase.QUEUED
-            step_id = await start_native_run(
-                runtime,
+            run_id = run.invocation.run_id
+            command_id = CommandId(f"{run_id}:historical-start")
+            await runtime.commands.submit(
                 owner,
-                run.invocation.run_id,
-                started_at=float(runtime.command_time()),
+                Command(
+                    command_id=command_id,
+                    name=START_RUN,
+                    data=StartRun(
+                        context_id=owner,
+                        run_id=run_id,
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=runtime.command_time(),
+                        source=_SOURCE,
+                        opening_facts=RunOpeningFacts(),
+                        opening_brief_message_ids=opening_brief_message_ids(command_id),
+                    ),
+                ),
+                deadline=actor_test_deadline(),
             )
+            step_id = await _next_recorded_step(runtime, owner, run_id)
             seeded = await runtime.snapshot(owner)
             active = seeded.active_step(run.invocation.run_id)
             assert active is not None and active.step_id == step_id
