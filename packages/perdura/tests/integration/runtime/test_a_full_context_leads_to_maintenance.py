@@ -301,3 +301,15 @@ async def test_a_message_sent_while_the_context_fills_is_answered(
         # It arrived while the inference that ran full was still writing.
         assert server.paused_at_kind == "chapter"
         assert server.kinds.index("maintenance") > 2
+
+
+async def test_a_message_waiting_behind_a_full_context_is_read_with_its_text(
+    tmp_path: Path,
+) -> None:
+    # Maintenance never trims, so the tail stays over budget and the message
+    # is older than the chapters written after it arrived.
+    with _Writer(chapters=8, output=3900) as server:
+        server.pause_at = 2
+        server.refuse_maintenance = True
+        await _write_chapters(tmp_path, server, window=_WINDOW, late="Thank you so far")
+        assert server.kinds.count("message") == 1, server.kinds

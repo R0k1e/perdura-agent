@@ -62,11 +62,11 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
 from perdura.abi.plugin.shell_runtime import (
+    AgentShellLaunchOwner,
     ShellCancelOutcome,
     ShellLaunchOwner,
     ShellReleaseFence,
     ShellRunningAs,
-    StepShellLaunchOwner,
 )
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
@@ -277,7 +277,7 @@ class _ExternalShellFactory:
         del shared_dir, process_boundary, sandbox_profile
         del process_registry, network_egress
         del task_session_controlled_routes, start_cwd
-        assert isinstance(owner, StepShellLaunchOwner)
+        assert isinstance(owner, AgentShellLaunchOwner)
         self.opened.append((context_id, owner.run_id))
         return _ExternalShellSession(
             workdir, self.closed, settle_invocations=self.settle_invocations

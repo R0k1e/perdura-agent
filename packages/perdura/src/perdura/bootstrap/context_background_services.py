@@ -86,6 +86,7 @@ def compose_context_observers(
     config: ConfigService,
     execution_deadline: Callable[[], LocalDeadline],
     execution: ContextExecutionSupervisor,
+    code_runtime: bool,
     plugin_library_runtime: ContextHostRuntime,
     schedule: DurableScheduleExecutor,
     delivery: DurableDeliveryExecutor,
@@ -106,6 +107,10 @@ def compose_context_observers(
     async def prepared_data_plane_declarations(
         run: RunRecord,
     ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
+        # Native inferences read resident instructions on every request;
+        # only Steps need default instruction watches.
+        if code_runtime:
+            return ()
         await context_configurations.prepare_configuration(run.configuration)
         return (
             *host_data_plane_declarations(memory_runtimes),

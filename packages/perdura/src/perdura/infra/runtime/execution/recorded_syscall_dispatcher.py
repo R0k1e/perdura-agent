@@ -104,7 +104,6 @@ from perdura.abi.plugin.events import (
     WEBHOOK_ENDPOINT_NOT_REGISTERED,
     FileWatchDirectoryMissing,
     WebhookEndpointNotRegistered,
-    registered_subscription_id,
 )
 from perdura.abi.plugin.hooks import (
     HookInput,
@@ -1069,12 +1068,10 @@ def no_secret_parameters(_syscall_name: str) -> tuple[str, ...]:
     return ()
 
 
-def _registered_subscription(name: str, operation_id: str) -> str | None:
-    """The subscription a call registers, which holds the Allow once it takes."""
+def _registers_subscription(name: str) -> bool:
+    """Whether a call registers a subscription, which records what it takes."""
 
-    if name != EventOperation.REGISTER.value:
-        return None
-    return str(registered_subscription_id(operation_id))
+    return name == EventOperation.REGISTER.value
 
 
 class RecordedSandboxSyscallDispatcher:
@@ -1258,9 +1255,7 @@ class RecordedSandboxSyscallDispatcher:
                 state.record.permission_goal_epoch,
                 workspace=state.workspace_grants,
                 step=str(request.step_id) if self._run_id is not None else None,
-                subscription=_registered_subscription(
-                    str(request.name), str(request.operation_id)
-                ),
+                registers_subscription=_registers_subscription(str(request.name)),
             ),
             actor_caller(
                 ActorCaller(
@@ -1537,9 +1532,8 @@ class RecordedSandboxSyscallDispatcher:
                 str(self._context_id),
                 state.record.permission_goal_epoch,
                 workspace=state.workspace_grants,
-                subscription=_registered_subscription(
-                    str(state.operations.require(operation_id).request.name),
-                    str(operation_id),
+                registers_subscription=_registers_subscription(
+                    str(state.operations.require(operation_id).request.name)
                 ),
             ):
                 await self._continue_pre_effect_locked(operation_id)
