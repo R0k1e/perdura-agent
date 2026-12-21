@@ -35,7 +35,10 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
-from perdura.kernel.execution.step_observation import step_observation_digest
+from perdura.kernel.execution.step_observation import (
+    code_observation_digest,
+    step_observation_digest,
+)
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
 from perdura.kernel.execution.step_write_receipt_assembly import step_changes_files
@@ -296,7 +299,7 @@ def code_run_observation_digest(
     ]
     observation: dict[str, object] = {
         "outcome": outcome,
-        "code": text_sha256(code),
+        "code": code_observation_digest(code),
         "inputs": inputs_digest,
         "requests": requests,
     }
