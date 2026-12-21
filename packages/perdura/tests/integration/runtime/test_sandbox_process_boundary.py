@@ -1368,9 +1368,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
         async def build_context(self, **kwargs: object) -> Never:
             raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
 
-    def unexpected_step(**kwargs: object) -> Never:
-        raise AssertionError(f"Code submission opened a Step runtime: {kwargs.keys()}")
-
     async def complete_inference(run: RunRecord) -> None:
         assert run.phase is RunPhase.SUCCEEDED
         assert not run.step_ids
@@ -1559,7 +1556,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             async with build_native_execution_supervisor(
                 contexts,
                 root,
-                unexpected_step,
                 complete_inference,
                 owner=owner,
                 code_runtime_factory=resident,
