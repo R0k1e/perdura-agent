@@ -19,6 +19,7 @@ from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -60,19 +61,23 @@ report = {
     "runtime_first": sys.path.index(runtime_root) < sys.path.index(context_root),
 }""",
 )
-_RETURN_THE_REPORT = execute_python_turn("Return the report.", "return report")
 
 
 @pytest.mark.anyio
 async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_empty_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     reports: list[object] = []
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_REPORT_THE_ENVIRONMENT, _RETURN_THE_REPORT) * 4,
+        (
+            _REPORT_THE_ENVIRONMENT,
+            execute_python_turn("Return the report.", return_expression("report")),
+        )
+        * 4,
     ) as inference:
         for host in range(2):
             async with open_test_http_client(store_root) as client:
@@ -114,6 +119,7 @@ answer = {"warning": installed["warning"], "version": pydantic.VERSION}""",
 async def test_an_installed_runtime_distribution_warns_and_the_runtime_module_stays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,
@@ -130,7 +136,7 @@ with zipfile.ZipFile("pydantic-0.0.1-py3-none-any.whl", "w") as wheel:
             ),
             _INSTALL_ANOTHER_PYDANTIC,
             _READ_PYDANTIC,
-            execute_python_turn("Return it.", "return answer"),
+            execute_python_turn("Return it.", return_expression("answer")),
         ),
     ):
         async with open_test_http_client(store_root) as client:
