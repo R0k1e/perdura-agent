@@ -19,6 +19,7 @@ from perdura.abi.notice.message import (
     MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
+    revalidate_replaced_nodes,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
@@ -91,6 +92,7 @@ from perdura.kernel.run.runtime_projection import (
     narrowest_flags,
 )
 from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -867,6 +869,23 @@ def test_active_inference_index_carries_exact_authority_between_state_versions(
     # historical admission supplied after the active one during upgrade.
     reopened = CodeRunState.model_validate(with_retained.model_dump())
     assert reopened.active_inference() == active
+    installed = revalidate_replaced_nodes(
+        with_retained,
+        previous=updated,
+        model_type=CodeRunState,
+        location="active-inference append",
+    )
+    assert installed.active_inference() == active
+    copied = installed.model_copy()
+    assert (
+        revalidate_replaced_nodes(
+            copied,
+            previous=installed,
+            model_type=CodeRunState,
+            location="active-inference unchanged",
+        ).active_inference()
+        == active
+    )
     terminal = narrow.lifecycle
     assert terminal is not None
     settled = with_retained.with_inference_lifecycle(
@@ -880,6 +899,49 @@ def test_active_inference_index_carries_exact_authority_between_state_versions(
     duplicate = wide.model_copy(update={"lifecycle": InferenceLifecycle()})
     with pytest.raises(ValueError, match="active Inference"):
         updated.with_inference_admission(duplicate)
-    damaged = CodeRunState(admissions=(queued, duplicate))
+    with pytest.raises(ValueError, match="active Inference"):
+        CodeRunState(admissions=(queued, duplicate))
+    damaged = CodeRunState.model_construct(admissions=(queued, duplicate))
     with pytest.raises(ValueError, match="active Inference"):
         damaged.active_inference()
+
+
+def test_actor_revalidation_carries_active_inference_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PERDURA_CROSS_CHECK_INCREMENTAL_STATE", raising=False)
+    narrow, wide = _native_state().code_runs.admissions
+    queued = narrow.model_copy(update={"lifecycle": InferenceLifecycle()})
+    owner = CodeRunState().with_inference_admission(queued)
+    retained = owner.with_inference_admission(wide)
+    assert retained.active_inference() is queued
+    rebuilds = 0
+    lookup = DerivedIndex.of
+
+    def counted(index, state, build):
+        def measured():
+            nonlocal rebuilds
+            if isinstance(state, CodeRunState):
+                rebuilds += 1
+            return build()
+
+        return lookup(index, state, measured)
+
+    monkeypatch.setattr(DerivedIndex, "of", counted)
+    installed = revalidate_replaced_nodes(
+        retained,
+        previous=owner,
+        model_type=CodeRunState,
+        location="Actor installed native inference state",
+    )
+    assert installed.active_inference() == queued
+    assert rebuilds == 0
+    copied = installed.model_copy(update={"uses_stored_goal_revision": True})
+    advanced = revalidate_replaced_nodes(
+        copied,
+        previous=installed,
+        model_type=CodeRunState,
+        location="Actor unchanged native inference state",
+    )
+    assert advanced.active_inference() == queued
+    assert rebuilds == 0

@@ -51,6 +51,7 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+from perdura.primitive.identity_span import IdentitySpan
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import (
     AliasChoices,
@@ -734,6 +735,50 @@ class CodeRunState(BaseModel):
         if len(active) > 1:
             raise ValueError("A Context owns at most one active Inference")
         return active
+
+    @model_validator(mode="after")
+    def _require_unique_active_inference(self) -> Self:
+        self.active_inference()
+        return self
+
+    @classmethod
+    def admit_change(
+        cls,
+        *,
+        previous: BaseModel,
+        candidate: BaseModel,
+        fields: Mapping[str, object],
+        spans: Mapping[str, IdentitySpan],
+    ) -> CodeRunState | None:
+        """Carry active ownership through the Actor's validated changed span."""
+        if not isinstance(previous, cls):
+            return None
+        admitted = cls.model_construct(set(fields), **fields)
+        prior = previous.active_inference()
+        span = spans.get("admissions")
+        active = () if prior is None else (prior,)
+        if span is None:
+            if admitted.admissions is not previous.admissions:
+                return None
+        else:
+            leaving = previous.admissions[span.start : span.previous_stop]
+            arriving = admitted.admissions[span.start : span.resulting_stop]
+            retained = tuple(
+                item
+                for item in active
+                if all(item is not removed for removed in leaving)
+            )
+            introduced = tuple(
+                item
+                for item in arriving
+                if item.lifecycle is not None
+                and item.lifecycle.phase is InferencePhase.QUEUED
+            )
+            active = (*retained, *introduced)
+            if len(active) > 1:
+                # The whole validator supplies the same structured refusal.
+                return None
+        return admitted._remember_active(active)
 
     def active_inference(self) -> InferenceAdmission | None:
         active = _ACTIVE_INFERENCE.of(self, self._build_active_inference_index)
