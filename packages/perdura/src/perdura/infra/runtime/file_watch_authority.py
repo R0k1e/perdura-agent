@@ -104,11 +104,19 @@ type _SelectionInputs = tuple[
         ContextId,
         RunId,
         ResolvedContext,
+        ResolvedContext,
         CurrentFilePolicy,
         ContextFilesystemProjection,
     ],
     tuple[DataPlaneContentRoot, ...],
     tuple[ContextDirectoryEntry, ...],
+]
+
+type _ObservationInputs = tuple[
+    ContextState,
+    ResolvedContext,
+    CurrentFilePolicy,
+    tuple[EventSubscriptionRecord, ...],
 ]
 
 
@@ -782,6 +790,72 @@ class FileWatchAuthority:
             compiled.profiles.append((inputs, profile))
         return profile
 
+    @staticmethod
+    def _active_watch_records(
+        state: ContextState, records: tuple[EventSubscriptionRecord, ...]
+    ) -> tuple[EventSubscriptionRecord, ...]:
+        selected: list[EventSubscriptionRecord] = []
+        for record in records:
+            actual = state.events.get(record.subscription.subscription_id)
+            if (
+                actual is not None
+                and actual.status is EventSubscriptionStatus.ACTIVE
+                and actual.subscription.owner_context_id == state.record.context_id
+                and actual.subscription == record.subscription
+                and record.subscription.filesystem_source is not None
+            ):
+                selected.append(record)
+        return tuple(selected)
+
+    @asynccontextmanager
+    async def _observation_inputs(
+        self,
+        context_id: ContextId,
+        records: tuple[EventSubscriptionRecord, ...] | None = None,
+    ) -> AsyncIterator[_ObservationInputs | None]:
+        """Hold current watch authority, preparing missing Plugin views outside it.
+
+        The observer's lifetime owns preparation. A close must be able to
+        commit and cancel that lifetime even while preparation is blocked.
+        Once preparation completes, re-read the actual configuration, policy
+        and subscriptions before retaining or reading any filesystem source.
+        """
+
+        for attempt in range(3):
+            async with self.coordinator.hold():
+                try:
+                    current = await self.contexts.current(context_id)
+                except (OSError, ValueError):
+                    yield None
+                    return
+                active = (
+                    ()
+                    if records is None
+                    else self._active_watch_records(current, records)
+                )
+                if records is not None and not active:
+                    yield None
+                    return
+                try:
+                    policy = await self.configurations.runtime_file_policy(current)
+                    configuration = await self.configurations.read_configuration_held(
+                        current
+                    )
+                except (OSError, ValueError):
+                    yield None
+                    return
+                if self.configurations.materialized_runtime(configuration) is not None:
+                    yield current, configuration, policy, active
+                    return
+            if attempt == 2:
+                break
+            try:
+                await self.configurations.prepare_configuration(configuration)
+            except (OSError, ValueError):
+                yield None
+                return
+        yield None
+
     @contextmanager
     def compilation_pass(self) -> Iterator[None]:
         """Derive each watch storage profile and runtime source once per pass.
@@ -1006,9 +1080,11 @@ class FileWatchAuthority:
     ) -> dict[DataPlaneContentRoot, FilesystemWatchSource]:
         if not roots:
             return {}
-        async with self.coordinator.hold():
+        async with self._observation_inputs(context_id) as observation:
+            if observation is None:
+                return {}
+            state, configuration, policy, _ = observation
             try:
-                state = await self.contexts.current(context_id)
                 run = state.run(run_id)
                 projection = await self.filesystems.projection_held(run)
                 sources = FilesystemSourceRegistry(
@@ -1017,10 +1093,16 @@ class FileWatchAuthority:
                         LOCAL_INSTANCE_ID, resolve=Path.resolve
                     ),
                 )
-                policy = await self.configurations.runtime_file_policy(state)
                 compiled = _current_pass()
                 inputs: _SelectionInputs = (
-                    (context_id, run_id, run.configuration, policy, projection),
+                    (
+                        context_id,
+                        run_id,
+                        run.configuration,
+                        configuration,
+                        policy,
+                        projection,
+                    ),
                     roots,
                     self.instance().contexts.entries,
                 )
@@ -1030,7 +1112,7 @@ class FileWatchAuthority:
                             return dict(chosen)
                 storage_profile = await self._storage_profile(
                     state,
-                    await self.configurations.configuration_for_held(state),
+                    configuration,
                     projection,
                     with_run_security(
                         policy,
@@ -1153,41 +1235,21 @@ class FileWatchAuthority:
     async def hold_many(
         self, state: ContextState, records: tuple[EventSubscriptionRecord, ...]
     ) -> AsyncIterator[dict[SubscriptionId, AuthorizedFileWatchSource]]:
-        async with self.coordinator.hold():
-            current = await self.contexts.current(state.record.context_id)
-            policy: CurrentFilePolicy | None = None
-            configuration: ResolvedContext | None = None
+        async with self._observation_inputs(
+            state.record.context_id, records
+        ) as observation:
+            if observation is None:
+                yield {}
+                return
+            current, configuration, policy, active = observation
             # A watch code registered reads the Context's folders; one a Run
             # registered reads that Run's, which include its own workdir.
             projections: dict[RunId | None, ContextFilesystemProjection] = {}
             selected: dict[SubscriptionId, _AuthorizedWatch] = {}
             try:
-                for record in records:
+                for record in active:
                     subscription_id = record.subscription.subscription_id
-                    actual = current.events.get(subscription_id)
-                    if (
-                        actual is None
-                        or actual.status is not EventSubscriptionStatus.ACTIVE
-                        or actual.subscription.owner_context_id
-                        != current.record.context_id
-                        or actual.subscription != record.subscription
-                        or record.subscription.filesystem_source is None
-                    ):
-                        continue
                     try:
-                        # A close can reach an observer before its lifetime
-                        # ends. No file authority is needed for an empty pass,
-                        # and a refused lineage makes this watch unavailable.
-                        if policy is None:
-                            policy = await self.configurations.runtime_file_policy(
-                                current
-                            )
-                        if configuration is None:
-                            configuration = (
-                                await self.configurations.configuration_for_held(
-                                    current
-                                )
-                            )
                         run_id = record.subscription.registered_by_run_id
                         if run_id not in projections:
                             projections[run_id] = (
