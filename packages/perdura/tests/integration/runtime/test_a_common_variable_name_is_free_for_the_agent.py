@@ -82,16 +82,8 @@ async def test_common_variable_names_are_free_and_the_renamed_surfaces_work(
         "code_runs": [(code_run.outcome, code_run.traceback) for code_run in settled],
         "refused_observations": lane_inference.refused_observations,
     }
-    turns = [
-        (turn.turn, turn.finish_reason, turn.code_run_id)
-        for turn in run.state.code_runs.turns
-    ]
     for code_run in settled:
-        assert code_run.outcome is CodeRunOutcome.SUCCEEDED, {
-            "code_run": (code_run.outcome, code_run.traceback),
-            "turns": turns,
-            "refused_observations": lane_inference.refused_observations,
-        }
+        assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
     report = json_object(run.output, context="agent names run output")
     assert report == {
         "variables": ["an image", {"kind": "mapping"}, ["state"]],

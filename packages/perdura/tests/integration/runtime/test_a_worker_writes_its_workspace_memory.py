@@ -67,7 +67,6 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
         opening = r"{\"opening\": {\"message_id\""
         text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
         inference.answer_when(text_input + activation_text + r"\"", child_turn)
-        inference.answer_when(text_input + read_text + r"\"", parent_read_turn)
         inference.answer_when(opening, parent_turn)
         inference.answer_when(opening, "Ready for the Workspace's request.")
         async with open_lane_host(store_root) as host:
@@ -116,6 +115,7 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
             written = worker.output
             assert isinstance(written, dict), worker
             assert written["worker"] == worker_id != workspace_id.root
+            inference.enqueue_response(parent_read_turn)
             await converse(host, workspace_id.root, read_text)
             read = await wait_for_store_outcome(
                 store_root, ContextId(workspace_id.root)
