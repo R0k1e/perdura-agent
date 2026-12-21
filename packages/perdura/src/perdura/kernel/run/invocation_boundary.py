@@ -20,6 +20,7 @@ from perdura.kernel.execution.invocation_boundary import (
     InvocationTrigger,
     InvocationTriggerKind,
 )
+from perdura.kernel.execution.operation_history_index import recorded_model_id
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
 
@@ -62,7 +63,7 @@ def previous_conversation_model(state: ContextState) -> str | None:
         return (
             None
             if previous_step is None
-            else _retained_model(state.run(previous_step.run_id))
+            else _retained_step_model(state, previous_step)
         )
     if previous_step is not None:
         step_position = state.run_position(previous_step.run_id)
@@ -70,8 +71,19 @@ def previous_conversation_model(state: ContextState) -> str | None:
         if step_position is None or turn_position is None:
             raise ValueError("Conversation model evidence names an absent Run")
         if step_position > turn_position:
-            return _retained_model(state.run(previous_step.run_id))
+            return _retained_step_model(state, previous_step)
     return previous_turn.model_id or _retained_model(state.run(previous_turn.run_id))
+
+
+def _retained_step_model(state: ContextState, step: StepProjection) -> str | None:
+    # The latest Step's indexed inference request records the selected model
+    # even when the former Run's default configuration is still unread.
+    decision = state.operations.decision_of(step.step_id)
+    if decision is not None:
+        model = recorded_model_id(decision)
+        if model is not None:
+            return model
+    return _retained_model(state.run(step.run_id))
 
 
 def _retained_model(run: RunRecord) -> str | None:
@@ -82,7 +94,7 @@ def _retained_model(run: RunRecord) -> str | None:
         run.configuration, UnreadRunConfiguration
     ):
         return None
-    return run.effective_model_id
+    return _known_model(run)
 
 
 def _known_model(run: RunRecord) -> str | None:
