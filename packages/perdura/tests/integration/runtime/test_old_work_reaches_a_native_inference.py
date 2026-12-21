@@ -1,7 +1,7 @@
 """An Agent whose work was done in Steps goes on with it in native inferences.
 
-Each test lets a Host work in Steps, stops it in one state, and opens the same
-store on the CodeRun path with a scripted endpoint that keeps what it receives.
+Each test seeds the committed records produced by an older Host, and reopens
+the store on the native CodeRun path with a scripted endpoint.
 """
 
 from __future__ import annotations
@@ -26,11 +26,11 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.mock_provider import execute_python_completion
 from helpers.native_active_run import start_native_run
 from helpers.queued_inference import (
     QueuedInferenceServer,
     code_tool_turn,
-    execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -39,15 +39,38 @@ from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    OperationRecord,
+    StepOperationOrigin,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+)
 from perdura.abi.json import is_string_object_dict
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    AgentPromptWindowPolicy,
+    TimezonePolicy,
+)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.bootstrap.application_host import ShutdownClock
+from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest, InteractionIntent
+from perdura.abi.plugin.permission import (
+    ExecutionEnvironmentBoundary,
+    ExecutionEnvironmentPermissionObject,
+    PermissionLevel,
+    PermissionRequest,
+    PermissionRequirement,
+)
 from perdura.infra.persistence.context.layout import (
+    context_shared_root,
     context_store_path,
     context_store_root,
 )
@@ -55,7 +78,28 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.interaction_commands import (
+    ADMIT_PERMISSION_APPROVAL,
+    AdmitPermissionApproval,
+)
+from perdura.kernel.communication.message_commands import PostCommunicationMessage
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    MessageContentKind,
+)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt import (
+    AGENT_PROMPT_CONTRACT_VERSION,
+    AgentPromptSnapshot,
+    ContextPrefix,
+)
+from perdura.kernel.execution.agent_prompt_segments import (
+    CurrentState,
+    FullStateReason,
+    StateSegmentForm,
+)
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -71,7 +115,9 @@ from perdura.kernel.execution.python_value import (
     PythonValueProducerKind,
     PythonValueSlot,
 )
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
+from perdura.kernel.execution.step_prompt_record import derive_step_prompt_record
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
@@ -90,12 +136,31 @@ from perdura.kernel.run.inbox_lane import (
     pending_lane_from,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_EXECUTION_STARTED,
+    RECORD_SYSCALL_REQUEST,
+    RECORD_SYSCALL_SUCCESS,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
+    RecordSyscallSuccess,
+)
+from perdura.kernel.syscall.step_decision_command import (
+    RECORD_STEP_DECISION_REQUEST,
+    RecordStepDecisionRequest,
+    digest_retained_input,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
+)
+from perdura.primitive.operation_identity import (
+    DECISION_OPERATION_ORDINAL,
+    FIRST_SANDBOX_OPERATION_ORDINAL,
+    derive_operation_id,
 )
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -349,60 +414,289 @@ async def _work_in_steps(
     return str(owner)
 
 
+async def _record_old_decision(
+    runtime: ContextHostRuntime,
+    owner: ContextId,
+    run_id: RunId,
+    step_id: StepId,
+    code: str,
+) -> None:
+    step = (await runtime.snapshot(owner)).step(step_id)
+    operation_id = OperationId(
+        derive_operation_id(
+            step_id=str(step_id), operation_ordinal=DECISION_OPERATION_ORDINAL
+        )
+    )
+    prompt = AgentPromptSnapshot(
+        context_prefix=ContextPrefix(),
+        current_state=CurrentState(
+            step_index=step.seq,
+            form=StateSegmentForm.FULL,
+            full_sections=(),
+            full_reason=FullStateReason.NO_ANCHOR,
+        ),
+        definition_change_pending=False,
+        observation_is_call_result=False,
+        current_step_index=step.seq,
+        namespace_observation=AgentDataPlaneNamespaceObservation(
+            functions=(), handles=(), variables=(), variable_memory_total_bytes=0
+        ),
+        current_visible_messages=(),
+        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+            RetainedTurnWindow.unbounded(), replay_retained_calls=True
+        ),
+        dashboard_assembly=None,
+        contract_version=AGENT_PROMPT_CONTRACT_VERSION,
+        static_prompt_content="Execute the admitted request.",
+        retained_turns=(),
+        current_mailbox_content="Add up the ledger.",
+        current_inbox_message_ids=step.inbox_message_ids,
+        timezone_policy=TimezonePolicy(),
+    )
+    command_id = CommandId(f"{step_id}:decision")
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=RECORD_STEP_DECISION_REQUEST,
+            data=RecordStepDecisionRequest(
+                operation_id=operation_id,
+                context_id=owner,
+                run_id=run_id,
+                origin=StepOperationOrigin(step_id=step_id),
+                request=SyscallRequest(
+                    name=MODEL_INFER_SYSCALL,
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments={},
+                ),
+                retained_input_sha256=digest_retained_input(
+                    prompt.model_dump(mode="json")
+                ),
+                prompt=derive_step_prompt_record(prompt, step_id=step_id),
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+                deadline_at=None,
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    await _record_started(runtime, owner, operation_id)
+    await _record_success(
+        runtime,
+        owner,
+        operation_id,
+        SyscallResult(
+            value=execute_python_completion("Long work.", code).model_dump(mode="json")
+        ),
+    )
+
+
+async def _record_started(
+    runtime: ContextHostRuntime, owner: ContextId, operation_id: OperationId
+) -> None:
+    command_id = CommandId(f"{operation_id}:started")
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=RECORD_SYSCALL_EXECUTION_STARTED,
+            data=RecordSyscallExecutionStarted(
+                operation_id=operation_id,
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+
+
+async def _record_success(
+    runtime: ContextHostRuntime,
+    owner: ContextId,
+    operation_id: OperationId,
+    result: SyscallResult,
+) -> None:
+    command_id = CommandId(f"{operation_id}:succeeded")
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=RECORD_SYSCALL_SUCCESS,
+            data=RecordSyscallSuccess(
+                operation_id=operation_id,
+                result=result,
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+
+
+async def _record_old_effect(
+    runtime: ContextHostRuntime,
+    owner: ContextId,
+    run_id: RunId,
+    step_id: StepId,
+    *,
+    external: bool,
+    awaiting: bool = False,
+) -> OperationId:
+    operation_id = OperationId(
+        derive_operation_id(
+            step_id=str(step_id), operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL
+        )
+    )
+    command_id = CommandId(f"{operation_id}:requested")
+    mark = context_shared_root(runtime.instance_root, owner) / "mark"
+    name = "shell.external" if external else "file.write"
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=RECORD_SYSCALL_REQUEST,
+            data=RecordSyscallRequest(
+                operation_id=operation_id,
+                context_id=owner,
+                run_id=run_id,
+                origin=StepOperationOrigin(step_id=step_id),
+                request=SyscallRequest(
+                    name=SyscallName(name),
+                    tool_name=name if external else None,
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments={"path": str(mark)},
+                ),
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+                deadline_at=None,
+                host_handle_source_operation_id=None,
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    if awaiting:
+        return operation_id
+    await _record_started(runtime, owner, operation_id)
+    # The old Step already made this effect; only its record is carried on.
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text("x")
+    if not external:
+        await _record_success(runtime, owner, operation_id, SyscallResult(value=None))
+    return operation_id
+
+
+async def _record_approval_wait(
+    runtime: ContextHostRuntime,
+    owner: ContextId,
+    run_id: RunId,
+    operation_id: OperationId,
+) -> None:
+    state = await runtime.snapshot(owner)
+    command_id = CommandId(f"{operation_id}:approval")
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=ADMIT_PERMISSION_APPROVAL,
+            data=AdmitPermissionApproval(
+                context_id=owner,
+                operation_id=operation_id,
+                authorization_message_id=derive_message_id(command_id, 1),
+                post=PostCommunicationMessage(
+                    channel_id=operator_channel_id(owner),
+                    sender_endpoint_id=context_endpoint_id(owner),
+                    content=InteractionRequestContent(
+                        kind=MessageContentKind.INTERACTION_REQUEST,
+                        context_id=owner,
+                        run_id=run_id,
+                        request=ApprovalRequest(
+                            intent=InteractionIntent.APPROVAL,
+                            goal_epoch=state.record.permission_goal_epoch,
+                            permissions=(
+                                PermissionRequest(
+                                    reason="Mark the ledger.",
+                                    requirements=(
+                                        PermissionRequirement(
+                                            object=ExecutionEnvironmentPermissionObject(
+                                                instance_id=LOCAL_INSTANCE_ID,
+                                                context_id=owner,
+                                                boundary=ExecutionEnvironmentBoundary.HOST,
+                                                principal_identity="recorded-host",
+                                            ),
+                                            level=PermissionLevel.READ_WRITE,
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                    attachments=(),
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=runtime.command_time(),
+                    reply_to=None,
+                    origin=None,
+                ),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+
+
 def _hold_while_code_runs(root: Path, connection: Connection, cut: str) -> None:
-    """Run one Step's code, send its control if the cut names one, and hold."""
+    """Kill the Host with a committed old interrupted Step and its effect."""
 
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-        turn = execute_python_turn("Long work.", _CUTS[cut])
         if cut == "last":
             write_runtime_overlay(
                 root, {"step_execution": {"max_system_recovery_restarts": 0}}
             )
-        async with scripted_inference(root, monkeypatch, (turn,)):
-            async with open_lane_host(root) as host:
-                await _allow_host_commands(host)
-                context_id = await permitted_personal_context(host)
-                await post_directed_message(host, context_id, "Add up the ledger.")
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    while not _marks(root):
-                        await anyio.sleep(0.05)
-                if cut in {"pause", "cancel"}:
-                    await _control(host, context_id, cut, revision=0)
-                    await _reached(
-                        host,
-                        context_id,
-                        lambda state: state.runs[0].phase is not RunPhase.RUNNING,
-                        "the control to reach the Run",
-                    )
-                hold_host_at_cut(connection, context_id.encode())
+        async with _historical_run(root, monkeypatch) as (
+            host,
+            runtime,
+            owner,
+            run_id,
+            step_id,
+        ):
+            await _record_old_decision(runtime, owner, run_id, step_id, _CUTS[cut])
+            await _record_old_effect(
+                runtime, owner, run_id, step_id, external=cut == "effect"
+            )
+            if cut in {"pause", "cancel"}:
+                await _control(host, str(owner), cut, revision=0)
+                await _reached(
+                    host,
+                    str(owner),
+                    lambda state: state.run(run_id).phase is not RunPhase.RUNNING,
+                    "the control to reach the Run",
+                )
+            hold_host_at_cut(connection, str(owner).encode())
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         asyncio.run(run(monkeypatch))
 
 
 def _hold_while_approval_waits(root: Path, connection: Connection, cut: str) -> None:
-    """Hold while a command outside the sandbox waits to be approved."""
-
+    """Kill the Host while a recorded old effect awaits a real approval card."""
     del cut
 
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-        turn = execute_python_turn("Mark.", _EFFECT)
-        async with scripted_inference(root, monkeypatch, (turn,)):
-            async with open_lane_host(root) as host:
-                context_id = await permitted_personal_context(host)
-                await post_directed_message(host, context_id, "Add up the ledger.")
-                await _reached(
-                    host,
-                    context_id,
-                    lambda state: any(
-                        operation.authorization is not None
-                        for operation in state.unsettled_operations()
-                    ),
-                    "the command to await its approval",
-                )
-                hold_host_at_cut(connection, context_id.encode())
+        async with _historical_run(root, monkeypatch) as (
+            _,
+            runtime,
+            owner,
+            run_id,
+            step_id,
+        ):
+            await _record_old_decision(runtime, owner, run_id, step_id, _EFFECT)
+            operation_id = await _record_old_effect(
+                runtime, owner, run_id, step_id, external=True, awaiting=True
+            )
+            await _record_approval_wait(runtime, owner, run_id, operation_id)
+            state = await runtime.snapshot(owner)
+            operation = state.operations.require(operation_id)
+            assert operation.phase is OperationPhase.REQUEST_COMMITTED
+            assert operation.authorization is not None
+            hold_host_at_cut(connection, str(owner).encode())
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         asyncio.run(run(monkeypatch))
@@ -414,17 +708,6 @@ def _external_calls(state: ContextState) -> list[OperationRecord]:
         for operation in state.operations.operations
         if operation.request.tool_name == "shell.external"
     ]
-
-
-async def _allow_host_commands(host: LaneHost) -> None:
-    allowed = await host.http.patch(
-        "/ui-api/v1/settings/instance",
-        json={
-            "execution": {"always_allow": [{"kind": "shell-external", "target": "*"}]}
-        },
-        headers=headers("allow-host-commands", "allow-host-commands"),
-    )
-    assert allowed.status_code == 200, allowed.text
 
 
 async def _control(
@@ -522,7 +805,6 @@ async def test_the_first_native_request_holds_the_work_done_in_steps(
     )
     if sections == "absent":
         _forget_sections(store, context_id)
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 4) as inference:
         async with open_lane_host(store) as host:
             await converse(host, context_id, "What did you just do?")
@@ -558,7 +840,6 @@ async def test_a_first_request_the_host_stops_leaves_the_old_work_in_once(
         _SUMS_STEP,
         _REPLIES_STEP,
     )
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
         inference.hold_first_response()
         async with open_lane_host(store) as host:
@@ -581,7 +862,6 @@ async def test_old_work_joins_what_an_agent_already_wrote_natively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     edits = code_tool_turn(
         "Keep a note.",
         "me.context.tail.append({'kind': 'note', 'text': 'The ledger is blue.'})\nNone",
@@ -599,7 +879,6 @@ async def test_old_work_joins_what_an_agent_already_wrote_natively(
         _REPLIES_STEP,
         context_id=context_id,
     )
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 4) as inference:
         async with open_lane_host(store) as host:
             await converse(host, context_id, "What did you just do?")
@@ -625,7 +904,6 @@ async def test_a_call_awaiting_approval_ends_without_starting(
     store = tmp_path / "instance"
     killed = await kill_host_at_cut(_hold_while_approval_waits, store, "approval")
     context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -642,7 +920,6 @@ async def test_a_run_past_its_last_recovery_fails_for_good(
     store = tmp_path / "instance"
     killed = await kill_host_at_cut(_hold_while_code_runs, store, "last")
     context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             failed = await _settled(host, context_id)
@@ -661,7 +938,6 @@ async def test_interrupted_code_is_answered_without_running_again(
     store = tmp_path / "instance"
     killed = await kill_host_at_cut(_hold_while_code_runs, store, cut)
     context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -685,25 +961,25 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    shutdown = ShutdownClock()
-
-    async def release_on_stop() -> None:
-        await shutdown.provider_stop.wait()
-        (mark,) = store.rglob("mark")
-        mark.with_name("released").touch()
-
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    turn = execute_python_turn("First part.", _UNTIL_RELEASED)
-    async with scripted_inference(store, monkeypatch, (turn,)):
-        async with anyio.create_task_group() as stopping:
-            async with open_lane_host(store, shutdown_clock=shutdown) as host:
-                context_id = await permitted_personal_context(host)
-                await post_directed_message(host, context_id, "Add up the ledger.")
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    while not _marks(store):
-                        await anyio.sleep(0.05)
-                stopping.start_soon(release_on_stop)
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with _historical_run(store, monkeypatch) as (
+        _,
+        runtime,
+        owner,
+        run_id,
+        step_id,
+    ):
+        context_id = str(owner)
+        await _record_old_effect(runtime, owner, run_id, step_id, external=False)
+        await _record_turn_exit(
+            runtime,
+            owner,
+            run_id,
+            step_id,
+            _RecordedTurn("First part.", _UNTIL_RELEASED, "the first part is done\n"),
+        )
+        current = await runtime.snapshot(owner)
+        assert current.run(run_id).phase is RunPhase.RUNNING
+        assert current.active_step(run_id) is None
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -745,7 +1021,6 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
     store = tmp_path / "instance"
     killed = await kill_host_at_cut(_hold_while_code_runs, store, control)
     context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             stopped = await _reached(
