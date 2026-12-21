@@ -1,8 +1,8 @@
 """A message whose Run failed reads as failed, whatever later work does.
 
 A temporary Host with scripted inference lets the Run one message starts take
-one Step, holds its next model request and then refuses it, so the failure
-ends a later Step than the one that took the message in. A newer message's
+one CodeRun, holds its next model request and then refuses it, so the failure
+ends the inference after the CodeRun that took the message in. A newer message's
 Run is answered. The Dashboard's open channel event stream and its message
 read state, on each message's delivery, whether the Run that took it in failed
 for good.
@@ -28,8 +28,8 @@ from helpers.queued_inference import (
     ProviderRefusal,
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     configure_local_provider,
-    execute_python_turn,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -37,12 +37,13 @@ from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
 
-_LOOKS = execute_python_turn("Looking first.", 'print("looking")')
+_LOOKS = code_tool_turn("Looking first.", 'print("looking")')
 _REFUSED = ProviderRefusal(status=400, body={"error": {"message": "refused"}})
-_ANSWERS = execute_python_turn(
+_ANSWERS = code_tool_turn(
     "Answering.",
-    'request = [item for item in me.mailbox[me.step] if item.meta["authority"] == "user"][-1]\n'
-    'await request.reply("done")\nreturn',
+    "page = await me.dashboard.messages()\n"
+    'request = next(row for row in page["messages"] if row["data"].get("text") == "Then do this instead")\n'
+    'await me.get(request["message_id"]).reply("done")',
 )
 
 
@@ -89,8 +90,9 @@ def _message(page: dict[str, object], text: str) -> dict[str, object]:
 async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
-    with _HeldRefusal((_LOOKS, _REFUSED, _ANSWERS)) as inference:
+    with _HeldRefusal((_LOOKS, _REFUSED, _ANSWERS, "Done.")) as inference:
         try:
             await configure_local_provider(store_root, inference.port, monkeypatch)
             async with open_served_lane_host(store_root) as host:
@@ -137,7 +139,7 @@ async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
                         await anyio.to_thread.run_sync(
                             inference.refusal_requested.wait, abandon_on_cancel=True
                         )
-                        # The Step that took the message in has settled and
+                        # The CodeRun that took the message in has settled and
                         # its Run still works: the stream says it has not failed.
                         working = await streamed_until(
                             lambda item: item["message_id"] == message_id
@@ -148,7 +150,7 @@ async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
                         )
                         (failed_run,) = {run_id for run_id, _ in _deliveries(working)}
                         inference.refusal_released.set()
-                        # A later Step's failure ends the Run: the open stream
+                        # The next model request's failure ends the Run: the open stream
                         # restates the message with its Run failed.
                         await streamed_until(
                             lambda item: item["message_id"] == message_id
