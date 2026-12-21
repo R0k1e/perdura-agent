@@ -99,6 +99,11 @@ from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.execution.progress import (
+    code_run_observation_digest,
+    code_run_state_changed,
+    execution_progress,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -110,11 +115,6 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.no_progress import (
-    code_run_observation_digest,
-    code_run_state_changed,
-    step_progress,
-)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -1209,7 +1209,7 @@ def _settled_progress(
         inputs_digest=text_sha256(submission.inputs.model_dump_json()),
         operations=operations,
     )
-    return chain, step_progress(
+    return chain, execution_progress(
         new_input=False,
         state_changed=code_run_state_changed(
             succeeded=succeeded,
