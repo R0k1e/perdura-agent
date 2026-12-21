@@ -16,6 +16,7 @@ from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_runtime_config
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
+    UNSTREAMED_ROUTE,
     QueuedInferenceServer,
     execute_python_turn,
     is_setup_provider_test_request,
@@ -129,7 +130,7 @@ async def test_connection_probes_offer_the_captured_host_runtime_tool(
                 "model_id": "probe-model",
                 "model_name": _ORG_MODEL_NAME,
                 "protocol": "openai",
-                "api_base": f"http://127.0.0.1:{peer.port}/v1",
+                "api_base": f"http://127.0.0.1:{peer.port}{UNSTREAMED_ROUTE}/v1",
                 "api_key": "local-test-key",  # pragma: allowlist secret
                 "stream": False,
             }
@@ -139,7 +140,7 @@ async def test_connection_probes_offer_the_captured_host_runtime_tool(
                 headers=headers("probe-unsaved", "probe-unsaved"),
             )
             assert tested.status_code == 200, tested.text
-            assert tested.json()["ok"] is True
+            assert tested.json()["ok"] is True, tested.text
             assert tested.json()["output"] == "provider ready"
 
             saved = await host.http.post(
@@ -153,7 +154,7 @@ async def test_connection_probes_offer_the_captured_host_runtime_tool(
                 headers=headers("probe-complete", "probe-complete"),
             )
             assert completed.status_code == 200, completed.text
-            assert completed.json()["completed"] is True
+            assert completed.json()["completed"] is True, completed.text
 
         assert peer.request_count == 2
         for payload in peer.received_payloads:
