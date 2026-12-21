@@ -356,7 +356,11 @@ async def _admit(
                     run_id=RunId(identity),
                     operation_id=OperationId(identity),
                     recovery_of=recovery_of,
-                    wake_message_id=state.record.opened_message_id,
+                    wake_message_id=(
+                        state.record.opened_message_id
+                        if recovery_of is None
+                        else state.run(recovery_of).transition_message_id
+                    ),
                 ),
                 lineage=ContextLineage(nodes=(state.record,)),
                 configuration=resolve_context(ContextLineage(nodes=(state.record,))),
@@ -687,22 +691,19 @@ async def test_startup_recovers_interrupted_step_without_executing_history(
             contexts, tmp_path, completions, owner=_OWNER
         ) as execution:
             await execution.start(_OWNER)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while True:
-                    recovered = await contexts.snapshot(_OWNER)
-                    replacements = tuple(
-                        run
-                        for run in recovered.runs
-                        if run.invocation.recovery_of == RunId("run")
-                    )
-                    if replacements and replacements[0].phase is RunPhase.SUCCEEDED:
-                        break
-                    await anyio.sleep(0.01)
+            await _wait_for_run_phase(contexts, RunId("run"), RunPhase.FAILED)
+            # The application dispatcher admits the replacement. This unit owns
+            # its execution and reads the prior Run's committed input.
+            await _admit(contexts, "replacement", recovery_of=RunId("run"))
+            recovered = await _wait_for_run_phase(
+                contexts, RunId("replacement"), RunPhase.SUCCEEDED
+            )
         canonical = recovered.run(RunId("run"))
         assert canonical.phase is RunPhase.FAILED
         assert canonical.error is not None
         assert canonical.error.category is ErrorCategory.SANDBOX_FAILED
-        (replacement,) = replacements
+        replacement = recovered.run(RunId("replacement"))
+        assert replacement.system_recovery_restarts == 1
         assert (
             recovered.original_invocation(replacement).input_message_id
             == canonical.invocation.input_message_id
