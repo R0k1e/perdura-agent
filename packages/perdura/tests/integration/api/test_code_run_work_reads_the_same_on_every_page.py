@@ -57,7 +57,6 @@ async def _read(host: LaneHost, path: str) -> JsonObject:
 async def _reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[LaneHost, str, str]]:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -163,7 +162,6 @@ for title in ("Report the harvest", "Report the solstice"):
 async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -236,7 +234,6 @@ _ASK_FOR_NONE = "await me.dashboard.request_confirmation('Tea', 'Take a break?')
 async def test_a_card_makes_the_task_it_was_asked_for_wait_on_the_person(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

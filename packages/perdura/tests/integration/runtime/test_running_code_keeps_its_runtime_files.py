@@ -24,7 +24,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 async def test_another_cache_opener_leaves_the_files_of_a_live_code_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     cache_root = instance_cache_root(root)
     script = (

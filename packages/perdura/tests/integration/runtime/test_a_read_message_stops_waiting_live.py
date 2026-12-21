@@ -28,7 +28,6 @@ async def test_the_end_of_an_inference_is_streamed_to_the_message_it_read(
     store_root = tmp_path / "instance"
     with QueuedInferenceServer(("Nothing needs doing.",)) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with open_served_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
             channel = operator_channel_id(ContextId(context_id))

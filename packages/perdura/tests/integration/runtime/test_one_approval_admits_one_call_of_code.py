@@ -106,7 +106,6 @@ async def _transfers(
 async def test_one_approval_lets_one_of_two_code_runs_proceed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         async with scripted_inference(
             tmp_path,
@@ -171,7 +170,6 @@ async def test_one_approval_lets_one_of_two_code_runs_proceed(
 async def test_an_approved_download_starts_after_a_restart_ended_its_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         async with scripted_inference(
             tmp_path,
