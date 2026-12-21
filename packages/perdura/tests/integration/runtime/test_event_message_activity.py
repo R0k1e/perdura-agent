@@ -7,7 +7,11 @@ from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.infra.persistence.context.layout import context_workspace_root
@@ -28,7 +32,7 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
         "Subscribe to the Context workspace for a later input.",
         "subscription = await events.subscribe(\n"
         '    source=events.source.file.watch(["signal.txt"], changes=["created"]),\n'
-        ")\nreturn",
+        ")\n" + return_expression(),
     )
     async with scripted_inference(root, monkeypatch, (turn,)):
         async with open_lane_host(root) as host:

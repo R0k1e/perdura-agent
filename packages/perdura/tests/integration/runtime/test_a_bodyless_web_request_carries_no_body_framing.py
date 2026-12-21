@@ -17,6 +17,7 @@ from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -71,7 +72,8 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
                 _get_turn(origin),
                 execute_python_turn(
                     "Read the owned result.",
-                    'response = await got\nassert response["status_code"] == 200\nreturn True',
+                    'response = await got\nassert response["status_code"] == 200\n'
+                    + return_expression("True"),
                 ),
             )
         )
