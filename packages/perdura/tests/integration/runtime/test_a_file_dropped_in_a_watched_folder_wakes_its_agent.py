@@ -236,3 +236,74 @@ async def test_a_file_rewritten_in_place_while_the_agent_is_parked_wakes_it_once
 
     assert [_gist(item) for item in fired] == [("report.csv", "modified")]
     assert fire_count == 1
+
+
+@pytest.mark.parametrize("change", ["created", "modified"])
+async def test_a_native_file_watch_wakes_the_idle_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    if hasattr(select, "kqueue"):
+        monkeypatch.setattr(
+            "perdura.infra.runtime.event_source_binding.NativeNotifications",
+            LosingNativeNotifications,
+        )
+    folder = tmp_path / "Downloads"
+    folder.mkdir()
+    existing = folder / "report.csv"
+    existing.write_text("region,amount\nnorth,10\n", encoding="utf-8")
+    pattern = str(folder if change == "created" else existing)
+    subscribe = execute_python_turn(
+        "Watch the named folder.",
+        "await events.subscribe(\n"
+        f"    source=events.source.file.watch([{pattern!r}], changes=[{change!r}]),\n"
+        ")",
+    )
+    root = tmp_path / "instance"
+    async with scripted_inference(
+        root, monkeypatch, (subscribe, "Watching.")
+    ) as inference:
+        async with open_lane_host(root) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Watch the named folder for a change",
+                    spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("native-watched-folder"),
+            )
+            assert isinstance(created, Success), created
+            context_id = str(created.unwrap().context_id)
+            state = host_server_state(host.app)
+            registered = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: _watch(current) is not None
+                and bool(current.runs)
+                and current.runs[-1].settled_at is not None,
+                what="the native workspace to register its watch and become idle",
+            )
+            before = _watch(registered)
+            assert before is not None and before[1] == 0
+            inference.load(("The file changed.",))
+            if change == "created":
+                (folder / "sales.csv").write_text("new", encoding="utf-8")
+            else:
+                _rewrite_in_place(folder)
+            fired = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: (watch := _watch(current)) is not None
+                and watch[1] == 1
+                and any(
+                    record.last_fired_message_id is not None
+                    and any(
+                        run.invocation.wake_message_id == record.last_fired_message_id
+                        for run in current.runs
+                    )
+                    for record in current.events.subscriptions
+                ),
+                what="the file Event to wake the native workspace",
+            )
+            after = _watch(fired)
+            assert after is not None and after[0] == before[0]
+            assert after[1] == 1
