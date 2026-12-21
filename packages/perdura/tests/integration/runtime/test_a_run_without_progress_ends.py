@@ -491,7 +491,7 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
 
 
 _OPEN_WORK = "item = await work.create('inspect', done_when='the inspection is complete')\nawait item.start()"
-_READ_WORK = "item.state()['phase']"
+_READ_WORK = "(await item.state())['phase']"
 _COMPLETE_WORK = "await item.complete()"
 
 
