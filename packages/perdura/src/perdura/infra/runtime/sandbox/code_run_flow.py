@@ -52,13 +52,15 @@ from perdura.infra.runtime.sandbox.code_task_scope import (
     TaskOptions,
     bind_submitted_handles,
 )
-from perdura.infra.runtime.sandbox.exec_flow import (
+from perdura.infra.runtime.sandbox.deadline_stop import (
     LineTrackingInjector,
-    ToolMaps,
     make_track_line,
-    sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
+from perdura.infra.runtime.sandbox.function_provenance import (
+    ToolMaps,
+    sync_fn_registrations,
+)
 from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
