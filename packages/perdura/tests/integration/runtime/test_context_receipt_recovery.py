@@ -253,8 +253,12 @@ def _crash_between_fact_and_receipt(
 
 @pytest.mark.parametrize("cut", ["before-receipt", "native-before-receipt"])
 async def test_crash_cannot_publish_a_work_fact_without_its_receipt(
-    tmp_path: Path, cut: str
+    tmp_path: Path, cut: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if cut == "native-before-receipt":
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    else:
+        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
     instance = tmp_path / "instance"
     proposed = _ReceiptCut.model_validate_json(
         await kill_host_at_cut(_crash_between_fact_and_receipt, instance, cut)
