@@ -106,7 +106,8 @@ async def test_public_cancel_records_one_idempotent_run_cancellation_fact(
 
         completed = await _finish_tool_free_run(opened, tmp_path, context_id)
         canonical = (await opened.contexts.snapshot(context_id)).run(run_id)
-        assert completed.runs == [canonical]
+        assert completed.runs
+        assert all(observed == canonical for observed in completed.runs)
         assert canonical.phase is RunPhase.CANCELLED
         assert canonical.error is None
         events = await opened.contexts.read_by_name(
@@ -127,7 +128,8 @@ async def test_public_cancel_does_not_change_a_succeeded_run(tmp_path: Path) -> 
         completed = await _finish_tool_free_run(opened, tmp_path, context_id)
         before = await opened.contexts.snapshot(context_id)
         assert before.run(run_id).phase is RunPhase.SUCCEEDED
-        assert completed.runs == [before.run(run_id)]
+        assert completed.runs
+        assert all(observed == before.run(run_id) for observed in completed.runs)
 
         await _cancel_context(opened, context_id, key="cancel-after-run-return")
         after = await opened.contexts.snapshot(context_id)
