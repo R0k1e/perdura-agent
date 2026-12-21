@@ -121,6 +121,14 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         summary = item["summary"]
         assert isinstance(summary, dict)
         assert summary["code_run_count"] == 2
+        assert summary["active_seconds"] > 0
+        assert summary["input_tokens"] > 0
+        assert summary["output_tokens"] > 0
+        directory = await _read(host, f"contexts/{context}/receipts")
+        listed = {
+            row["work_item_id"]: row["summary"] for row in _rows(directory["items"])
+        }
+        assert listed[item_id] == summary
         (result,) = _rows(item["results"])
         assert [row["name"] for row in _rows(result["resources"])] == ["report.md"]
 
@@ -185,6 +193,7 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
                 )
                 shown = receipt["item"]
                 assert isinstance(shown, dict)
+                assert shown["summary"]["code_run_count"] == 1
                 (result,) = _rows(shown["results"])
                 assert result["title"] == item.goal
                 assert result["work_item_id"] == item.work_item_id
@@ -193,6 +202,8 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
             (harvest, harvest_file) = delivered["Report the harvest"]
             (solstice, solstice_file) = delivered["Report the solstice"]
             assert (harvest, solstice) == (1, 2)
+            whole = await _read(host, f"contexts/{context}/summary")
+            assert whole["code_run_count"] == 1
             digests = {
                 state.resources.require(resource_id).digest
                 for resource_id in (harvest_file, solstice_file)
