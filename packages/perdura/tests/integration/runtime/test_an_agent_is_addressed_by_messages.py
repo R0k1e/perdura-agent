@@ -639,8 +639,13 @@ async def test_a_parent_reads_child_setup_and_refreshes_frozen_evidence(
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(
-                "Creating continuing work and delegating the first setup.",
-                'child = await workspace.open("Keep the field log")\nsetup = await child.delegate("Initialize field log", done_when="Two files are available for review.")',
+                "Create the continuing workspace.",
+                'child = await workspace.open("Keep the field log")',
+            ),
+            "The field log workspace exists.",
+            code_tool_turn(
+                "Delegate the first setup.",
+                'setup = await child.delegate("Initialize field log", done_when="Two files are available for review.")',
             ),
             "Setup has been delegated.",
             code_tool_turn(
@@ -667,11 +672,36 @@ await me.dashboard.send(json.dumps({
         )
     ) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
-        inference.enqueue_for(
-            child_route,
-            code_tool_turn(
-                "Set up the child and submit the first self-work and delegated results.",
-                """setup_entry = next(row for row in me.context.state if row["kind"] == "work_item" and "Initialize field log" in row["text"])
+        inference.enqueue_for(child_route, "Ready for assigned work.")
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            parent_id = await permitted_personal_context(host)
+            await converse(host, parent_id, "Open the field log")
+            opened = await server.services.runtime.context_snapshot(
+                ContextId(parent_id)
+            )
+            assert opened.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                opened.code_runs.settled[0].traceback
+            )
+            (child_id,) = [
+                row["context_id"]
+                for row in _agent_directory(host)
+                if row["parent_context_id"] == parent_id
+            ]
+            opening = await wait_for_context_state(
+                server,
+                context_id=child_id,
+                predicate=lambda state: bool(state.runs)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the child's opening observation to settle before assigning work",
+            )
+            assert not opening.work.items
+            assert not opening.code_runs.records
+            inference.enqueue_for(
+                child_route,
+                code_tool_turn(
+                    "Set up the child and submit the first self-work and delegated results.",
+                    """setup_entry = next(row for row in me.context.state if row["kind"] == "work_item" and "Initialize field log" in row["text"])
 setup = me.get(setup_entry["sources"][0])
 timer = await events.subscribe(source=events.source.timer.every(86400.0, max_fires=3))
 ended = await events.subscribe(source=events.source.timer.every(172800.0, max_fires=3))
@@ -683,31 +713,14 @@ await result_item.start()
 (me.agentdir / "other.md").write_text("A separate result")
 first = await result_item.complete(title="Initial setup", files=[str(me.agentdir / "setup.md")])
 await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")])""",
-            ),
-        )
-        inference.enqueue_for(child_route, "The setup files are complete.")
-        async with open_lane_host(root) as host:
-            server = host_server_state(host.app)
-            parent_id = await permitted_personal_context(host)
-            await post_directed_message(host, parent_id, "Open the field log")
-            opened = await wait_for_context_state(
-                server,
-                context_id=parent_id,
-                predicate=lambda state: bool(state.code_runs.settled),
-                what="the parent's initial delegation CodeRun",
+                ),
             )
-            assert opened.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
-                opened.code_runs.settled[0].traceback
-            )
-            (child_id,) = [
-                row["context_id"]
-                for row in _agent_directory(host)
-                if row["parent_context_id"] == parent_id
-            ]
+            inference.enqueue_for(child_route, "The setup files are complete.")
+            await post_directed_message(host, parent_id, "Initialize the field log")
             child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: bool(state.runs)
+                predicate=lambda state: len(state.runs) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child to register its timer and submit setup",
             )
@@ -719,11 +732,11 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
             parent = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) == 2
+                predicate=lambda state: len(state.runs) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the parent to delegate and read precisely one setup result notification",
             )
-            assert len(parent.code_runs.settled) == 2
+            assert len(parent.code_runs.settled) == 3
             for code in parent.code_runs.settled:
                 assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                     code.traceback or code.detail
@@ -781,11 +794,11 @@ await me.dashboard.send("Updated setup observed")""",
             observed = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) == 4
+                predicate=lambda state: len(state.runs) == 5
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
-                what="exactly two delegation result notifications among the parent's four inferences",
+                what="exactly two delegation result notifications among the parent's five inferences",
             )
-            assert len(observed.code_runs.settled) == 4
+            assert len(observed.code_runs.settled) == 5
             assert all(
                 code.outcome is CodeRunOutcome.SUCCEEDED
                 for code in observed.code_runs.settled
@@ -795,7 +808,7 @@ await me.dashboard.send("Updated setup observed")""",
             revised = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(state.runs) == 2
+                predicate=lambda state: len(state.runs) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child to finish both delegated tasks",
             )
@@ -847,7 +860,7 @@ async def test_roles_share_catalog_admission_and_the_workspace_directory(
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(
-                "Opening work from Personal and delegating the workspace task.",
+                "Opening the Workspace from Personal.",
                 """catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 assert {'workspace.open', 'workspace.list'} <= names
@@ -858,8 +871,12 @@ assert hasattr(workspace.settings, 'configure')
 assert hasattr(workspace.secrets, 'store')
 child = await workspace.open('Coordinate shared-file work')
 assert not hasattr(child, 'settings')
-assert not hasattr(child, 'submit')
-coordination = await child.delegate('Coordinate the checks', done_when='The shared directory and role boundaries are verified.')""",
+assert not hasattr(child, 'submit')""",
+            ),
+            "The Workspace exists.",
+            code_tool_turn(
+                "Delegate the workspace task.",
+                "coordination = await child.delegate('Coordinate the checks', done_when='The shared directory and role boundaries are verified.')",
             ),
             "The workspace check is delegated.",
             code_tool_turn(
@@ -873,10 +890,8 @@ coordination = await child.delegate('Coordinate the checks', done_when='The shar
         inference.enqueue_for(
             workspace_route,
             code_tool_turn(
-                "Create a worker in the workspace and delegate its part.",
+                "Create a worker in the workspace.",
                 """from pathlib import Path
-entry = next(row for row in me.context.state if row['kind'] == 'work_item' and 'Coordinate the checks' in row['text'])
-coordination = me.get(entry['sources'][0])
 catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 expected = {'agents.create', 'events.subscribe', 'events.source.file.watch', 'shell.new_session'}
@@ -888,7 +903,16 @@ secret = await workspace.secrets.store('workspace_token', 'example-test-value')
 Path('shared.txt').write_text('workspace')
 child = await agents.create(f'Check the shared workspace {me.workspace}')
 assert not hasattr(child, 'configure')
-assert not hasattr(child, 'store_secret')
+assert not hasattr(child, 'store_secret')""",
+            ),
+        )
+        inference.enqueue_for(workspace_route, "The worker exists.")
+        inference.enqueue_for(
+            workspace_route,
+            code_tool_turn(
+                "Delegate the worker's part of the assignment.",
+                """entry = next(row for row in me.context.state if row['kind'] == 'work_item' and 'Coordinate the checks' in row['text'])
+coordination = me.get(entry['sources'][0])
 checks = await child.delegate('Check shared files', done_when='The shared files have been checked.', parent=coordination)""",
             ),
         )
@@ -904,6 +928,7 @@ await coordination.complete(title='Workspace check', files=[str(me.agentdir / 'w
             ),
         )
         inference.enqueue_for(workspace_route, "Workspace result delivered.")
+        inference.enqueue_for(worker_route, "Ready for assigned work.")
         inference.enqueue_for(
             worker_route,
             code_tool_turn(
@@ -931,15 +956,40 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             personal = await permitted_personal_context(host)
+            await converse(host, personal, "Open the Workspace to coordinate checks")
+            runtime = server.services.runtime
+            (workspace_id,) = [
+                entry.intent.context_id
+                for entry in runtime.state.contexts.entries
+                if entry.intent.parent_context_id == ContextId(personal)
+            ]
+            workspace_opening = await wait_for_context_state(
+                server,
+                context_id=str(workspace_id),
+                predicate=lambda state: bool(state.runs)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the Workspace's opening observation to create its worker",
+            )
+            assert not workspace_opening.work.items
+            (worker_id,) = runtime.state.contexts.descendant_context_ids(workspace_id)
+            worker_opening = await wait_for_context_state(
+                server,
+                context_id=str(worker_id),
+                predicate=lambda state: bool(state.runs)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the worker's opening observation to settle before assignment",
+            )
+            assert not worker_opening.work.items
+            assert not worker_opening.code_runs.records
             await post_directed_message(host, personal, "Check role boundaries")
             final = await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda state: len(state.runs) == 2
+                predicate=lambda state: len(state.runs) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Personal to observe precisely one delegated workspace result notification",
             )
-            assert len(final.code_runs.settled) == 2
+            assert len(final.code_runs.settled) == 3
             assert all(
                 code.outcome is CodeRunOutcome.SUCCEEDED
                 for code in final.code_runs.settled
@@ -958,24 +1008,24 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
             workspace_state = await wait_for_context_state(
                 server,
                 context_id=str(workspace_row["context_id"]),
-                predicate=lambda state: len(state.runs) == 2
+                predicate=lambda state: len(state.runs) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Workspace to observe precisely one delegated worker result notification",
             )
             worker = await wait_for_context_state(
                 server,
                 context_id=str(worker_row["context_id"]),
-                predicate=lambda state: len(state.runs) == 1
+                predicate=lambda state: len(state.runs) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="worker to deliver its delegated check",
             )
             assert len(workspace_state.inbox.frames_named(DELEGATION_SETTLED)) == 1
             assert not workspace_state.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
-            for state, count in ((workspace_state, 2), (worker, 1)):
+            for state, count in ((workspace_state, 3), (worker, 1)):
                 assert len(state.code_runs.settled) == count
                 assert all(
                     code.outcome is CodeRunOutcome.SUCCEEDED
                     for code in state.code_runs.settled
                 ), state.code_runs.settled
                 assert not state.steps
-            assert inference.request_count == 10
+            assert inference.request_count == 15
