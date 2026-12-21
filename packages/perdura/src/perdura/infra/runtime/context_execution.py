@@ -362,6 +362,14 @@ class ExecuteCodeRun(Protocol):
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]: ...
 
+    async def is_current(self, state: ContextState) -> bool:
+        """Whether a process started now would have the same Tools and time zone."""
+        ...
+
+    async def close_sessions(self) -> None:
+        """Close every shell, browser and MCP session the Context's code opened."""
+        ...
+
 
 class CodeRunRuntimeFactory(Protocol):
     def __call__(
@@ -1081,7 +1089,7 @@ class ContextRunLoop:
             return None
         if (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(input_id)
+            and not state.inbox.has_frame(state.inbox_id(input_id))
             and not state.is_opening_input(input_id)
         ):
             return None
@@ -2090,7 +2098,8 @@ class ContextRunLoop:
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
         changes or a CodeRun leaves it unusable, and is reclaimed after it has
-        run nothing for the configured idle period. Code never waits for code of
+        run nothing for the configured idle period, and the sessions its code
+        opened close with it then. Code never waits for code of
         a request with other flags. Beside narrower code it runs under the
         narrower flags. Beside wider code the Host and the process's file
         functions hold it to its own, while the process's OS sandbox stays the
@@ -2151,6 +2160,8 @@ class ContextRunLoop:
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
+                                    if idle.cancelled_caught:
+                                        await execute.close_sessions()
                                     await residency.aclose()
                                     execute = None
                                 continue
@@ -2225,8 +2236,11 @@ class ContextRunLoop:
                                 )
                                 or (
                                     not self._code_running
-                                    and file_policy.lineage.sandbox
-                                    is not process_policy.lineage.sandbox
+                                    and (
+                                        file_policy.lineage.sandbox
+                                        is not process_policy.lineage.sandbox
+                                        or not await execute.is_current(state)
+                                    )
                                 )
                             ):
                                 for active in tuple(self._code_running.values()):

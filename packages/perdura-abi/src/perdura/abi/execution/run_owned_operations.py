@@ -204,6 +204,10 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
 
     async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
 
+    def code_author(self) -> str:
+        """The Agent and the CodeRun a call of code acts for, for a person to read."""
+        ...
+
     def permission_revision(self) -> object:
         """What the Context permission decision reads, compared for equality.
 

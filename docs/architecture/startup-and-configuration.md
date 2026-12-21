@@ -49,6 +49,11 @@ supervisor ends. Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
 
+A command that asks who holds the Instance takes the lock as a reader for an
+instant. Readers never take each other for a holder. A Host that meets one
+waits for it, for at most five seconds, and is refused at once when another
+process owns the Instance.
+
 `perdura --instance <path> stop` requests a graceful stop from the selected
 Instance's live CLI supervisor. The supervisor holds a separate sidecar lock
 for its whole lifetime, including startup and restart backoff. The command

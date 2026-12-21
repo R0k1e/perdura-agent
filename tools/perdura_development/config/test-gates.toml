@@ -429,7 +429,6 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/event_source_binding.py",
   "packages/perdura/src/perdura/infra/runtime/execution/event_action_arguments.py",
   "packages/perdura/src/perdura/infra/runtime/execution/run_event_operations.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/run_webhook_network.py",
   "packages/perdura/src/perdura/infra/runtime/webhook_delivery_supervisor.py",
   "packages/perdura/src/perdura/kernel/context/events",
   "packages/perdura/src/perdura/kernel/context/scheduling",

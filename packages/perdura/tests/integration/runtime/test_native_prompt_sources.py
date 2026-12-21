@@ -9,6 +9,7 @@ file -- and reads it back from the request the next inference sent.
 import base64
 import io
 import json
+import re
 from ast import literal_eval
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -16,10 +17,15 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from helpers.builtin_plugins import builtin_registry
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    personal_context_id,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ProviderRefusal,
@@ -27,7 +33,7 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
-from perdura.app.plugin_host.code_run_tool_surface import CODE_RUN_OPERATIONS
+from mcp.server.fastmcp import FastMCP
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_workspace_root,
@@ -134,6 +140,10 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price" not in "".join(_last(inference))
+            state = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context)
+            )
+            assert not state.events.subscriptions
 
 
 async def test_an_active_skill_is_in_the_request(
@@ -186,39 +196,44 @@ def resolved(name):
             target = getattr(target, part)
     except (AttributeError, ImportError):
         return False
-    return callable(target)
+    return callable(target) and type(target).__name__ != "AbsentTool"
 
 names = json.loads((me.workspace / "names.json").read_text())
-[name for name in names["tools"] if resolved(name)]
+found = [name for name in names["tools"] if resolved(name)]
+(me.workspace / "found.json").write_text(json.dumps(found))
 """
 
-_REFUSED_OPERATIONS = """\
-from perdura.abi.execution.current_context import get_sandbox_ctx
-
-refused = []
-for name in names["operations"]:
+_EVERY_ACCOUNT = """\
+documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
+said = {}
+for name in ("suspend", "comms.email"):
+    first, *rest = name.split(".")
     try:
-        await get_sandbox_ctx().sys_call(name, {})
-    except PermissionError as error:
-        if "no CodeRun authority" in str(error):
-            refused.append(name)
-    except Exception:
-        pass
-refused
+        target = globals()[first]
+        for part in rest:
+            target = getattr(target, part)
+        target()
+    except Exception as error:
+        said[name] = str(error)
+(me.workspace / "asked.json").write_text(json.dumps([me.tools, documented, said]))
 """
 
 
 def _tool_names(system: str) -> list[str]:
-    """Every module-level call the catalog prints with its signature."""
+    """Every Tool of a module the catalog names, with or without its signature."""
 
-    catalog = system.partition("[Capabilities]\n")[2]
-    return [
-        line.strip().removeprefix("await ").partition("(")[0]
-        for line in catalog.splitlines()
-        if "(" in line
-        and "." in line.partition("(")[0]
-        and " " not in line.strip().removeprefix("await ").partition("(")[0]
-    ]
+    names: list[str] = []
+    module = ""
+    for line in system.partition("[Capabilities]\n")[2].splitlines():
+        row = line.strip()
+        call = row.removeprefix("await ").partition("(")[0]
+        if row.startswith("module "):
+            module = row.removeprefix("module ").partition(":")[0]
+        elif module and call.startswith(f"{module}."):
+            names.append(call)
+        elif module and re.fullmatch(r"[a-z_]+(, [a-z_]+)*", row):
+            names.extend(f"{module}.{name}" for name in row.split(", "))
+    return names
 
 
 async def test_the_catalog_names_exactly_what_code_can_call(
@@ -229,16 +244,12 @@ async def test_the_catalog_names_exactly_what_code_can_call(
             context = await personal_context_id(host)
             await converse(host, context, "Hello")
             system, _, _ = _last(inference)
-            registered = sorted(
-                tool.qualified_name
-                for tool in builtin_registry().iter_tool_specs()
-                if tool.module
-            )
+            tools = tuple(builtin_registry().iter_tool_specs())
+            registered = sorted(tool.qualified_name for tool in tools)
+            top_level = {tool.qualified_name for tool in tools if not tool.module}
             workspace = context_workspace_root(tmp_path, ContextId(context))
             (workspace / "names.json").write_text(
-                json.dumps(
-                    {"tools": registered, "operations": sorted(CODE_RUN_OPERATIONS)}
-                ),
+                json.dumps({"tools": registered}),
                 encoding="utf-8",
             )
 
@@ -248,19 +259,22 @@ async def test_the_catalog_names_exactly_what_code_can_call(
                     "Found.",
                 )
             )
-            found = _value(await _run_code(host, context, "Find them"))
-            assert found == sorted(_tool_names(system))
+            await _run_code(host, context, "Find them")
+            found = json.loads((workspace / "found.json").read_text())
+            assert sorted(set(found) - top_level) == sorted(_tool_names(system))
 
             inference.load(
-                (
-                    code_tool_turn(
-                        "Try every operation.",
-                        _REFUSED_OPERATIONS,
-                    ),
-                    "Tried.",
-                )
+                (code_tool_turn("Ask every account.", _EVERY_ACCOUNT), "Asked.")
             )
-            assert _value(await _run_code(host, context, "Try them")) == []
+            await _run_code(host, context, "Ask them")
+            named, documented, said = json.loads((workspace / "asked.json").read_text())
+            assert named == found
+            assert set(found) <= set(documented)
+            assert "suspend" not in documented
+            assert said["suspend"].startswith("suspend is not available to code.")
+            assert said["comms.email"].startswith(
+                "comms.email is not available to code."
+            )
 
 
 async def test_a_changing_clock_leaves_the_cached_context_unchanged(
@@ -342,6 +356,69 @@ async def test_the_stated_permissions_are_the_ones_code_meets(
                 for name in ("me.workspace", "me.agentdir", "me.userdir")
             )
             assert (*stated, network.endswith("allowed")) == written
+
+
+def _counting_server() -> FastMCP:
+    server = FastMCP("counting", stateless_http=True)
+
+    @server.tool()
+    def add_one(value: int) -> int:
+        return value + 1
+
+    return server
+
+
+async def test_the_request_names_the_mcp_servers_connected_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ahead = "mcp_counting: MCP server 'counting', "
+    async with (
+        running_mcp_fixture(_counting_server()) as url,
+        scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                code_tool_turn(
+                    "Call it.",
+                    "(await mcp_counting.call('add_one', value=41))['content']",
+                ),
+                "Done.",
+                "Nothing more.",
+            ),
+        ) as inference,
+        open_lane_host(tmp_path) as host,
+    ):
+        context = await permitted_workspace_context(host)
+        path = f"/ui-api/v1/contexts/{context}/plugins/tool-mcp/config"
+        current = await host.http.get(path)
+        assert current.status_code == 200, current.text
+        declared = await host.http.patch(
+            path,
+            json={
+                "expected_revision": current.json()["revision"],
+                "values": {
+                    "servers": [
+                        {"name": "counting", "transport": "streamable-http", "url": url}
+                    ],
+                    "mcp_eager_activation": True,
+                },
+                "removals": [],
+            },
+            headers=headers("declare-the-server", "declare-the-server"),
+        )
+        assert declared.status_code == 200, declared.text
+        called = _value(await _run_code(host, context, "Call the server"))
+        assert {"type": "text", "text": "42"} in called
+        # The next inference states what the first code connected.
+        await converse(host, context, "And now?")
+        stated = [
+            line
+            for payload in inference.received_payloads
+            for line in _request(payload)[1].splitlines()
+            if line.startswith(ahead)
+        ]
+        assert stated[0] == ahead + "connects when this Agent's code first runs"
+        assert stated[-1] == ahead + "connected"
 
 
 async def test_memory_reaches_the_request_by_index_and_by_message(

@@ -170,6 +170,13 @@ class GatewayProfileConfigurationPort(Protocol):
 
 
 @runtime_checkable
+class GatewayProfileSettingsPort(Protocol):
+    """Optional builder capability: what a profile would be started with."""
+
+    def saved_settings(self, profile: GatewayProfile) -> object: ...
+
+
+@runtime_checkable
 class GatewayProfileEnablementPort(Protocol):
     """Optional builder capability: consult committed configuration truth.
 
@@ -290,6 +297,14 @@ class RestoredIMAdapterBuilder(IMAdapterBuilder):
     def missing_configuration(self, profile: GatewayProfile) -> str | None:
         return self.config.missing_configuration(profile)
 
+    def saved_settings(self, profile: GatewayProfile) -> object:
+        if self.config.missing_configuration(profile) is not None:
+            return None
+        return (
+            self.config.credential_fingerprint(profile),
+            self.config.restored_config(profile),
+        )
+
     def is_enabled(self, profile: GatewayProfile) -> bool:
         return self.config.is_profile_enabled(profile)
 
@@ -307,6 +322,7 @@ class _Reconnect:
     """One background reconnect of a connection that failed as a whole."""
 
     profile: GatewayProfile
+    settings: object
     cancel_scope: anyio.CancelScope
 
 
@@ -343,8 +359,6 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._source_failures = source_failures
         self._dashboard_base_url = dashboard_base_url.rstrip("/")
         self._reconnects: dict[GatewayProfileId, _Reconnect] = {}
-        # The credentials each failed start used.
-        self._failed_starts: dict[GatewayProfileId, str | None] = {}
         self._profile_locks: dict[tuple[str, str], anyio.Lock] = {}
         self._closing = False
         self._task_group_manager = anyio.create_task_group()
@@ -418,22 +432,41 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._stop_reconnect(profile.profile_id)
         await self._connect(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
 
-    def start_failed(self, profile: GatewayProfile) -> bool:
-        """Whether this account's last start failed with its current credentials."""
+    async def restore(self, profile: GatewayProfile) -> None:
+        """Start a saved account that the Host or its Context opens with.
 
-        return profile.profile_id in self._failed_starts and self._failed_starts[
-            profile.profile_id
-        ] == self._credentials(profile)
+        A failure is stated on the account and left to the background
+        reconnect, so it holds back neither the opener nor other accounts.
+        """
 
-    def reconnecting(self, profile: GatewayProfile) -> bool:
-        """Whether the background reconnect of a lost connection has this account."""
+        pending = self._reconnects.get(profile.profile_id)
+        if pending is not None:
+            if pending.settings == self._saved_settings(profile):
+                return
+            # A person changed what is saved; it is tried without the delay.
+            self._stop_reconnect(profile.profile_id)
+        try:
+            await self._connect(profile)
+        except Exception as error:
+            if self.profile_status(profile.profile_id) is not (
+                GatewayProfileRuntimeStatus.FAILED
+            ):
+                raise
+            logger.warning(
+                "[gateway-runtime] account not restored; reconnecting in the "
+                "background platform={!r} profile={!r} exception_type={!r}",
+                profile.platform,
+                profile.connection_name,
+                type(error).__qualname__,
+            )
+            self._start_reconnect(
+                profile, f"connecting it failed ({type(error).__name__})"
+            )
 
-        return profile.profile_id in self._reconnects
-
-    def _credentials(self, profile: GatewayProfile) -> str | None:
+    def _saved_settings(self, profile: GatewayProfile) -> object:
         return (
-            self._builder.credential_fingerprint(profile)
-            if isinstance(self._builder, GatewayProfileCredentialPort)
+            self._builder.saved_settings(profile)
+            if isinstance(self._builder, GatewayProfileSettingsPort)
             else None
         )
 
@@ -459,8 +492,11 @@ class IMAdapterRuntime(IMTransportControlPort):
             # on the account and holds back neither the Host nor other accounts.
             await self._state_not_configured(profile, missing)
             return
-        credentials = self._credentials(profile)
-        self._failed_starts.pop(profile.profile_id, None)
+        credentials = (
+            self._builder.credential_fingerprint(profile)
+            if isinstance(self._builder, GatewayProfileCredentialPort)
+            else None
+        )
         running = self._live.get(profile.profile_id)
         if running is not None:
             if credentials is None or credentials == running.credentials:
@@ -568,7 +604,6 @@ class IMAdapterRuntime(IMTransportControlPort):
                 }:
                     lifecycle.fail()
                 self._statuses[profile.profile_id] = lifecycle.status
-                self._failed_starts[profile.profile_id] = credentials
                 try:
                     if adapter is not None:
                         await adapter.disconnect()
@@ -1042,19 +1077,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             stage=stage,
             error=error,
         )
-        self._start_reconnect(live.profile, stage, error)
-
-    def _start_reconnect(
-        self,
-        profile: GatewayProfile,
-        stage: GatewayProfileFailureStage,
-        error: Exception,
-    ) -> None:
-        if self._closing or self._task_group is None:
-            return
-        self._stop_reconnect(profile.profile_id)
-        pending = _Reconnect(profile=profile, cancel_scope=anyio.CancelScope())
-        self._reconnects[profile.profile_id] = pending
         # The reason is composed, never the provider error's text: a
         # provider URL can carry the connection's credential.
         what = (
@@ -1062,9 +1084,19 @@ class IMAdapterRuntime(IMTransportControlPort):
             if stage is GatewayProfileFailureStage.CONSUME
             else "accepting an inbound message failed"
         )
-        self._task_group.start_soon(
-            self._reconnect, pending, f"{what} ({type(error).__name__})"
+        self._start_reconnect(live.profile, f"{what} ({type(error).__name__})")
+
+    def _start_reconnect(self, profile: GatewayProfile, reason: str) -> None:
+        if self._closing or self._task_group is None:
+            return
+        self._stop_reconnect(profile.profile_id)
+        pending = _Reconnect(
+            profile=profile,
+            settings=self._saved_settings(profile),
+            cancel_scope=anyio.CancelScope(),
         )
+        self._reconnects[profile.profile_id] = pending
+        self._task_group.start_soon(self._reconnect, pending, reason)
 
     def _stop_reconnect(self, profile_id: GatewayProfileId) -> None:
         pending = self._reconnects.pop(profile_id, None)
@@ -1765,9 +1797,6 @@ class ScopedIMRuntimeSupervisor:
         self._discovery_records = discovery_records
         self._holders: dict[tuple[OwnerScopeKind, str], _ScopedIMRuntimeHolder] = {}
         self._owner_locks: dict[tuple[OwnerScopeKind, str], anyio.Lock] = {}
-        # What was saved for each account whose start failed while its Context
-        # opened.
-        self._left_failed: dict[GatewayProfileId, IMPluginProfileConfig] = {}
         self._task_group_manager = anyio.create_task_group()
         self._task_group: TaskGroup | None = None
         self._closed = False
@@ -1820,10 +1849,23 @@ class ScopedIMRuntimeSupervisor:
         *,
         owner: IMProfileOwner,
         operation_id: OperationId,
+        restoring: bool = False,
     ) -> None:
+        """Register and start one account.
+
+        A person's start reports its failure to the caller. `restoring` starts
+        a saved account with its Context, which goes on without it.
+        """
+
         if profile.owner != owner:
             raise ValueError("IM activation requires the exact committed profile owner")
         if owner.scope is OwnerScopeKind.INSTANCE:
+            if restoring:
+                await self._instance_sessions.register_profile(
+                    profile, operation_id=operation_id
+                )
+                await self._instance_transport.restore(profile)
+                return
             await self._instance_activator.activate(
                 profile,
                 owner=owner,
@@ -1839,7 +1881,10 @@ class ScopedIMRuntimeSupervisor:
                 await holder.sessions.register_profile(
                     profile, operation_id=operation_id
                 )
-                await holder.transport.connect(profile)
+                if restoring:
+                    await holder.transport.restore(profile)
+                else:
+                    await holder.transport.connect(profile)
         except Exception as error:
             # A closing Context retires the bindings and runtime this start
             # reads; whichever of those it hit first, the close is the cause.
@@ -2164,51 +2209,22 @@ class ScopedIMRuntimeSupervisor:
         for profile in config.profiles:
             if not profile.enabled:
                 continue
-            account = GatewayProfile(
-                profile_id=gateway_profile_id(owner, str(plugin_name), profile.name),
-                owner=owner,
-                platform=str(plugin_name),
-                connection_name=profile.name,
-            )
-            transport = self._transport_of(owner)
-            if transport is not None and (
-                transport.reconnecting(account)
-                or (
-                    self._left_failed.get(account.profile_id) == profile
-                    and transport.start_failed(account)
-                )
-            ):
-                # It starts again when a person connects it, when what is saved
-                # for it changes or when its background reconnect is ready.
-                continue
-            try:
-                await self.activate(
-                    account,
-                    owner=owner,
-                    operation_id=OperationId(
-                        f"scoped-im-reconcile:{owner.scope.value}:"
-                        f"{owner.owner_id}:{plugin_name}:{profile.name}"
+            await self.activate(
+                GatewayProfile(
+                    profile_id=gateway_profile_id(
+                        owner, str(plugin_name), profile.name
                     ),
-                )
-            except Exception as error:
-                transport = self._transport_of(owner)
-                if transport is None or not transport.start_failed(account):
-                    raise
-                # The failure is stated on the account. Its Context goes on.
-                self._left_failed[account.profile_id] = profile
-                logger.warning(
-                    "[gateway-runtime] account left failed; its Context opens "
-                    "without it platform={!r} profile={!r} exception_type={!r}",
-                    account.platform,
-                    account.connection_name,
-                    type(error).__qualname__,
-                )
-
-    def _transport_of(self, owner: IMProfileOwner) -> IMAdapterRuntime | None:
-        if owner.scope is OwnerScopeKind.INSTANCE:
-            return self._instance_transport
-        holder = self._holders.get(_runtime_owner_key(owner))
-        return None if holder is None else holder.transport
+                    owner=owner,
+                    platform=str(plugin_name),
+                    connection_name=profile.name,
+                ),
+                owner=owner,
+                operation_id=OperationId(
+                    f"scoped-im-reconcile:{owner.scope.value}:"
+                    f"{owner.owner_id}:{plugin_name}:{profile.name}"
+                ),
+                restoring=True,
+            )
 
 
 def _runtime_owner_key(owner: IMProfileOwner) -> tuple[OwnerScopeKind, str]:
