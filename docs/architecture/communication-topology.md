@@ -170,6 +170,11 @@ It sends no second verification message. The bound descriptor retains the exact
 account and setup-person association, so a replacement account cannot inherit
 its ownership. Session listing and attachment derive authenticated setup bindings
 from durable Context state as well as live discovery.
+For native code the greeting identity includes its activation call; a replay
+of that call reads the same greeting. The Context's own endpoint becomes the
+member of the attached conversation. First-message ingress can verify the
+canonical greeting against the originating call even before its activation
+Handle is recorded.
 
 Every canonical greeting, including an immediately acknowledged one, is observed
 through its immutable message correlation. Pending delivery cannot settle the
@@ -179,6 +184,8 @@ acceptance is not a recipient read receipt. Repeated reads never send again.
 Completion reacquires the existing admission coordinator and rechecks the exact
 operation before committing, so cancellation that already settled it wins
 without a conflicting terminal fact or a failed delivery observer.
+Native Handle completion commits the same terminal Operation without a Step's
+`handle.ready` sibling.
 Only explicit unsupported bot-first capability permits waiting for the exact
 setup person's first message; network errors, ordinary rejection and uncertain
 outcomes preserve their real classification. No fake-provider test establishes
