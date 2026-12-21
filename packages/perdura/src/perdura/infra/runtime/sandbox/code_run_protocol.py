@@ -80,6 +80,7 @@ class SandboxCodeRunResult:
     # What the code left in me.context against what it read; None when it
     # did not read me.context or changed nothing.
     context_edit: JsonObject | None = None
+    namespace_reads: tuple[str, ...] = ()
 
 
 def parse_code_run_result(
@@ -92,6 +93,11 @@ def parse_code_run_result(
     raw_projection = msg.get("value_projection")
     raw_decision = msg.get("decision")
     raw_writes = msg.get("file_writes") or []
+    raw_reads = msg.get("namespace_reads", [])
+    if not isinstance(raw_reads, list) or not all(
+        isinstance(item, str) for item in raw_reads
+    ):
+        raise ValueError("code_run_result.namespace_reads must be a list of strings")
     if not isinstance(raw_writes, list):
         raise ValueError("code_run_result.file_writes must be a list")
     failed_line = msg.get("failed_line")
@@ -139,6 +145,7 @@ def parse_code_run_result(
         context_edit=(
             msg["context_edit"] if isinstance(msg.get("context_edit"), dict) else None
         ),
+        namespace_reads=tuple(raw_reads),
     )
 
 

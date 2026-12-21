@@ -153,7 +153,10 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_logging import (
     configure_sandbox_process_logging,
 )
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.process_state import (
+    CURRENT_SUBMISSION_SCOPE,
+    SandboxProcessContext,
+)
 from perdura.infra.runtime.sandbox.python_value import (
     materialize_python_arguments,
 )
@@ -917,7 +920,11 @@ class TaskExecutionNamespace(dict):
         if super().__contains__(key):
             val = super().__getitem__(key)
             self._var_step[key] = self._current_step
-            self._read_step_names.add(key)
+            scope = CURRENT_SUBMISSION_SCOPE.get()
+            if scope is not None and scope.code_run is not None:
+                scope.namespace_reads.add(key)
+            else:
+                self._read_step_names.add(key)
             if is_mutable_like(val):
                 self._memory_dirty.add(key)
                 self._stamp_variable_changed(key)
