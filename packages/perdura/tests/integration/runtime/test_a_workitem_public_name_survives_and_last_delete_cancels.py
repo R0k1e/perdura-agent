@@ -22,6 +22,7 @@ from helpers.tool_sandbox_lane_support import (
     owned_context_permissions,
 )
 from perdura.kernel.context.work.records import WorkPhase
+from perdura.primitive.identities import ContextId as StoredContextId
 from perdura.sdk import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -117,7 +118,7 @@ async def test_last_public_delete_cancels_so_a_later_return_ends_the_run(
         "succeeded",
         "succeeded",
     ]
-    state = await host.read(read_test_context_state, ContextId(run.context_id))
+    state = await host.read(read_test_context_state, StoredContextId(run.context_id))
     (item,) = state.work.items
     assert item.phase is WorkPhase.CANCELLED
 
