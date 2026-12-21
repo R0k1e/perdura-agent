@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import types
+from collections.abc import Mapping
 from hashlib import blake2b
 
 from perdura.abi.notice.agent_context import AgentDataPlaneFunction
@@ -158,6 +159,7 @@ def stamp_function_provenance(
     previous: tuple[StampedFunction, ...],
     observed: tuple[ObservedFunction, ...],
     step_id: StepId | None,
+    writers: Mapping[str, StepId] | None = None,
 ) -> tuple[StampedFunction, ...]:
     """Stamp created/last-modified Step onto each observed function.
 
@@ -170,6 +172,10 @@ def stamp_function_provenance(
     ``last_modified_step_id`` advances when the body fingerprint differs, so a
     rewritten body advances it under an unchanged signature, while an edit that
     changes only where the body sits -- a comment, a blank line -- does not.
+
+    A recorded name writer is the execution that assigned the function. A
+    native CodeRun may still be running when a sibling's settlement observes
+    that assignment, so the observer's identity cannot replace its writer.
     """
 
     previous_by_path = {function.public_path: function for function in previous}
@@ -185,7 +191,10 @@ def stamp_function_provenance(
                 )
             )
             continue
-        if step_id is None:
+        writer = (
+            step_id if writers is None else writers.get(function.public_path, step_id)
+        )
+        if writer is None:
             raise ValueError(
                 "stamp_function_provenance: a new or changed function "
                 f"requires an active step_id; public_path={function.public_path!r}"
@@ -194,9 +203,9 @@ def stamp_function_provenance(
             StampedFunction.of(
                 function,
                 created_step_id=(
-                    prior.created_step_id if prior is not None else step_id
+                    prior.created_step_id if prior is not None else writer
                 ),
-                last_modified_step_id=step_id,
+                last_modified_step_id=writer,
             )
         )
     return tuple(stamped)
