@@ -901,8 +901,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/src/perdura/infra/resource/**",
                 "packages/perdura/src/perdura/infra/runtime/execution/"
                 "production_factories.py",
-                "packages/perdura/src/perdura/infra/runtime/execution/"
-                "python_runtime_factory.py",
             ),
         ),
         PersistedWriteClassification(
