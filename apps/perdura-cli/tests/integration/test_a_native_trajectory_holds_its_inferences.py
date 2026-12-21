@@ -911,6 +911,7 @@ async def _seed_archived_step(
             command_name=CommandName("trajectory_fixture.archived"),
             command_fingerprint=CommandFingerprint("a" * 64),
             messages=facts,
+            next_state=resulting,
             state_plan=plan_context_state_commit(
                 initial,
                 resulting,
@@ -938,6 +939,8 @@ async def test_old_steps_and_native_work_are_both_exported(
             state = await host_server_state(host.app).services.runtime.context_snapshot(
                 ContextId(context_id)
             )
+            assert len(state.steps) == 1
+            assert len(state.code_runs.settled) == 1
             assert len(state.run_names) == 1
             archived_name = state.recorded_name(RunId("archived-run"))
             assert archived_name is not None and archived_name.name == "Addition"
