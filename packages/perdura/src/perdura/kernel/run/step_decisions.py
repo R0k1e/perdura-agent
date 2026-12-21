@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.reference_input import StepReferenceAvailable
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
@@ -42,7 +41,6 @@ from perdura.kernel.run.commands import (
     RunContinue,
     RunFail,
     RunWait,
-    StartStep,
 )
 from perdura.kernel.run.compression_result_admission import admit_compression_result
 from perdura.kernel.run.decision_support import (
@@ -52,78 +50,18 @@ from perdura.kernel.run.decision_support import (
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.idle import step_idle_reason
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-)
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
-    STEP_STARTED,
     StepExitRecorded,
-    StepStarted,
 )
 from perdura.kernel.run.no_progress import admit_progress
 from perdura.kernel.run.parked_waker import (
     operation_results_wake,
     unread_at_park,
 )
-from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.reducer import project_step_exit_phase
 from perdura.kernel.run.step_storage import encode_step_observations
-from perdura.kernel.run.work_attribution import step_work_scope
 from perdura.primitive.identities import StepSeq
-
-
-def decide_start_step(
-    data: StartStep, context: ContextState, services: RunDecisionServices
-) -> PreparedRunDecision:
-    run = context.run(data.run_id)
-    pending_lane = services.pending_lane
-    expected = pending_inbox_ids_for_mode(context, run, data.mode, pending_lane)
-    expected_wake = next_step_wake_message_ids(
-        context, run, pending_lane, services.message_definitions
-    )
-    if data.inbox_message_ids != expected or data.wake_message_ids != expected_wake:
-        raise ValueError("Step inputs must equal the exact committed pending lane")
-    if tuple(item.reference_id for item in data.reference_inputs) != tuple(
-        item.reference_id for item in context.references
-    ):
-        raise ValueError(
-            "Step references must cover its exact Context reference inputs"
-        )
-    for binding, reference in zip(
-        data.reference_inputs, context.references, strict=True
-    ):
-        if (
-            binding.source_context_id != reference.source_context_id
-            or binding.export_id != reference.export_id
-            or binding.label != reference.label
-        ):
-            raise ValueError("Step reference binding belongs to another source")
-        if (
-            isinstance(binding, StepReferenceAvailable)
-            and reference.version is not None
-            and binding.version != reference.version
-        ):
-            raise ValueError("Pinned reference input must use its exact version")
-    name = STEP_STARTED
-    step = StepProjection(
-        context_id=data.context_id,
-        run_id=data.run_id,
-        step_id=data.step_id,
-        seq=data.seq,
-        attempt=data.attempt,
-        started_message_id=data.message_id,
-        started_at=data.occurred_at,
-        inbox_message_ids=data.inbox_message_ids,
-        wake_message_ids=data.wake_message_ids,
-        mode=data.mode,
-        retained_turn_window=data.retained_turn_window,
-        code_history_compaction=data.code_history_compaction,
-        reference_inputs=data.reference_inputs,
-    )
-    scoped = step.model_copy(update={"work_item_ids": step_work_scope(context, step)})
-    return prepare_run_message(data, context, name, StepStarted(step=scoped))
 
 
 def decide_record_step_exit(

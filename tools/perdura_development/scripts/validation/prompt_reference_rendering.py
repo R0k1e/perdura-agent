@@ -67,18 +67,20 @@ from perdura.kernel.execution.agent_prompt import (
     render_agent_provider_messages,
 )
 from perdura.kernel.execution.agent_prompt_segments import AgentGenerationTurn
-from perdura.kernel.execution.capability_listing import (
-    BoundSkill,
-    RunBoundCapabilityListing,
-)
+from perdura.kernel.execution.capability_listing import BoundSkill
 from perdura.kernel.execution.namespace_state import StepRuntimePreparation
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
+    SKILLS_CONTRIBUTOR_ID,
+    WORKDIR_CONTRIBUTOR_ID,
+    RunOpeningBrief,
     RunOpeningBriefPresentation,
-    assemble_run_opening_brief,
     run_opening_brief_guide,
 )
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
+from perdura.kernel.execution.opening_statement import (
+    RunOpeningBriefStatement,
+    fit_opening_brief_statements,
+)
 from perdura.kernel.execution.runtime_context import (
     StepContextBinding,
     StepDashboardBinding,
@@ -262,11 +264,39 @@ def visible_runtime_message(
 def opening_messages(
     run_id: RunId, skill: BoundSkill, view: AgentViewContext
 ) -> tuple[AgentVisibleMessage, ...]:
-    facts = RunOpeningFacts(capabilities=RunBoundCapabilityListing(skills=(skill,)))
+    # This reference renders historical opening records, not a live Step writer.
+    subject = (
+        f"{skill.name}: {' '.join(skill.description.split())}"
+        if skill.description
+        else skill.name
+    )
+    briefs = (
+        RunOpeningBrief(
+            run_id=run_id,
+            statements=fit_opening_brief_statements(
+                (
+                    RunOpeningBriefStatement(
+                        contributor_id=WORKDIR_CONTRIBUTOR_ID,
+                        statement="me.workspace currently has no listed paths.",
+                    ),
+                )
+            ),
+        ),
+        RunOpeningBrief(
+            run_id=run_id,
+            statements=fit_opening_brief_statements(
+                (
+                    RunOpeningBriefStatement(
+                        contributor_id=SKILLS_CONTRIBUTOR_ID,
+                        statement="These Skills are effective for this Context and none of them is active yet. An active Skill's text is in [Instructions]; skill.list() lists the Skills again after your first Step.",
+                        subjects=(subject,),
+                    ),
+                )
+            ),
+        ),
+    )
     messages = []
-    for index, brief in enumerate(
-        assemble_run_opening_brief(run_id=run_id, facts=facts)
-    ):
+    for index, brief in enumerate(briefs):
         message = Message(
             meta=runtime_meta(
                 MessageId(f"reference-opening-{index}"),
