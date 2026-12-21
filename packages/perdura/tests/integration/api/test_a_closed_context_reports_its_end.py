@@ -108,7 +108,7 @@ async def test_a_parent_that_closes_an_unfinished_child_reads_it_closed(
     root = tmp_path / "closed-child"
     with DelegatedWorkInference(
         *("Waiting for another request.",) * 6,
-        tasks={"unfinished-work": "await item.start()"},
+        tasks={"unfinished-work": "item"},
     ) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         inference.answer_when(
