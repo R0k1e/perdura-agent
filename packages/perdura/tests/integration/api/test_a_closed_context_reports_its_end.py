@@ -1,9 +1,4 @@
-"""A closed Context tells its observers that it ended.
-
-A workspace whose Run returned keeps that Run's value when Perdura reclaims
-it. A Context that someone else closed before its work ended reads as
-closed: Personal, closing its workspace, reads the closed lifecycle back.
-"""
+"""A closed Context retains its results and tells its observers that it ended."""
 
 from pathlib import Path
 
@@ -13,17 +8,21 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_store_outcome,
 )
-from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.conversation_runs import permitted_workspace_context, post_directed_message
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    execute_python_turn,
+    code_tool_turn,
+    configure_local_provider,
     scripted_inference,
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -57,28 +56,39 @@ async def _create(host: LaneHost, key: str) -> ContextId:
     reason="The fixed provider program only returns a literal JSON object; it launches no process and acquires no dependency.",
 )
 @pytest.mark.anyio
-async def test_a_returned_workspace_keeps_its_value_once_perdura_reclaims_it(
+async def test_a_finished_workspace_keeps_its_value_when_the_operator_archives_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "returned"
     async with scripted_inference(
         root,
         monkeypatch,
-        (execute_python_turn("Answer.", 'return {"answer": 42}'),),
+        (code_tool_turn("Answer.", '{"answer": 42}'), "Answered."),
     ):
         async with open_lane_host(root) as host:
             context_id = await _create(host, "returned")
             outcome = await wait_for_store_outcome(host.store_root, context_id)
             assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
             assert outcome.output == {"answer": 42}, outcome
+            finished = await host_server_state(host.app).services.runtime.current(
+                context_id
+            )
+            assert finished.record.lifecycle is ContextLifecycle.OPEN
+            archived = await host.http.post(
+                f"/ui-api/v1/workspaces/{context_id}:archive",
+                params={"wait_for_archived": "true"},
+                json={"expected_revision": finished.record.revision},
+                headers=headers("archive-workspace", "archive-workspace"),
+            )
+            assert archived.status_code == 200, archived.text
             closed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context_id),
                 predicate=lambda state: state.record.lifecycle
                 is ContextLifecycle.CLOSED,
-                what="Perdura reclaimed the returned workspace",
+                what="the operator archived the finished workspace",
             )
-            # Reclaim needs a returned Run, so the closed workspace keeps it.
             reclaimed = run_outcome(closed)
             assert reclaimed.status is RunOutcomeStatus.RETURNED, reclaimed.error
             assert reclaimed.output == {"answer": 42}, reclaimed
@@ -92,67 +102,87 @@ async def test_a_returned_workspace_keeps_its_value_once_perdura_reclaims_it(
 async def test_a_parent_that_closes_an_unfinished_child_reads_it_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Closing an Agent is Personal's management operation, so Personal is the
-    # parent that opens the workspace and closes it before its work ended.
+    # The Workspace creates a child Agent and closes it while its work is active.
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "closed-child"
-    async with scripted_inference(
-        root,
-        monkeypatch,
-        (
-            execute_python_turn(
-                "Open a workspace and wait.",
-                'helper = await workspace.open("Park until closed.")\nawait suspend()',
-            ),
-            execute_python_turn("Park.", "await suspend()"),
-        ),
+    with DelegatedWorkInference(
+        *("Waiting for another request.",) * 6,
+        tasks={"unfinished-work": "await item.start()"},
     ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "Open a helper.",
+            code_tool_turn(
+                "Open a child and delegate work.",
+                "helper = await agents.create('Keep the review open.')\n"
+                "pending = await helper.delegate('unfinished-' + 'work')",
+            ),
+        )
         async with open_lane_host(root) as host:
-            personal_id = await personal_context_id(host)
-            await post_directed_message(host, personal_id, "Open a helper.")
+            parent_id = await permitted_workspace_context(host)
+            await post_directed_message(host, parent_id, "Open a helper.")
             server = host_server_state(host.app)
-            await wait_for_context_state(
+            opened = await wait_for_context_state(
                 server,
-                context_id=personal_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="Personal to park after opening its workspace",
+                context_id=parent_id,
+                predicate=lambda state: bool(state.code_runs.settled)
+                and bool(state.runs)
+                and state.runs[-1].phase
+                in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+                what="the Workspace to finish opening its child",
+            )
+            assert opened.runs[-1].phase is RunPhase.SUCCEEDED
+            (opening_code,) = opened.code_runs.settled
+            assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
+                opening_code.traceback
             )
             directory = server.services.runtime.state.contexts
             (helper_id,) = [
                 str(entry.intent.context_id)
                 for entry in directory.entries
-                if entry.intent.parent_context_id == ContextId(personal_id)
+                if entry.intent.parent_context_id == ContextId(parent_id)
             ]
-            await wait_for_context_state(
+            working = await wait_for_context_state(
                 server,
                 context_id=helper_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the workspace to park",
+                predicate=lambda state: bool(state.code_runs.settled)
+                and bool(state.runs)
+                and state.runs[-1].phase
+                in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
+                and not state.code_runs.pending,
+                what="the helper to finish its inference",
             )
-            inference.enqueue_response(
-                execute_python_turn(
+            assert working.runs[-1].phase is RunPhase.SUCCEEDED
+            (work_code,) = working.code_runs.settled
+            assert work_code.outcome is CodeRunOutcome.SUCCEEDED, work_code.traceback
+            assert [item.phase for item in working.work.items] == [WorkPhase.ACTIVE]
+            inference.answer_when(
+                "Stop the helper.",
+                code_tool_turn(
                     "Close the workspace and read it back.",
                     """closed = await helper.close()
 assert closed["lifecycle"] in {"closing", "closed"}, closed
-return""",
-                )
+True""",
+                ),
             )
-            await post_directed_message(host, personal_id, "Stop the helper.")
+            await post_directed_message(host, parent_id, "Stop the helper.")
             settled = await wait_for_context_state(
                 server,
-                context_id=personal_id,
-                predicate=lambda state: inference.unserved_turns == 0
+                context_id=parent_id,
+                predicate=lambda state: len(state.code_runs.settled) >= 2
                 and state.runs[-1].phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
-                what="Personal to finish closing its workspace",
+                what="the Workspace to finish closing its child",
             )
             assert settled.runs[-1].phase is RunPhase.SUCCEEDED, settled.runs[-1]
             assert settled.runs[-1].error is None, settled.runs[-1]
-            await wait_for_context_state(
+            assert settled.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            closed = await wait_for_context_state(
                 server,
                 context_id=helper_id,
                 predicate=lambda state: state.record.lifecycle
                 is ContextLifecycle.CLOSED,
                 what="the closed workspace to read closed",
             )
+
+            assert [item.phase for item in closed.work.items] == [WorkPhase.CANCELLED]
