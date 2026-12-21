@@ -12,21 +12,21 @@ recorded_at = 2026-12-21
 statement = "Authorized the v7 runtime code retirement and the staged implementation of canonical execution configuration names on the native test branch."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "a72c87c1b9689fd2b4b1fbbdea1f7b8d6f5feb26"
 
 [[change.contract.requirements]]
 id = "REQ-001"
-outcome = "The runtime configuration uses runtime.execution and max_code_runs_without_progress as its canonical fields and shipped YAML names, keeping their existing values and behavior."
+outcome = "The runtime configuration uses runtime.execution, max_code_runs_without_progress and settlement_timeout_seconds as its canonical fields and shipped YAML names, with ExecutionConfig as its typed execution model, keeping their existing values and behavior."
 acceptance = ["The packaged defaults, typed runtime and final bootstrap models, normal test fixtures and configuration writers use the canonical names.", "Existing execution timeout, recovery and progress-limit behavior remains unchanged."]
 
 [[change.contract.requirements]]
 id = "REQ-002"
-outcome = "The bootstrap reader accepts the historical runtime.step_execution and max_steps_without_progress spellings without changing the source files."
+outcome = "The bootstrap reader accepts the historical runtime.step_execution, max_steps_without_progress and step_settlement_timeout_seconds spellings without changing the source files."
 acceptance = ["Old single-file and base/overlay YAML read as the canonical fields; across files the existing overlay precedence is preserved.", "A source stating both spellings for one renamed setting is refused with its paths; unrelated unknown settings are still refused.", "Accepted old configuration interpolation references resolve to the corresponding canonical configuration values. The resulting typed model and serialized projection carry only the canonical fields."]
 
 [change.contract.autonomy]
-allowed = ["Rename the two approved configuration fields and their callers; implement a read-only YAML compatibility normalization before strict validation; update targeted configuration documentation and tests."]
+allowed = ["Rename the approved configuration fields, execution model and their callers; implement a read-only YAML compatibility normalization before strict validation; update targeted configuration documentation and tests."]
 requires_confirmation = ["Changing execution policy or public Run/Step record identities outside the accepted retirement plan."]
 
 [[change.execution.steps]]
