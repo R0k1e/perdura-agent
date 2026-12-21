@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from helpers.active_inference import admit_active_inference
+from helpers.active_inference import admit_queued_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
 from helpers.native_active_run import admit_active_run
@@ -107,8 +107,8 @@ class ContextWritePath:
 async def _two_contexts(store_root: Path, *, native: bool = False):
     async with native_external_runs(store_root) as opened:
         if native:
-            context_id, run_id = await admit_active_inference(opened)
-            bystander_context_id, bystander_run_id = await admit_active_inference(
+            context_id, run_id = await admit_queued_inference(opened)
+            bystander_context_id, bystander_run_id = await admit_queued_inference(
                 opened, key="context-change-bystander"
             )
         else:
