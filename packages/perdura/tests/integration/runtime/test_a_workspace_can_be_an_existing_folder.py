@@ -6,16 +6,28 @@ from pathlib import Path
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import permitted_personal_context
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.context import ContextLifecycle
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_root,
 )
-from perdura.primitive.identities import ContextId
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId, MessageId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
@@ -41,13 +53,21 @@ async def _create(host: LaneHost, key: str, folder: Path) -> str:
 
 
 async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, object]:
-    await wait_for_context_state(
+    settled = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda snapshot: run_outcome(snapshot).status
         is not RunOutcomeStatus.PENDING,
         what=what,
     )
+    if native_execution():
+        outcome = run_outcome(settled)
+        assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
+        records = settled.code_runs.records_of(settled.runs[-1].invocation.run_id)
+        assert records
+        for record in records:
+            code = settled.code_runs.settlement(record.code_run_id)
+            assert code is not None and code.outcome is CodeRunOutcome.SUCCEEDED
     return json.loads(
         (
             context_shared_root(host.store_root, ContextId(context_id)) / _REPORT
@@ -56,6 +76,10 @@ async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, obje
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent scripts read and modify the test-owned folder, write memory, create and activate a child and record paths; they launch no process or dependency installation.",
+)
 async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -81,9 +105,19 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             '(me.workspace / "notes.txt").write_text(before + "second line\\n")\n'
             'await wiki.write("shared.md", "insight", "Folder note", "folder-marker", description="Folder memory")\n'
             'child = await agents.create("Look at the folder")\n'
-            'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child_id": str(child.context_id)}\n'
+            + (
+                'activation = await child.send("Observe the child directories now.")\n'
+                if native_execution()
+                else ""
+            )
+            + 'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child_id": str(child.context_id)}\n'
+            + (
+                "report['child_request_id'] = activation.message_id\n"
+                if native_execution()
+                else ""
+            )
             + report
-            + "return",
+            + return_expression(),
         ),
         execute_python_turn(
             "Observe the child's directories.",
@@ -91,13 +125,13 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             'report = {"workspace": str(me.workspace), "cwd": os.getcwd(), "agentdir": str(me.agentdir)}\n'
             + report,
         ),
-        execute_python_turn("Finish.", "return"),
+        execute_python_turn("Finish.", return_expression()),
         execute_python_turn(
             "Read the memory the other workspace wrote.",
             'note = await wiki.read(me.workspace / ".perdura" / "memory" / "shared.md")\n'
             'report = {"memory": note["content"]}\n' + report,
         ),
-        execute_python_turn("Finish.", "return"),
+        execute_python_turn("Finish.", return_expression()),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
@@ -114,6 +148,21 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             assert child["workspace"] == resolved
             assert child["cwd"] == resolved
             assert not str(child["agentdir"]).startswith(resolved)
+            directory = host_server_state(host.app).services.runtime.state.contexts
+            child_entry = directory.entry(ContextId(child_id))
+            assert child_entry.intent.parent_context_id == ContextId(first_id)
+            if native_execution():
+                child_request_id = first["child_request_id"]
+                assert isinstance(child_request_id, str)
+                child_state = await host.read(
+                    read_test_context_state, ContextId(child_id)
+                )
+                origin = child_state.original_invocation(
+                    child_state.runs[0]
+                ).communication_origin
+                assert origin is not None
+                assert origin.message_id == MessageId(child_request_id)
+                assert origin.source_context_id == ContextId(first_id)
             assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
             assert (folder / ".perdura" / "memory" / "shared.md").is_file()
             assert {path.name for path in folder.iterdir()} == {
@@ -135,7 +184,23 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             }
 
             kept = _snapshot(folder)
-            # Its goal returned and nothing uses it, so Perdura archives it.
+            if native_execution():
+                # The continuing workspace stays open after its execution.
+                # Explicitly archive it before deleting its retained state.
+                lifecycle = await host.http.get(
+                    f"/ui-api/v1/workspaces/{first_id}/lifecycle"
+                )
+                assert lifecycle.status_code == 200, lifecycle.text
+                assert lifecycle.json()["lifecycle"] == ContextLifecycle.OPEN.value
+                archived = await host.http.post(
+                    f"/ui-api/v1/workspaces/{first_id}:archive",
+                    params={"wait_for_archived": "true"},
+                    json={"expected_revision": lifecycle.json()["revision"]},
+                    headers=headers("archive-folder", f"archive:{first_id}"),
+                )
+                assert archived.status_code == 200, archived.text
+            # The legacy returned goal is reclaimed; the native path above
+            # explicitly requested archival.
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=first_id,
@@ -206,9 +271,9 @@ async def test_a_started_context_works_in_its_prepared_folder_from_its_first_ste
     )
     turns = (
         execute_python_turn("Look at the prepared folder.", observe),
-        execute_python_turn("Finish.", 'return "done"'),
+        execute_python_turn("Finish.", return_expression('"done"')),
         execute_python_turn("Look at the own workspace.", observe),
-        execute_python_turn("Finish.", 'return "done"'),
+        execute_python_turn("Finish.", return_expression('"done"')),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:

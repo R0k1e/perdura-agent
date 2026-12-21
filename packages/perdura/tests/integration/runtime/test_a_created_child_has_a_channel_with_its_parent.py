@@ -2,8 +2,9 @@
 
 The native ownership boundary is a child Context with its own operator
 Channel, plus a parent Channel addressed by the child's ``me.parent``. The
-child Run can speak first; its message remains on that Channel and does not
-appear in its Context's operator Channel.
+child speaks through that Channel. Native child creation receives explicit
+activation by its parent; both Messages keep their canonical Channel and
+never appear in the child's operator Channel.
 """
 
 from __future__ import annotations
@@ -16,17 +17,20 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.context_opening import parent_context_channel_id
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -36,14 +40,28 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+_ACTIVATION = "Send the parent-channel greeting now."
+_PARENT_CONTEXT = "me.context_id" if native_execution() else "me.context.context_id"
+
 _PARENT_START = execute_python_turn(
     "Starting a child Run on its Context parent Channel.",
-    """child = await agents.create("Send one message through me.parent and return its canonical identities.")
-parent_channel_report = {
-    "parent_context_id": str(me.context.context_id),
-    "child_context_id": str(child.context_id),
-}
-"""
+    'child = await agents.create("Send one message through me.parent and return its canonical identities.")\n'
+    + (
+        f"activation = await child.send({_ACTIVATION!r})\n"
+        if native_execution()
+        else ""
+    )
+    + f"parent_channel_report = {{'parent_context_id': str({_PARENT_CONTEXT}), 'child_context_id': str(child.context_id)}}\n"
+    + (
+        "parent_channel_report['activation_id'] = activation.message_id\n"
+        if native_execution()
+        else ""
+    )
     + written_report_return("parent_channel_report"),
 )
 
@@ -65,7 +83,8 @@ child_report = {
     "operator_channel_id": me.dashboard.channel_id,
     "operator_messages": [row["data"]["text"] for row in operator_page["messages"]],
 }
-return child_report""",
+"""
+    + return_expression("child_report"),
 )
 
 
@@ -96,17 +115,25 @@ async def _run_to_completion(
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent scripts create and activate a child, read the parent Channel and record its literal greeting and identities; they launch no process or dependency installation.",
+)
 async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store_root = tmp_path / "parent-channel"
-    # Neither Run opens a WorkItem or registers a wait, so each takes its one
-    # Step without a prelude.
+    # Native child creation is inert until its parent sends a Message. Legacy
+    # creation itself starts the child. Neither opens a WorkItem.
     responses = (
         _PARENT_START,
         _CHILD_SEND,
-        execute_python_turn("Ending after the child message.", "return"),
+        (
+            "The child replied."
+            if native_execution()
+            else execute_python_turn("Ending after the child message.", "return")
+        ),
     )
     async with scripted_inference(store_root, monkeypatch, responses):
         app = create_test_http_app(store_root)
@@ -144,9 +171,32 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         parent_context_channel_id(child_context_id, parent_context_id)
     )
     assert child.output["owner_context_id"] == str(child_context_id)
-    assert child.output["message_id"]
-    assert child.output["parent_messages"] == ["hello from the child Context"]
+    reply_id = child.output["message_id"]
+    assert isinstance(reply_id, str) and reply_id
+    (posted,) = (
+        message
+        for message in child.state.communication.messages
+        if message.message_id == MessageId(reply_id)
+    )
+    assert str(posted.channel_id) == child.output["channel_id"]
+    assert posted.sender_endpoint_id == context_endpoint_id(child_context_id)
+    expected_parent_messages = ["hello from the child Context"]
+    if native_execution():
+        expected_parent_messages.append(_ACTIVATION)
+        origin = child.state.original_invocation(
+            child.state.runs[0]
+        ).communication_origin
+        assert origin is not None
+        activation_id = parent_report["activation_id"]
+        assert isinstance(activation_id, str)
+        assert origin.message_id == MessageId(activation_id)
+        assert origin.source_context_id == parent_context_id
+        assert str(origin.channel_id) == child.output["channel_id"]
+    assert child.output["parent_messages"] == expected_parent_messages
     assert child.output["operator_channel_id"] != child.output["channel_id"]
+    operator_messages = child.output["operator_messages"]
+    assert isinstance(operator_messages, list)
+    assert "hello from the child Context" not in operator_messages
 
 
 pytestmark = pytest.mark.contract_family("runtime.messaging")
