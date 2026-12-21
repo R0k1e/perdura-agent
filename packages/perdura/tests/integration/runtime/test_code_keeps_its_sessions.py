@@ -25,8 +25,10 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import (
     QueuedInferenceServer,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
+    scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
@@ -259,6 +261,54 @@ async def test_a_dropped_session_closes_while_a_referenced_session_stays_open(
         assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
         assert used.value_excerpt is not None
         assert "still-open" in used.value_excerpt
+
+
+async def test_a_session_in_running_code_survives_a_sibling_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Open and wait.",
+                "import asyncio\n"
+                "async def hold():\n"
+                "    session = await shell.new_session()\n"
+                "    await asyncio.sleep(20)\n"
+                "    return str(await session.spawn(['echo', 'alive']))\n"
+                "await hold()",
+                background=True,
+            ),
+            code_tool_turn("Finish beside it.", "42", background=True),
+            "Both are running.",
+            "Done.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            conversation = _Conversation(
+                host, inference, await permitted_workspace_context(host)
+            )
+            before = _session_shells()
+            await post_directed_message(host, conversation.context_id, "Open and wait")
+            await conversation.wait(
+                lambda state: bool(state.code_runs.settled)
+                and bool(state.code_runs.pending)
+                and bool(_session_shells() - before),
+                "one code run to settle while the session owner is running",
+            )
+            sessions = _session_shells() - before
+            assert len(sessions) == 1
+            assert all(process.is_running() for process in sessions)
+            finished = await conversation.wait(
+                lambda current: len(current.code_runs.settled) >= 2,
+                "the code holding the session to finish",
+            )
+            assert any(
+                result.value_excerpt is not None and "alive" in result.value_excerpt
+                for result in finished.code_runs.settled
+            )
+            assert await _still_running(sessions) == []
 
 
 async def test_an_idle_shell_session_is_closed(
