@@ -105,7 +105,6 @@ async def test_release_held_records_closed(monkeypatch) -> None:
             identity=(("browser_id", _BROWSER_ID),),
         ),
         context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
     )
 
     assert driver.holds(_SESSION, context_id=_CONTEXT_ID) is False
@@ -232,7 +231,7 @@ async def test_a_held_session_serves_a_later_execution_of_its_context(
 
     assert prepared is not None
     assert driver.holds(_SESSION, context_id=_CONTEXT_ID)
-    assert driver.held_by(context_id=_CONTEXT_ID, run_id=RunId("run-2")) == (
+    assert driver.held_by(context_id=_CONTEXT_ID) == (
         HeldResource(
             handle_type=BrowserSession.contract.handle_type,
             identity=(("browser_id", _BROWSER_ID),),

@@ -17,6 +17,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -154,7 +155,10 @@ async def _start_and_finish(
 
     process = await anyio.open_process(
         [sys.executable, "-m", "perdura", "session"],
-        env=host_subprocess_environment(PERDURA_INSTANCE_DIR=str(store_root)),
+        env=host_subprocess_environment(
+            PERDURA_INSTANCE_DIR=str(store_root),
+            PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
+        ),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -276,9 +280,10 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
     its state once the work ended: idle after a return, failed after the
     provider failure.
     """
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "session-instance"
     responses = (
-        [execute_python_turn("Finish the Run", "return 'done'")]
+        [execute_python_turn("Finish the Run", return_expression("'done'"))]
         if idle_completion
         else [400]
     )
@@ -311,6 +316,7 @@ async def test_session_start_works_in_its_prepared_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "session-instance"
     folder = tmp_path / "prepared"
     folder.mkdir()
@@ -323,7 +329,7 @@ async def test_session_start_works_in_its_prepared_folder(
             'seen = {"input": (me.workspace / "input.txt").read_text(), "cwd": os.getcwd()}\n'
             '(me.workspace / "seen.json").write_text(json.dumps(seen))',
         ),
-        execute_python_turn("Finish after reading", "return True"),
+        execute_python_turn("Finish after reading", return_expression("True")),
     ]
 
     with QueuedInferenceServer(responses) as inference:

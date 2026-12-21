@@ -14,6 +14,7 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import ProviderCapability
 from perdura.abi.plugin.runtime_settings import ToolRuntimeConfigServicePort
+from perdura.app.plugin_host.code_run_tool_surface import code_run_tool_docs
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
@@ -26,6 +27,7 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime.execution.live_step_context import (
     FilesystemViewLookup,
     LiveStepKernelContext,
+    MemoryRuntimeResolver,
 )
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
@@ -42,13 +44,14 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.run.runtime_projection import with_run_security
 from perdura.primitive.identities import ContextId, PluginName
 
 
 class _NoMemory:
-    """Code reads the Context's memory through its own namespace, not a Run's."""
+    """What a call has that reads no memory, or whose Context never ran."""
 
     owners: tuple[ContextId, ...] = ()
 
@@ -57,6 +60,26 @@ class _NoMemory:
 
     def __call__(self, owner: ContextId) -> None:
         return None
+
+
+async def _memory(
+    runtime: ContextPythonRuntimeFactory,
+    request: SyscallRequest,
+    operations: RunOwnedOperationExecutor,
+) -> MemoryRuntimeResolver:
+    """The memory of the Run whose inference wrote this code, or of the latest."""
+
+    state = operations.snapshot()
+    if not str(request.name).startswith("memory.") or not state.runs:
+        return _NoMemory()
+    claim = calling_code(state, state.operations.require(operations.operation_id))
+    submission = (
+        None if claim is None else state.code_runs.submission(claim.code_run_id)
+    )
+    origin = None if submission is None else submission.inference_origin
+    run = state.runs[-1] if origin is None else state.run(origin.run_id)
+    await runtime.memory.binding(run)
+    return runtime.memory.resolver(run)
 
 
 async def code_run_kernel_context(
@@ -170,7 +193,7 @@ async def code_run_kernel_context(
         process_boundary=boundary,
         pending_signals=frozenset(),
         runtime_config_resolver=runtime_config,
-        memory_runtime_resolver=_NoMemory(),
+        memory_runtime_resolver=await _memory(runtime, request, operations),
         run_owned_operations=operations,
         context_operations=contexts,
         live_permissions=operations.services.live_permissions,
@@ -181,8 +204,7 @@ async def code_run_kernel_context(
         email_operations=runtime.email,
         im_operations=await runtime.im_operations(context_id),
         deadline=deadline,
-        # No tool that code calls reads the documentation of the others.
-        tool_docs_snapshot=None,
+        tool_docs_snapshot=code_run_tool_docs(selected.registry, configuration),
         network_egress=network,
         active_model_metadata=None
         if model_id is None

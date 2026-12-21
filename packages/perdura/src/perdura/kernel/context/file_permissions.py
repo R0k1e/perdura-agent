@@ -4,9 +4,11 @@ from pathlib import Path
 from typing import Self
 
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
     FilesystemPermissionObject,
+    NetworkEndpointPermissionObject,
     ObjectPermissionDecision,
     ObjectPermissionRule,
     PermissionLevel,
@@ -16,9 +18,8 @@ from perdura.abi.plugin.permission import (
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import resolve_context_permissions
-from perdura.kernel.context.resolution import ContextLineage, resolved_secrets
-from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.primitive.identities import ContextId, InstanceId, SecretName
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.primitive.identities import ContextId, InstanceId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -55,35 +56,32 @@ class CurrentFilePolicy(BaseModel):
         return self
 
     def keeps_authority_of(self, earlier: Self) -> bool:
-        """Whether this policy provably allows everything ``earlier`` allowed.
+        """Whether a process started under ``earlier`` holds nothing this refuses.
 
-        Running code and its process stay when this holds. Each declaration
-        whose direction can be read is compared as granted or refused; every
-        other field must be unchanged, so a mixed, unread or narrowed change
-        does not hold. Titles, instructions and control metadata carry no
-        authority and are not compared.
+        Running code and its process stay when this holds. Every call to the
+        Host is checked under the policy of that moment, so a change of
+        Plugins, secrets, accounts, settings or the approval policy ends no
+        code. What the process holds in itself no later check takes back: its
+        sandbox mode and file roots, its network, and the files and endpoints
+        it may already have open. Each of those must be allowed as before.
         """
 
         before, after = earlier.lineage, self.lineage
         return (
-            _without_judged_fields(self) == _without_judged_fields(earlier)
-            and set(earlier.granted) <= set(self.granted)
+            self.model_dump(exclude={"lineage", "granted"})
+            == earlier.model_dump(exclude={"lineage", "granted"})
+            and before.instance_private_root == after.instance_private_root
+            and set(after.protected_read_roots) <= set(before.protected_read_roots)
             and SANDBOX_ORDER.index(before.sandbox)
             <= SANDBOX_ORDER.index(after.sandbox)
             and before.network <= after.network
-            and set(before.always_allow) <= set(after.always_allow)
+            and _held_entries(earlier) <= _held_entries(self)
             and [_node_identity(node) for node in before.nodes]
             == [_node_identity(node) for node in after.nodes]
             and all(
-                set(old.declarations.resource_grants)
-                <= set(new.declarations.resource_grants)
-                and _rules_keep(
-                    old.declarations.permissions.rules,
-                    new.declarations.permissions.rules,
-                )
+                _rules_keep(_held_rules(old), _held_rules(new))
                 for old, new in zip(before.nodes, after.nodes, strict=True)
             )
-            and _secrets_keep(before, after)
         )
 
     def resolve(
@@ -119,24 +117,35 @@ SANDBOX_ORDER = (
 )
 
 
-def _without_judged_fields(policy: CurrentFilePolicy) -> tuple[object, ...]:
-    """Everything but the fields the comparison reads the direction of."""
+# What a grant of these lets a process open, it holds until it closes it. The
+# Host performs the other kinds itself and checks each call.
+_HELD_KINDS = frozenset(
+    {
+        EscalationKind.WRITE_OUTSIDE,
+        EscalationKind.READ_PROTECTED,
+        EscalationKind.NETWORK,
+    }
+)
 
-    lineage = policy.lineage
-    return (
-        policy.model_dump(exclude={"lineage", "granted"}),
-        lineage.model_dump(exclude={"nodes", "sandbox", "network", "always_allow"}),
-        [
-            node.declarations.model_dump(
-                exclude={
-                    "permissions",
-                    "resource_grants",
-                    "secret_bindings",
-                    "disabled_secrets",
-                }
-            )
-            for node in lineage.nodes
-        ],
+
+def _held_entries(policy: CurrentFilePolicy) -> frozenset[AlwaysAllowEntry]:
+    return frozenset(
+        entry
+        for entry in (*policy.lineage.always_allow, *policy.granted)
+        if entry.kind in _HELD_KINDS
+    )
+
+
+def _held_rules(node: ContextRecord) -> tuple[ObjectPermissionRule, ...]:
+    return tuple(
+        rule
+        for rule in node.declarations.permissions.rules
+        if isinstance(
+            rule.object,
+            AllPermissionObjects
+            | FilesystemPermissionObject
+            | NetworkEndpointPermissionObject,
+        )
     )
 
 
@@ -188,37 +197,3 @@ def _rules_keep(
         for new in after
         if new.level is PermissionLevel.NONE
     )
-
-
-def _secrets_keep(before: ContextLineage, after: ContextLineage) -> bool:
-    """Every secret the Context could use is still the same binding.
-
-    A new value keeps its binding, but an account proved with the old value
-    loses that proof, so with a proved account the value must be unchanged.
-    """
-
-    proved = any(
-        configuration.credential_admissions
-        for node in before.nodes
-        for configuration in node.declarations.plugin_configurations
-    )
-    current = _usable_secrets(after)
-    return all(
-        (held := current.get(name)) is not None
-        and held[0] == owner
-        and held[1].binding_identity == binding.binding_identity
-        and (not proved or held[1].revision == binding.revision)
-        for name, (owner, binding) in _usable_secrets(before).items()
-    )
-
-
-def _usable_secrets(
-    lineage: ContextLineage,
-) -> dict[SecretName, tuple[ContextId, InstanceSecretBinding]]:
-    """The binding each name resolves to, with the Context that declares it."""
-
-    return {
-        secret.name: (secret.origin.context_id, secret.binding)
-        for secret in resolved_secrets(lineage)
-        if secret.binding is not None
-    }
