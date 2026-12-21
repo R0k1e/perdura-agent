@@ -49,6 +49,31 @@ def invocation_boundary(
     )
 
 
+def previous_conversation_model(state: ContextState) -> str | None:
+    """The latest committed model turn in this Context, including legacy Steps.
+
+    Each execution representation keeps its own ordered facts. A native turn
+    and a legacy Step from different Runs are ordered by the committed Run
+    position, not by wall-clock time or a read of historical prompts.
+    """
+    previous_step = state.steps[-1] if state.steps else None
+    previous_turn = state.code_runs.turns[-1] if state.code_runs.turns else None
+    if previous_turn is None:
+        return (
+            None
+            if previous_step is None
+            else _known_model(state.run(previous_step.run_id))
+        )
+    if previous_step is not None:
+        step_position = state.run_position(previous_step.run_id)
+        turn_position = state.run_position(previous_turn.run_id)
+        if step_position is None or turn_position is None:
+            raise ValueError("Conversation model evidence names an absent Run")
+        if step_position > turn_position:
+            return _known_model(state.run(previous_step.run_id))
+    return previous_turn.model_id or _known_model(state.run(previous_turn.run_id))
+
+
 def _known_model(run: RunRecord) -> str | None:
     """The model a Run ran on, None when the only record of it is lost."""
 
@@ -127,4 +152,4 @@ def invocation_trigger(state: ContextState, run: RunRecord) -> InvocationTrigger
     return InvocationTrigger(kind=InvocationTriggerKind.CALLER)
 
 
-__all__ = ["invocation_boundary", "invocation_trigger"]
+__all__ = ["invocation_boundary", "invocation_trigger", "previous_conversation_model"]
