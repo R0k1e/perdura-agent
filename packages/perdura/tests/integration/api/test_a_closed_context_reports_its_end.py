@@ -82,12 +82,13 @@ async def test_a_finished_workspace_keeps_its_value_when_the_operator_archives_i
                 headers=headers("archive-workspace", "archive-workspace"),
             )
             assert archived.status_code == 200, archived.text
-            closed = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=str(context_id),
-                predicate=lambda state: state.record.lifecycle
-                is ContextLifecycle.CLOSED,
-                what="the operator archived the finished workspace",
+            lifecycle = await host.http.get(
+                f"/ui-api/v1/workspaces/{context_id}/lifecycle"
+            )
+            assert lifecycle.status_code == 200, lifecycle.text
+            assert lifecycle.json()["lifecycle"] == ContextLifecycle.CLOSED.value
+            closed = await host_server_state(host.app).services.runtime.current(
+                context_id
             )
             reclaimed = run_outcome(closed)
             assert reclaimed.status is RunOutcomeStatus.RETURNED, reclaimed.error
