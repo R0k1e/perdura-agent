@@ -134,6 +134,10 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price" not in "".join(_last(inference))
+            state = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context)
+            )
+            assert not state.events.subscriptions
 
 
 async def test_an_active_skill_is_in_the_request(
@@ -196,7 +200,7 @@ found = [name for name in names["tools"] if resolved(name)]
 _EVERY_ACCOUNT = """\
 documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
 said = {}
-for name in ("browser.create", "suspend", "shell.new_session", "events.webhook"):
+for name in ("browser.create", "suspend", "shell.new_session", "comms.email"):
     first, *rest = name.split(".")
     try:
         target = globals()[first]

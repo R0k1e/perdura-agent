@@ -180,7 +180,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="5857ef1142c9a725b2ae3b49e742dc5b801976e1542c2eb76d9d81405799df6d"
     ),
     ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION: PersistedStructure(
-        digest="7a30f9b1c933e317a2ec337a37e07db3e3981c55f4c826cbed303876f942087a"  # pragma: allowlist secret
+        digest="4642f3aa679f098d891899c2419485f86363bfd9bf708e392775591e4eac3487"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_RUN: PersistedStructure(
         digest="4db1c72ed7dad411495182c7d757923f23e28532e4648b33aceaf71e71a40c83"  # pragma: allowlist secret
@@ -477,13 +477,13 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"
     ),
     MessageName("event.subscription_registered"): PersistedStructure(
-        digest="61c3121bb51b19828ce8f59a35e19770ad16cd3c6c72c3dc8680ba25133017e8"  # pragma: allowlist secret
+        digest="89a25a116c83004b7af3d124425b553b3dfc862dd0e3af927829ccdadba4a8eb"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_resumed"): PersistedStructure(
         digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_updated"): PersistedStructure(
-        digest="1097217199c1df3840bdf6077605c4e33ebe65ca9732c51252d4b978b89ad7ac"  # pragma: allowlist secret
+        digest="e1624e7431448c851c61be8652d8c14e99dacccc335336018f77b6d3e5dd7ceb"  # pragma: allowlist secret
     ),
     MessageName("gateway.profile_registered"): PersistedStructure(
         digest="c689b5533a71e55c5cd332f679f1fc4f1451898dbb50575c71af906163f88ada"
