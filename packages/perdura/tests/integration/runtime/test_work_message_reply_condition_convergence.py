@@ -28,6 +28,7 @@ from helpers.http_app import (
 )
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
+    ExecutePythonTurn,
     QueuedInferenceServer,
     code_tool_turn,
     execute_python_turn,
@@ -42,6 +43,11 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as RemoteContextId
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 _SEND_HANDLE_PROGRAM = execute_python_turn(
     "Sending one Message and retaining its reply Handle.",
@@ -75,9 +81,15 @@ _FAIL_FIRST_STEP_PROGRAM = execute_python_turn(
     """raise RuntimeError("advance to the historical mailbox verification Step")""",
 )
 
-_READ_HISTORY_PROGRAM = execute_python_turn(
-    "Reading the exact mailbox recorded for Step zero.",
-    """historical_mailbox = me.mailbox[0]
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Build fixed historical mailbox reads and the validated JSON report writer; no caller code or process launch is supplied.",
+)
+def _read_history_program() -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Reading the exact mailbox recorded for Step zero.",
+        """historical_mailbox = me.mailbox[0]
 recorded_message_ids = [
     str(item.meta["message_id"])
     for item in historical_mailbox
@@ -88,8 +100,8 @@ report = {
     "message_ids": recorded_message_ids,
 }
 """
-    + written_report_return(),
-)
+        + written_report_return(),
+    )
 
 
 async def _run(
@@ -168,7 +180,7 @@ async def test_later_step_reads_exact_recorded_historical_mailbox(
     run = await _run(
         host,
         lane_inference,
-        (_FAIL_FIRST_STEP_PROGRAM, _READ_HISTORY_PROGRAM),
+        (_FAIL_FIRST_STEP_PROGRAM, _read_history_program()),
         idempotency_key="run:historical-mailbox",
     )
     assert run.status is RunOutcomeStatus.RETURNED, run.error

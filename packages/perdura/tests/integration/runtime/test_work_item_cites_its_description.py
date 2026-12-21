@@ -64,9 +64,15 @@ report = {
 }""",
 )
 
-_READ_REFS_LATER = execute_python_turn(
-    "Reading what the WorkItem cites from a later Step.",
-    """report["later_refs_are_the_items"] = [
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Build fixed Work reference reads, cancellation and the validated JSON report writer; no caller code or process launch is supplied.",
+)
+def _read_refs_later() -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Reading what the WorkItem cites from a later Step.",
+        """report["later_refs_are_the_items"] = [
     cited.refs[0] is me.context,
     cited.refs[1] is me.mailbox[0][0],
 ]
@@ -75,8 +81,8 @@ report["later_description_only_is_the_item"] = cited_description.refs[0] is me.c
 await cited.cancel()
 await cited_description.cancel()
 """
-    + written_report_return(),
-)
+        + written_report_return(),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -88,7 +94,7 @@ async def test_a_work_item_cites_its_tasks_description(
         (
             OBSERVE_INPUT_PROGRAM,
             _CITE_THE_DESCRIPTION,
-            _READ_REFS_LATER,
+            _read_refs_later(),
         )
     )
     created = await host.sdk.contexts.create(
