@@ -19,10 +19,8 @@ from helpers.historical_step_commands import (
     RunOpeningFacts,
     StartRun,
     StartStep,
+    historical_context_command_definitions,
     opening_brief_message_ids,
-)
-from helpers.historical_step_commands import (
-    historical_context_command_definitions as context_command_definitions,
 )
 from helpers.instance_state import build_empty_instance_state
 from helpers.long_context_reads import call_context
@@ -110,6 +108,7 @@ from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.definitions import (
     ADMIT_CONVERSATION_RUN,
     ADMIT_RUN,
+    context_command_definitions,
     select_context_resources,
 )
 from perdura.kernel.context.models import ContextDeclarations
@@ -170,8 +169,9 @@ class _NoPackageResources:
 
 
 class _Artifacts:
-    def __init__(self, instance_root: Path):
+    def __init__(self, instance_root: Path, *, historical: bool = False):
         self.instance_root = instance_root
+        self.historical = historical
 
     def verify_resource(self, record: ResourceRecord, state: BaseModel) -> bool:
         if not isinstance(state, ContextState):
@@ -191,8 +191,13 @@ class _Artifacts:
         )
         definitions = messages.message_definitions
         commands = CommandDefinitionRegistry()
+        command_definitions = (
+            historical_context_command_definitions
+            if self.historical
+            else context_command_definitions
+        )
         for definition in (
-            *context_command_definitions(
+            *command_definitions(
                 StepExecutionConfig(runtime_operation_timeout_seconds=5),
                 message_definitions=definitions,
                 skill_is_effective=no_effective_skills,
@@ -382,12 +387,12 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
 
     activity = LogAdvanceHub(location="conversation-test")
 
-    def supervisor():
+    def supervisor(*, historical: bool = False):
         return ContextSupervisor(
             diagnostics=BindableRuntimeDiagnosticSink(),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path),
+            artifacts=_Artifacts(tmp_path, historical=historical),
             activity=activity,
             clock=lambda: OccurredAt(1),
             mailbox_capacity=8,
@@ -395,7 +400,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             shutdown_timeout_seconds=5,
         )
 
-    async with supervisor().running() as contexts:
+    async with supervisor(historical=True).running() as contexts:
         opened = await contexts.ensure_context(directory.entries[0])
         directory = acknowledge_context_ready(
             directory, context_id, MessageId("provisioned"), opened
@@ -1072,12 +1077,12 @@ async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_r
     directory = ContextDirectory()
     activity = LogAdvanceHub(location="parent-conversation-test")
 
-    def supervisor():
+    def supervisor(*, historical: bool = False):
         return ContextSupervisor(
             diagnostics=BindableRuntimeDiagnosticSink(),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path),
+            artifacts=_Artifacts(tmp_path, historical=historical),
             activity=activity,
             clock=lambda: OccurredAt(1),
             mailbox_capacity=8,
@@ -1090,7 +1095,7 @@ async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_r
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("parent-conversation-test"),
     )
-    async with supervisor().running() as contexts:
+    async with supervisor(historical=True).running() as contexts:
         for owner, ancestor in ((parent, None), (child, parent)):
             intent = ContextProvisioningIntent(
                 context_id=owner,

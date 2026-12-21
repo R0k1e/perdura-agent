@@ -78,9 +78,6 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.commands import (
-    ContextCommandRefused,
-)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
@@ -117,6 +114,7 @@ from perdura.kernel.execution.step_prompt_record import (
     recorded_definition_segment,
 )
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.command_registry import CommandDefinitionNotFoundError
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
@@ -127,7 +125,6 @@ from perdura.kernel.run.inbox_lane import (
     pending_inbox_ids_for_mode,
     pending_lane_from,
 )
-from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.transcript import run_generation_turns
 from perdura.kernel.syscall.commands import (
@@ -583,28 +580,6 @@ async def _record(
     )
 
 
-async def test_next_step_freezes_eligible_unconsumed_inbox_identities_exactly_once(
-    tmp_path: Path,
-) -> None:
-    async with _running(tmp_path) as (opened, context_id, run_id):
-        await _post(opened, context_id, run_id, "inbox-a")
-        await _post(opened, context_id, run_id, "inbox-b")
-        command = await _start(opened, context_id, run_id)
-        assert isinstance(command.data, StartStep)
-        assert (MessageId("inbox-a"), MessageId("inbox-b")) == tuple(
-            item
-            for item in command.data.inbox_message_ids
-            if item in {MessageId("inbox-a"), MessageId("inbox-b")}
-        )
-        state = await opened.contexts.snapshot(context_id)
-        step = state.step(command.data.step_id)
-        assert step.inbox_message_ids == command.data.inbox_message_ids
-        fact = await opened.contexts.message(context_id, command.data.message_id)
-        assert fact.meta.name == STEP_STARTED
-        assert isinstance(fact.data, StepStarted)
-        assert fact.data.step == step
-
-
 async def test_prompt_projects_only_frozen_inbox_and_later_messages_stay_eligible(
     tmp_path: Path,
 ) -> None:
@@ -1001,61 +976,24 @@ async def test_restart_preserves_each_frozen_message_identity_exactly_once(
     async with native_external_runs(tmp_path, recover=True) as reopened:
         recovered = await reopened.contexts.snapshot(context_id)
         assert recovered.step(command.data.step_id) == before.step(command.data.step_id)
-        await reopened.commands.submit(
-            context_id, command, deadline=actor_test_deadline()
-        )
-        assert await reopened.contexts.snapshot(context_id) == recovered
         assert (
             await reopened.contexts.read_command_receipt(context_id, command.command_id)
             == receipt
         )
-        with pytest.raises(ContextCommandRefused):
-            await reopened.commands.submit(
-                context_id,
-                command.model_copy(
-                    update={"command_id": CommandId("conflicting-step")}
-                ),
-                deadline=actor_test_deadline(),
-            )
+        # An old receipt remains readable, but neither that command nor another
+        # Step admission is a command of the native Host.
+        for retired in (
+            command,
+            command.model_copy(update={"command_id": CommandId("conflicting-step")}),
+        ):
+            with pytest.raises(CommandDefinitionNotFoundError):
+                await reopened.commands.submit(
+                    context_id, retired, deadline=actor_test_deadline()
+                )
         assert await reopened.contexts.snapshot(context_id) == recovered
         frozen = recovered.step(command.data.step_id).inbox_message_ids
         assert len(frozen) == len(set(frozen))
         assert {MessageId("inbox-a"), MessageId("inbox-b")} <= set(frozen)
-
-
-async def test_step_inbox_has_a_single_committed_derivation_authority(
-    tmp_path: Path,
-) -> None:
-    async with _running(tmp_path) as (opened, context_id, run_id):
-        await _post(opened, context_id, run_id, "only-source")
-        command = await _start_command(opened, context_id, run_id)
-        assert isinstance(command.data, StartStep)
-        before = await opened.contexts.snapshot(context_id)
-        invalid = command.model_copy(
-            update={
-                "command_id": CommandId("invalid-input"),
-                "data": command.data.model_copy(update={"inbox_message_ids": ()}),
-            }
-        )
-        with pytest.raises(ContextCommandRefused, match="exact committed pending lane"):
-            await opened.commands.submit(
-                context_id, invalid, deadline=actor_test_deadline()
-            )
-        assert await opened.contexts.snapshot(context_id) == before
-        receipt = await opened.commands.submit(
-            context_id, command, deadline=actor_test_deadline()
-        )
-        assert receipt.message_ids == (command.data.message_id,)
-        state = await opened.contexts.snapshot(context_id)
-        fact = await opened.contexts.message(context_id, command.data.message_id)
-        assert isinstance(fact.data, StepStarted)
-        assert (
-            fact.data.step.inbox_message_ids
-            == state.step(command.data.step_id).inbox_message_ids
-        )
-        first = _snapshot(opened, state, run_id, command.data.step_id)
-        assert _snapshot(opened, state, run_id, command.data.step_id) == first
-        assert first.current_inbox_message_ids == command.data.inbox_message_ids
 
 
 pytestmark = [
