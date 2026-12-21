@@ -20,7 +20,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
@@ -233,7 +233,7 @@ def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.name == CHANGE_CONTEXT_METADATA
     )
@@ -268,7 +268,7 @@ def _metadata_definition():
     return next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.name == CHANGE_CONTEXT_METADATA
     )

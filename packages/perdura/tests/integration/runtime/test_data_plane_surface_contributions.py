@@ -93,7 +93,7 @@ from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
@@ -1014,7 +1014,7 @@ async def test_the_memory_index_still_renders_under_its_own_kind(
     definitions.close()
     effective, _ = compose_effective_message_definition_registry(definitions)
     services = RunDecisionServices(
-        StepExecutionConfig(runtime_operation_timeout_seconds=60),
+        ExecutionConfig(runtime_operation_timeout_seconds=60),
         pending_lane_from(effective),
         effective,
     )

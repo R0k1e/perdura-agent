@@ -91,7 +91,7 @@ from perdura.kernel.communication.models import MediaMessageContent, MessageCont
 from perdura.kernel.communication.transform import (
     CommunicationMessagePresentation,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
@@ -1559,7 +1559,7 @@ def _apply_run_command(
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.input_model is type(data)
     )

@@ -28,7 +28,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
@@ -71,7 +71,7 @@ _SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test:capture"),
 )
-_CONFIG = StepExecutionConfig(runtime_operation_timeout_seconds=5)
+_CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=5)
 
 
 def _apply(state: ContextState, name: str, data) -> ContextState:

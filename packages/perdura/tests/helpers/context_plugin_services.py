@@ -48,7 +48,7 @@ from perdura.infra.plugin.context_package_materialization import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import (
@@ -181,7 +181,7 @@ class _Runtime:
         self.definitions = {
             str(item.name): item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=5)
+                ExecutionConfig(runtime_operation_timeout_seconds=5)
             )
         }
         self.command_registry = CommandDefinitionRegistry()

@@ -101,7 +101,7 @@ class ProductionPythonRuntimeFactoryBuilder:
 
         live = RecordedLiveStepExecutionFactory(
             approval_grants=self.approval_grants,
-            settlement_timeout_seconds=execution.step_settlement_timeout_seconds,
+            settlement_timeout_seconds=execution.settlement_timeout_seconds,
             access=self.access,
             configurations=self.configurations,
             input_provider_factory=self.input_provider_factory,

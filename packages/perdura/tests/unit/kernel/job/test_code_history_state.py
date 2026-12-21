@@ -19,7 +19,7 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history import (
     CodeHistoryEntry,
@@ -188,7 +188,7 @@ _STEP_27_CODE = (
 
 # These Steps are identical filler for the code-history window; the
 # no-progress limit is not what this module is about.
-_EXECUTION_CONFIG = StepExecutionConfig(
+_EXECUTION_CONFIG = ExecutionConfig(
     runtime_operation_timeout_seconds=30, max_code_runs_without_progress=1_000
 )
 

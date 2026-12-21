@@ -26,7 +26,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     continued_inference,
     inference_reply_input,
@@ -211,7 +211,7 @@ class ContextCodeInferenceExecutor:
     reader: CodeSubmissionReader
     clock: Callable[[], OccurredAt]
     admission_deadline: Callable[[], LocalDeadline]
-    execution: StepExecutionConfig
+    execution: ExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
     facts: GatherInferenceFacts

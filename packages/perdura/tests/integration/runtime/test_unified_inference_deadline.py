@@ -117,9 +117,7 @@ def _write_runtime_overlay(store_root: Path) -> None:
                             _OPERATION_TIMEOUT_SECONDS
                         ),
                         "decision_phase_timeout_seconds": (_OPERATION_TIMEOUT_SECONDS),
-                        "step_settlement_timeout_seconds": (
-                            _SETTLEMENT_TIMEOUT_SECONDS
-                        ),
+                        "settlement_timeout_seconds": (_SETTLEMENT_TIMEOUT_SECONDS),
                         "max_kernel_recovery_attempts": 0,
                     }
                 }

@@ -17,6 +17,11 @@ from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.profile_config import OTelConfig
 from pydantic import BaseModel
 
+_EXECUTION_KEY_RENAMES = (
+    ("max_steps_without_progress", "max_code_runs_without_progress"),
+    ("step_settlement_timeout_seconds", "settlement_timeout_seconds"),
+)
+
 
 def _string_mapping(value: object, *, path: Path) -> dict[str, object]:
     if value is None:
@@ -78,7 +83,7 @@ def _rename_key(
 
 
 def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None:
-    """Translate the two historical keys in each source before overlay merge."""
+    """Translate historical execution keys in each source before overlay merge."""
     runtime = mapping.get("runtime")
     if not isinstance(runtime, Mapping):
         return
@@ -89,13 +94,10 @@ def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None
     execution = config.get("execution")
     if isinstance(execution, Mapping):
         settings = _string_mapping(execution, path=path)
-        _rename_key(
-            settings,
-            old="max_steps_without_progress",
-            new="max_code_runs_without_progress",
-            prefix="runtime.execution",
-            path=path,
-        )
+        for old, new in _EXECUTION_KEY_RENAMES:
+            _rename_key(
+                settings, old=old, new=new, prefix="runtime.execution", path=path
+            )
         config["execution"] = settings
     mapping["runtime"] = config
 
@@ -103,7 +105,8 @@ def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None
 def _references_old_execution_key(value: object) -> bool:
     if isinstance(value, str):
         return "${" in value and (
-            "step_execution" in value or "max_steps_without_progress" in value
+            "step_execution" in value
+            or any(old in value for old, _ in _EXECUTION_KEY_RENAMES)
         )
     if isinstance(value, Mapping):
         return any(_references_old_execution_key(item) for item in value.values())
@@ -124,14 +127,11 @@ def _resolve_mapping(value: Mapping[str, object], *, path: Path) -> dict[str, ob
     # including relative and bracketed references, only in this read view.
     runtime_view = _string_mapping(runtime, path=path)
     execution = runtime_view.get("execution")
-    progress_alias = False
     if isinstance(execution, Mapping):
         execution_view = _string_mapping(execution, path=path)
-        if "max_code_runs_without_progress" in execution_view:
-            execution_view["max_steps_without_progress"] = (
-                "${runtime.execution.max_code_runs_without_progress}"
-            )
-            progress_alias = True
+        for old, new in _EXECUTION_KEY_RENAMES:
+            if new in execution_view:
+                execution_view[old] = f"${{runtime.execution.{new}}}"
         runtime_view["execution"] = execution_view
     if "execution" in runtime_view:
         runtime_view["step_execution"] = "${runtime.execution}"
@@ -142,9 +142,10 @@ def _resolve_mapping(value: Mapping[str, object], *, path: Path) -> dict[str, ob
     runtime_config = _string_mapping(mapping["runtime"], path=path)
     runtime_config.pop("step_execution", None)
     execution_config = runtime_config.get("execution")
-    if progress_alias and isinstance(execution_config, Mapping):
+    if isinstance(execution_config, Mapping):
         canonical = _string_mapping(execution_config, path=path)
-        canonical.pop("max_steps_without_progress", None)
+        for old, _ in _EXECUTION_KEY_RENAMES:
+            canonical.pop(old, None)
         runtime_config["execution"] = canonical
     mapping["runtime"] = runtime_config
     return mapping

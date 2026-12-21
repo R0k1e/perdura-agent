@@ -88,7 +88,7 @@ def _write_runtime_overlay(
                     "execution": {
                         "runtime_operation_timeout_seconds": operation_timeout_seconds,
                         "decision_phase_timeout_seconds": operation_timeout_seconds,
-                        "step_settlement_timeout_seconds": settlement_timeout_seconds,
+                        "settlement_timeout_seconds": settlement_timeout_seconds,
                     }
                 }
             },

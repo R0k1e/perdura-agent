@@ -1,7 +1,7 @@
 """Compose the real Context registries for isolated command boundary tests."""
 
 from perdura.abi.plugin.delivery import DeliveryPolicy
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -39,7 +39,7 @@ def context_message_registry() -> EffectiveMessageDefinitionRegistry:
 
 
 def context_commands(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
 ) -> tuple[CommandDefinition, ...]:
     return context_command_definitions(
         execution_config,

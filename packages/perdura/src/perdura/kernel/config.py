@@ -10,10 +10,10 @@ from perdura.kernel.security_config import SecurityConfig
 from pydantic import BaseModel, Field, model_validator
 
 __all__ = [
+    "ExecutionConfig",
     "ResidencyConfig",
     "RuntimeConfig",
     "SecurityConfig",
-    "StepExecutionConfig",
     "SyscallLimitConfig",
     "default_syscall_limits",
 ]
@@ -43,7 +43,7 @@ class ResidencyConfig(BaseModel, frozen=True, extra="forbid"):
 
 # The shipped settlement budget, named so the escalation default below and
 # the field itself resolve it from one place.
-_DEFAULT_STEP_SETTLEMENT_TIMEOUT_SECONDS = 5.0
+_DEFAULT_SETTLEMENT_TIMEOUT_SECONDS = 5.0
 # How long after the compute deadline the Host waits for a block's result
 # before it kills the sandbox, named so the escalation default below and the
 # field itself resolve it from one place.
@@ -64,8 +64,8 @@ _SHIPPED_DECISION_PHASE_TIMEOUT_SECONDS = 300.0
 _SHIPPED_CANCELLATION_ESCALATION_SECONDS = 610.0
 
 
-class StepExecutionConfig(BaseModel, frozen=True, extra="forbid"):
-    """Kernel-owned Step, idle Maintenance and recovery policy."""
+class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
+    """Kernel-owned execution, idle Maintenance and recovery policy."""
 
     maintenance_idle_seconds: float = Field(default=30 * 60, gt=0, allow_inf_nan=False)
 
@@ -87,8 +87,8 @@ class StepExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     # a provider counts it. A model that states a smaller maximum is sent
     # that instead; a model entry's `args.max_tokens` replaces this.
     max_output_tokens: int = Field(default=DEFAULT_REPLY_OUTPUT_TOKENS, ge=1)
-    step_settlement_timeout_seconds: float = Field(
-        default=_DEFAULT_STEP_SETTLEMENT_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
+    settlement_timeout_seconds: float = Field(
+        default=_DEFAULT_SETTLEMENT_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
     )
     # At the compute deadline the sandbox stops the Step's code by raising
     # into it; this is how long the Host then waits for the Step's result
@@ -147,7 +147,7 @@ class StepExecutionConfig(BaseModel, frozen=True, extra="forbid"):
         # whichever validator pydantic runs first.
         decision = data.get("decision_phase_timeout_seconds", ceiling)
         settlement = data.get(
-            "step_settlement_timeout_seconds", _DEFAULT_STEP_SETTLEMENT_TIMEOUT_SECONDS
+            "settlement_timeout_seconds", _DEFAULT_SETTLEMENT_TIMEOUT_SECONDS
         )
         grace = data.get(
             "compute_stop_grace_seconds", _DEFAULT_COMPUTE_STOP_GRACE_SECONDS
@@ -172,15 +172,15 @@ class StepExecutionConfig(BaseModel, frozen=True, extra="forbid"):
             self.decision_phase_timeout_seconds
             + self.runtime_operation_timeout_seconds
             + self.compute_stop_grace_seconds
-            + self.step_settlement_timeout_seconds
+            + self.settlement_timeout_seconds
         )
         if self.cancellation_escalation_seconds < minimum:
             raise ValueError(
-                "StepExecutionConfig.cancellation_escalation_seconds must be at "
+                "ExecutionConfig.cancellation_escalation_seconds must be at "
                 "least decision_phase_timeout_seconds + "
                 "runtime_operation_timeout_seconds + "
                 "compute_stop_grace_seconds + "
-                "step_settlement_timeout_seconds; "
+                "settlement_timeout_seconds; "
                 f"actual={self.cancellation_escalation_seconds!r} "
                 f"minimum={minimum!r}"
             )
@@ -203,7 +203,7 @@ class RuntimeConfig(BaseModel, frozen=True, extra="forbid"):
     """Sole static runtime configuration accepted before MessageLog startup."""
 
     residency: ResidencyConfig = Field(default_factory=ResidencyConfig)
-    execution: StepExecutionConfig
+    execution: ExecutionConfig
     mailbox_queue_maxsize: int = Field(default=512, ge=1)
     ingress_queues: IngressQueuesConfig = Field(default_factory=IngressQueuesConfig)
     syscall_limits: dict[str, SyscallLimitConfig] = Field(

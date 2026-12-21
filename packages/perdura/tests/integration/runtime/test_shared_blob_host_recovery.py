@@ -40,13 +40,13 @@ from perdura.bootstrap.application_host import DefaultApplicationServicesFactory
 from perdura.infra.persistence.instance.store_layout import instance_shared_blob_owners_root
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore, create_shared_blob_journal, decode_uid
 from perdura.infra.transport.remote_access.backend_state import build_local_only_backend_server_state
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 
 async def main():
     root = Path(sys.argv[1])
     async with DefaultApplicationServicesFactory().open(
         config=FinalBootstrapConfig(runtime=FinalRuntimeBootstrapConfig(
-            execution=StepExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
+            execution=ExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
         )),
         store_root=root,
         shutdown_deadline=1.0,

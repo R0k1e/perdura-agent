@@ -35,7 +35,7 @@ from perdura.bootstrap import (
 from perdura.bootstrap import context_services as context_services_module
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.runtime import instance_lifecycle as instance_lifecycle_module
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.execution.models import (
     CancellationMode,
     CancellationModeOrigin,
@@ -140,7 +140,7 @@ async def test_public_graceful_cancel_escalates_for_an_unresponsive_live_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store_root = tmp_path / "graceful-cancel-escalation"
-    execution = StepExecutionConfig(
+    execution = ExecutionConfig(
         runtime_operation_timeout_seconds=120.0,
         compute_stop_grace_seconds=0.05,
     )
