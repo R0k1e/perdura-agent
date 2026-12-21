@@ -32,4 +32,4 @@ requires_confirmation = ["Changing product code or authorization rules", "Changi
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001", "REQ-002"]
-action = "Replace explicit file and observer park boundaries with real native idle/wake observation; use native awaited Handles for browser and web cases. Validate independent web tests first, then file-event cases against admitted native Events support; do not run dependent tests against absent capabilities."
+action = "Replace explicit file and observer park boundaries with real native idle/wake observation; use native awaited Handles for browser and web cases. Validate independent web tests first. The four file/observer files require change/v7-native-events (file subscriptions and source binding); browser page cases require change/v7-native-sessions (Context-owned browser sessions). Synchronize the member after those capabilities are admitted before running their tests. The two intentional default instruction-file wake tests are outside this member; the existing native next-request instruction reread test replaces that behavior at P7-7."

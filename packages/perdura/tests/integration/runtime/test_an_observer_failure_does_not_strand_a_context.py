@@ -17,13 +17,12 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
-from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     ExecutePythonTurn,
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -56,34 +55,29 @@ _WAITED = "inbox/*.txt"
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Builds a fixed directory/file-watch subscription and Work wait; replacement supplies only the fixture glob, with no dependency installation.",
+    reason="Builds a fixed directory/file-watch subscription; replacement supplies only the fixture glob, with no dependency installation.",
 )
 def _build_subscribe_and_park() -> ExecutePythonTurn:
-    return execute_python_turn(
-        "Watching an inbox and parking on it.",
+    return code_tool_turn(
+        "Watching an inbox.",
         """from pathlib import Path
 
 (Path(me.workspace) / "inbox").mkdir(parents=True, exist_ok=True)
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-)
-await suspend()""".replace("__WAITED__", _WAITED),
+)""".replace("__WAITED__", _WAITED),
     )
 
 
 _SUBSCRIBE_AND_PARK = _build_subscribe_and_park()
-_READ_THE_FIRES = execute_python_turn(
+_READ_THE_FIRES = code_tool_turn(
     "Reading how often the inbox fired.",
     """report = {
     row["source"]["paths"][0]: row["fire_count"]
     for row in await events.list_subscriptions()
     if row["origin"] == "agent"
 }
-await scenario_work.cancel()""",
-)
-_RETURN_THE_REPORT = execute_python_turn(
-    "Returning the report.",
-    """return report""",
+report""",
 )
 
 
@@ -97,7 +91,7 @@ def _fire_count(snapshot: ContextState) -> int:
 
 
 def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs)
+    return bool(snapshot.runs) and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
 
 
 async def _advance_the_log(
@@ -116,6 +110,7 @@ async def _advance_the_log(
 async def test_a_waiting_context_still_wakes_after_its_observers_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     original = EventSourceBindingRuntime.reconcile
     failing: dict[ContextId, anyio.Event] = {}
 
@@ -132,7 +127,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
         scripted_inference(
             root,
             monkeypatch,
-            grounded_programs(_SUBSCRIBE_AND_PARK, _READ_THE_FIRES, _RETURN_THE_REPORT),
+            (_SUBSCRIBE_AND_PARK, "Watching.", _READ_THE_FIRES, "Count recorded."),
         ) as inference,
         open_lane_host(root) as host,
     ):
@@ -170,13 +165,21 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
             predicate=lambda snapshot: _fire_count(snapshot) > 0,
             what="the inbox to fire after the observer failure",
         )
-        await wait_for_context_state(
+        woke = await wait_for_context_state(
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: inference.unserved_turns == 0
             and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-            what="the wake's Steps to finish",
+            what="the wake's inference to finish",
         )
+        fire_id = next(
+            record.last_fired_message_id
+            for record in woke.events.subscriptions
+            if isinstance(record.subscription.source, FileEventSource)
+            and record.subscription.source.paths == (_WAITED,)
+        )
+        assert fire_id is not None
+        assert woke.runs[-1].invocation.wake_message_id == fire_id
         completed = await wait_for_store_completion(
             host.store_root, SDKContextIdentity(str(context_id))
         )
@@ -189,6 +192,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
 async def test_past_the_ceiling_a_context_says_so_and_a_sibling_keeps_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     attempts = 2
     monkeypatch.setattr(
         "perdura.bootstrap.context_background_services.OBSERVER_RESTART_POLICY",
