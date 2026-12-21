@@ -62,7 +62,7 @@ def previous_conversation_model(state: ContextState) -> str | None:
         return (
             None
             if previous_step is None
-            else _known_model(state.run(previous_step.run_id))
+            else _retained_model(state.run(previous_step.run_id))
         )
     if previous_step is not None:
         step_position = state.run_position(previous_step.run_id)
@@ -70,8 +70,19 @@ def previous_conversation_model(state: ContextState) -> str | None:
         if step_position is None or turn_position is None:
             raise ValueError("Conversation model evidence names an absent Run")
         if step_position > turn_position:
-            return _known_model(state.run(previous_step.run_id))
-    return previous_turn.model_id or _known_model(state.run(previous_turn.run_id))
+            return _retained_model(state.run(previous_step.run_id))
+    return previous_turn.model_id or _retained_model(state.run(previous_turn.run_id))
+
+
+def _retained_model(run: RunRecord) -> str | None:
+    # The native prompt uses what is already in the Context snapshot. An old
+    # Run with no recorded driver model and an unread configuration provides
+    # no current model evidence.
+    if run.driver.model_id is None and isinstance(
+        run.configuration, UnreadRunConfiguration
+    ):
+        return None
+    return run.effective_model_id
 
 
 def _known_model(run: RunRecord) -> str | None:
