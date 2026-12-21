@@ -465,8 +465,14 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
                 await runtime.conversations.dispatch_pending_context_conversation(
                     context
                 )
-                queued = runtime.resident_state(context).code_runs.active_inference()
+                resident = runtime.resident_state(context)
+                queued = resident.code_runs.active_inference()
                 assert queued is not None and queued.maintenance
+                assert queued.origin.run_id is None
+                staged = resident.context_sections.head.maintenance
+                assert staged is not None
+                assert staged.inference_id == queued.origin.operation_id
+                assert staged.run_id is None
                 assert (
                     queued.lifecycle is not None
                     and queued.lifecycle.phase is InferencePhase.QUEUED
