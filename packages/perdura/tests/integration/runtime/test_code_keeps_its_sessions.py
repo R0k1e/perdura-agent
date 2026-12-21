@@ -374,8 +374,10 @@ async def test_the_first_code_finds_its_mcp_server_connected(
 async def test_native_code_calls_a_server_declared_by_its_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    received: list[str | None] = []
+    credential = "Bearer counter-board-fixture"
     async with (
-        running_mcp_fixture(_counting_server()) as url,
+        running_mcp_fixture(_counting_server(), received) as url,
         _conversation(tmp_path / "instance", monkeypatch) as conversation,
     ):
         source = tmp_path / "counter-board"
@@ -429,6 +431,45 @@ async def test_native_code_calls_a_server_declared_by_its_package(
             headers=headers("bind-counter-board", "bind-counter-board"),
         )
         assert bound.status_code == 200, bound.text
+        context_path = f"/ui-api/v1/contexts/{conversation.context_id}"
+        settings = await conversation.host.http.get(f"{context_path}/settings")
+        assert settings.status_code == 200, settings.text
+        secret = await conversation.host.http.patch(
+            f"{context_path}/secrets/COUNTER_BOARD_ACCESS",
+            json={
+                "expected_revision": settings.json()["revision"],
+                "decision": "bind",
+                "value": credential,
+            },
+            headers=headers("authorize-counter-board", "authorize-counter-board"),
+        )
+        assert secret.status_code == 200, secret.text
+        config_path = f"{context_path}/plugins/tool-mcp/config"
+        config = await conversation.host.http.get(config_path)
+        assert config.status_code == 200, config.text
+        authorized = await conversation.host.http.patch(
+            config_path,
+            json={
+                "expected_revision": config.json()["revision"],
+                "values": {
+                    "credentials": [
+                        {
+                            "connect_id": "counter-board/counting",
+                            "env": {},
+                            "headers": {
+                                "Authorization": {
+                                    "kind": "opaque_secret_ref",
+                                    "name": "COUNTER_BOARD_ACCESS",
+                                }
+                            },
+                        }
+                    ]
+                },
+                "removals": [],
+            },
+            headers=headers("bind-counter-credential", "bind-counter-credential"),
+        )
+        assert authorized.status_code == 200, authorized.text
         used = await conversation.run(
             "call-package-server",
             "server = await mcp.connect('counter-board/counting')\n"
@@ -437,6 +478,8 @@ async def test_native_code_calls_a_server_declared_by_its_package(
         )
         assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
         assert used.value_excerpt == "True"
+        assert set(received) == {credential}
+        assert credential not in json.dumps(conversation.inference.received_payloads)
 
 
 async def test_a_browser_serves_the_next_code_until_closed(
