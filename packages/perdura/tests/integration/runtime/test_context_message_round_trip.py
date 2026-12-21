@@ -26,6 +26,7 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.conversation_projection import claimed_answer
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateSpec
 
@@ -200,12 +201,25 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
 
             async def await_child() -> None:
                 nonlocal child, child_id
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    while not (
-                        children := runtime.state.contexts.descendant_context_ids(owner)
-                    ):
-                        await anyio.sleep(0.02)
-                (child_id,) = children
+                activity = runtime.subscribe_activity()
+                try:
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while True:
+                            directory = runtime.state.contexts
+                            children = directory.descendant_context_ids(owner)
+                            if children:
+                                (candidate,) = children
+                                entry = directory.entry(candidate)
+                                if (
+                                    entry is not None
+                                    and entry.phase is ContextProvisioningPhase.READY
+                                ):
+                                    child_id = candidate
+                                    break
+                            await activity.receive()
+                finally:
+                    await activity.aclose()
+                assert child_id is not None
                 child = await await_reply_round_trip(child_id)
 
             async with anyio.create_task_group() as group:
