@@ -343,6 +343,7 @@ def start_code_run(
         raise RuntimeError(f"CodeRun is already running: {token!r}")
     args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
     host.install(ns, loop, context)
+    ctx.extend_grounded_write_grants(context.grounded_write_grants)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(
@@ -582,6 +583,7 @@ async def _run(
         if callable(drain):
             drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
+        report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")

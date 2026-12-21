@@ -64,6 +64,12 @@ def delete_partition_records(
         "last_changed_position = ? WHERE partition = ?",
         (len(kept), position, partition),
     )
+    reseal_partition_root(connection)
+
+
+def reseal_partition_root(connection: sqlite3.Connection) -> None:
+    """Recompute the current-state root digest from its partition descriptors."""
+
     descriptors = tuple(
         ActorStatePartitionDescriptor(
             partition=ActorStatePartition(name),
@@ -81,4 +87,4 @@ def delete_partition_records(
     )
 
 
-__all__ = ["delete_partition_records"]
+__all__ = ["delete_partition_records", "reseal_partition_root"]
