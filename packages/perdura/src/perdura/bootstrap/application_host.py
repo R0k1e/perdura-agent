@@ -53,7 +53,6 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     TracingCaptureRuntimeConfig,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.app_command_ports import AppCommandDispatcher, RunAppShellInvocation
 from perdura.app.application_services import (
     ApplicationServices,
@@ -371,7 +370,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
 
@@ -1699,8 +1698,6 @@ async def _open_instance_runtime_capabilities(
             admission=context.admission,
             settings=settings,
         )
-        # The CodeRun runtime; the Step runtime otherwise.
-        code_runtime = os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
         inbound_workspaces = InboundWorkspaces(
             coordinator=context.admission,
             contexts=context.actors,
@@ -1805,27 +1802,12 @@ async def _open_instance_runtime_capabilities(
                     bootstrap=bootstrap,
                 )
 
-                async def idle_maintenance(
-                    context_id: ContextId, now: OccurredAt
-                ) -> OccurredAt | None:
-                    return (
-                        await context.runtime.conversations.reconcile_idle_maintenance(
-                            context_id,
-                            now,
-                            continuation_planner(
-                                context_id=context_id
-                            ).idle_maintenance_fits,
-                            native=os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME")
-                            == "1",
-                        )
-                    )
-
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
                     deliveries=delivery,
                     diagnostic_sink=runtime_diagnostic_sink,
                     clock=SystemScheduleClock().now,
-                    idle_maintenance=idle_maintenance,
+                    idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
                 execution = compose_context_execution_supervisor(
                     context_actors=context.actors,
@@ -1852,7 +1834,6 @@ async def _open_instance_runtime_capabilities(
                         context.execution_authorities.creation,
                         CodeRunDownloads(bootstrap),
                     ),
-                    runs_inferences=code_runtime,
                 )
                 context_shell = ContextShellExecutor(
                     runtime=context.runtime,
@@ -1887,7 +1868,6 @@ async def _open_instance_runtime_capabilities(
                     config=config,
                     execution_deadline=execution_deadline,
                     execution=execution,
-                    code_runtime=code_runtime,
                     plugin_library_runtime=context.runtime,
                     schedule=schedule,
                     delivery=delivery,
@@ -1897,7 +1877,6 @@ async def _open_instance_runtime_capabilities(
                         approval_grants=approval_grants,
                     ),
                     bootstrap=bootstrap,
-                    memory_runtimes=context.memory_runtimes,
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     shutdown_deadline=shutdown_deadline,
                     shutdown_clock=shutdown_clock,
@@ -1935,9 +1914,6 @@ async def _open_instance_runtime_capabilities(
                         enrich_committed_im_event=enrich_committed_im_event,
                         inbound_workspaces=inbound_workspaces,
                         task_environment_registry=task_environment_registry,
-                        reclaimed_layer=(
-                            AgentRole.CHILD if code_runtime else AgentRole.WORKSPACE
-                        ),
                     )
                 )
                 email_restore = partial(

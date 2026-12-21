@@ -20,7 +20,6 @@ import re
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
-from functools import partial
 from pathlib import Path
 
 import anyio
@@ -299,7 +298,6 @@ def _maintenance_settled(count: int, state: ContextState) -> bool:
 async def measure(conversation: tuple[Turn, ...], payload_path: Path | None) -> Report:
     report = Report()
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     sent: list[object] = []
     try:
         with tempfile.TemporaryDirectory(prefix="prompt-profile-") as directory:
@@ -348,13 +346,10 @@ async def measure(conversation: tuple[Turn, ...], payload_path: Path | None) -> 
                         if not isinstance(runtime, ContextHostRuntime):
                             raise TypeError("The Host has no Context runtime")
                         conversations = runtime.conversations
-                        reconcile = partial(
-                            conversations.reconcile_idle_maintenance,
+                        await conversations.reconcile_idle_maintenance(
                             ContextId(context),
                             OccurredAt(time.time() + 24 * 3600),
-                            lambda *_: True,
                         )
-                        await (reconcile(native=True) if EDITS_CONTEXT else reconcile())
                         maintained += 1
                         await wait_for_context_state(
                             server,

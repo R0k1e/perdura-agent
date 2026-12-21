@@ -68,7 +68,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import (
@@ -132,7 +131,7 @@ from perdura.kernel.run.maintenance_round import (
     idle_maintenance_run_id,
     is_idle_maintenance,
 )
-from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation, RunRecord
+from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation
 from perdura.kernel.run.runtime_projection import (
     code_call_security,
     flags_for_a_child,
@@ -1155,13 +1154,10 @@ class ContextConversationDispatcher:
         self,
         context_id: ContextId,
         now: OccurredAt,
-        fits: Callable[[ContextState, RunRecord], bool],
-        *,
-        native: bool = False,
     ) -> OccurredAt | None:
         """Start Maintenance when it is asked for or the Context is idle.
 
-        On the native runtime a recorded request starts Maintenance as soon as
+        A recorded request starts Maintenance as soon as
         no Run is queued or active, whatever the context's size: Maintenance
         reads its tail page by page. A failed Maintenance is not retried for
         the same request; a new request or a new idle period starts another.
@@ -1182,45 +1178,7 @@ class ContextConversationDispatcher:
                 )
             ):
                 return None
-            if native:
-                return await self._native_maintenance(state, now)
-            last = state.runs[-1]
-            settlement = last.transition_message_id
-            native_conversation = (
-                last.phase is RunPhase.SUCCEEDED
-                and last.invocation.communication_origin is not None
-                and not last.step_ids
-            )
-            if (
-                last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
-                or is_idle_maintenance(last.invocation)
-                or awaits_system_recovery(last)
-                or last.settled_at is None
-                or (
-                    state.record.control_action is ContextControlAction.CANCEL
-                    and state.record.control_occurred_at is not None
-                    and last.settled_at <= state.record.control_occurred_at
-                )
-                or settlement is None
-                or (
-                    not native_conversation
-                    and not state.has_normal_steps_since_maintenance()
-                )
-            ):
-                return None
-            due_at = OccurredAt(
-                last.settled_at + self._execution.maintenance_idle_seconds
-            )
-            if now < due_at:
-                return due_at
-            try:
-                await self._configurations.require_context_access_held(context_id)
-                await self._admit_wake(
-                    state, settlement, now, idle_maintenance_fits=fits
-                )
-            except ContextAccessDenied:
-                return None
-            return None
+            return await self._native_maintenance(state, now)
 
     async def _native_maintenance(
         self, state: ContextState, now: OccurredAt
@@ -1257,9 +1215,7 @@ class ContextConversationDispatcher:
             return None
         try:
             await self._configurations.require_context_access_held(context_id)
-            await self._admit_wake(
-                state, wake, now, idle_maintenance_fits=lambda _state, _run: True
-            )
+            await self._admit_wake(state, wake, now, idle_maintenance=True)
         except ContextAccessDenied:
             return None
         return None
@@ -1278,7 +1234,7 @@ class ContextConversationDispatcher:
         occurred_at: OccurredAt,
         *,
         recovery_of: RunId | None = None,
-        idle_maintenance_fits: Callable[[ContextState, RunRecord], bool] | None = None,
+        idle_maintenance: bool = False,
     ) -> None:
         endpoint_id = state.record.responsible_endpoint_id
         if endpoint_id is None:
@@ -1291,12 +1247,12 @@ class ContextConversationDispatcher:
             state, recovery_of=recovery_of, input_message_id=message_id
         )
         context_id = state.record.context_id
-        if idle_maintenance_fits is None:
+        if idle_maintenance:
+            run_id = idle_maintenance_run_id(context_id, message_id)
+        else:
             run_id = RunId(
                 derive_intent_digest("context.wake", str(context_id), str(message_id))
             )
-        else:
-            run_id = idle_maintenance_run_id(context_id, message_id)
         invocation = RunInvocation(
             context_id=context_id,
             run_id=run_id,
@@ -1304,17 +1260,6 @@ class ContextConversationDispatcher:
             wake_message_id=message_id,
             recovery_of=recovery_of,
         )
-        if idle_maintenance_fits is not None:
-            admitted = admit_run(
-                state,
-                invocation,
-                lineage,
-                configuration=configuration,
-                responsible=responsible,
-                system_recovery_ceiling=self._execution.max_system_recovery_restarts,
-            )
-            if not idle_maintenance_fits(state, admitted.run(run_id)):
-                return
         command_id = CommandId(str(run_id))
         await self._commands.submit_held(
             state.record.context_id,

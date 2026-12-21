@@ -261,7 +261,6 @@ def compose_context_execution_supervisor(
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     directory: Callable[[], ContextDirectory],
     code_runtime_factory: ContextCodeRuntimeFactory,
-    runs_inferences: bool,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
@@ -270,25 +269,21 @@ def compose_context_execution_supervisor(
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory.downloads,
         continue_code_calls=code_runtime_factory.continue_calls,
-        execute_inference=(
-            ContextCodeInferenceExecutor(
-                configurations=context_configurations,
-                inference=python_runtime.inference,
-                secret_values=python_runtime.secret_values,
-                diagnostics=runtime_diagnostic_sink,
-                capture=python_runtime.capture,
-                writer=execution_authorities.commands,
-                reader=context_actors,
-                clock=execution_clock,
-                admission_deadline=execution_deadline,
-                execution=bootstrap.runtime.step_execution,
-                workspace_routes=code_runtime_factory.workspace_routes,
-                changed_sources=code_runtime_factory.changed_sources,
-                facts=ContextInferenceFacts(python_runtime),
-                state_access=context_actors,
-            )
-            if runs_inferences
-            else None
+        execute_inference=ContextCodeInferenceExecutor(
+            configurations=context_configurations,
+            inference=python_runtime.inference,
+            secret_values=python_runtime.secret_values,
+            diagnostics=runtime_diagnostic_sink,
+            capture=python_runtime.capture,
+            writer=execution_authorities.commands,
+            reader=context_actors,
+            clock=execution_clock,
+            admission_deadline=execution_deadline,
+            execution=bootstrap.runtime.step_execution,
+            workspace_routes=code_runtime_factory.workspace_routes,
+            changed_sources=code_runtime_factory.changed_sources,
+            facts=ContextInferenceFacts(python_runtime),
+            state_access=context_actors,
         ),
         projection_factory=projection,
         continuation_planner_factory=continuation_planner,

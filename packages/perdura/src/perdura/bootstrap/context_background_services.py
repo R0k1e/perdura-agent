@@ -49,9 +49,6 @@ from perdura.infra.runtime.context_observer_supervisor import (
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
-from perdura.infra.runtime.execution.data_plane_resolution import (
-    host_data_plane_declarations,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
@@ -85,13 +82,11 @@ def compose_context_observers(
     config: ConfigService,
     execution_deadline: Callable[[], LocalDeadline],
     execution: ContextExecutionSupervisor,
-    code_runtime: bool,
     plugin_library_runtime: ContextHostRuntime,
     schedule: DurableScheduleExecutor,
     delivery: DurableDeliveryExecutor,
     ingress: CommunicationIngressService,
     bootstrap: FinalBootstrapConfig,
-    memory_runtimes: MemoryRuntimes,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     shutdown_deadline: float,
     shutdown_clock: SharedStopClock | None = None,
@@ -103,20 +98,13 @@ def compose_context_observers(
     completion_capture: BindableLocalTraceCapture,
     owns_live_operation: Callable[[OperationId], bool],
 ) -> ContextObserverSupervisor:
-    async def prepared_data_plane_declarations(
+    async def no_default_instruction_declarations(
         run: RunRecord,
     ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-        # Native inferences read resident instructions on every request;
-        # only Steps need default instruction watches.
-        if code_runtime:
-            return ()
-        await context_configurations.prepare_configuration(run.configuration)
-        return (
-            *host_data_plane_declarations(memory_runtimes),
-            *context_configurations.runtime_for(
-                run.configuration
-            ).registry.list_data_plane_surface_declarations(),
-        )
+        # Inferences read resident instructions when they ask; they do not
+        # register default instruction watches.
+        del run
+        return ()
 
     context_observers = ContextObserverSupervisor(
         diagnostics=runtime_diagnostic_sink,
@@ -155,7 +143,7 @@ def compose_context_observers(
         ),
         source_bindings=EventSourceBindingRuntime(
             runtime=plugin_library_runtime,
-            declarations=prepared_data_plane_declarations,
+            declarations=no_default_instruction_declarations,
             file_sources=execution_authorities.file_sources,
         ),
     )
@@ -188,7 +176,6 @@ def compose_context_lifecycle_services(
     enrich_committed_im_event: CommittedIMIngressEnricher,
     inbound_workspaces: InboundWorkspaces,
     task_environment_registry: TaskEnvironmentRegistry,
-    reclaimed_layer: AgentRole,
 ) -> tuple[
     ContextRunClosing,
     ContextResidencyCoordinator,
@@ -243,7 +230,7 @@ def compose_context_lifecycle_services(
             deadline=execution_deadline,
             clock=execution_clock,
             busy=context_observers.naming_in_flight,
-            layer=reclaimed_layer,
+            layer=AgentRole.CHILD,
         ),
         reclaim_cache=reclaim_package_roots,
         evict_environment=lambda context_id, still_closed: (
