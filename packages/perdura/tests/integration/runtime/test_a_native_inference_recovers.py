@@ -58,11 +58,6 @@ _OVERLOADED = ProviderRefusal(
 )
 
 
-@pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 def messages(payload: object) -> list[dict[str, object]]:
     assert isinstance(payload, dict)
     sent = payload["messages"]
@@ -435,7 +430,6 @@ def _killed_correction(root: Path, connection: Connection, cut: str) -> None:
     del cut
 
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with scripted_inference(root, monkeypatch, ("Held.",)) as inference:
             inference.hold_first_response()
             async with open_lane_host(root) as host:

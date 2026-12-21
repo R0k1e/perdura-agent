@@ -145,7 +145,6 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
     damage: Callable[[Path, RunRecord], None],
     failure: str,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ["Noted."] * 6) as inference:
         async with open_lane_host(root) as host:
@@ -190,7 +189,6 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
     Context takes its place.
     """
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ["Noted."] * 6) as inference:
         async with open_lane_host(root) as host:
@@ -259,7 +257,6 @@ async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
 ) -> None:
     """The other stores take the new format; that one keeps its own until it reads."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
         async with open_lane_host(root) as host:
