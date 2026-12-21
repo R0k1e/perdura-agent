@@ -129,6 +129,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             ),
         )
         inference.enqueue_for(_PARENT_ROUTE, "The child is created.")
+        inference.enqueue_for(_CHILD_ROUTE, "Ready for the parent.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -153,8 +154,15 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 what="the parent's child creation to settle",
             )
             (child_id,) = runtime.state.contexts.descendant_context_ids(owner)
-            created_child = await runtime.context_snapshot(child_id)
-            assert created_child.runs == ()
+            created_child = await wait_for_context_state(
+                server,
+                context_id=str(child_id),
+                predicate=lambda state: bool(state.runs)
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the child opening observation to settle without assigned work",
+            )
+            assert not created_child.work.items
+            assert not created_child.code_runs.records
             assert opened.record.opened_message_id is not None
             inference.enqueue_for(
                 _PARENT_ROUTE, _send_ping(str(opened.record.opened_message_id))
@@ -251,7 +259,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 host_server_state(host.app),
                 context_id=str(child_id),
                 predicate=lambda state: (
-                    len(state.runs) == 2 and state.runs[-1].phase is RunPhase.SUCCEEDED
+                    len(state.runs) == 3 and state.runs[-1].phase is RunPhase.SUCCEEDED
                 ),
                 what="the child reading the parent's anchored file reply",
             )
@@ -261,7 +269,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             ), child.code_runs.settled
             assert len(child.code_runs.settled) == 2
             assert not child.steps
-            assert inference.request_count == 10
+            assert inference.request_count == 11
             execution_ids = {
                 str(run.invocation.run_id)
                 for state in (settled, child)
@@ -347,4 +355,4 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 )
                 == 3
             )
-            assert inference.request_count == 10
+            assert inference.request_count == 11
