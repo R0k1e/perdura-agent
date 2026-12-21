@@ -426,10 +426,11 @@ async def test_diagnosis_archive_contains_the_recorded_internal_failure(
         ]
     assert manifest["context_id"] == owner
     assert manifest["run_id"] == run_id
-    failure_records = (
-        transition["error"]["developer"]["summary"]
+    (failure_record,) = (
+        message["message"]["data"]["run"]
         for message in messages
-        if (transition := message["message"]["data"].get("transition"))
-        and transition.get("error")
+        if message["message"]["message_name"] == "run.failed"
     )
-    assert summary in failure_records
+    assert failure_record["invocation"]["run_id"] == run_id
+    assert failure_record["error"]["category"] == ErrorCategory.EXECUTION_FAILED.value
+    assert failure_record["error"]["developer"]["summary"] == summary
