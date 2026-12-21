@@ -38,9 +38,11 @@ from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.file_write_capture import FILE_WRITE_OP_OPEN_WRITE
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
+from perdura.abi.tool.effect import ToolEffect
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.execution_identity import (
     derive_step_report_message_id,
 )
@@ -486,6 +488,134 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
     assert [note.text for note in recorded.state.code_runs.notes] == [
         "Finished observing."
     ]
+
+
+_OPEN_WORK = "item = await work.create('inspect', done_when='the inspection is complete')\nawait item.start()"
+_READ_WORK = "item.state()['phase']"
+_COMPLETE_WORK = "await item.complete()"
+
+
+async def _native_workitem_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    programs: tuple[str, ...],
+    *,
+    streaks: tuple[int, ...],
+    changed: tuple[bool, ...],
+) -> RecordedRun:
+    """Read the committed verdict and the actual next tool offer for each call."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    store_root = tmp_path / "instance"
+    write_runtime_overlay(
+        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+    )
+    recorded = await run_and_record(
+        store_root,
+        monkeypatch,
+        (
+            *(code_tool_turn("Observe the work.", program) for program in programs),
+            "Finished observing.",
+        ),
+        task="observe the committed WorkItem",
+    )
+
+    assert recorded.result.error is None
+    assert len(recorded.state.runs) == 1
+    assert recorded.inference.request_count == len(programs) + 1
+    (item,) = recorded.state.work.items
+    assert item.phase is WorkPhase.COMPLETED
+    settlements = recorded.state.code_runs.settled
+    assert len(settlements) == len(programs)
+    assert len({settlement.progress_chain for settlement in settlements}) == 1
+    for settlement, streak, state_changed in zip(
+        settlements, streaks, changed, strict=True
+    ):
+        assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback
+        assert settlement.claimed_inline and not settlement.wakes
+        assert settlement.progress is not None
+        assert settlement.progress.streak == streak
+        assert settlement.progress.state_changed is state_changed
+        assert settlement.progress_limited is (streak >= 3)
+    tool_offers = []
+    for payload in recorded.inference.received_payloads:
+        assert isinstance(payload, dict)
+        tool_offers.append(bool(payload.get("tools")))
+    assert tool_offers == [True] * len(programs) + [streaks[-1] < 3]
+    return recorded
+
+
+@pytest.mark.anyio
+async def test_repeated_native_terminal_work_observation_is_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await _native_workitem_progress(
+        tmp_path,
+        monkeypatch,
+        (f"{_OPEN_WORK}\n{_COMPLETE_WORK}", *([_READ_WORK] * 4)),
+        streaks=(0, 0, 1, 2, 3),
+        changed=(True, False, False, False, False),
+    )
+    created, *observed = recorded.state.code_runs.settled
+    assert [item.value_excerpt for item in observed] == ["'completed'"] * 4
+    assert (
+        len({item.progress.observation_digest for item in observed if item.progress})
+        == 1
+    )
+    operations = [
+        operation
+        for operation in recorded.operations()
+        if isinstance(operation.origin, CodeRunOperationOrigin)
+    ]
+    assert {str(operation.request.name) for operation in operations} == {
+        "work.create",
+        "work.start",
+        "work.complete",
+    }
+    assert all(
+        isinstance(operation.origin, CodeRunOperationOrigin)
+        and operation.origin.claim_message_id == created.claim.claim_id
+        and operation.request.tool_effect is ToolEffect.MUTATE
+        and operation.outcome is OperationOutcome.SUCCEEDED
+        for operation in operations
+    )
+
+
+@pytest.mark.anyio
+async def test_a_native_work_completion_resets_the_local_observation_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await _native_workitem_progress(
+        tmp_path,
+        monkeypatch,
+        (_OPEN_WORK, *([_READ_WORK] * 3), _COMPLETE_WORK, _READ_WORK, _READ_WORK),
+        streaks=(0, 0, 1, 2, 0, 0, 1),
+        changed=(True, False, False, False, True, False, False),
+    )
+    initial, *active, completed, after, repeated = recorded.state.code_runs.settled
+    assert [item.value_excerpt for item in active] == ["'active'"] * 3
+    assert [after.value_excerpt, repeated.value_excerpt] == ["'completed'"] * 2
+    assert initial.progress_chain == completed.progress_chain
+    observed_claims = {item.claim.claim_id for item in (*active, after, repeated)}
+    operations = [
+        operation
+        for operation in recorded.operations()
+        if isinstance(operation.origin, CodeRunOperationOrigin)
+    ]
+    assert not any(
+        isinstance(operation.origin, CodeRunOperationOrigin)
+        and operation.origin.claim_message_id in observed_claims
+        for operation in operations
+    )
+    (completion,) = tuple(
+        operation
+        for operation in operations
+        if str(operation.request.name) == "work.complete"
+    )
+    assert isinstance(completion.origin, CodeRunOperationOrigin)
+    assert completion.origin.claim_message_id == completed.claim.claim_id
+    assert completion.request.tool_effect is ToolEffect.MUTATE
+    assert completion.outcome is OperationOutcome.SUCCEEDED
 
 
 async def _native_failed_code_run(
