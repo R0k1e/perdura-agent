@@ -177,7 +177,8 @@ True""",
             )
             assert settled.runs[-1].phase is RunPhase.SUCCEEDED, settled.runs[-1]
             assert settled.runs[-1].error is None, settled.runs[-1]
-            assert settled.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            close_code = settled.code_runs.settled[-1]
+            assert close_code.outcome is CodeRunOutcome.SUCCEEDED, close_code.traceback
             closed = await wait_for_context_state(
                 server,
                 context_id=helper_id,
