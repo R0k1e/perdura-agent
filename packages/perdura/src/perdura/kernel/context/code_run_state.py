@@ -386,6 +386,8 @@ class CodeRunSettlement(BaseModel):
     source_reads: CapturedSourceReads | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Completed file observations with their own identities and byte sizes.
+    # Settlement adds their Operations and retains the versions in Context state.
     captured_files: CapturedFileOperations | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

@@ -1,4 +1,4 @@
-"""Settled captures carried in the Step exit transaction."""
+"""Settled file captures carried in an execution fact."""
 
 from typing import Self
 
