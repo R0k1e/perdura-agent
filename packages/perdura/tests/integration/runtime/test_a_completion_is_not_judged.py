@@ -34,8 +34,11 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     NATIVE_REPORT_RETURN_REPLY,
+    ExecutePythonTurn,
+    QueuedInferenceServer,
+    ScriptedTurn,
     code_tool_turn,
-    scripted_inference,
+    configure_local_provider,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -51,7 +54,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextId,
     IdempotencyKey,
 )
 from returns.result import Success
@@ -138,7 +140,7 @@ no_parameters = {
     LaunchEffect.DATA_ONLY,
     reason="Interpolate only the repr-quoted opening Message ID into the fixed WorkItem program.",
 )
-def _complete_three_work_items(opening_id: str):
+def _complete_three_work_items(opening_id: str) -> ExecutePythonTurn:
     return code_tool_turn(
         "Do the work, check it, complete the WorkItems, and try invalid arguments.",
         f"observation = {opening_id!r}\n"
@@ -148,6 +150,21 @@ def _complete_three_work_items(opening_id: str):
         + 'report = {"asks_nobody": asks_nobody, "no_parameters": no_parameters}\n'
         + written_report_return(),
     )
+
+
+class _OpeningWorkServer(QueuedInferenceServer):
+    """Bind the first model turn to the opening Message while it is held."""
+
+    def __init__(self) -> None:
+        super().__init__(("Opening Message pending.",))
+        self.opening_id: str | None = None
+        self.hold_first_response()
+
+    def _select_response(self) -> ScriptedTurn:
+        placeholder = super()._select_response()
+        assert placeholder == "Opening Message pending."
+        assert self.opening_id is not None
+        return _complete_three_work_items(self.opening_id)
 
 
 def _committed_work_facts(
@@ -187,12 +204,8 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root.mkdir(parents=True, exist_ok=True)
     instance = root / "instance"
-    async with scripted_inference(
-        instance,
-        monkeypatch,
-        (),
-    ) as inference:
-        inference.hold_first_response()
+    with _OpeningWorkServer() as inference:
+        await configure_local_provider(instance, inference.port, monkeypatch)
         app = create_test_http_app(instance)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -212,7 +225,7 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
                     idempotency_key=IdempotencyKey("run:a-completion-is-not-judged"),
                 )
                 assert isinstance(created, Success), created
-                context_id = ContextId(created.unwrap().context_id)
+                context_id = RuntimeContextId(created.unwrap().context_id)
                 server = host_server_state(app)
                 opened = await wait_for_context_state(
                     server,
@@ -221,7 +234,7 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
                     what="the committed opening Message",
                 )
                 opening_id = str(opened.record.opened_message_id)
-                inference.load((_complete_three_work_items(opening_id),))
+                inference.opening_id = opening_id
                 inference.release_first_response()
                 settled_state = await wait_for_context_state(
                     server,

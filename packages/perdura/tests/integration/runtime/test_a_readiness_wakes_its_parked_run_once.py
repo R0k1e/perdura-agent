@@ -1,8 +1,9 @@
-"""Unconsumed readiness wakes one native inference, including during an active inference."""
+"""A background CodeRun settlement wakes one native inference, even during another inference."""
 
 from __future__ import annotations
 
 import threading
+from ast import literal_eval
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.native_inference_inputs import native_input_facts
+from helpers.native_inference_inputs import native_current_inputs
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
@@ -21,9 +22,10 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import create_agent_context
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.operation.handle_ready import HANDLE_READY
+from perdura.primitive.identities import OperationId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -79,39 +81,38 @@ class _HeldOrigin:
     LaunchEffect.DATA_ONLY,
     reason="Start a fixed data download from the repr-quoted local origin.",
 )
-def _start_unread_download(url: str):
+def _start_download(url: str):
     return code_tool_turn(
-        "Start a download and leave its result unread.",
+        "Start a download and await its result in the background.",
         f"transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()\n"
-        "str(transfer.operation_id)",
-    )
-
-
-def _readiness_ids(state: ContextState) -> tuple[str, ...]:
-    return tuple(
-        str(frame.message_id) for frame in state.inbox.frames_named(HANDLE_READY)
+        "from pathlib import Path\n"
+        "path = await transfer\n"
+        "(str(transfer.operation_id), Path(path).read_text())",
+        background=True,
+        notify="always",
     )
 
 
 def _assert_one_wake(state: ContextState, inference: QueuedInferenceServer) -> None:
-    (readiness_id,) = _readiness_ids(state)
     assert inference.request_count == 3
     assert inference.exhausted_requests == 0
-    (fact,) = native_input_facts(inference, kinds={"handle.ready"})
-    assert fact["message_id"] == readiness_id
-    body = fact["body"]
-    assert isinstance(body, dict)
     (settled,) = state.code_runs.settled
-    assert settled.outcome is CodeRunOutcome.SUCCEEDED
-    assert settled.value_excerpt.strip("'\"") == str(body["operation_id"])
+    assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
+    operation_id, contents = literal_eval(settled.value_excerpt)
+    assert contents.encode("utf-8") == _BODY
+    operation = state.operations.get(OperationId(operation_id))
+    assert operation is not None and operation.outcome is OperationOutcome.SUCCEEDED
+    (notification,) = [
+        item for item in native_current_inputs(inference) if "code_run_settled" in item
+    ]
+    assert notification["code_run_settled"] == str(settled.claim.code_run_id)
     notes = state.code_runs.notes
     assert len(notes) == 2
-    assert str(notes[1].input_message_id) == readiness_id
-    assert str(notes[0].input_message_id) != readiness_id
+    assert notes[0].input_message_id != notes[1].input_message_id
 
 
 @pytest.mark.anyio
-async def test_readiness_arriving_while_idle_wakes_once(
+async def test_background_settlement_arriving_while_inference_is_idle_wakes_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -121,29 +122,29 @@ async def test_readiness_arriving_while_idle_wakes_once(
             store_root,
             monkeypatch,
             (
-                _start_unread_download(origin.url),
+                _start_download(origin.url),
                 "The transfer runs.",
                 "One transfer is ready.",
             ),
         ) as inference:
             async with open_lane_host(store_root) as host:
                 created = await create_agent_context(
-                    host.sdk, "start a transfer and leave it unread"
+                    host.sdk, "start a background transfer and await it"
                 )
                 context = str(created.context_id)
                 server = host_server_state(host.app)
                 waiting = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: any(
+                    predicate=lambda state: bool(state.code_runs.running)
+                    and any(
                         note.text == "The transfer runs."
                         for note in state.code_runs.notes
                     ),
                     what="the starting inference to end",
                 )
-                assert len(waiting.code_runs.settled) == 1
+                assert not waiting.code_runs.settled
                 assert inference.request_count == 2
-                assert not _readiness_ids(waiting)
                 origin.release.set()
                 woken = await wait_for_context_state(
                     server,
@@ -176,13 +177,13 @@ class _HeldReturnInference(QueuedInferenceServer):
 
 
 @pytest.mark.anyio
-async def test_readiness_during_an_inference_wakes_once_after_it_ends(
+async def test_background_settlement_during_an_inference_wakes_once_after_it_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with _HeldOrigin() as download:
-        start = _start_unread_download(download.url)
+        start = _start_download(download.url)
         with _HeldReturnInference(
             (start, "The transfer runs.", "One transfer is ready.")
         ) as inference:
@@ -202,11 +203,11 @@ async def test_readiness_during_an_inference_wakes_once_after_it_ends(
                     landed = await wait_for_context_state(
                         server,
                         context_id=context,
-                        predicate=lambda state: bool(_readiness_ids(state)),
-                        what="readiness while the final inference response is held",
+                        predicate=lambda state: len(state.code_runs.settled) == 1,
+                        what="background settlement while the final inference response is held",
                     )
                     assert len(landed.code_runs.settled) == 1
-                    assert len(_readiness_ids(landed)) == 1
+                    assert landed.code_runs.settled[0].wakes
                     assert not landed.code_runs.notes
                     assert inference.request_count == 2
                     inference.release_return.set()

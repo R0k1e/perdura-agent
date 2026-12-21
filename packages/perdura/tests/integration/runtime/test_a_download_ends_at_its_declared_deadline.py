@@ -4,13 +4,13 @@ The origin here never goes quiet: after a first block it sends one byte at an
 interval far shorter than the declared time, so no gap between two reads ever
 reaches a per-read timeout. Only a bound on the whole transfer ends it.
 
-Driven through a real Agent whose code leaves a download Handle unread. Its
-readiness wakes a new inference, whose CodeRun awaits the Handle and reads
-the download directory.
+Driven through a real Agent whose background CodeRun awaits the download.
+Its one settlement wakes a new inference after the timeout and directory cleanup.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,21 +19,15 @@ import anyio
 import pytest
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
+from helpers.http_app import read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.native_inference_inputs import native_input_facts
-from helpers.queued_inference import (
-    NATIVE_REPORT_RETURN_REPLY,
-    code_tool_turn,
-    scripted_inference,
-    written_report_return,
-)
+from helpers.native_inference_inputs import native_current_inputs
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import (
-    create_agent_context,
-    read_written_json_object,
-)
+from helpers.tool_sandbox_lane_support import create_agent_context
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -105,42 +99,39 @@ class _TricklingOrigin:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit a web download from the repr-quoted trickling loopback origin with a fixed data filename/deadline, then leave its Handle unread; no dependency installer is involved.",
+    reason="Emit one fixed download of the repr-quoted trickling fixture URL, then report the awaited outcome.",
 )
-def _start_program(origin: _TricklingOrigin):
+def _download_program(origin: _TricklingOrigin):
     return code_tool_turn(
-        "Start the download and leave its Handle unread.",
-        f"""slow = await web.download(
+        "Download with a deadline and read its outcome.",
+        f"""import json
+from pathlib import Path
+
+slow = await web.download(
     {origin.url!r},
     filename={_FILENAME!r},
     timeout={_DECLARED_SECONDS!r},
-).handle()""",
-    )
-
-
-def _read_program():
-    return code_tool_turn(
-        "Read the download the readiness announced.",
-        """import os
-
+).handle()
 try:
     await slow
-    outcome = {"raised": None, "category": None, "code": None}
+    outcome = {{"raised": None, "category": None, "code": None}}
 except Exception as exc:
     error = getattr(exc, "error", None)
-    outcome = {
+    outcome = {{
         "raised": type(exc).__name__,
         "category": None if error is None else str(error.category.value),
         "code": None if error is None else str(error.code),
-    }
-downloads = os.path.join(str(me.agentdir), "downloads")
-deadline_report = {
+    }}
+downloads = Path(me.agentdir) / "downloads"
+report = {{
     "operation_id": str(slow.operation_id),
     "outcome": outcome,
-    "left_in_downloads": sorted(os.listdir(downloads)),
-}
-"""
-        + written_report_return("deadline_report"),
+    "left_in_downloads": sorted(path.name for path in downloads.iterdir()),
+}}
+(Path(me.agentdir) / "deadline-report.json").write_text(json.dumps(report), encoding="utf-8")
+""",
+        background=True,
+        notify="always",
     )
 
 
@@ -153,7 +144,11 @@ async def test_a_trickling_download_times_out_at_its_declared_deadline(
         async with scripted_inference(
             tmp_path,
             monkeypatch,
-            (_start_program(origin), "The download is running.", _read_program()),
+            (
+                _download_program(origin),
+                "The download is running.",
+                "The download ended.",
+            ),
         ) as inference:
             async with open_lane_host(tmp_path) as host:
                 started = await create_agent_context(
@@ -164,29 +159,35 @@ async def test_a_trickling_download_times_out_at_its_declared_deadline(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: any(
-                        note.text == NATIVE_REPORT_RETURN_REPLY
+                        note.text == "The download ended."
                         for note in state.code_runs.notes
                     ),
                     what="the CodeRun reading the settled download",
                 )
-                assert all(
-                    run.outcome is CodeRunOutcome.SUCCEEDED
-                    for run in observed.code_runs.settled
-                )
+                (settled,) = observed.code_runs.settled
+                assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
                 assert await anyio.to_thread.run_sync(
                     origin.client_went_away.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
                 )
-                report = await read_written_json_object(
-                    host.store_root, context_id, context="download deadline run output"
+                report = json.loads(
+                    await host.read(
+                        read_test_contextdir_file, context_id, "deadline-report.json"
+                    )
                 )
-                assert len(observed.code_runs.settled) == 2
-                first, continued = native_input_facts(inference, kinds={"handle.ready"})
-                assert first == continued
-                ready = first["body"]
-                assert isinstance(ready, dict)
-                assert ready["operation_id"] == report["operation_id"]
-                assert ready["status"] == "timed_out"
-                assert inference.request_count == 4
+                operation = observed.operations.get(OperationId(report["operation_id"]))
+                assert (
+                    operation is not None
+                    and operation.outcome is OperationOutcome.TIMED_OUT
+                )
+                (notification,) = [
+                    item
+                    for item in native_current_inputs(inference)
+                    if "code_run_settled" in item
+                ]
+                assert notification["code_run_settled"] == str(
+                    settled.claim.code_run_id
+                )
+                assert inference.request_count == 3
                 assert report["outcome"] == {
                     "raised": "OperationTimedOut",
                     "category": "timeout",
