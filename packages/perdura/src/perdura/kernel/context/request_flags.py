@@ -333,7 +333,12 @@ def _author(state: ContextState, message_id: MessageId) -> RunId | None:
     )
 
 
-def _posted_here(state: ContextState, message_id: MessageId) -> tuple[RunId, ...]:
+def _posted_here(state: ContextState, message_id: MessageId) -> _Sources:
+    posted = message_by_id(state.communication, message_id)
+    if posted is not None and posted.code_run_id is not None:
+        record = state.code_runs.record(CodeRunId(posted.code_run_id))
+        if record is not None and record.limit is not None:
+            return (record.limit.flags,)
     return _known(state, _author(state, message_id))
 
 
