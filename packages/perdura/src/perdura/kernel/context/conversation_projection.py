@@ -58,7 +58,7 @@ from perdura.kernel.context.messages import (
 from perdura.kernel.context.operation_source import calling_code, tells_its_own_end
 from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.transform import native_delivery_notice
+from perdura.kernel.delivery.notice_ownership import native_delivery_notice
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -479,7 +479,7 @@ def project_conversation_input(
         if missed.owner_context_id != state.record.context_id:
             return state
         return _own_input(state, position=position, message=message)
-    if native_delivery_notice(state, message) or message.meta.name in OWN_INPUTS:
+    if native_delivery_notice(state, message.data) or message.meta.name in OWN_INPUTS:
         return _own_input(state, position=position, message=message)
     if message.meta.name == INPUT_ROUTED:
         routed = require_closed_frozen_model_instance(

@@ -522,7 +522,9 @@ def test_a_message_from_another_workspace_leaves_the_flags_of_this_one() -> None
 
 
 def test_a_posted_message_states_the_flags_of_the_code_that_sent_it() -> None:
-    sent = _message(context_endpoint_id(_OWNER), code_run_id="wide-code")
+    sent = _message(
+        context_endpoint_id(_OWNER), identity="sent", code_run_id="wide-code"
+    )
     state = _with_messages(_state(), sent)
     assert posted_flags(state, sent) == RequestFlags(sandbox=SandboxMode.FULL_ACCESS)
     record = state.code_runs.records[0]

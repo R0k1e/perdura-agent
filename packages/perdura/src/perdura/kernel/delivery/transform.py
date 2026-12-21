@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
@@ -19,17 +18,9 @@ from perdura.abi.notice.message_visibility import (
     WakeNever,
 )
 from perdura.abi.plugin.endpoint import (
-    DASHBOARD_PLATFORM,
-    context_endpoint_id,
     parse_endpoint_id,
 )
-from perdura.abi.plugin.im_operation import IMOperation
-from perdura.abi.tool.handle_ready import IMActivationIdentity
-from perdura.kernel.communication.messages import ImDeliveryTarget
-from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.message_visibility_state import context_visibility_state
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
     DELIVERY_FAILED,
@@ -37,7 +28,8 @@ from perdura.kernel.delivery.messages import (
     DeliveryFailed,
     DeliverySucceeded,
 )
-from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
+from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.notice_ownership import ordinary_external_send
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict
 
@@ -236,46 +228,7 @@ def _send_delivery_succeeded(
     delivery = state.delivery.require(delivery_id)
     if delivery.phase is not DeliveryPhase.SUCCEEDED:
         return False
-    return _ordinary_external_send(state, delivery)
-
-
-def _ordinary_external_send(state: ContextState, delivery: DeliveryRecord) -> bool:
-    target = delivery.provider_target
-    if isinstance(target, ImDeliveryTarget) and target.provider == DASHBOARD_PLATFORM:
-        return False
-    posted = message_by_id(state.communication, delivery.message_id)
-    if posted is None or isinstance(posted.content, InteractionRequestContent):
-        return False
-    return not any(
-        _activation_greeting(operation) == delivery.message_id
-        for operation in state.operations.operations
-    )
-
-
-def native_delivery_notice(state: ContextState, message: Message) -> bool:
-    """A queued CodeRun send has no Step audience; its sender takes the result.
-
-    A Dashboard send already holds the message. Interaction requests and
-    activation greetings have their own replies or results. An ordinary
-    external send returns a queued receipt and has no Delivery awaiter.
-    """
-    data = message.data
-    if not isinstance(data, DeliverySucceeded | DeliveryAbandoned):
-        return False
-    delivery = state.delivery.require(data.delivery_id)
-    posted = message_by_id(state.communication, delivery.message_id)
-    if (
-        posted is None
-        or posted.code_run_id is None
-        or posted.sender_endpoint_id != context_endpoint_id(state.record.context_id)
-    ):
-        return False
-    terminal = (
-        DeliveryPhase.SUCCEEDED
-        if isinstance(data, DeliverySucceeded)
-        else DeliveryPhase.ABANDONED
-    )
-    return delivery.phase is terminal and _ordinary_external_send(state, delivery)
+    return ordinary_external_send(state, delivery)
 
 
 def native_delivery_projection(message: Message) -> AgentVisibleMessageProjection:
@@ -283,19 +236,6 @@ def native_delivery_projection(message: Message) -> AgentVisibleMessageProjectio
     if isinstance(message.data, DeliverySucceeded):
         return project_delivery_success(message, AgentViewContext())
     return project_delivery_failure(message, AgentViewContext())
-
-
-def _activation_greeting(operation: OperationRecord) -> MessageId | None:
-    if operation.request.name != IMOperation.ACTIVATION.value:
-        return None
-    arguments = operation.request.arguments
-    identity = arguments.get("identity") if isinstance(arguments, dict) else None
-    if not isinstance(identity, dict):
-        return None
-    activation = IMActivationIdentity.model_validate(identity)
-    if activation.delivery is None:
-        return None
-    return activation.delivery.message_id
 
 
 def _delivery_is_abandoned(
@@ -379,7 +319,6 @@ __all__ = [
     "VisibleDeliveryAbandoned",
     "VisibleDeliverySucceeded",
     "VisibleRefusedRecipient",
-    "native_delivery_notice",
     "native_delivery_projection",
     "project_delivery_failure",
     "project_delivery_success",

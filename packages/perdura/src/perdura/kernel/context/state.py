@@ -58,7 +58,14 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.delivery.notice_ownership import native_delivery_notice
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.operation_history_index import (
@@ -1114,6 +1121,18 @@ class ContextState(BaseModel):
                 # The end of a call whose code no longer awaited it.
                 if not isinstance(frame.payload, dict):
                     raise ValueError("Call input requires the end of its own call")
+            elif frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+                payload_type = (
+                    DeliverySucceeded
+                    if frame.meta.name == DELIVERY_SUCCEEDED
+                    else DeliveryAbandoned
+                )
+                if not native_delivery_notice(
+                    self, payload_type.model_validate(frame.payload)
+                ):
+                    raise ValueError(
+                        "Delivery input requires its sender's own terminal send"
+                    )
             elif frame.meta.name in _DELEGATION_INPUT_NAMES:
                 # A delegation's result, recorded by the delegator, and a
                 # request to stop delegated work, recorded by its owner.
