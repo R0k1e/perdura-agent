@@ -57,7 +57,8 @@ class PreparedPackageCommand(BaseModel):
     request: PackageRequest
     environment: PythonEnvironmentPermissionObject
     context_id: ContextId
-    run_id: RunId
+    # The Run of a Step that asked; code names none.
+    run_id: RunId | None
     interpreter: Path
     workdir: Path
     argv: tuple[str, ...]

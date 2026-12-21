@@ -105,7 +105,9 @@ class RunSandboxProfileResolver(Protocol):
         isolation_released: bool,
         publication_only: bool,
         constructs_process_home: bool,
-    ) -> CompiledRunSandboxProfile: ...
+    ) -> CompiledRunSandboxProfile:
+        """The profile of a Context's own files, for code that names no Run."""
+        ...
 
 
 class SandboxLaunchConfigFactory(Protocol):

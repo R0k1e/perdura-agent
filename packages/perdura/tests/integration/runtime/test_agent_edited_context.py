@@ -540,7 +540,7 @@ async def test_cached_prefixes_change_only_when_maintenance_publishes(
 
 
 # Tokens that hold the protocol and the tool catalog, and little of a tail.
-_SMALL_WINDOW = 10_500
+_SMALL_WINDOW = 12_000
 
 
 @pytest.mark.anyio
@@ -628,8 +628,8 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
             for paste in pastes:
                 await converse(host, context, paste)
 
-        # The same conversation under a small window: Maintenance cannot show
-        # all of it on one page.
+        # Leave room for the native setup and package catalog plus the input,
+        # but keep the tail too large for a single Maintenance page.
         await write_scripted_models(
             tmp_path, inference.port, (ScriptedModel(context_window=_SMALL_WINDOW),)
         )
@@ -703,9 +703,13 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
             if entry.id not in {item.id for item in frozen.tail[-6:]}
             and f"[{entry.id} " not in first_page
         ]
-        assert "[Tail continues:" in first_page
-        assert any("Paste 4:" in entry.text for entry in unread)
-        assert f"[{condensed.id} " not in first_page
+        prompt_sizes = [
+            tuple(len(part) for part in _messages(payload))
+            for payload in inference.received_payloads
+        ]
+        assert "[Tail continues:" in first_page, prompt_sizes
+        assert any("Paste 4:" in entry.text for entry in unread), prompt_sizes
+        assert f"[{condensed.id} " not in first_page, prompt_sizes
         sections = state.context_sections
         kept = {entry.id: entry for entry in sections.tail}
         assert all(kept[entry.id] == entry for entry in unread)

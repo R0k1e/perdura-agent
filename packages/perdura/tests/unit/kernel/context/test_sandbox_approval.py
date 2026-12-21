@@ -54,6 +54,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PluginBindingPermissionObject,
+    PythonEnvironmentPermissionObject,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -303,6 +304,26 @@ def test_read_only_writes_the_agentdir_package_cache_and_tmp_only() -> None:
         decision = _decide(requirement, lineage)
         assert decision.missing == (requirement,)
         assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
+
+
+@pytest.mark.parametrize("level", (PermissionLevel.READ, PermissionLevel.READ_WRITE))
+@pytest.mark.parametrize("sandbox", _MODES)
+def test_only_a_read_only_sandbox_keeps_its_python_environment_unchanged(
+    sandbox: SandboxMode, level: PermissionLevel
+) -> None:
+    environment = PermissionRequirement(
+        object=PythonEnvironmentPermissionObject(
+            instance_id=_INSTANCE, context_id=_ROOT, environment_identity="venv"
+        ),
+        level=level,
+    )
+    decision = _decide(environment, _lineage(sandbox=sandbox), ownership=(environment,))
+    changes = level is PermissionLevel.READ_WRITE
+    if sandbox is SandboxMode.READ_ONLY and changes:
+        assert decision.missing == (environment,)
+        assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
+    else:
+        assert decision.permits_effect
 
 
 def test_workspace_write_includes_personal_and_ownership_roots() -> None:
