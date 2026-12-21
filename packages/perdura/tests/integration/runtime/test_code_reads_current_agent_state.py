@@ -24,7 +24,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.context")
-_CHILD_INSTRUCTIONS = "Keep the state report."
 
 
 @local_launch_effect(
