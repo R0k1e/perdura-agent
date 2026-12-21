@@ -397,8 +397,10 @@ at, its committed Operations, and the namespace restored from the last commit.
 Operator pause, resume and cancel carry `control_revision`, so a stale control
 cannot override a later one; Agent controls act on current work when the
 owning Actor decides the command. Pause stops claims; inputs queue until
-resume. Cancellation preserves pending input, the context, the namespace and
-history. Permission answers enter through canonical response Messages; one
+resume. The current Context retains the latest cancellation revision, so a
+running CodeRun observes a cancellation after its admission even when later
+controls have already committed. Cancellation preserves pending input, the
+context, the namespace and history. Permission answers enter through canonical response Messages; one
 typed resolve Command commits the answer and its permission tuple atomically,
 and retries duplicate neither grants nor effects.
 

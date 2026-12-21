@@ -781,9 +781,11 @@ def read_context_metadata(
     if root is None or root.scope is not MessageScope.CONTEXT:
         raise ValueError("Current-state root does not describe a Context")
     metadata = CONTEXT_METADATA.singleton(materialization)
-    # A Context whose refusals never ended records no such time.
+    # A Context whose refusals never ended records no such time. Old stores
+    # omit the cancel revision; no CodeRun running in a previous Host survives
+    # restart, so new claims start at the current control revision.
     absent = set(ContextMetadata.model_fields) - metadata.model_fields_set
-    if absent - {"refusals_ended_at"}:
+    if absent - {"refusals_ended_at", "last_cancel_revision"}:
         raise ValueError("Persisted Context metadata must have the exact current shape")
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")

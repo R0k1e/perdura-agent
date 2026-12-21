@@ -108,7 +108,6 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.registration import (
@@ -323,7 +322,6 @@ _CODE_CANCEL_GRACE_SECONDS = 10.0
 class _RunningCode:
     claim: CodeRunClaim
     control_revision: int
-    control_message_id: MessageId | None
     policy: CurrentFilePolicy
     security: RequestFlags
     execute: ExecuteCodeRun
@@ -2193,7 +2191,6 @@ class ContextRunLoop:
                                 await _receive_unless(subscription, self._code_ended)
                                 continue
                         control_revision = state.record.control_revision
-                        control_message_id = state.record.control_message_id
                         try:
                             async with self._code_value_lock:
                                 claim = await self._claim_code_run(submission, limit)
@@ -2279,7 +2276,6 @@ class ContextRunLoop:
                         active = _RunningCode(
                             claim=claim,
                             control_revision=control_revision,
-                            control_message_id=control_message_id,
                             policy=file_policy,
                             security=security,
                             execute=execute,
@@ -2466,7 +2462,6 @@ class ContextRunLoop:
             )
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             policy = None
-        operator_cancelled = await self._operator_cancelled_since(state, running)
         try:
             # A goal revision changes the authority too; the revision may land
             # while the policy is read, and then it is the reason.
@@ -2489,54 +2484,12 @@ class ContextRunLoop:
                 )
             elif submission is not None and submission.cancel_reason is not None:
                 active.cancel(submission.cancel_reason)
-            elif claim.claim_id in operator_cancelled:
+            elif state.record.last_cancel_revision > active.control_revision:
                 active.cancel("The operator cancelled this CodeRun")
             else:
                 # What was widened here counts as held from now on, so taking
                 # it back is a narrowing.
                 active.policy = held
-
-    async def _operator_cancelled_since(
-        self, state: ContextState, running: tuple[_RunningCode, ...]
-    ) -> set[MessageId]:
-        """The running CodeRuns an operator cancel arrived after."""
-
-        current_revision = state.record.control_revision
-        stale = [
-            active for active in running if current_revision > active.control_revision
-        ]
-        if not stale:
-            return set()
-        cancelled: set[MessageId] = set()
-        for active in stale:
-            if state.record.control_action is ContextControlAction.CANCEL:
-                cancelled.add(active.claim.claim_id)
-                continue
-            if current_revision <= active.control_revision + 1:
-                continue
-            cursor = LogPosition(0)
-            if active.control_message_id is not None:
-                previous = await self._contexts.get_message(
-                    self.context_id, active.control_message_id
-                )
-                if previous is None:
-                    raise ValueError("CodeRun control baseline is missing from history")
-                cursor = previous[0]
-            while True:
-                page = await self._contexts.read_by_name(
-                    self.context_id, CONTEXT_CONTROLLED, after=cursor, limit=32
-                )
-                if any(
-                    isinstance(message.data, ContextControlled)
-                    and message.data.action is ContextControlAction.CANCEL
-                    for _, _, message in page
-                ):
-                    cancelled.add(active.claim.claim_id)
-                    break
-                if len(page) < 32:
-                    break
-                cursor = page[-1][0]
-        return cancelled
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:

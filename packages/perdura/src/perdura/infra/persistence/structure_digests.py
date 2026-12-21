@@ -189,7 +189,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="58bbe8c40a107903634af22391197d03bf50acbb68bd7ae54c64ac86b42035ba"
     ),
     ActorStatePartition.CONTEXT_METADATA: PersistedStructure(
-        digest="32079051b829bb2e60986005bcec9ffb7bbf011f4499b55c14cf6a8543c72957"  # pragma: allowlist secret
+        digest="08700025ea7dee56fe2ae6629e99ddd3b975392f12b6ad3d743a16812f35a16f"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_NAMESPACE_HEAD: PersistedStructure(
         digest="88b1e7ce35d982637b1fa154a506c7d2585c0361043b3262be916be73c485fa8"
