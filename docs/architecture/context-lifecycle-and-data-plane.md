@@ -128,9 +128,10 @@ They are read from their files at each inference and are not entries of
 `me.context`.
 
 Every section but T1 is the Agent's to edit. The Runtime writes no summary of
-its own: the native runtime has no code-history summary and no Compression
-Step. (The Step executor, the default until it is retired, still compresses
-its own transcript; nothing of it reaches these sections.)
+its own. Historical Step code, outcomes and earlier compressed history are
+carried into the Context snapshot before its first native inference; the
+retained records remain readable without executing Step code or a Compression
+Step.
 Pruning the tail is how an Agent drops context it no longer needs, such as
 folding a 2,000-line download log into one conclusion after reading it; the
 pruned entries stay in the raw records.

@@ -132,8 +132,8 @@ ContextActor in fixed order:
 
 The claimant is recorded. If an awaiting coroutine was lost to a restart, the
 input passes to the next consumer and is never dropped.
-An input that arrives while an inference answers another one waits for a Run of
-its own; the open Run holds only what the Inbox delivered to it.
+Input arriving after an inference's admission waits for the next admission.
+The open Inference holds the inputs it claimed when it started.
 
 | Input | Wakes the model |
 | --- | --- |
@@ -146,7 +146,7 @@ its own; the open Run holds only what the Inbox delivered to it.
 | A result consumed by a live `await` | No |
 | A delegated result nobody awaits | Wakes the delegator once |
 | Instructions revised by the creator | Yes |
-| A Skill activated or deactivated | Only within a running Step chain; the next inference's prompt holds the change |
+| A Skill activated or deactivated | The next inference reads the admitted Skill set; the activation itself is not a native wake |
 | Maintenance due | Starts a Maintenance inference |
 | An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
 
@@ -163,7 +163,7 @@ it claimed several. Its calls are `code` submissions; it may also cancel a
 CodeRun by its `r_` id. A message that arrives while code runs starts its own
 inference; running CodeRuns continue.
 
-One renderer builds every native inference's prompt from the Context's state
+One renderer builds every inference's prompt from the Context's state
 snapshot, never from raw records, in this order:
 
 1. the system segment: the execution protocol and the catalog of the calls its
@@ -179,8 +179,9 @@ snapshot, never from raw records, in this order:
 6. the permissions granted so far, the time, the claimed input and the
    memories its text recalls, then its images.
 
-Work an Agent did in Steps is in this snapshot too. Before its first inference
-after such work, one `context.steps_carried` fact writes what the Agent did
+Upgrading a Context with retained Step history carries that earlier work into
+the snapshot. Before its first inference after such work, one
+`context.steps_carried` fact writes what the Agent did
 since its last Maintenance into the tail, each Step as its code and its outcome
 at the time of each, and an earlier compressed summary into the work history
 with the Steps it covers as its source. The sections record how far the Steps
@@ -215,7 +216,9 @@ recorded by path and digest, and configured secrets as a placeholder. The
 record is what the Provider adapter received; the adapter then writes it in its
 own protocol, and shows a model that reads no images a line of text for each.
 The Dashboard reads a CodeRun's prompt and every request of an Inference from
-these records on request. No runtime path reads them.
+these records on request. No runtime path reads them. Inference display names come
+from recorded request text and CodeRun titles; historical names and their
+provider usage remain readable. No separate naming inference is started.
 
 ## CodeRun submission
 
@@ -306,15 +309,26 @@ reported as that limit, whatever kept failing.
 
 ## Concurrent CodeRuns and the code tool
 
-With the asynchronous runtime, every queued Run is one inference over one
-Inbox input: a message, a CodeRun settlement or reminder, a Handle or child
-result, an instructions revision, or the Context opening. No queued Run falls back to
-a Step. An inference is a tool loop. A turn that calls no tool ends the
-inference: `inference.reply_recorded` (an `InferenceEnded`) settles the Run,
-consumes its input and keeps the turn's text as one of the Context's latest
-inference notes, which later prompts show and no Channel receives. A turn
-that calls the code tool commits a `CodeRunSubmitted` carrying its turn and
-keeps the Run queued. Code speaks through `communication.channel.send`.
+An Inference is admitted by `inference.admitted`, which records its actual
+Inbox inputs, origin, content-addressed configuration reference and admitted
+permissions before provider dispatch. The ContextActor claims the inputs and
+materializes the Inference lifecycle in the same transaction. A message, a
+CodeRun settlement or reminder, an unawaited result, an instructions revision
+or the Context opening can supply that input. The admission's Operation
+identity addresses this Inference; retained `run_id` values remain compatible
+with existing receipt and historical read references.
+
+An inference is a tool loop. A turn that calls no tool ends the inference:
+`inference.reply_recorded` (an `InferenceEnded`) settles its lifecycle and
+keeps the turn's text as one of the Context's latest inference notes, which
+later prompts show and no Channel receives. A turn that calls the code tool
+commits a `CodeRunSubmitted` carrying its turn and leaves the admission open.
+A terminal provider or runtime failure, operator cancellation or pause commits
+`inference.terminated` with the exact Inference identity, phase and failure
+when applicable. Settlement names the terminal Message and its time. Control,
+close, recovery and current views read that lifecycle directly. Old Run and
+Step records remain readable history; new Inferences do not produce Run
+records. Code speaks through `communication.channel.send`.
 
 An answer that cannot run is told why as the call's result, and the model
 corrects it in the next turn: code that does not parse or is empty, invalid or
@@ -322,20 +336,21 @@ malformed arguments, an unknown tool, and an answer the provider cut. An answer
 with several calls runs its first; the result says how many did not run. Each
 answer that cannot run adds one to the inference's no-progress streak, whatever
 its error. At the ceiling the code tool closes and the model ends the
-inference in text; if it still calls the tool, the Run fails with the
+inference in text; if it still calls the tool, the Inference fails with the
 no-progress limit as its cause.
 
 Every model request is recorded once, with the usage of each provider call it
 made. A request that neither submitted code nor ended the inference, because
 its answer could not run, it failed, or a Host stop ended it between retries,
-commits `inference.request_recorded` under its turn. A Host that restarts the inference replays these turns like the
-others.
+commits `inference.request_recorded` under its turn. A Host that restarts an
+open Inference reads its committed turn records and continues from that
+recorded evidence.
 
 The messages of one inference only grow. Before each later request the Runtime
 compares them with the context budget. When they no longer fit, or the provider
 refuses a request for its size, the inference commits `inference.context_full`:
-it settles the Run, consumes its input and asks for Maintenance. That fact is
-also the input of a new inference, which starts once this Maintenance ended,
+it settles the Inference, consumes its input and asks for Maintenance. That
+fact is also the input of a new inference, which starts once this Maintenance ended,
 successfully or not, answers the same original input and counts progress on the
 same chain. It reads what the code did from the context and never runs it
 again. A continuing inference whose first request is refused for its size
@@ -360,7 +375,7 @@ blocks of the code tool result, after its text, which names each shown item
 and carries text pages. A background settlement gives them with the input
 that reports its end. Both read the record, so a restarted Host rebuilds the
 same content, and neither is delivered as a separate Inbox input. A request
-carries at most 20 images of one CodeRun; the Step path sets no such limit.
+carries at most 20 images of one CodeRun.
 Each image counts against the request's context budget like the prompt's own
 media. A shown item counts as delivered only once a request that carried it
 was answered: when an inference runs full before that, the inference that

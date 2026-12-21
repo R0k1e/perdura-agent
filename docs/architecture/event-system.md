@@ -6,12 +6,13 @@ One primitive registers continuing work: a source plus a piece of code.
 await events.subscribe(source, action=None, *, notify="on_failure", name=None) -> EventSubscriptionHandle
 ```
 
-`source` is a timer, the end of a WorkItem, or a message this Agent receives:
-`messages(channel=..., sender=..., reply_to=...)` matches by equality. Code on
-the CodeRun path has no file source, no webhook source and no
-`events.webhook` calls; only a Step registers those. A file or webhook
-subscription a Step or an earlier release registered keeps firing on both
-paths. `action` is a top-level `async def` taking the occurrence or
+`source` is a timer, the end of a WorkItem, a file watch, a webhook endpoint,
+or a message this Agent receives.
+`messages(channel=..., sender=..., reply_to=...)` matches by equality. CodeRuns
+can register file sources and webhook endpoints through the same Event
+Operations as other sources. A file or webhook subscription retained from an
+earlier release continues under the Context's current Event authority.
+`action` is a top-level `async def` taking the occurrence or
 message; a lambda, a plain function, a nested function or one whose source
 cannot be read is refused before anything is registered. On a match the Runtime
 submits one CodeRun with `origin=subscription` whose body is
@@ -23,11 +24,10 @@ and the wake table decides whether the model wakes. `notify` sets when the
 action's settlement wakes the model, by default only on failure,
 `needs_decision` or an unknown outcome; the action's return value is written to
 that settlement. There is no message or spawn action: an action that runs a
-program calls `shell` like any other code. A Host that runs Steps runs actions
-the same way, except that an action's names end with its CodeRun: the Steps own
-the Agent's namespace there, and one may be running. A subscription recorded
-without a goal revision belongs to no goal and goes on after the instructions
-change. A subscription CodeRun that its process did not finish settles as
+program calls `shell` like any other code. Action CodeRuns share the Agent's
+namespace and execution lane with other CodeRuns. A subscription belongs to
+the Context and goes on after its instructions change. A subscription CodeRun
+that its process did not finish settles as
 `interrupted` with its code in the detail, so the model still reads what the
 firing was to do. The occurrence supplies data; the
 Operations the action calls own validation, permissions, recording and
@@ -50,9 +50,8 @@ FSEvents stream on macOS and its own inotify watches on Linux -- over the
 Context shared roots, workspaces and named directories requested by
 active Events. Agent Events remain Context-owned after the CodeRun that registered them settles,
 and are then observed under the Context's current configuration, so a release that
-changes a Builtin does not end them;
-runtime instruction Events hold a watcher only while the Agent's resident process is live. A Context with
-no active file Event holds no OS watch, and no database, environment,
+changes a Builtin does not end them. A Context with
+no active explicit file Event holds no OS watch, and no database, environment,
 step-output, python-values, or memory directory is watched. Generated and vendored trees inside a watched workspace
 are filtered out. Changes arrive already coalesced, so one batch costs one read
 of Context state before submitting `record.external_event_fire`. Webhook delivery
@@ -69,7 +68,7 @@ raises `NeedsDecision`, so the Agent can subscribe again or tell the person.
 A webhook subscription names an endpoint the Instance has registered. Agent code
 registers an endpoint owned by its Context with `events.webhook.register`,
 lists that Context's endpoints with `events.webhook.list`, and removes one with
-`events.webhook.remove`; none of the three needs a Run or a Step. The register Operation reads the Instance webhook
+`events.webhook.remove`; each is an ordinary CodeRun Operation. The register Operation reads the Instance webhook
 state before it submits the Context Command and refuses an endpoint id that
 state does not hold, or that another Context owns, as the expected failure
 `WebhookEndpointNotRegistered`, whose error details carry the `endpoint_id`;
@@ -79,37 +78,21 @@ in Instance state until explicitly removed after its active Event subscriptions
 are removed. A webhook firing's `event.fired`
 item states the authority `external`.
 
-On the Step path the Context retains one default subscription per declared
-resident-content root, reused for the Context's lifetime. The resident process
-binds that subscription to its current paths. The CodeRun path registers none
-and does not bind one an earlier Step left: every inference reads `AGENTS.md`
-as it is at that moment, and a change of the file wakes nobody. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
-depend on a notification arriving, because macOS FSEvents can drop one under
-filesystem load without saying so. For them the binding compares each declared
-path's own entry, `(st_size, st_mtime_ns)` or absent, on every trigger it
-already has at a filesystem moment -- a CodeRun settling after Agent code ran, an
-inference starting or ending, a file subscription registered or withdrawn, a change of
-the file policy of the Context or an ancestor, a watcher batch, a watcher start,
-and the one reconcile that follows the Context's observers starting -- and that
-comparison alone fires: a path appearing fires `created`, a different entry
-fires `modified`, a path's first reading and a deletion fire nothing. Only the
-live declared paths are read, so a moment costs nothing per ended
-CodeRun, and nothing is timed, polled or traversed. A log advance that is none
-of these moments, such as Operation bookkeeping, reconciles no file work; work a
-moment could not finish, such as a root that does not exist yet, is retried at
-every advance until it is done. An ancestor's policy change reaches a
-descendant at the descendant's next advance, because no signal carries one
-Context's commit to another's binding.
-A default subscription checks only those fixed files at the top of its root: when its watcher's
-notifications are rebuilt, it arms its root directory alone and reads no entry
-below it, because a notification for it only runs the comparison. For the same
-reason a watcher batch whose every hint names an entry of such a root that is
-neither a declared path, its ancestor nor its direct entry runs no census and
-no comparison: a CodeRun's own writes into its workspace change no declared entry.
-A hint without a name, a hint for the root itself and a hint for a root an Agent
-subscription watches still run both. One watcher batch, and one watcher start,
-derives each watch's storage profile once; every held source is still checked
-at each acquisition.
+Every inference reads `AGENTS.md` as it is at the start of that inference. A
+change of the file alone wakes nobody. Retained records of Runtime-origin
+default instruction watches remain readable in upgraded Contexts and cannot
+acquire a watcher. An Agent can explicitly subscribe to an instruction file
+through the normal file Event authority.
+
+Explicit file Events are reconciled at filesystem moments: an inference starting
+or ending, Agent code settling, a file subscription registered or withdrawn,
+a change of file policy, a watcher batch or watcher start, and the reconcile
+when Context observers start. An advance that changes none of these facts
+reconciles no file work. Work a moment could not finish, such as a root that
+does not exist yet, is retried at later advances until it is done. An ancestor's
+policy change reaches a descendant at its next advance. One watcher batch and
+one watcher start derive each watch's storage profile once; every held source
+is still checked at each acquisition.
 
 A watcher start compares twice, because a write can land while its
 notifications are being armed, where nothing would report it. The notifier
@@ -245,9 +228,7 @@ it is seen and ends its file's wait. One binding holds at most
 `SETTLING_FILE_LIMIT` waiting files; a change beyond it fires when it is seen,
 as every change did before files were settled. The waiting set is not
 recorded, so a file still waiting when the Host stops is judged by the
-restart rules above. A resident-content watch fires when its comparison sees
-the change, without the settle window: its fire only says that the next
-inference reads the declared files again.
+restart rules above.
 
 Interval and cron sources require an explicit positive integer `max_fires`.
 Each committed firing consumes one count, and exhaustion removes its pending
@@ -283,8 +264,8 @@ an action, it is an Inbox input.
 The current state section lists the active Agent subscriptions, including an
 empty set. Each row carries identity, source, whether it has an action, origin,
 the optional short name, committed fire count, and next scheduled instant. The
-name is the label recorded at registration. Runtime instruction watches are
-excluded. WorkItem completion and cancellation do not unsubscribe.
+name is the label recorded at registration. Retained Runtime-origin instruction
+watch records are excluded. WorkItem completion and cancellation do not unsubscribe.
 
 An Event timer owns an `EVENT_TIMER` schedule in the Context's Schedule
 service. Registration arms its schedule, and the `event.fired` record advances
@@ -307,11 +288,11 @@ between the two is still cancelled, with no schedule left to cancel.
 
 A subscription states who set it up: `EventSubscription.origin` is `agent` for
 one an Agent's `events.subscribe` registered and `runtime` for one the runtime
-registered for a Context, including default instruction watches. A row
-of `events.list_subscriptions()` carries it. The Agent's cancel refuses a
-`runtime` subscription as `RuntimeSubscriptionNotCancellable`; the runtime
-ends its default instruction watcher when the resident process ends, while the stored Event
-remains in the Context history. Every subscription records its origin explicitly;
+registered for a Context. Upgraded stores can retain former default instruction
+watch records. A row of `events.list_subscriptions()` carries its origin. The
+Agent's cancel refuses a `runtime` subscription as
+`RuntimeSubscriptionNotCancellable`. The historical default instruction record
+remains in the Context history without an active watcher. Every subscription records its origin explicitly;
 a missing origin is refused rather than inferred from its identifier.
 
 Public and Dashboard event subscription reads project this same typed `origin`.
@@ -466,9 +447,9 @@ exactly one of three ways:
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
 addressed to their Context as Inbox inputs and wake it the way a directed
-message does, because whether a source can deliver at all is not an event; an
-Agent whose Steps ended reads them with its next input instead
-([messaging and delivery](messaging-and-delivery.md)). They hold no Context state. The Dashboard and Public Event reads show an active file
+message does, because whether a source can deliver at all is not an event.
+Retained notices of a completed historical Step chain follow the compatibility
+rule in [messaging and delivery](messaging-and-delivery.md). They hold no Context state. The Dashboard and Public Event reads show an active file
 subscription's `source_runtime` as `unavailable` while the latest file-events
 fact of its Context is `event.source_unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared

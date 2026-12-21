@@ -248,11 +248,11 @@ Inside an Agent the [Inbox claim order](fact-to-mailbox-notice-pipeline.md)
 decides: a coroutine awaiting the message, then a matching message
 subscription, then the wake table.
 
-While the Step executor remains, a Workspace or child Agent whose last Run
-returned or finally failed in Steps is not woken by a late report of its own
-calls, such as a ready Handle or an abandoned delivery, nor by a notice that a
-source refused an item, became unavailable or was restored. The report stays
-pending and is read with the next message, instruction change or event firing.
+An upgraded Workspace or child Agent whose latest execution is a retained
+Step Run that returned or finally failed preserves late reports of that old
+work without opening an inference solely for the report. The notices stay
+pending for the next message, instruction change or event firing. Once the
+Context admits newer native work, the normal Inbox claim and wake rules apply.
 
 ### Delegation
 
