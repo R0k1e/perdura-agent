@@ -286,7 +286,12 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             recovered_parent = await recovered.context_snapshot(owner)
             recovered_child = await recovered.context_snapshot(child_id)
             assert recovered_parent.runs == parent.runs
-            assert recovered_child.runs == child.runs
+            assert recovered_child.runs == child.runs, (
+                tuple(run.invocation for run in child.runs),
+                child.conversation_inputs,
+                tuple(run.invocation for run in recovered_child.runs),
+                recovered_child.conversation_inputs,
+            )
             assert _one_reply_claim(recovered_parent, "pong") == response
             assert _one_reply_claim(recovered_child, "ack") == ack
             assert [
