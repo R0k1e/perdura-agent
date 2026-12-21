@@ -41,6 +41,26 @@ _WRITE_KNOWN = """from pathlib import Path
 (Path(me.workspace) / 'existing.txt').write_bytes(b'updated')
 """
 
+_SHOW_ALIAS = """from pathlib import Path
+await show(path=str(Path(me.workspace) / 'alias.txt'))
+"""
+
+_WRITE_SHOWN = """from pathlib import Path
+try:
+    (Path(me.workspace) / 'alias.txt').write_bytes(b'blind')
+except PermissionError as error:
+    assert 'Write refused before any change' in str(error), str(error)
+else:
+    raise AssertionError('The observation moved with the alias')
+(Path(me.workspace) / 'shown.txt').write_bytes(b'shown edit')
+"""
+
+_READ_WRITE_BINARY = """from pathlib import Path
+path = Path(me.workspace) / 'existing.txt'
+assert path.read_bytes() == bytes([255, 0, 254])
+path.write_bytes(b'observed')
+"""
+
 
 async def _run_code(
     host: LaneHost, owner: str, request: str, note: str, count: int
@@ -76,6 +96,10 @@ async def test_native_python_refuses_an_unread_existing_file_without_mutating_it
         "Edited.",
         code_tool_turn("Edit the version we wrote.", _WRITE_KNOWN),
         "Updated.",
+        code_tool_turn("Observe the file through its alias.", _SHOW_ALIAS),
+        "Shown.",
+        code_tool_turn("Edit only the file observed.", _WRITE_SHOWN),
+        "Checked alias.",
     )
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:
@@ -94,6 +118,21 @@ async def test_native_python_refuses_an_unread_existing_file_without_mutating_it
             assert existing.read_bytes() == b"observed"
             _assert_succeeded(await _run_code(host, owner, "Update", "Updated.", 4))
             assert existing.read_bytes() == b"updated"
+            shown = workspace / "shown.txt"
+            unshown = workspace / "unshown.txt"
+            alias = workspace / "alias.txt"
+            shown.write_bytes(b"same contents")
+            unshown.write_bytes(b"same contents")
+            alias.symlink_to(shown)
+            _assert_succeeded(
+                await _run_code(host, owner, "Observe alias", "Shown.", 5)
+            )
+            alias.unlink()
+            alias.symlink_to(unshown)
+            checked = await _run_code(host, owner, "Check alias", "Checked alias.", 6)
+            assert unshown.read_bytes() == b"same contents"
+            assert shown.read_bytes() == b"shown edit"
+            _assert_succeeded(checked)
 
 
 async def test_native_python_keeps_known_byte_versions_across_host_restart(
@@ -101,7 +140,7 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
-        code_tool_turn("Read the file and edit the version read.", _READ_WRITE),
+        code_tool_turn("Read the file and edit the version read.", _READ_WRITE_BINARY),
         "Edited.",
         code_tool_turn("Edit the older known version.", _WRITE_KNOWN),
         "Updated.",
@@ -113,12 +152,12 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
             owner = await permitted_personal_context(host)
             workspace = context_workspace_root(tmp_path, ContextId(owner))
             existing = workspace / "existing.txt"
-            existing.write_bytes(b"initial")
+            existing.write_bytes(bytes([255, 0, 254]))
             _assert_succeeded(await _run_code(host, owner, "Edit", "Edited.", 1))
             assert existing.read_bytes() == b"observed"
         # An earlier known version remains known. Replace the resident process
         # and restore those exact bytes without letting the Agent read them.
-        existing.write_bytes(b"initial")
+        existing.write_bytes(bytes([255, 0, 254]))
         async with open_lane_host(tmp_path) as host:
             _assert_succeeded(await _run_code(host, owner, "Update", "Updated.", 2))
             assert existing.read_bytes() == b"updated"
