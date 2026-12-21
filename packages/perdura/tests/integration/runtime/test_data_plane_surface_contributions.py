@@ -761,7 +761,7 @@ async def test_an_oversized_declared_file_is_capped_and_says_so(
     )
     assert omission.count == 100
     assert omission.recovery is RecoveryKind.PLACE
-    assert omission.target == f"show(path={str(target)!r})"
+    assert omission.target == f"open({str(target)!r}).read()"
 
 
 @pytest.mark.anyio
