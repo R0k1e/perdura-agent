@@ -57,7 +57,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="ee37472e22b01ae92ba8bb3932978bbf05ebb7c2cedd004bf65ac00f87fc034d"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CODE_RUN_RECORD: PersistedStructure(
-        digest="57eae18214c346994a61233b5b0593ed7a71a3dc6a761c7bcae29bdc96914ace"  # pragma: allowlist secret
+        digest="76f20e1208e1d04f046bdf8d7cdb22c2cf7ab449af36f01ca6064bfa219ad408"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_INFERENCE_TURN: PersistedStructure(
         digest="209974748548475b1b0bf8714f90f84d77770b5cf0927df242f4c28481895114"  # pragma: allowlist secret
