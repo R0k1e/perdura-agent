@@ -4,13 +4,14 @@ from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import converse, personal_context_id
+from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     ExecutePythonTurn,
     code_tool_turn,
-    scripted_inference,
+    configure_local_provider,
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -73,17 +74,18 @@ async def test_code_reads_current_agent_state_without_widening_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    async with scripted_inference(
-        tmp_path,
-        monkeypatch,
+    child_route = "instructions]\\nKeep the state report."
+    with GoalRoutedInferenceServer(
         (
             code_tool_turn(
                 "Open a Workspace.",
                 'child = await workspace.open("Keep the state report.")',
             ),
             "The Workspace is open.",
-        ),
+        )
     ) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        inference.enqueue_for(child_route, "Ready for assigned work.")
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -94,13 +96,22 @@ async def test_code_reads_current_agent_state_without_widening_authority(
             (child_id,) = runtime.state.contexts.descendant_context_ids(
                 ContextId(personal_id)
             )
-            child = await runtime.context_snapshot(child_id)
-            assert child.runs == ()
-            assert child.record.opened_message_id is not None
-            inference.enqueue_response(
-                _setup_child(str(child.record.opened_message_id))
+            child = await wait_for_context_state(
+                server,
+                context_id=str(child_id),
+                predicate=lambda state: bool(state.runs)
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the Workspace's opening observation to settle without assigned work",
             )
-            inference.enqueue_response("The first file and its timer are ready.")
+            assert not child.work.items
+            assert not child.code_runs.records
+            assert child.record.opened_message_id is not None
+            inference.enqueue_for(
+                child_route, _setup_child(str(child.record.opened_message_id))
+            )
+            inference.enqueue_for(
+                child_route, "The first file and its timer are ready."
+            )
             await converse(host, str(child_id), "Set up the report")
             child = await runtime.context_snapshot(child_id)
             _assert_successful_code(child, 1)
@@ -134,16 +145,17 @@ assert await resolved.state() == frozen""",
             parent = await runtime.context_snapshot(ContextId(personal_id))
             _assert_successful_code(parent, 2)
             assert runtime.contexts.history_loads(child_id) == 0
-            inference.enqueue_response(
+            inference.enqueue_for(
+                child_route,
                 code_tool_turn(
                     "Cancel the timer and replace the delivered file.",
                     """await events.unsubscribe(timer.subscription_id)
 await report.start()
 (me.agentdir / "revised.md").write_text("updated state")
 await report.complete(title="Updated state", files=[str(me.agentdir / "revised.md")])""",
-                )
+                ),
             )
-            inference.enqueue_response("The report is updated.")
+            inference.enqueue_for(child_route, "The report is updated.")
             await converse(host, str(child_id), "Revise the report")
             child = await runtime.context_snapshot(child_id)
             _assert_successful_code(child, 2)
@@ -185,10 +197,10 @@ assert (await me.get(child.context_id).state()) == fresh""",
                 and state.runs[-1].phase is RunPhase.SUCCEEDED,
                 what="the unrelated Context's initial inference to settle",
             )
-            inference.enqueue_response(_refuse_unrelated(unrelated_id))
-            inference.enqueue_response("Unrelated state access is refused.")
+            inference.enqueue_for(child_route, _refuse_unrelated(unrelated_id))
+            inference.enqueue_for(child_route, "Unrelated state access is refused.")
             await converse(host, str(child_id), "Check unrelated state access")
             child = await runtime.context_snapshot(child_id)
             _assert_successful_code(child, 3)
-            assert inference.request_count == 13
+            assert inference.request_count == 14
             assert inference.exhausted_requests == 0
