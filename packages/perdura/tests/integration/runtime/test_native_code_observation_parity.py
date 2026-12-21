@@ -183,7 +183,8 @@ async def test_namespace_writers_follow_real_changes_beyond_the_excerpt(
             "Rebind to an equal dictionary.",
             "analysis = dict(reversed(list(analysis.items())))\nuntouched = 1\n"
             'assert analysis["key_0499"] == "changed"\n'
-            'assert analysis["total_lines"] == 1',
+            'assert analysis["total_lines"] == 1\n'
+            'assert next(iter(analysis)) == "total_lines"',
             title="Rebind equal",
         ),
         "Equal.",
