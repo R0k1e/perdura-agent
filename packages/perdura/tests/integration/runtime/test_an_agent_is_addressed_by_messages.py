@@ -724,10 +724,10 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
                 what="the parent to delegate and read precisely one setup result notification",
             )
             assert len(parent.code_runs.settled) == 2
-            assert all(
-                code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in parent.code_runs.settled
-            ), parent.code_runs.settled
+            for code in parent.code_runs.settled:
+                assert code.outcome is CodeRunOutcome.SUCCEEDED, (
+                    code.traceback or code.detail
+                )
             assert len(parent.inbox.frames_named(DELEGATION_SETTLED)) == 1
             assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
             setup_events = (
