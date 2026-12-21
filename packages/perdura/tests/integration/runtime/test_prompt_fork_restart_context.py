@@ -980,16 +980,10 @@ async def test_restart_preserves_each_frozen_message_identity_exactly_once(
             await reopened.contexts.read_command_receipt(context_id, command.command_id)
             == receipt
         )
-        # An old receipt remains readable, but neither that command nor another
-        # Step admission is a command of the native Host.
-        for retired in (
-            command,
-            command.model_copy(update={"command_id": CommandId("conflicting-step")}),
-        ):
-            with pytest.raises(CommandDefinitionNotFoundError):
-                await reopened.commands.submit(
-                    context_id, retired, deadline=actor_test_deadline()
-                )
+        # The actual registry of the reopened owner can read the old records
+        # without offering the retired writer for either a retry or a new Step.
+        with pytest.raises(CommandDefinitionNotFoundError):
+            reopened.contexts.artifacts_for(context_id).commands.resolve(command.name)
         assert await reopened.contexts.snapshot(context_id) == recovered
         frozen = recovered.step(command.data.step_id).inbox_message_ids
         assert len(frozen) == len(set(frozen))

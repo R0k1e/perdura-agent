@@ -243,7 +243,12 @@ def _admit(state: ContextState, invocation: RunInvocation) -> ContextState:
 
 
 def test_live_context_registry_cannot_admit_historical_steps() -> None:
-    names = {definition.name for definition in context_commands(StepExecutionConfig())}
+    names = {
+        definition.name
+        for definition in context_commands(
+            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        )
+    }
     assert START_RUN not in names
     assert START_STEP not in names
 
@@ -264,7 +269,9 @@ def test_an_unopened_context_cannot_authorize_a_run_before_its_opening() -> None
     )
     definition = next(
         definition
-        for definition in context_commands(StepExecutionConfig())
+        for definition in context_commands(
+            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        )
         if definition.name == ADMIT_RUN
     )
 
