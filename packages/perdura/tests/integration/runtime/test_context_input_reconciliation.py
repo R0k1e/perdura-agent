@@ -29,6 +29,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.invocation_boundary import InvocationTriggerKind
 from perdura.kernel.run.invocation_boundary import invocation_trigger
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, RunId
 
 pytestmark = [
@@ -156,12 +157,13 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
                 host_server_state(restarted.app),
                 context_id=owner,
                 predicate=lambda state: len(state.runs) == 2
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                and state.runs[-1].phase in SETTLED_RUN_PHASES,
                 what="the fresh execution to consume the released input",
             )
             assert not settled.steps
             assert settled.runs[0].phase is RunPhase.PAUSED
             resumed_run = settled.runs[-1]
+            assert resumed_run.phase is RunPhase.SUCCEEDED, resumed_run.error
             assert resumed_run.configuration.settings.user_timezone == "Asia/Tokyo"
             assert resumed_run.invocation.input_message_id == pending.message_id
             (claimed,) = tuple(

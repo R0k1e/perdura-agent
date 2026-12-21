@@ -74,14 +74,11 @@ assert Path(row['attachments'][0]['path']).read_text() == 'ack bytes'
 
 
 def _done(state: ContextState) -> bool:
-    return (
-        bool(state.code_runs.settled)
-        and bool(state.runs)
-        and state.runs[-1].phase
-        in {
-            RunPhase.SUCCEEDED,
-            RunPhase.FAILED,
-        }
+    return bool(state.runs) and (
+        state.runs[-1].phase is RunPhase.FAILED
+        or (
+            bool(state.code_runs.settled) and state.runs[-1].phase is RunPhase.SUCCEEDED
+        )
     )
 
 
@@ -106,6 +103,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
 ) -> None:
     root = tmp_path / "message-round-trip"
     runtime = None
+    held_child = False
     initialize = ContextRunLoop.__init__
 
     class AwaitingParentConfigurations:
@@ -116,8 +114,9 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             return getattr(self.delegate, name)
 
         async def prepare_configuration(self, configuration: ResolvedContext) -> None:
+            nonlocal held_child
             await self.delegate.prepare_configuration(configuration)
-            if runtime is None:
+            if runtime is None or held_child:
                 return
             state = await runtime.context_snapshot(configuration.lineage[-1].context_id)
             if (
@@ -125,6 +124,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
                 or state.record.parent_context_id is None
             ):
                 return
+            held_child = True
             parent_id = state.record.parent_context_id
             # The first reply belongs to the actual CodeRun already waiting for it.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
