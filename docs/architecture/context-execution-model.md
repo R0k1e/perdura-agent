@@ -67,6 +67,8 @@ The WorkItem is the only unit of work and settlement. It has two sources:
 Operation or a child WorkItem. The snapshot shows the awaited object and its
 state, which clears itself when that object ends. Without a declaration the
 snapshot shows the item in progress and the CodeRuns that called its methods.
+Each successful Work operation records its WorkItem on the live CodeRun in
+the same Context transaction, so receipt reads need only the current record.
 The Runtime never infers what an item waits for.
 
 `await item.complete(result=..., files=[...])` records the Agent's claim that
