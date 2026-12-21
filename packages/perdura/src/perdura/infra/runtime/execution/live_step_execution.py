@@ -1111,15 +1111,13 @@ class LiveAgentStepExecution:
         if referenced is None:
             return ()
         closed: list[HeldResource] = []
-        for authority in self._resource_authority_index.run_resource_authorities(
+        for authority in self._resource_authority_index.session_authorities(
             chain=contribution_owner_chain(context_lineage=self._context_lineage)
         ):
-            held = authority.held_by(context_id=self._context_id, run_id=self._run_id)
+            held = authority.held_by(context_id=self._context_id)
             for resource in unreferenced_resources(held, referenced):
                 try:
-                    await authority.release_held(
-                        resource, context_id=self._context_id, run_id=self._run_id
-                    )
+                    await authority.release_held(resource, context_id=self._context_id)
                 except Exception:
                     logger.exception(
                         "LiveAgentStepExecution stage=release_unreferenced "

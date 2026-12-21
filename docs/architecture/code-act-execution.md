@@ -98,8 +98,8 @@ and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.
 
 A CodeRun runs under the security flags of the Run whose inference submitted
-it. A subscription's code runs under those of the Run that registered the
-subscription. A message from a person, or from the parent Agent, starts a
+it. A subscription records the flags of the request that registered it,
+and its code runs under them; it needs that request no longer. A message from a person, or from the parent Agent, starts a
 request under its own flags. Every other input continues work, so its Run keeps
 the flags of the request that started that work, until the goal changes:
 
@@ -107,7 +107,7 @@ the flags of the request that started that work, until the goal changes:
 | --- | --- |
 | A CodeRun result, a decision, a long-running reminder or a full inference | The Run that submitted the code |
 | The end of a call that outlived its code | The Run whose code made the call |
-| A subscription event or a missed timer | The Run that registered the subscription |
+| A subscription event (a timer, a file or a webhook) or a missed timer | The flags the subscription recorded; an older one names the Run that registered it |
 | A delegation result | The Run whose code delegated |
 | A message from an Agent below in the same Workspace | The Run whose work it answers, else its own request; never wider than the work that sent it |
 | A message from an Agent in another Workspace | The Run whose work it answers, else its own request |
@@ -270,7 +270,10 @@ entry that covers the leaving permits it under both policies. Allow once
 admits the pending call after its card is answered; the awaiting code
 continues in the same call without retrying it. The waiting call occupies no
 inference, and other CodeRuns and inferences proceed. Allow once covers that
-one Operation. A download or a workspace folder that waits for its card is still
+one Operation. For a file watch that Operation is its registration: the card
+names the watch, and the watch records the Allow once with itself, so it
+covers that watch's observations, across Host restarts, until it is
+cancelled, and no other read. A download or a workspace folder that waits for its card is still
 carried out when the answer arrives after its code ended or the Host restarted.
 A workspace grant is durable state of the requesting
 Context, recorded through its normal records and read from its snapshot. It

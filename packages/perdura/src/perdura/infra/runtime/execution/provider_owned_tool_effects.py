@@ -6,7 +6,7 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.im_operation import IMOperation
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 
 
 class ProviderSessionOwnership(Protocol):
@@ -20,7 +20,7 @@ class ProviderSessionOwnership(Protocol):
     ) -> bool: ...
 
     def shell_session_is_owned(
-        self, *, session_id: str, context_id: ContextId, run_id: RunId
+        self, *, session_id: str, context_id: ContextId
     ) -> bool: ...
 
     def mcp_session_is_owned(
@@ -29,7 +29,6 @@ class ProviderSessionOwnership(Protocol):
         session_id: str,
         server_name: str | None,
         context_id: ContextId,
-        run_id: RunId,
     ) -> bool: ...
 
 

@@ -22,17 +22,6 @@ from perdura.kernel.context.resolution import ResolvedContext
 _ABSENT = {
     "suspend": "Code simply ends; a new message starts the next inference.",
     **dict.fromkeys(
-        ("shell.new_session", "shell.sudo"),
-        "Code has no shell session yet; await shell.external(argv) runs one command.",
-    ),
-    "browser": "Code has no browser yet; web.request and web.search read pages.",
-    "mcp": "Code cannot reach MCP servers yet.",
-    **dict.fromkeys(
-        ("events.source.file", "events.source.webhook", "events.webhook"),
-        "Code cannot subscribe to files or webhooks yet; "
-        "timers, messages and WorkItems are available.",
-    ),
-    **dict.fromkeys(
         (
             "comms.email",
             "comms.feishu",
