@@ -97,6 +97,7 @@ from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -1008,6 +1009,13 @@ def test_retained_alias_and_direct_inference_identity_keep_exact_authority() -> 
     assert restored.admission_for_legacy_run(legacy_id) == retained
     assert restored.inference_for_public_id(legacy_id) == retained
     assert inference_public_id(retained.origin) == legacy_id
+    canonical = InferenceAddress(str(legacy_id))
+    direct = InferenceAddress(str(narrow.origin.operation_id))
+    assert restored.inference_for_public_id(direct) == retained
+    assert restored.canonical_inference_address(direct) == canonical
+    assert restored.canonical_inference_address(canonical) == canonical
+    wide_address = InferenceAddress(str(wide.origin.operation_id))
+    assert restored.canonical_inference_address(wide_address) == wide_address
     assert (
         restored.admission_for_legacy_run(RunId(str(wide.origin.operation_id))) is None
     )
@@ -1034,4 +1042,6 @@ def test_retained_alias_and_direct_inference_identity_keep_exact_authority() -> 
     ambiguous = restored.model_copy(update={"admissions": (collision, wide)})
     with pytest.raises(ValueError, match="ambiguously"):
         ambiguous.inference_for_public_id(RunId(str(wide.origin.operation_id)))
+    with pytest.raises(ValueError, match="ambiguously"):
+        ambiguous.canonical_inference_address(direct)
     assert ambiguous.inference_admission(wide.origin.operation_id) == wide

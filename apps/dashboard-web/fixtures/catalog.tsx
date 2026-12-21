@@ -68,7 +68,7 @@ const sourceLabel = "采购与仓储";
 const status = { tone: "attention", word: "待确认", reason: "需要核实付款条款" } as const;
 const submission = DashboardContextResultView.parse({
   context_id: "catalog", result_id: "catalog-comparison", title: longTitle, primary_resource_id: null,
-  version: 2, source_context_id: "catalog", source_run_id: null, work_item_id: "comparison",
+  version: 2, source_context_id: "catalog", source_inference_id: null, work_item_id: "comparison",
   resources: [{ resource_id: "comparison-report", name: "供应商报价对比.md", media_type: "text/markdown" }],
   committed_at: timestamp,
 });

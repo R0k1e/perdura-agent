@@ -83,7 +83,7 @@ describe("SecretsSection", () => {
             scopedSettingsDocument={{
               scope: "instance",
               context_id: null,
-              run_id: null,
+              inference_id: null,
               revision: null,
               lineage: [],
               read_only: false,
@@ -121,7 +121,7 @@ describe("SecretsSection", () => {
             scopedSettingsDocument={{
               scope: "instance",
               context_id: null,
-              run_id: null,
+              inference_id: null,
               revision: null,
               lineage: [],
               read_only: false,
@@ -162,7 +162,7 @@ describe("SecretsSection", () => {
             scopedSettingsDocument={{
               scope: "instance",
               context_id: null,
-              run_id: null,
+              inference_id: null,
               revision: null,
               lineage: [],
               read_only: false,
@@ -203,7 +203,7 @@ describe("SecretsSection", () => {
             scopedSettingsDocument={{
               scope: "instance",
               context_id: null,
-              run_id: null,
+              inference_id: null,
               revision: null,
               lineage: [],
               read_only: false,
@@ -287,7 +287,7 @@ describe("SecretsSection", () => {
             scopedSettingsDocument={{
               scope: "context",
               context_id: "context-123",
-              run_id: null,
+              inference_id: null,
               revision: 7,
               lineage: [],
               read_only: false,
@@ -352,7 +352,7 @@ describe("SecretsSection", () => {
             scopedSettingsDocument={{
               scope: "context",
               context_id: "context-123",
-              run_id: null, revision: 7, lineage: [{context_id:"parent-context",revision:3},{context_id:"context-123",revision:7}], read_only: false,
+              inference_id: null, revision: 7, lineage: [{context_id:"parent-context",revision:3},{context_id:"context-123",revision:7}], read_only: false,
               surfaces: [{ id: "secrets", title: "Secrets", groups: [...SECRET_GROUPS] }],
               fields: [
                 {

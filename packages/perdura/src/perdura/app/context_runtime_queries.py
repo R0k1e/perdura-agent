@@ -41,7 +41,13 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.primitive.identities import ContextId, MessageId, OperationId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    OperationId,
+    RunId,
+)
 
 if TYPE_CHECKING:
     from perdura.app.plugin_host.registry import PluginRegistry
@@ -261,7 +267,7 @@ class ContextRuntimeQueries:
         )
 
     async def plugin_configuration(
-        self, context_id: ContextId, run_id: RunId | None
+        self, context_id: ContextId, run_id: RunId | InferenceAddress | None
     ) -> ResolvedContext:
         if self._coordinator.held_by_current_task():
             return await self.configuration_for_held(
@@ -387,7 +393,7 @@ class ContextRuntimeQueries:
             raise ContextLineageNotOpen(refusal) from refusal
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.configuration_for_held(state, run_id)
@@ -406,7 +412,7 @@ class ContextRuntimeQueries:
         return resolve_context(lineage, defaults=self._default_settings())
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Read coherently while the caller holds this graph's admission coordinator."""
         configuration = await self.read_configuration_held(state, run_id)
@@ -437,13 +443,13 @@ class ContextRuntimeQueries:
         return configuration
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.read_configuration_held(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Resolve canonical declarations without acquiring Plugin resources."""
         self._coordinator.require_held()
@@ -463,7 +469,11 @@ class ContextRuntimeQueries:
                     current, admission.origin.operation_id
                 )
             run = next(
-                (item for item in current.runs if item.invocation.run_id == run_id),
+                (
+                    item
+                    for item in current.runs
+                    if item.invocation.run_id == RunId(str(run_id))
+                ),
                 None,
             )
             if run is None:

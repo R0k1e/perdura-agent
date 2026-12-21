@@ -11,14 +11,14 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt, RunId
+from perdura.primitive.identities import InferenceAddress, OccurredAt
 
 
 @dataclass(frozen=True)
 class InferenceReadFacts:
-    """Lifecycle evidence for readers whose public identities predate native Inference."""
+    """Lifecycle evidence for native and retained historical execution views."""
 
-    run_id: RunId
+    inference_id: InferenceAddress
     phase: RunPhase
     admitted_at: OccurredAt | None
     settled_at: OccurredAt | None
@@ -84,17 +84,21 @@ def active_execution_configurations(
 
 def inference_read_facts(state: ContextState) -> tuple[InferenceReadFacts, ...]:
     facts = {
-        run.invocation.run_id: InferenceReadFacts(
-            run.invocation.run_id, run.phase, run.admitted_at, run.settled_at, run.error
+        InferenceAddress(str(run.invocation.run_id)): InferenceReadFacts(
+            InferenceAddress(str(run.invocation.run_id)),
+            run.phase,
+            run.admitted_at,
+            run.settled_at,
+            run.error,
         )
         for run in historical_runs(state)
     }
     for admission in state.code_runs.admissions:
         lifecycle = admission.lifecycle
         if lifecycle is not None:
-            run_id = inference_public_id(admission.origin)
-            facts[run_id] = InferenceReadFacts(
-                run_id,
+            inference_id = inference_public_id(admission.origin)
+            facts[inference_id] = InferenceReadFacts(
+                inference_id,
                 RunPhase(lifecycle.phase.value),
                 admission.admitted_at,
                 lifecycle.settled_at,

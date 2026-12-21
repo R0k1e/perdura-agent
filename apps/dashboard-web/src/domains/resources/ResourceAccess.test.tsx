@@ -29,7 +29,7 @@ async function settle() {
   if (client !== undefined) await untilSettled(client);
 }
 
-async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, runId: string | null = null, readOnly = false, resource: ResourceAccessSelection = { kind: "memory" }, directoryFailure = false) {
+async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, inferenceId: string | null = null, readOnly = false, resource: ResourceAccessSelection = { kind: "memory" }, directoryFailure = false) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   Element.prototype.scrollIntoView = vi.fn();
   let current: DashboardContextResourceGrantsViewOutput = { context_id: "source", revision: 17, read_only: readOnly, resource_grants: grants };
@@ -52,7 +52,7 @@ async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, r
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root?.render(<QueryClientProvider client={queryClient}><ResourceAccess target={{ connectionId: "remote", contextId: "source", runId }} resource={resource} /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={queryClient}><ResourceAccess target={{ connectionId: "remote", contextId: "source", inferenceId }} resource={resource} /></QueryClientProvider>));
   await settle();
   const setReadOnly = async () => {
     current = { ...current, read_only: true };

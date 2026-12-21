@@ -18,7 +18,7 @@ from perdura.app.context_settings_use_cases import ContextSecretDecisionRequest
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 def test_frozen_document_uses_exact_owner_revision_and_same_field_controls():
@@ -45,7 +45,7 @@ def test_frozen_document_uses_exact_owner_revision_and_same_field_controls():
     document = build_context_settings_document(
         configuration=frozen,
         context_id=child.context_id,
-        run_id=RunId("run"),
+        inference_id=InferenceAddress("run"),
         read_only=True,
         provider_options_catalog=ProviderOptionsCatalogView(protocol_details=()),
         instance_model_ids=(),

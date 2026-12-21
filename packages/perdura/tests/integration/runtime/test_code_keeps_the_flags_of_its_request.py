@@ -867,17 +867,29 @@ async def test_native_timer_registers_direct_request_flags_without_a_run(
             )
             assert observed.status_code == 200, observed.text
             assert observed.json()["read_only"] is True
-            assert observed.json()["run_id"] == address
+            assert observed.json()["inference_id"] == address
         roots = await host.http.get(
             f"/ui-api/v1/contexts/{context_id}/inferences/{address}/files/roots"
         )
         assert roots.status_code == 200, roots.text
-        assert roots.json()["run_id"] == address
+        assert roots.json()["inference_id"] == address
         assert roots.json()["roots"]
         plugins = await host.http.get(
             f"/ui-api/v1/contexts/{context_id}/plugins",
-            params={"run_id": address},
+            params={"inference_id": address},
         )
         assert plugins.status_code == 200, plugins.text
-        assert plugins.json()["run_id"] == address
+        assert plugins.json()["inference_id"] == address
         assert plugins.json()["read_only"] is True
+        legacy_plugins = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"run_id": address},
+        )
+        assert legacy_plugins.status_code == 200, legacy_plugins.text
+        assert legacy_plugins.json()["inference_id"] == address
+        assert legacy_plugins.json()["bindings"] == plugins.json()["bindings"]
+        conflicting = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"inference_id": address, "run_id": "different"},
+        )
+        assert conflicting.status_code == 422, conflicting.text

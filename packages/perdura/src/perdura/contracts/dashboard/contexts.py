@@ -34,12 +34,12 @@ from perdura.primitive.identities import (
     ContextId,
     DashboardDescriptorId,
     EndpointId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     PluginName,
     PluginVersion,
     ResourceId,
-    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -150,13 +150,13 @@ class DashboardContextDirectoryItemView(_ContextView):
     unread_count: int | None = Field(default=None, ge=0)
     first_unread: DashboardUnreadLocationView | None = None
     latest_unread_excerpt: str | None = None
-    failed_run_count: int | None = Field(default=None, ge=0)
+    failed_inference_count: int | None = Field(default=None, ge=0)
     active_work_item_count: int | None = Field(default=None, ge=0)
     result_head_count: int | None = Field(default=None, ge=0)
     contextual_preview: (
         DashboardContextRequestView | DashboardContextResultView | None
     ) = None
-    latest_run: DashboardInferenceSummaryView | None = None
+    latest_inference: DashboardInferenceSummaryView | None = None
     # The earliest next fire of the Context's active Agent timer subscriptions.
     next_timer_fire_at: OccurredAt | None = None
     # The Agent is parked with nothing to await but someone speaking.
@@ -243,7 +243,7 @@ class DashboardContextResultView(_ContextView):
     context_id: ContextId
     result_id: MessageId
     source_context_id: ContextId | None
-    source_run_id: RunId | None
+    source_inference_id: InferenceAddress | None
     title: str
     resources: tuple[DashboardContextResourceRefView, ...] = Field(min_length=1)
     # The resource a reader shows as the body: the first Markdown, else plain-text, file.
@@ -352,10 +352,10 @@ class DashboardContextProgressView(_ContextView):
     plan_counts: DashboardContextPlanCountsView | None
     pending_requests: tuple[DashboardContextRequestView, ...]
     # Current status, latest settlement and phase evidence; history has its own read.
-    runs: tuple[DashboardInferenceSummaryView, ...]
+    inferences: tuple[DashboardInferenceSummaryView, ...]
     continuation_conditions: tuple[DashboardContextContinuationView, ...]
     # The finally failed Run the person is shown, by the one attention rule.
-    attention_run_id: RunId | None
+    attention_inference_id: InferenceAddress | None
     # The Agent is parked with nothing to await but someone speaking.
     waits_only_for_reply: bool = False
     # Its subscriptions' firings arrive but admit no work until the person acts.
@@ -369,7 +369,7 @@ class DashboardContextProgressView(_ContextView):
     def valid_owners(self) -> DashboardContextProgressView:
         if any(item.context_id != self.context_id for item in self.work_items):
             raise ValueError("Plan contains a foreign Context item")
-        if any(item.context_id != self.context_id for item in self.runs):
+        if any(item.context_id != self.context_id for item in self.inferences):
             raise ValueError("Progress contains a foreign Context execution")
         if any(item.context_id != self.context_id for item in self.pending_requests):
             raise ValueError("Progress contains a foreign Context request")
@@ -432,7 +432,7 @@ class DashboardContextSummaryView(_ContextView):
 
 class DashboardContextApplicationView(_ContextView):
     context_id: ContextId
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     id: DashboardDescriptorId
     title: str
     src: str
@@ -495,6 +495,6 @@ class DashboardAttentionView(_ContextView):
     observed_at: OccurredAt
     pending_requests: tuple[DashboardContextRequestView, ...]
     alerts: tuple[DashboardContextAlertView, ...]
-    failed_runs: tuple[DashboardInferenceSummaryView, ...]
+    failed_inferences: tuple[DashboardInferenceSummaryView, ...]
     submissions: tuple[DashboardContextResultView, ...]
     sources: tuple[DashboardContextDirectoryItemView, ...]

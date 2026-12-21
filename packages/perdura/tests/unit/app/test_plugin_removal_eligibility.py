@@ -38,6 +38,7 @@ from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ContextId,
     EndpointId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -170,7 +171,7 @@ async def test_removal_refuses_a_package_naming_instance_and_context_owners() ->
         (OwnerScopeKind.CONTEXT, ContextId("root")),
         (OwnerScopeKind.CONTEXT, ContextId("child")),
     )
-    assert refusal.model_dump(mode="json")["runs"] == []
+    assert refusal.model_dump(mode="json")["inferences"] == []
     assert runtime.submitted == []
 
 
@@ -290,9 +291,9 @@ async def test_closed_context_nonterminal_run_snapshot_still_blocks_removal() ->
     assert refusal is not None
     assert refusal.kind is PluginRemovalRefusalKind.BOUND
     assert refusal.references == ()
-    assert tuple((item.context_id, item.run_id) for item in refusal.runs) == (
-        (ContextId("root"), RunId("unfinished")),
-    )
+    assert tuple(
+        (item.context_id, item.inference_id) for item in refusal.inferences
+    ) == ((ContextId("root"), InferenceAddress("unfinished")),)
     assert runtime.context_snapshot_calls == [ContextId("root")]
     assert runtime.submitted == []
 
@@ -507,9 +508,9 @@ async def test_active_native_inference_retains_its_unbound_exact_package() -> No
     assert blocked is not None
     assert blocked.kind is PluginRemovalRefusalKind.BOUND
     assert blocked.references == ()
-    assert tuple((item.context_id, item.run_id) for item in blocked.runs) == (
-        (owner, RunId(str(active.origin.operation_id))),
-    )
+    assert tuple(
+        (item.context_id, item.inference_id) for item in blocked.inferences
+    ) == ((owner, InferenceAddress(str(active.origin.operation_id))),)
     assert runtime.submitted == []
 
     terminal = detached.model_copy(

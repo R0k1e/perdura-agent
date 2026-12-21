@@ -18,7 +18,7 @@ it("replaces the event summary with cancellation confirmation in one dialog laye
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => Response.json(String(input).includes("/activity") ? [] : [{ owner_context_id: "owner", event_id: "timer", origin: "agent", registered_at: 100, status: "active", source_runtime: "ready", fire_count: 0, next_fire_at: 200, action: { name: "review_report", code: "async def review_report(event):\n    pass" }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 60, max_fires: 2 } }]));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextDetailLayer target={{ connectionId: "local", contextId: "owner", runId: null }} page="records" focus={{ kind: "event", eventId: "timer", activityId: null }} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextDetailLayer target={{ connectionId: "local", contextId: "owner", inferenceId: null }} page="records" focus={{ kind: "event", eventId: "timer", activityId: null }} onNavigate={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(layer.textContent).toContain("review_report"), untilObserved); });
     const cancel = Array.from(layer.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === t("events.row.stopTrigger"));
     await act(async () => cancel?.click());

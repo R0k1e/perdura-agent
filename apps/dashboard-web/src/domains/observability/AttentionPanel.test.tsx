@@ -15,8 +15,8 @@ declare global {
 
 const reachable: DashboardAttentionListResponseOutput[number] = {
   context_id: "context-7",
-  run_id: "run-3",
-  run_name: "reconcile august report",
+  inference_id: "run-3",
+  inference_name: "reconcile august report",
   kind: "operation_failure",
   severity: "error",
   subject: "file.show",
@@ -31,7 +31,7 @@ const reachable: DashboardAttentionListResponseOutput[number] = {
 
 const unowned: DashboardAttentionListResponseOutput[number] = {
   context_id: null,
-  run_id: null,
+  inference_id: null,
   kind: "diagnostic",
   severity: "warning",
   subject: "sandbox.restart",
@@ -84,7 +84,7 @@ describe("AttentionList", () => {
     await act(async () => (row as HTMLButtonElement).click());
     expect(onSelect).toHaveBeenCalledWith({
       contextId: "context-7",
-      runId: "run-3",
+      inferenceId: "run-3",
       codeRunId: "opaque-code-run",
     });
     expect(container.textContent).toContain(t("personal.codeRunNumber", { number: 4 }));
@@ -116,8 +116,8 @@ describe("AttentionList in the reader's language", () => {
   const recorded = "The model request failed.";
   const groups: DashboardAttentionListResponseOutput = [
     { ...reachable, kind: "code_run_error", subject: recorded, summary: recorded, error_category: "execution_failed", provider_code: "unavailable", attempts: 3 },
-    { ...reachable, kind: "code_run_error", subject: "boom", summary: "ValueError: boom", error_category: "execution_failed", run_id: "run-1", superseded: true },
-    { ...reachable, kind: "inference_error", subject: recorded, summary: recorded, run_id: "run-2", provider_code: "unavailable", latest_code_run_id: null, latest_code_run_number: null },
+    { ...reachable, kind: "code_run_error", subject: "boom", summary: "ValueError: boom", error_category: "execution_failed", inference_id: "run-1", superseded: true },
+    { ...reachable, kind: "inference_error", subject: recorded, summary: recorded, inference_id: "run-2", provider_code: "unavailable", latest_code_run_id: null, latest_code_run_number: null },
     { ...reachable, summary: "FileNotFoundError: no such file under the Context mount" },
     { ...reachable, kind: "diagnostic", subject: "inference.failed", summary: "inference failed: provider unavailable", diagnostic_code: "inference.failed", provider_code: "unavailable" },
     { ...unowned, severity: "error", subject: "sandbox.restart", summary: "sandbox restarted after a crash", diagnostic_code: "sandbox.restart" },

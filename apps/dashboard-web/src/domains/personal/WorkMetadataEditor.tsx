@@ -62,7 +62,7 @@ export function WorkMetadataDialog({ api, target, document, field, onClose, retu
   const stale = document.revision !== baseline.revision;
   const label = t(FIELD_LABEL[field]);
   const mutation = useMutation({ mutationFn: async (request: DashboardContextMetadataPatchRequest) => {
-    if (target.runId !== null || document.context_id !== target.contextId || document.lifecycle !== "open") throw new Error("Metadata edits require their open live Context");
+    if (target.inferenceId !== null || document.context_id !== target.contextId || document.lifecycle !== "open") throw new Error("Metadata edits require their open live Context");
     const fingerprint = JSON.stringify([target.connectionId, target.contextId, request]);
     const intent = pending.current?.fingerprint === fingerprint ? pending.current.intent : createMutationIntent(request);
     pending.current = { fingerprint, intent };

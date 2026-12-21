@@ -99,14 +99,14 @@ export function SettingsDocumentSurface({ api, connectionId, target: scopedSetti
   const scopedSettingsQueryKey = scopedSettingsDocumentQueryKey(scopeCacheId, scopedSettingsTarget);
   const backendSectionQuery = useBackendSectionQuery({ enabled: !ownerView });
   const scopedSettingsQuery = useScopedSettingsDocumentQuery(scopeCacheId, scopedSettingsTarget, { api });
-  const readOnly = scopedSettingsQuery.data?.read_only === true || (scopedSettingsTarget.scope === "context" && scopedSettingsTarget.runId !== null);
+  const readOnly = scopedSettingsQuery.data?.read_only === true || (scopedSettingsTarget.scope === "context" && scopedSettingsTarget.inferenceId !== null);
   const scopeIdentity = JSON.stringify(scopedSettingsQueryKey);
   const saveQueue = useMemo(() => createScopedSettingsSaveQueueOwner(queryClient, scopeIdentity, async (patch, revision) => {
     const intent = createMutationIntent({ patch, revision });
     try {
       const request = () => {
         if (scopedSettingsTarget.scope === "instance") return patchInstanceScopedSettingsEndpointUiApiV1SettingsInstancePatch(intent.patch, mutationRequestOptions(intent), api.fetch);
-        if (scopedSettingsTarget.runId !== null || revision === null) throw new Error("A settings write requires a live Context and its observed revision");
+        if (scopedSettingsTarget.inferenceId !== null || revision === null) throw new Error("A settings write requires a live Context and its observed revision");
         return patchContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsPatch(scopedSettingsTarget.contextId, { expected_revision: revision, patch: intent.patch }, mutationRequestOptions(intent), api.fetch);
       };
       const document = await request();
@@ -224,7 +224,7 @@ export function SettingsDocumentSurface({ api, connectionId, target: scopedSetti
 
   const diagnosticsSurface = surfaces.find((surface) => surface.id === "diagnostics") ?? null;
   const pluginOrPermissionPanel = <Suspense fallback={<LoadingIndicator layout="block" />}>
-    {plugins ? scopedSettingsTarget.scope === "context" ? <ContextPluginSettingsRoute target={{ connectionId, contextId: scopedSettingsTarget.contextId, runId: scopedSettingsTarget.runId }} /> : <InstancePluginSettingsSurface /> : null}
+    {plugins ? scopedSettingsTarget.scope === "context" ? <ContextPluginSettingsRoute target={{ connectionId, contextId: scopedSettingsTarget.contextId, inferenceId: scopedSettingsTarget.inferenceId }} /> : <InstancePluginSettingsSurface /> : null}
   </Suspense>;
 
   const content = (

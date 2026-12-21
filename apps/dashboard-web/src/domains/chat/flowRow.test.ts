@@ -49,7 +49,7 @@ function assertKnownFlowRowKind(kind: FlowRowKind): void {
 }
 
 function eventBase(overrides: Partial<ChannelChatEventViewModel>): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     id: "msg-1",

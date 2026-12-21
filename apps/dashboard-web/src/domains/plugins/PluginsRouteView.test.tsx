@@ -26,9 +26,9 @@ let workspace = {
   selectedContextTarget: {
     connectionId: "backend-a",
     contextId: "context-123",
-    runId: "run-9",
+    inferenceId: "run-9",
   } as
-    | { connectionId: string; contextId: string; runId?: string }
+    | { connectionId: string; contextId: string; inferenceId?: string }
     | null,
   selectedPluginTarget: null as string | null,
 };
@@ -209,7 +209,7 @@ describe("InstancePluginSettingsSurface", () => {
       selectedContextTarget: {
         connectionId: "backend-a",
         contextId: "context-123",
-        runId: "run-9",
+        inferenceId: "run-9",
       },
       selectedPluginTarget: null,
     };
@@ -320,7 +320,7 @@ describe("InstancePluginSettingsSurface", () => {
       selectedContextTarget: {
         connectionId: "backend-a",
         contextId: "context-123",
-        runId: "run-9",
+        inferenceId: "run-9",
       },
       selectedPluginTarget: null,
     };

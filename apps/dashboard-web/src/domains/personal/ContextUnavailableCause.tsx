@@ -37,7 +37,7 @@ export function ContextUnavailableCause({ connectionId, contextId, owner }: { co
   if (owner.cause === "parent_unavailable" || owner.contextId !== contextId) {
     const parent = title(connectionId, owner.contextId);
     return <Cluster as="p" align="baseline" gap="normal" className="context-unavailable-cause">{t("personal.unavailableCause.parent", { workspace, parent })}
-      <Button variant="link" size="sm" onClick={() => openContext({ connectionId, contextId: owner.contextId, runId: null })}>{t("personal.unavailableCause.openParent", { parent })}</Button></Cluster>;
+      <Button variant="link" size="sm" onClick={() => openContext({ connectionId, contextId: owner.contextId, inferenceId: null })}>{t("personal.unavailableCause.openParent", { parent })}</Button></Cluster>;
   }
   if (owner.cause === "definition_pin_unavailable") {
     return <Cluster as="p" align="baseline" gap="normal" className="context-unavailable-cause">{t("personal.unavailableCause.packageMissing", { workspace, plugins })}

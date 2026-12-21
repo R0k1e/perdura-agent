@@ -37,7 +37,7 @@ from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 
 class ObservabilityRuntime(ContextHistoryPort, InstanceSettingsRuntime, Protocol):
@@ -89,7 +89,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
     ) -> UsageView:
         prices = await to_thread.run_sync(
             read_configured_model_prices,
@@ -102,33 +102,45 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
             resolve_price=prices.by_id.get,
             subscriptions=prices.subscriptions,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
 
     async def attention(
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         limit: int,
     ) -> tuple[AttentionGroupView, ...]:
         return await build_attention_view(
             self.runtime,
-            diagnostics=await self.diagnostics(context_id=context_id, run_id=run_id),
+            diagnostics=await self.diagnostics(
+                context_id=context_id, inference_id=inference_id
+            ),
             limit=limit,
             host_runtime_id=self.host_runtime_id,
             context_opened_at=self.context_opened_at,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
 
     async def traces(
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         limit: int,
     ) -> tuple[TraceSummary, ...]:
+        aliases: tuple[InferenceAddress, ...] = ()
+        if context_id is not None and inference_id is not None:
+            state = await self.snapshot(context_id)
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
+            admission = state.code_runs.inference_for_public_id(inference_id)
+            if admission is not None:
+                direct = InferenceAddress(str(admission.origin.operation_id))
+                if direct != inference_id:
+                    state.code_runs.canonical_inference_address(direct)
+                    aliases = (direct,)
         store = self.span_reader
         if store is None:
             return ()
@@ -136,7 +148,8 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
             await store.list_recent_traces(
                 limit,
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
+                inference_aliases=aliases,
             )
         )
 
@@ -150,40 +163,41 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
-        if context_id is not None and run_id is not None:
+        if context_id is not None and inference_id is not None:
             state = await self.snapshot(context_id)
-            admission = state.code_runs.inference_for_public_id(run_id)
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
+            admission = state.code_runs.inference_for_public_id(inference_id)
             if admission is not None:
                 return (
-                    await self.run_diagnostics(
+                    await self.inference_diagnostics(
                         context_id=context_id,
-                        run_ids=(run_id,),
+                        inference_ids=(inference_id,),
                         native_inferences=(admission.origin,),
                     )
-                ).get(run_id, ())
+                ).get(inference_id, ())
         return await to_thread.run_sync(
             partial(
                 self.runtime_diagnostic_store.list_records,
                 context_id=context_id,
-                run_id=run_id,
+                run_id=None if inference_id is None else RunId(str(inference_id)),
             )
         )
 
-    async def run_diagnostics(
+    async def inference_diagnostics(
         self,
         *,
         context_id: ContextId,
-        run_ids: tuple[RunId, ...],
+        inference_ids: tuple[InferenceAddress, ...],
         native_inferences: tuple[ContextInferenceOrigin, ...] = (),
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
         return await to_thread.run_sync(
             partial(
                 diagnostic_records_for_executions,
                 self.runtime_diagnostic_store,
                 context_id,
-                run_ids,
+                inference_ids,
                 native_inferences,
             )
         )

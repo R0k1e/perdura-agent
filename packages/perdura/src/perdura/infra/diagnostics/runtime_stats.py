@@ -70,7 +70,8 @@ async def build_runtime_stats_view(
         for run in inference_read_facts(state):
             inferences_total += 1
             if (
-                active is not None and run.run_id == inference_public_id(active.origin)
+                active is not None
+                and run.inference_id == inference_public_id(active.origin)
             ) or run.phase in {
                 RunPhase.RUNNING,
                 RunPhase.PAUSING,

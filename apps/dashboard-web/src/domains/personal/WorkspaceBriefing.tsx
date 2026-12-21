@@ -90,9 +90,9 @@ export function WorkspaceBriefing({ api, target, progress, directory = [], failu
   const notice = <AvailabilityNotice connectionId={target.connectionId} unavailable={unavailableOwner !== null} sources={unavailableOwner === null ? [] : [unavailableOwner]} failures={reads} />;
   const activity = <footer><Inline as="a" align="center" gap="tight" className="receipt-link workspace-activity-link" {...activityLink(target, { ...defaultHistory, kind: "history", workspace: true }, onNavigate)}>{t("personal.openWorkspaceActivity")}<CaretRight size={14} aria-hidden="true" /></Inline></footer>;
   if (progress === undefined) return <Grid columns="single" gap="page" className="workspace-overview">{notice}</Grid>;
-  const noJob = context.data?.lifecycle === "open" && context.data.instructions.trim() === "" && results.isSuccess && results.data.items.length === 0 && progress.runs.length === 0 && progress.work_items.length === 0 && pending.size === 0;
+  const noJob = context.data?.lifecycle === "open" && context.data.instructions.trim() === "" && results.isSuccess && results.data.items.length === 0 && progress.inferences.length === 0 && progress.work_items.length === 0 && pending.size === 0;
   if (noJob && context.data !== undefined) return <Grid columns="single" gap="page" className="workspace-overview">{notice}<OverviewStart api={api} target={target} context={context.data} />{activity}</Grid>;
-  const failed = state.data?.status === "failed" ? runsNewestFirst(progress.runs).find(run => run.phase === "failed") : undefined;
+  const failed = state.data?.status === "failed" ? runsNewestFirst(progress.inferences).find(run => run.phase === "failed") : undefined;
   return <Grid columns="single" gap="page" className="workspace-overview">
     {notice}
     {pending.size === 0 ? null : <Grid as="section" columns="implicit" gap="normal" className="open-request-list"><Cluster as="h2" wrap="nowrap" gap="tight" className="perdura-text-label perdura-text-semibold open-request-heading">
@@ -110,7 +110,7 @@ export function WorkspaceBriefing({ api, target, progress, directory = [], failu
     </Grid>}
     {failed === undefined ? null : <FailureCard api={api} target={target} run={failed} folder={context.data?.workspace_folder?.path ?? null} onNavigate={onNavigate} />}
     {pages.length === 0 && receipts.some(({ read }) => read.isPending) ? <LoadingIndicator label={t("app.router.pendingLabel")} /> :
-      <ProductSection title={t("personal.navigation.work")}><WorkList items={pages.flatMap(page => listEntries(page, undefined, page.context_id === owner?.context_id && (owner.failed_run_count ?? 0) > 0 ? owner.latest_run : null))} connectionId={target.connectionId} onNavigate={onNavigate} /></ProductSection>}
+      <ProductSection title={t("personal.navigation.work")}><WorkList items={pages.flatMap(page => listEntries(page, undefined, page.context_id === owner?.context_id && (owner.failed_inference_count ?? 0) > 0 ? owner.latest_inference : null))} connectionId={target.connectionId} onNavigate={onNavigate} /></ProductSection>}
     {activity}
   </Grid>;
 }

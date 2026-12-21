@@ -199,7 +199,7 @@ async def test_each_request_reads_back_as_sent_after_everything_changed(
             assert _RULE not in str(after[0]["messages"])
 
             runs = await _get(
-                host, f"/ui-api/v1/contexts/{context}/code-runs?run_id={first}"
+                host, f"/ui-api/v1/contexts/{context}/code-runs?inference_id={first}"
             )
             for request, code_run in zip(
                 loop, map(_dict, _list(runs["items"])), strict=False
@@ -293,7 +293,7 @@ async def test_a_corrected_answer_has_its_own_request(
             run_id = await converse(host, context, "Add one and two")
             records = await _replies(host, context, run_id)
             runs = await _get(
-                host, f"/ui-api/v1/contexts/{context}/code-runs?run_id={run_id}"
+                host, f"/ui-api/v1/contexts/{context}/code-runs?inference_id={run_id}"
             )
             (code_run,) = map(_dict, _list(runs["items"]))
             prompt = await _get(

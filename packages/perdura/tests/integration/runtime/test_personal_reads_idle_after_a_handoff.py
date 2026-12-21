@@ -120,16 +120,17 @@ async def test_a_delivered_and_forwarded_handoff_reads_idle(
                     progress = await _progress(host, personal_id)
             detail = [
                 (run["phase"], run["name"], run["name_source"])
-                for run in progress["runs"]
+                for run in progress["inferences"]
             ]
             assert progress["waits_only_for_reply"], detail
             named = {
                 str(run.invocation.run_id): _named_automatically(parked, run)
                 for run in parked.runs
             }
-            assert len(progress["runs"]) == 2, detail
+            assert len(progress["inferences"]) == 2, detail
             assert sum(named.values()) == 1, detail
-            assert [run["name_source"] for run in progress["runs"]] == [
-                "auto" if named[run["run_id"]] else None for run in progress["runs"]
+            assert [run["name_source"] for run in progress["inferences"]] == [
+                "auto" if named[run["inference_id"]] else None
+                for run in progress["inferences"]
             ], detail
-            assert not any("/" in run["name"] for run in progress["runs"]), detail
+            assert not any("/" in run["name"] for run in progress["inferences"]), detail

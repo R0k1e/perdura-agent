@@ -98,7 +98,9 @@ async def test_a_failed_run_states_its_cause_and_is_logged_once(
                 )
                 assert progress.status_code == 200, progress.text
                 (summary,) = (
-                    run for run in progress.json()["runs"] if run["run_id"] == run_id
+                    run
+                    for run in progress.json()["inferences"]
+                    if run["inference_id"] == run_id
                 )
                 assert summary["phase"] == "failed"
                 assert summary["failure_cause"] == "agent_reported"

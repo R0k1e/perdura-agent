@@ -111,7 +111,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                 )
                 assert evidence.status_code == 200, evidence.text
                 (execution,) = evidence.json()["items"]
-                execution_id = execution["run_id"]
+                execution_id = execution["inference_id"]
                 settled_plugins = await host.http.get(
                     f"/ui-api/v1/contexts/{settled.context_id}/plugins"
                 )

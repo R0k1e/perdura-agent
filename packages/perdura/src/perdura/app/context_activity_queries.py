@@ -112,6 +112,7 @@ from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -672,9 +673,9 @@ _EVENT_TRIGGERS = {
 
 @dataclass(frozen=True)
 class _ReturnedFacts:
-    names: dict[RunId, str]
-    work: Mapping[RunId, Sequence[WorkItemRecord]]
-    versions: Mapping[RunId, Sequence[PublishedResult]]
+    names: dict[InferenceAddress, str]
+    work: Mapping[InferenceAddress, Sequence[WorkItemRecord]]
+    versions: Mapping[InferenceAddress, Sequence[PublishedResult]]
 
 
 def _index_work_changes(state: ContextState) -> _WorkChanges:
@@ -689,13 +690,15 @@ def _index_work_changes(state: ContextState) -> _WorkChanges:
 
 
 def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
-    work: dict[RunId, list[WorkItemRecord]] = {}
+    work: dict[InferenceAddress, list[WorkItemRecord]] = {}
     items = state.work.items_by_id()
-    related: dict[RunId, dict[WorkItemId, None]] = {}
+    related: dict[InferenceAddress, dict[WorkItemId, None]] = {}
     for item in state.work.items:
         for step_id in item.activity_step_ids:
             if (step := state.find_step(step_id)) is not None:
-                related.setdefault(step.run_id, {})[item.work_item_id] = None
+                related.setdefault(InferenceAddress(str(step.run_id)), {})[
+                    item.work_item_id
+                ] = None
     for record in state.code_runs.records:
         if (
             run_id := code_run_public_execution_id(record)
@@ -705,14 +708,16 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
                     related.setdefault(run_id, {})[identity] = None
     for run_id, identities in related.items():
         work[run_id] = [items[identity] for identity in identities if identity in items]
-    versions: dict[RunId, list[PublishedResult]] = {}
+    versions: dict[InferenceAddress, list[PublishedResult]] = {}
     for version in state.results.versions:
         if version.run_id is not None:
-            versions.setdefault(version.run_id, []).append(version)
+            versions.setdefault(InferenceAddress(str(version.run_id)), []).append(
+                version
+            )
     return _ReturnedFacts(
         {
             **{
-                run.invocation.run_id: display.name
+                InferenceAddress(str(run.invocation.run_id)): display.name
                 for run, display in run_displays(state)
             },
             **{
@@ -741,9 +746,9 @@ class _ScopedFacts:
 
     returned: _ReturnedFacts | None = field(default=None, init=False)
     work_changes: _WorkChanges | None = field(default=None, init=False)
-    work_results: dict[WorkItemId, dict[RunId, list[tuple[LogPosition, MessageId]]]] = (
-        field(default_factory=dict, init=False)
-    )
+    work_results: dict[
+        WorkItemId, dict[InferenceAddress, list[tuple[LogPosition, MessageId]]]
+    ] = field(default_factory=dict, init=False)
     original: dict[RunId, RunInvocation] = field(default_factory=dict, init=False)
 
     async def message(
@@ -757,14 +762,14 @@ class _ScopedFacts:
         record = self.state.work.items_by_id().get(work_item_id)
         return None if record is None else record.goal
 
-    def run_wake_message_id(self, run_id: RunId) -> MessageId | None:
+    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
         # The frozen state can predate the Run a later Step belongs to; such a
         # Step has no wake to fold with yet.
         admission = self.state.code_runs.inference_for_public_id(run_id)
         if admission is not None:
             return admission.origin.input_message_id
         try:
-            return self.state.run(run_id).invocation.wake_message_id
+            return self.state.run(RunId(str(run_id))).invocation.wake_message_id
         except ValueError:
             return None
 
@@ -815,7 +820,7 @@ class _ScopedFacts:
         return str(record.media_type)
 
     def request_handling(
-        self, message_id: MessageId, run_id: RunId | None
+        self, message_id: MessageId, run_id: InferenceAddress | None
     ) -> InteractionRequestLifecycleState:
         try:
             admission = (
@@ -828,7 +833,7 @@ class _ScopedFacts:
                 if admission is not None and admission.lifecycle is not None
                 else None
                 if run_id is None
-                else self.state.run(run_id).phase
+                else self.state.run(RunId(str(run_id))).phase
             )
         except (LookupError, ValueError):
             phase = None
@@ -850,8 +855,8 @@ class _ScopedFacts:
             or approval_still_applies(self.state, posted.content, message_id)
         )
 
-    async def returned_run(
-        self, run_id: RunId, position: LogPosition
+    async def returned_inference(
+        self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
         if self.returned is None:
             self.returned = await to_thread.run_sync(_index_returned_facts, self.state)
@@ -941,18 +946,20 @@ class _ScopedFacts:
             )
             if direct is not None:
                 origin = direct
-            elif fact.run_id is not None:
-                origin = self._original_invocation(fact.run_id)
+            elif fact.inference_id is not None:
+                origin = self._original_invocation(fact.inference_id)
             else:
                 break
         return DashboardWorkActivityTrigger.WORK_ITEM
 
-    def _original_invocation(self, run_id: RunId) -> RunInvocation | InferenceAdmission:
+    def _original_invocation(
+        self, run_id: InferenceAddress | RunId
+    ) -> RunInvocation | InferenceAdmission:
         admission = self.state.code_runs.inference_for_public_id(run_id)
         if admission is not None and admission.lifecycle is not None:
             return admission
         path = []
-        origin = self.state.run(run_id).invocation
+        origin = self.state.run(RunId(str(run_id))).invocation
         while origin.recovery_of is not None and origin.run_id not in self.original:
             path.append(origin.run_id)
             origin = self.state.run(origin.recovery_of).invocation
@@ -963,11 +970,11 @@ class _ScopedFacts:
 
     async def _work_results(
         self, item: WorkItemRecord
-    ) -> dict[RunId, list[tuple[LogPosition, MessageId]]]:
+    ) -> dict[InferenceAddress, list[tuple[LogPosition, MessageId]]]:
         held = self.work_results.get(item.work_item_id)
         if held is not None:
             return held
-        completions: dict[RunId, list[tuple[LogPosition, MessageId]]] = {}
+        completions: dict[InferenceAddress, list[tuple[LogPosition, MessageId]]] = {}
         for head in item.results:
             await checkpoint()
             positioned = await self.message(self.context_id, head.message_id)
@@ -976,9 +983,9 @@ class _ScopedFacts:
             position, _, message = positioned
             payload = message.data
             if isinstance(payload, WorkCompleted) and payload.run_id is not None:
-                completions.setdefault(payload.run_id, []).append(
-                    (position, head.message_id)
-                )
+                completions.setdefault(
+                    InferenceAddress(str(payload.run_id)), []
+                ).append((position, head.message_id))
         self.work_results[item.work_item_id] = completions
         return completions
 

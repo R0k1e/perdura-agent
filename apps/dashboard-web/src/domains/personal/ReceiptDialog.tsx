@@ -68,7 +68,7 @@ function ReceiptContent({ api, target, onNavigate, close }: { api: ApiClient | n
       if (subject != null && result.unseen) markSeen(result.context_id, "result", subject, result.version);
     }
   }, [markSeen, results, target.contextId, target.workItemId, unseen, version]);
-  const live = { connectionId: target.connectionId, contextId: target.contextId, runId: null };
+  const live = { connectionId: target.connectionId, contextId: target.contextId, inferenceId: null };
   const focus = receiptActivityFocus(target.workItemId);
   return receipt !== undefined ? <ReceiptView receipt={receipt} close={close} onOpenRow={row => {
     const recordKey = row.item === undefined ? undefined : activityIdentity(row.item);

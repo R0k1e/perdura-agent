@@ -17,7 +17,7 @@ import { WorkMetadataDialog, WorkMetadataText } from "./WorkMetadataEditor";
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 
 const api = createApiClient("https://remote.example");
-const target = { connectionId: "remote", contextId: "owner", runId: null } as const;
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null } as const;
 const OPEN_EDITOR = "open-editor";
 
 /** The head's menu opens the dialog and receives focus back; this button stands in for it. */

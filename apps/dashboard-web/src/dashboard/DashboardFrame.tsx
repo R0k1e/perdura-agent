@@ -117,7 +117,7 @@ export function DashboardFrame({
   const bridgeContext = useMemo(
     () => ({
       context_id: target?.contextId ?? null,
-      run_id: target?.runId ?? null,
+      inference_id: target?.inferenceId ?? null,
       ui_id: dashboardId,
       plugin_name: pluginName,
     }),
@@ -263,7 +263,7 @@ export function DashboardFrame({
   }
   return (
     <iframe
-      key={JSON.stringify([target?.connectionId ?? null, target?.contextId ?? null, target?.runId ?? null, dashboardId, contentRevision])}
+      key={JSON.stringify([target?.connectionId ?? null, target?.contextId ?? null, target?.inferenceId ?? null, dashboardId, contentRevision])}
       ref={iframeRef}
       className={FRAME_CLASS}
       title={title}

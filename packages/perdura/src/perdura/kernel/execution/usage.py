@@ -44,7 +44,7 @@ from perdura.kernel.execution.step_decision import (
     classify_step_completion,
 )
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 from perdura.primitive.identity_span import (
     IncrementalStateDiverged,
     cross_check_incremental_state,
@@ -726,7 +726,7 @@ def step_execution_ms(step: StepProjection) -> int | None:
     return round(execution.execution_ms)
 
 
-def run_compute_ms(state: ContextState, run_id: RunId) -> int | None:
+def run_compute_ms(state: ContextState, run_id: InferenceAddress | RunId) -> int | None:
     """Return the time one Task spent inferring and executing.
 
     CodeRuns that ran side by side each count in full. None means nothing of
@@ -736,7 +736,7 @@ def run_compute_ms(state: ContextState, run_id: RunId) -> int | None:
     if admission is None:
         turns = state.code_runs.turns_of(run_id)
         records = state.code_runs.records_of(run_id)
-        historical_run_id = run_id
+        historical_run_id = RunId(str(run_id))
     else:
         turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
         records = state.code_runs.records_for_inference(admission.origin.operation_id)

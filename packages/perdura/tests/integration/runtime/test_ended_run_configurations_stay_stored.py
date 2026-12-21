@@ -122,7 +122,7 @@ async def test_a_query_reads_the_configuration_of_the_one_run_it_asks_for(
 
         monkeypatch.setattr(StoredRunConfiguration, "hydrate", counted)
         asked = _digest(context, runs[2])
-        detail = await _queries(context).run(call_context(), CONTEXT_ID, runs[2])
+        detail = await _queries(context).inference(call_context(), CONTEXT_ID, runs[2])
         assert detail.configuration.settings.default_model_id == _model(2)
         # A second read finds it held.
         await context.actor.read_run(runs[2])
@@ -154,9 +154,9 @@ async def test_a_lost_configuration_of_an_ended_run_fails_only_its_own_reads(
     async with open_aging_context(tmp_path, reopen=True) as context:
         queries = _queries(context)
         with pytest.raises(ValueError, match="configuration of an ended Run") as failed:
-            await queries.run(call_context(), CONTEXT_ID, runs[lost])
+            await queries.inference(call_context(), CONTEXT_ID, runs[lost])
         assert failed.value.__cause__ is not None
-        other = await queries.run(call_context(), CONTEXT_ID, runs[0])
+        other = await queries.inference(call_context(), CONTEXT_ID, runs[0])
         assert other.configuration.settings.default_model_id == _model(0)
         # The Context goes on working: its next Run is admitted and ends.
         later = await context.failing_wake("later")
@@ -166,7 +166,7 @@ async def test_a_lost_configuration_of_an_ended_run_fails_only_its_own_reads(
             await context.failing_wake(
                 "same", settings=ExecutionSettings(default_model_id=_model(lost))
             )
-            restored = await queries.run(call_context(), CONTEXT_ID, runs[lost])
+            restored = await queries.inference(call_context(), CONTEXT_ID, runs[lost])
             assert restored.configuration.settings.default_model_id == _model(lost)
 
 

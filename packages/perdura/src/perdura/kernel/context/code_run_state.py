@@ -44,6 +44,7 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     EndpointId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -119,10 +120,10 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
-def inference_public_id(origin: ContextInferenceOrigin) -> RunId:
+def inference_public_id(origin: ContextInferenceOrigin) -> InferenceAddress:
     """Project the existing execution address contract at its read boundary."""
-    return (
-        origin.run_id if origin.run_id is not None else RunId(str(origin.operation_id))
+    return InferenceAddress(
+        str(origin.run_id if origin.run_id is not None else origin.operation_id)
     )
 
 
@@ -619,11 +620,15 @@ class CodeRunRecord(BaseModel):
     )
 
 
-def code_run_public_execution_id(record: CodeRunRecord) -> RunId | None:
-    """Project an actual retained Run or current Inference address for old views."""
+def code_run_public_execution_id(record: CodeRunRecord) -> InferenceAddress | None:
+    """Project an actual retained Run or current Inference address for views."""
     if record.run_id is not None:
-        return record.run_id
-    return None if record.inference_id is None else RunId(str(record.inference_id))
+        return InferenceAddress(str(record.run_id))
+    return (
+        None
+        if record.inference_id is None
+        else InferenceAddress(str(record.inference_id))
+    )
 
 
 class InferenceTurnRecord(BaseModel):
@@ -661,9 +666,11 @@ class InferenceTurnRecord(BaseModel):
         return self.usages[-1]
 
 
-def inference_turn_public_id(turn: InferenceTurnRecord) -> RunId:
+def inference_turn_public_id(turn: InferenceTurnRecord) -> InferenceAddress:
     """Project one recorded turn to the retained execution address contract."""
-    return turn.run_id if turn.run_id is not None else RunId(str(turn.inference_id))
+    return InferenceAddress(
+        str(turn.run_id if turn.run_id is not None else turn.inference_id)
+    )
 
 
 def completion_usages(completion: ModelCompletion) -> tuple[UsageMetrics | None, ...]:
@@ -754,13 +761,28 @@ class CodeRunState(BaseModel):
             },
         ).get(run_id)
 
-    def inference_for_public_id(self, run_id: RunId) -> InferenceAdmission | None:
+    def inference_for_public_id(
+        self, inference_id: InferenceAddress | RunId
+    ) -> InferenceAdmission | None:
         """Resolve the current execution-address contract at its read boundary."""
-        native = self.inference_admission(OperationId(str(run_id)))
-        retained = self.admission_for_legacy_run(run_id)
+        native = self.inference_admission(OperationId(str(inference_id)))
+        retained = self.admission_for_legacy_run(RunId(str(inference_id)))
         if native is not None and retained is not None and native != retained:
             raise ValueError("Execution address ambiguously names two Inferences")
         return native if native is not None else retained
+
+    def canonical_inference_address(
+        self, inference_id: InferenceAddress
+    ) -> InferenceAddress:
+        """Normalize a read address to the one its recorded execution displays."""
+        admission = self.inference_for_public_id(inference_id)
+        if admission is None:
+            return inference_id
+        canonical = inference_public_id(admission.origin)
+        if canonical != inference_id:
+            # The returned address must also resolve unambiguously to this admission.
+            self.inference_for_public_id(canonical)
+        return canonical
 
     def admitted_inference_for_code_run(
         self, code_run_id: CodeRunId
@@ -988,14 +1010,16 @@ class CodeRunState(BaseModel):
         """Read the code submitted by the exact Inference."""
         return self._records_of_turns(self.turns_for_inference(inference_id))
 
-    def turns_of(self, run_id: RunId) -> tuple[InferenceTurnRecord, ...]:
+    def turns_of(
+        self, run_id: RunId | InferenceAddress
+    ) -> tuple[InferenceTurnRecord, ...]:
         """Read the current external execution address or actual old Run."""
         admission = self.inference_for_public_id(run_id)
         if admission is not None:
             return self.turns_for_inference(admission.origin.operation_id)
-        return _RUN_TURNS.of(self, self._turns_by_run).get(run_id, ())
+        return _RUN_TURNS.of(self, self._turns_by_run).get(RunId(str(run_id)), ())
 
-    def records_of(self, run_id: RunId) -> tuple[CodeRunRecord, ...]:
+    def records_of(self, run_id: RunId | InferenceAddress) -> tuple[CodeRunRecord, ...]:
         return self._records_of_turns(self.turns_of(run_id))
 
     def _records_of_turns(

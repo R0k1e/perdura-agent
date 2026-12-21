@@ -27,7 +27,7 @@ from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
 from perdura.kernel.run.models import RunNameRecord
-from perdura.primitive.identities import OccurredAt, RunId, WorkItemId
+from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
 
 def _range(values: tuple[float, ...], since: float, until: float) -> int:
@@ -174,7 +174,7 @@ class ReceiptMeasures:
 class ReceiptPeriodFacts:
     buckets: ReceiptBuckets
     measures: ReceiptMeasures
-    named_runs: tuple[tuple[RunId, float, RunNameRecord], ...]
+    named_runs: tuple[tuple[InferenceAddress, float, RunNameRecord], ...]
     received: tuple[float, ...]
     answered: tuple[float, ...]
     recorded: tuple[float, ...]
@@ -204,10 +204,10 @@ class ReceiptPeriodFacts:
             if (scope := self.buckets.run_scopes.get(run_id)) is not None
         }
         for live in self.measures.live:
-            if live.run_id is None or live.run_id not in names:
+            if live.inference_id is None or live.inference_id not in names:
                 continue
-            prior = by_run.get(live.run_id, live.work_item_ids)
-            by_run[live.run_id] = tuple(
+            prior = by_run.get(live.inference_id, live.work_item_ids)
+            by_run[live.inference_id] = tuple(
                 owner for owner in prior if owner in live.work_item_ids
             )
         naming: defaultdict[Scope, list[tuple[float, RunNameRecord]]] = defaultdict(
@@ -368,7 +368,9 @@ class ReceiptPeriodFacts:
                 run = state.run(entry.run_id)
                 at = run.settled_at or run.admitted_at
             if at is not None:
-                named_runs.append((entry.run_id, float(at), entry.record))
+                named_runs.append(
+                    (InferenceAddress(str(entry.run_id)), float(at), entry.record)
+                )
         return cls(
             buckets=kept,
             measures=ReceiptMeasures(

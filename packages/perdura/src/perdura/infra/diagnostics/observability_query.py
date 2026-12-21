@@ -17,7 +17,7 @@ from perdura.abi.observability import (
     InferenceDiagnosticView,
     InferenceObservabilitySummaryView,
     InferenceObservabilityView,
-    ObservedRunPhase,
+    ObservedInferencePhase,
     OperationStatisticsRowView,
     OperationTotalsView,
     RuntimeStatsView,
@@ -52,7 +52,7 @@ from perdura.kernel.execution.usage import (
     run_compute_ms,
     total_usage,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 
 class ObservabilityReadPort(Protocol):
@@ -72,14 +72,14 @@ class ObservabilityReadPort(Protocol):
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
     ) -> UsageView: ...
 
     async def attention(
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         limit: int,
     ) -> tuple[AttentionGroupView, ...]: ...
 
@@ -87,7 +87,7 @@ class ObservabilityReadPort(Protocol):
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         limit: int,
     ) -> tuple[TraceSummary, ...]: ...
 
@@ -97,18 +97,18 @@ class ObservabilityReadPort(Protocol):
         self,
         *,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
     ) -> tuple[RuntimeDiagnosticRecord, ...]: ...
 
-    # Each named Inference's newest diagnostics, as `diagnostics(run_id=...)`
+    # Each named Inference's newest diagnostics, as `diagnostics(inference_id=...)`
     # would answer for that Inference alone, read in one round trip.
-    async def run_diagnostics(
+    async def inference_diagnostics(
         self,
         *,
         context_id: ContextId,
-        run_ids: tuple[RunId, ...],
+        inference_ids: tuple[InferenceAddress, ...],
         native_inferences: tuple[ContextInferenceOrigin, ...] = (),
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]: ...
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]: ...
 
 
 class ObservabilityQueryProvider:
@@ -121,48 +121,59 @@ class ObservabilityQueryProvider:
         return await self._reads.system_stats()
 
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        return await self._reads.usage(context_id=context_id, run_id=run_id)
+        return await self._reads.usage(context_id=context_id, inference_id=inference_id)
 
     async def attention(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[AttentionGroupView, ...]:
         return await self._reads.attention(
-            context_id=context_id, run_id=run_id, limit=limit
+            context_id=context_id, inference_id=inference_id, limit=limit
         )
 
     async def traces(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[TraceSummary, ...]:
         return await self._reads.traces(
-            context_id=context_id, run_id=run_id, limit=limit
+            context_id=context_id, inference_id=inference_id, limit=limit
         )
 
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]:
         return await self._reads.trace_detail(trace_id)
 
-    async def run_series(
-        self, context_id: ContextId, run_id: RunId
+    async def inference_series(
+        self, context_id: ContextId, inference_id: InferenceAddress
     ) -> InferenceObservabilityView:
         state = await self._reads.snapshot(context_id)
-        if not any(run.run_id == run_id for run in inference_read_facts(state)):
-            raise ValueError(f"Inference {run_id} is not in Context {context_id}")
-        admission = state.code_runs.inference_for_public_id(run_id)
+        inference_id = state.code_runs.canonical_inference_address(inference_id)
+        if not any(
+            run.inference_id == inference_id for run in inference_read_facts(state)
+        ):
+            raise ValueError(f"Inference {inference_id} is not in Context {context_id}")
+        admission = state.code_runs.inference_for_public_id(inference_id)
         if admission is None:
             diagnostics = await self._reads.diagnostics(
-                context_id=context_id, run_id=run_id
+                context_id=context_id, inference_id=inference_id
             )
         else:
             diagnostics = (
-                await self._reads.run_diagnostics(
+                await self._reads.inference_diagnostics(
                     context_id=context_id,
-                    run_ids=(run_id,),
+                    inference_ids=(inference_id,),
                     native_inferences=(admission.origin,),
                 )
-            ).get(run_id, ())
+            ).get(inference_id, ())
         return await to_thread.run_sync(
-            partial(_inference_view, state, run_id, diagnostics)
+            partial(_inference_view, state, inference_id, diagnostics)
         )
 
     async def context_summary(self, context_id: ContextId) -> ContextObservabilityView:
@@ -173,19 +184,19 @@ class ObservabilityQueryProvider:
         """
         state = await self._reads.snapshot(context_id)
         storage = await self._reads.context_storage(context_id)
-        run_ids = tuple(run.run_id for run in inference_read_facts(state))
+        inference_ids = tuple(run.inference_id for run in inference_read_facts(state))
         native_inferences = tuple(
             admission.origin
             for admission in state.code_runs.admissions
             if admission.lifecycle is not None
         )
         diagnostics = (
-            await self._reads.run_diagnostics(
+            await self._reads.inference_diagnostics(
                 context_id=context_id,
-                run_ids=run_ids,
+                inference_ids=inference_ids,
                 native_inferences=native_inferences,
             )
-            if run_ids
+            if inference_ids
             else {}
         )
         return await to_thread.run_sync(
@@ -196,31 +207,40 @@ class ObservabilityQueryProvider:
 def diagnostic_records_for_executions(
     store: SQLiteRuntimeDiagnosticStore,
     context_id: ContextId,
-    run_ids: tuple[RunId, ...],
+    inference_ids: tuple[InferenceAddress, ...],
     native_inferences: tuple[ContextInferenceOrigin, ...],
-) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
+) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
     """Use exact native Operation IDs and only recorded historical Run aliases."""
     native = {inference_public_id(origin): origin for origin in native_inferences}
     old_ids = tuple(
-        run_id
-        for run_id in run_ids
-        if run_id not in native or native[run_id].run_id is not None
+        inference_id
+        for inference_id in inference_ids
+        if inference_id not in native or native[inference_id].run_id is not None
     )
-    historical = store.list_run_records(context_id, old_ids) if old_ids else {}
+    historical = (
+        store.list_run_records(
+            context_id, tuple(RunId(str(identity)) for identity in old_ids)
+        )
+        if old_ids
+        else {}
+    )
     if not native:
-        return historical
+        return {
+            InferenceAddress(str(identity)): records
+            for identity, records in historical.items()
+        }
     operations = store.list_operation_records(
         context_id, tuple(origin.operation_id for origin in native.values())
     )
-    merged: dict[RunId, tuple[RuntimeDiagnosticRecord, ...]] = {}
-    for run_id in run_ids:
-        records = historical.get(run_id, ())
-        if run_id in native:
+    merged: dict[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]] = {}
+    for inference_id in inference_ids:
+        records = historical.get(RunId(str(inference_id)), ())
+        if inference_id in native:
             distinct = {
                 record.diagnostic_id: record
                 for record in (
                     *records,
-                    *operations.get(native[run_id].operation_id, ()),
+                    *operations.get(native[inference_id].operation_id, ()),
                 )
             }
             records = tuple(
@@ -230,23 +250,29 @@ def diagnostic_records_for_executions(
                     reverse=True,
                 )[:500]
             )
-        merged[run_id] = records
+        merged[inference_id] = records
     return merged
 
 
 def _inference_view(
     state: ContextState,
-    run_id: RunId,
+    inference_id: InferenceAddress,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
 ) -> InferenceObservabilityView:
-    facts = tuple(fact for fact in code_run_facts(state) if fact.run_id == run_id)
-    run = next(item for item in inference_read_facts(state) if item.run_id == run_id)
+    facts = tuple(
+        fact for fact in code_run_facts(state) if fact.inference_id == inference_id
+    )
+    run = next(
+        item
+        for item in inference_read_facts(state)
+        if item.inference_id == inference_id
+    )
     return InferenceObservabilityView(
         summary=_inference_summary(
             state,
             run,
             facts=facts,
-            calls=_model_calls(state, run_id).get(run_id, ()),
+            calls=_model_calls(state, inference_id).get(inference_id, ()),
             diagnostics=diagnostics,
         ),
         diagnostics=tuple(
@@ -264,21 +290,21 @@ def _inference_view(
 
 def _context_view(
     state: ContextState,
-    diagnostics: Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]],
+    diagnostics: Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]],
     storage: tuple[StoreBytesView, StoreBytesView, int],
 ) -> ContextObservabilityView:
     facts = code_run_facts(state)
-    submitted: dict[RunId | None, list[CodeRunFact]] = defaultdict(list)
+    submitted: dict[InferenceAddress | None, list[CodeRunFact]] = defaultdict(list)
     for fact in facts:
-        submitted[fact.run_id].append(fact)
+        submitted[fact.inference_id].append(fact)
     calls = _model_calls(state, None)
     inferences = tuple(
         _inference_summary(
             state,
             run,
-            facts=tuple(submitted.get(run.run_id, ())),
-            calls=calls.get(run.run_id, ()),
-            diagnostics=diagnostics.get(run.run_id, ()),
+            facts=tuple(submitted.get(run.inference_id, ())),
+            calls=calls.get(run.inference_id, ()),
+            diagnostics=diagnostics.get(run.inference_id, ()),
         )
         for run in inference_read_facts(state)
     )
@@ -288,7 +314,7 @@ def _context_view(
         inference_count=len(inferences),
         code_run_count=len(facts),
         failed_inference_count=sum(
-            item.status is ObservedRunPhase.FAILED for item in inferences
+            item.status is ObservedInferencePhase.FAILED for item in inferences
         ),
         failed_code_run_count=sum(fact.failed for fact in facts),
         usage=_usage_totals(
@@ -314,19 +340,19 @@ def _inference_summary(
 ) -> InferenceObservabilitySummaryView:
     return InferenceObservabilitySummaryView(
         context_id=state.record.context_id,
-        run_id=run.run_id,
+        inference_id=run.inference_id,
         # The observability view uses waiting for suspended execution and
         # running while a pause is still being settled.
         status=(
-            ObservedRunPhase.WAITING
+            ObservedInferencePhase.WAITING
             if run.phase is RunPhase.PAUSED
-            else ObservedRunPhase.RUNNING
+            else ObservedInferencePhase.RUNNING
             if run.phase is RunPhase.PAUSING
-            else ObservedRunPhase(run.phase.value)
+            else ObservedInferencePhase(run.phase.value)
         ),
         usage=_usage_totals(calls),
         operations=_operation_totals(state, facts),
-        compute_ms=run_compute_ms(state, run.run_id),
+        compute_ms=run_compute_ms(state, run.inference_id),
         code_run_count=len(facts),
         failed_code_run_count=sum(fact.failed for fact in facts),
         warning_count=_severity_count(diagnostics, RuntimeDiagnosticSeverity.WARNING),
@@ -342,15 +368,21 @@ def _severity_count(
 
 
 def _model_calls(
-    state: ContextState, run_id: RunId | None
-) -> dict[RunId, tuple[UsageMetrics, ...]]:
+    state: ContextState, inference_id: InferenceAddress | None
+) -> dict[InferenceAddress, tuple[UsageMetrics, ...]]:
     """What each model call of every Inference measured, or of one."""
 
-    calls: dict[RunId, list[UsageMetrics]] = defaultdict(list)
-    for record in iter_inference_usage(state, state.record.context_id, run_id=run_id):
-        calls[record.run_id].append(record.usage)
+    calls: dict[InferenceAddress, list[UsageMetrics]] = defaultdict(list)
+    for record in iter_inference_usage(
+        state,
+        state.record.context_id,
+        run_id=None if inference_id is None else RunId(str(inference_id)),
+    ):
+        calls[InferenceAddress(str(record.run_id))].append(record.usage)
     turns = (
-        state.code_runs.turns if run_id is None else state.code_runs.turns_of(run_id)
+        state.code_runs.turns
+        if inference_id is None
+        else state.code_runs.turns_of(inference_id)
     )
     for turn in turns:
         calls[inference_turn_public_id(turn)].append(

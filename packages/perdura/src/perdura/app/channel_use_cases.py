@@ -23,6 +23,8 @@ from perdura.abi.plugin.channel import (
     AgentChannelInteractionRequestData,
     AgentChannelMessageView,
     ChannelAttachmentView,
+    ChannelInferenceInboxDeliveryPhase,
+    ChannelInferenceInboxDeliveryView,
     ChannelInteractionDecisionData,
     ChannelInteractionRequestData,
     ChannelInteractionResponseData,
@@ -35,7 +37,6 @@ from perdura.abi.plugin.channel import (
     ChannelMessageReplySummaryView,
     ChannelMessageView,
     ChannelReplyThreadPage,
-    ChannelRunInboxDeliveryView,
     ChannelSenderIdentity,
     ChannelTextMessageData,
 )
@@ -193,6 +194,7 @@ from perdura.primitive.identities import (
     CommandId,
     ContextId,
     EndpointId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -208,18 +210,18 @@ _STREAM_KEEPALIVE_INTERVAL_SECONDS = 15.0
 _CHANGE_COALESCE_SECONDS = 1.0
 
 
-def _message_run(message: Message) -> RunId | None:
+def _message_inference(message: Message) -> InferenceAddress | None:
     """The Inference this Message started, settled or moved."""
 
     payload = message.data
     if isinstance(payload, InferenceAdmitted):
         return inference_public_id(payload.admission.origin)
     if isinstance(payload, (RunStarted, StepExitRecorded)):
-        return payload.run_id
+        return InferenceAddress(str(payload.run_id))
     if isinstance(payload, RunChanged):
-        return payload.run.invocation.run_id
+        return InferenceAddress(str(payload.run.invocation.run_id))
     if isinstance(payload, StepStarted):
-        return payload.step.run_id
+        return InferenceAddress(str(payload.step.run_id))
     if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
         return inference_public_id(payload.inference_origin)
     if isinstance(payload, (InferenceRequestRecorded, InferenceContextFull)):
@@ -368,21 +370,21 @@ def _merged_context_change(
     is stated only when every merged Message names that same one.
     """
 
-    run_ids: set[RunId | None] = set()
+    inference_ids: set[InferenceAddress | None] = set()
     names = []
     for _, _, message in page:
-        run_ids.add(_message_run(message))
+        inference_ids.add(_message_inference(message))
         names.append(message.meta.name)
         scoped = projected_change_names(message)
         if scoped:
-            run_ids.add(None)
+            inference_ids.add(None)
             names.extend(scoped)
-    run_id = next(iter(run_ids)) if len(run_ids) == 1 else None
+    inference_id = next(iter(inference_ids)) if len(inference_ids) == 1 else None
     families = families_for_message_names(names)
     return DashboardProjectionEvent(
         kind=DashboardProjectionEventKind.CHANGED,
         context_id=context_id,
-        run_id=run_id,
+        inference_id=inference_id,
         families=families,
         cursor=encode_message_log_cursor(page[-1][0], context_id=context_id),
     )
@@ -526,21 +528,23 @@ def _message_origin(
         record = state.code_runs.record(CodeRunId(message.code_run_id))
         return ChannelMessageOriginView(
             context_id=state.record.context_id,
-            run_id=None if record is None else code_run_public_execution_id(record),
+            inference_id=None
+            if record is None
+            else code_run_public_execution_id(record),
             code_run_id=message.code_run_id,
         )
     if message.origin is None:
         return None
     return ChannelMessageOriginView(
         context_id=message.origin.context_id,
-        run_id=message.origin.run_id,
+        inference_id=InferenceAddress(str(message.origin.run_id)),
         code_run_id=str(message.origin.step_id),
     )
 
 
 def _reading_inference(
     state: ContextState, deliveries: Sequence[RunInboxDelivery]
-) -> RunId | None:
+) -> InferenceAddress | None:
     """The Inference opened for a Message it then read, if one was.
 
     It consumes the Message for every Inference the Message was delivered to.
@@ -570,7 +574,7 @@ def _reading_inference(
             invocation.wake_message_id if incoming is None else incoming.message_id
         )
         if run.phase is RunPhase.SUCCEEDED and input_id == delivery.message_id:
-            return invocation.run_id
+            return InferenceAddress(str(invocation.run_id))
     return None
 
 
@@ -626,7 +630,9 @@ def channel_message_view(
         )
         data = ChannelInteractionRequestData(
             context_id=content.context_id,
-            run_id=content.run_id,
+            inference_id=None
+            if content.run_id is None
+            else InferenceAddress(str(content.run_id)),
             subscription_id=content.subscription_id,
             request=content.request,
             lifecycle=interaction_request_lifecycle(
@@ -652,7 +658,7 @@ def channel_message_view(
     deliveries = []
     for delivery in recorded:
         admission = state.code_runs.inference_for_public_id(delivery.run_id)
-        run_failed = (
+        inference_failed = (
             admission.lifecycle.phase is InferencePhase.FAILED
             if admission is not None and admission.lifecycle is not None
             else run_finally_failed(state.run(delivery.run_id))
@@ -661,17 +667,17 @@ def channel_message_view(
         # ended without reading stays recorded as pending.
         claim = claimed_by if delivery.phase is RunInboxDeliveryPhase.PENDING else None
         deliveries.append(
-            ChannelRunInboxDeliveryView(
+            ChannelInferenceInboxDeliveryView(
                 context_id=state.record.context_id,
-                run_id=delivery.run_id,
-                phase=delivery.phase
+                inference_id=InferenceAddress(str(delivery.run_id)),
+                phase=ChannelInferenceInboxDeliveryPhase(delivery.phase.value)
                 if claim is None
-                else RunInboxDeliveryPhase.CONSUMED,
-                read_by_run_id=reading or delivery.run_id
+                else ChannelInferenceInboxDeliveryPhase.CONSUMED,
+                read_by_inference_id=reading or InferenceAddress(str(delivery.run_id))
                 if delivery.phase is RunInboxDeliveryPhase.CONSUMED
                 else None,
                 claimed_by=claim,
-                run_failed=run_failed,
+                inference_failed=inference_failed,
             )
         )
     if claimed_by is not None and claimed_by.kind is InputClaimKind.INFERENCE:
@@ -682,17 +688,17 @@ def channel_message_view(
             admission is not None
             and admission.lifecycle is not None
             and all(
-                delivery.run_id != inference_public_id(admission.origin)
+                delivery.inference_id != inference_public_id(admission.origin)
                 for delivery in deliveries
             )
         ):
             deliveries.append(
-                ChannelRunInboxDeliveryView(
+                ChannelInferenceInboxDeliveryView(
                     context_id=state.record.context_id,
-                    run_id=inference_public_id(admission.origin),
-                    phase=RunInboxDeliveryPhase.CONSUMED,
-                    read_by_run_id=inference_public_id(admission.origin),
-                    run_failed=admission.lifecycle.phase is InferencePhase.FAILED,
+                    inference_id=inference_public_id(admission.origin),
+                    phase=ChannelInferenceInboxDeliveryPhase.CONSUMED,
+                    read_by_inference_id=inference_public_id(admission.origin),
+                    inference_failed=admission.lifecycle.phase is InferencePhase.FAILED,
                 )
             )
     attachments = []
@@ -725,7 +731,7 @@ def channel_message_view(
         ),
         data=data,
         attachments=attachments,
-        run_inbox_deliveries=deliveries,
+        inference_inbox_deliveries=deliveries,
         created_at=float(message.occurred_at),
     )
 

@@ -5,11 +5,11 @@ import { createApiClient } from "@/infra/platform/apiClient";
 import { createMutationIntent } from "@/infra/platform/mutationIntent";
 import { decideSecretAtScope, resolveSecretWriteTarget } from "./secretWrite";
 
-const live = DashboardScopedSettingsDocumentView.parse({ scope: "context", context_id: "work", run_id: null, revision: 7, read_only: false, lineage: [], surfaces: [], fields: [] });
+const live = DashboardScopedSettingsDocumentView.parse({ scope: "context", context_id: "work", inference_id: null, revision: 7, read_only: false, lineage: [], surfaces: [], fields: [] });
 describe("native secret mutation ownership", () => {
   it("requires a live explicit Context and refuses a frozen execution", () => {
     expect(resolveSecretWriteTarget(live)).toEqual({ scope: "context", contextId: "work", revision: 7 });
-    expect(() => resolveSecretWriteTarget({ ...live, read_only: true, run_id: "frozen" })).toThrow("Frozen");
+    expect(() => resolveSecretWriteTarget({ ...live, read_only: true, inference_id: "frozen" })).toThrow("Frozen");
     expect(() => resolveSecretWriteTarget({ ...live, context_id: null })).toThrow("explicit Context");
     expect(() => resolveSecretWriteTarget({ ...live, revision: undefined })).toThrow("observed revision");
   });

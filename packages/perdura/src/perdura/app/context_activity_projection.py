@@ -124,12 +124,12 @@ from perdura.kernel.run.messages import (
 )
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
     WorkItemId,
 )
 
@@ -165,15 +165,17 @@ class ActivityFactReads(Protocol):
 
     def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
 
-    async def returned_run(
-        self, run_id: RunId, position: LogPosition
+    async def returned_inference(
+        self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]: ...
 
     def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
     ) -> bool: ...
 
-    def run_wake_message_id(self, run_id: RunId) -> MessageId | None: ...
+    def inference_wake_message_id(
+        self, run_id: InferenceAddress
+    ) -> MessageId | None: ...
 
     def event_source(
         self, event_id: SubscriptionId
@@ -182,7 +184,7 @@ class ActivityFactReads(Protocol):
     def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
 
     def request_handling(
-        self, message_id: MessageId, run_id: RunId | None
+        self, message_id: MessageId, run_id: InferenceAddress | None
     ) -> InteractionRequestLifecycleState | None: ...
 
 
@@ -228,7 +230,7 @@ async def project_activity_fact(
             version=result.version,
             work_item_id=result.work_item_id,
             source_context_id=result.source_context_id,
-            source_run_id=result.source_run_id,
+            source_inference_id=result.source_inference_id,
             associations=_associations(
                 context_id,
                 work_ids=() if result.work_item_id is None else (result.work_item_id,),
@@ -299,7 +301,9 @@ async def _project_settled(
             return None
         identity = str(payload.step_id)
         if isinstance(payload.transition, RunReturn) and payload.terminal.error is None:
-            return await _returned(positioned, context_id, payload.run_id, facts)
+            return await _returned(
+                positioned, context_id, InferenceAddress(str(payload.run_id)), facts
+            )
     elif isinstance(payload, CodeRunSettlement):
         identity = str(payload.claim.code_run_id)
     else:
@@ -313,7 +317,7 @@ async def _project_settled(
         message_id=message.meta.id,
         source_seq=position,
         recorded_at=message.meta.at,
-        run_id=fact.run_id,
+        inference_id=fact.inference_id,
         code_run_id=fact.code_run_id,
         number=fact.number,
         origin=fact.origin,
@@ -346,24 +350,26 @@ async def _project_inference_ended(
 async def _returned(
     positioned: PositionedMessage,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: InferenceAddress,
     facts: ActivityFactReads,
 ) -> DashboardWorkActivityItem:
     position, _, message = positioned
-    title, trigger, produced, result_count = await facts.returned_run(run_id, position)
+    title, trigger, produced, result_count = await facts.returned_inference(
+        run_id, position
+    )
     return DashboardWorkActivityInferenceReturned(
         context_id=context_id,
         message_id=message.meta.id,
         source_seq=position,
         recorded_at=message.meta.at,
-        run_id=run_id,
+        inference_id=run_id,
         inference_title=title,
         trigger=trigger,
         produced=produced,
         result_count=result_count,
         associations=_associations(context_id, work_ids=()),
         detail=DashboardWorkActivityInferenceDetail(
-            context_id=context_id, run_id=run_id
+            context_id=context_id, inference_id=run_id
         ),
     )
 
@@ -386,7 +392,9 @@ def _terminal(
 
 def _code_run_detail(fact: CodeRunFact) -> DashboardWorkActivityCodeRunDetail:
     return DashboardWorkActivityCodeRunDetail(
-        context_id=fact.context_id, run_id=fact.run_id, code_run_id=fact.code_run_id
+        context_id=fact.context_id,
+        inference_id=fact.inference_id,
+        code_run_id=fact.code_run_id,
     )
 
 
@@ -445,13 +453,13 @@ async def _project_code_run(
         message_id=message.meta.id,
         source_seq=position,
         recorded_at=message.meta.at,
-        run_id=fact.run_id,
+        inference_id=fact.inference_id,
         code_run_id=fact.code_run_id,
         number=fact.number,
         origin=fact.origin,
-        run_wake_message_id=None
-        if fact.run_id is None
-        else facts.run_wake_message_id(fact.run_id),
+        inference_wake_message_id=None
+        if fact.inference_id is None
+        else facts.inference_wake_message_id(fact.inference_id),
         title=fact.title,
         work_item_ids=work_ids,
         terminal=None if settled is None else _terminal(settled, fact),
@@ -485,7 +493,7 @@ def _recorded_result(
 
 
 def _current_handling(
-    facts: ActivityFactReads, message_id: MessageId, run_id: RunId | None
+    facts: ActivityFactReads, message_id: MessageId, run_id: InferenceAddress | None
 ) -> InteractionRequestLifecycleState | None:
     """Current request handling, or unavailable when this read cannot compute it."""
 
@@ -519,7 +527,9 @@ async def _project_submission(
         version=version,
         work_item_id=payload.work_item_id,
         source_context_id=context_id if payload.run_id is not None else None,
-        source_run_id=payload.run_id,
+        source_inference_id=None
+        if payload.run_id is None
+        else InferenceAddress(str(payload.run_id)),
         associations=_associations(
             context_id, work_ids=(payload.work_item_id,), result=reference
         ),
@@ -562,7 +572,13 @@ async def _project_interaction(
             request_kind=content.request.intent,
             title=content.request.title,
             permissions=_request_permissions(content.request),
-            current_handling=_current_handling(facts, message.meta.id, content.run_id),
+            current_handling=_current_handling(
+                facts,
+                message.meta.id,
+                None
+                if content.run_id is None
+                else InferenceAddress(str(content.run_id)),
+            ),
             detail=detail,
         )
     if not isinstance(content, InteractionResponseContent):

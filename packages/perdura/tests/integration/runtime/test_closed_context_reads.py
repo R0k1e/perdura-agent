@@ -213,7 +213,7 @@ async def test_directory_reads_current_closed_metadata_after_restart_without_dom
             assert indexed[owner].title == retained[owner].record.title
             assert indexed[owner].instructions == retained[owner].record.instructions
             assert indexed[owner].lifecycle is ContextLifecycle.CLOSED
-            assert indexed[owner].latest_run is None
+            assert indexed[owner].latest_inference is None
         assert (
             {owner: await reopened.contexts.snapshot(owner) for owner in owners}
             == before

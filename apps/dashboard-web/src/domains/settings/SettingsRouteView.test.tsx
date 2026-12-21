@@ -102,14 +102,14 @@ vi.mock("./ScopedSettingsSection", () => ({
 }));
 
 vi.mock("@/domains/plugins/InstancePluginSettingsSurface", () => ({ InstancePluginSettingsSurface: () => <div>Instance plugin catalog</div> }));
-vi.mock("@/domains/plugins/ContextPluginSettingsRoute", () => ({ ContextPluginSettingsRoute: ({ target }: { target: { contextId: string; runId: string | null } }) => <div>Work plugin bindings {target.contextId} {target.runId}</div> }));
+vi.mock("@/domains/plugins/ContextPluginSettingsRoute", () => ({ ContextPluginSettingsRoute: ({ target }: { target: { contextId: string; inferenceId: string | null } }) => <div>Work plugin bindings {target.contextId} {target.inferenceId}</div> }));
 
 vi.mock("@/generated/ui/client", () => ({
   patchInstanceScopedSettingsEndpointUiApiV1SettingsInstancePatch: vi.fn(),
   patchContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsPatch: vi.fn(),
   readInstanceScopedSettingsEndpointUiApiV1SettingsInstanceGet: () => mockReadScopedSettings({ scope: "instance" }),
-  readContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsGet: (contextId: string) => mockReadScopedSettings({ scope: "context", contextId, runId: null }),
-  readRunScopedSettingsEndpointUiApiV1ContextsContextIdRunsRunIdSettingsGet: (contextId: string, runId: string) => mockReadScopedSettings({ scope: "context", contextId, runId }),
+  readContextScopedSettingsEndpointUiApiV1ContextsContextIdSettingsGet: (contextId: string) => mockReadScopedSettings({ scope: "context", contextId, inferenceId: null }),
+  readRunScopedSettingsEndpointUiApiV1ContextsContextIdRunsRunIdSettingsGet: (contextId: string, inferenceId: string) => mockReadScopedSettings({ scope: "context", contextId, inferenceId }),
   readBackendSectionEndpointUiApiV1BackendSectionGet: (...args: unknown[]) =>
     mockReadBackendSection(...args),
 }));
@@ -224,7 +224,7 @@ function scopedSettingsDocument(
   return {
     scope,
     context_id: scope === "instance" ? null : "context-123",
-    run_id: null, revision: scope === "context" ? 7 : null, lineage: [], read_only: false,
+    inference_id: null, revision: scope === "context" ? 7 : null, lineage: [], read_only: false,
     surfaces,
     fields: [
       {
@@ -362,7 +362,7 @@ describe("SettingsRouteView catalog navigation", () => {
   it("retains a native work plugins section with its exact owner", async () => {
     mockUseWorkspaceStore.mockReturnValue({ selectedSettingsSection: "plugins", setSelectedSettingsSection });
     const container = document.createElement("div"); document.body.appendChild(container);
-    const root = await renderWithQueryClient(<SettingsDocumentSurface api={testApi} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: "frozen-run" }} />, container);
+    const root = await renderWithQueryClient(<SettingsDocumentSurface api={testApi} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: "frozen-run" }} />, container);
     expect(container.querySelector('[aria-selected="true"]')?.id).toBe("settings-tab-plugins");
     expect(container.textContent).toContain("Work plugin bindings owner frozen-run");
     expect(setSelectedSettingsSection).not.toHaveBeenCalled();
@@ -397,7 +397,7 @@ describe("SettingsRouteView catalog navigation", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = await renderWithQueryClient(
-      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-123", runId: null }} />,
+      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-123", inferenceId: null }} />,
       container,
     );
 
@@ -415,7 +415,7 @@ describe("SettingsRouteView catalog navigation", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = await renderWithQueryClient(
-      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-123", runId: null }} />,
+      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-123", inferenceId: null }} />,
       container,
     );
     expect(navTabLabels(container)).toEqual(["General", "Models", "Secrets", "Plugins"]);
@@ -435,14 +435,14 @@ describe("SettingsRouteView catalog navigation", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = await renderWithQueryClient(
-      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-123", runId: null }} />,
+      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-123", inferenceId: null }} />,
       container,
     );
 
     expect(mockReadScopedSettings).toHaveBeenCalledWith({
       scope: "context",
       contextId: "context-123",
-      runId: null,
+      inferenceId: null,
     });
     expect(mockReadScopedSettings).not.toHaveBeenCalledWith({ scope: "instance" });
     expect(container.textContent).toContain("ModelsSection");

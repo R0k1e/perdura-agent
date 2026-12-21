@@ -19,7 +19,7 @@ import { t } from "@/infra/i18n/t";
 const shellIntent = vi.hoisted(() => ({ request: null as ConversationRequest | null }));
 const navigation = vi.hoisted(() => ({ openSearch: vi.fn(), closeSearch: vi.fn(), search: vi.fn(), openCenter: vi.fn(), openContext: vi.fn(), openPersonalPage: vi.fn(), goBack: vi.fn(), goForward: vi.fn() }));
 const activeConnection = vi.hoisted(() => ({ id: "remote" }));
-const workspace = vi.hoisted(() => ({ navigationRevision: 0, activeCenterKind: "work", searchOpen: false, searchQuery: "", selectedContextPage: "progress", selectedContextTarget: { connectionId: "remote", contextId: "work", runId: null } }));
+const workspace = vi.hoisted(() => ({ navigationRevision: 0, activeCenterKind: "work", searchOpen: false, searchQuery: "", selectedContextPage: "progress", selectedContextTarget: { connectionId: "remote", contextId: "work", inferenceId: null } }));
 vi.mock("@/app/useWorkspaceNavigation", () => ({ useWorkspaceNavigation: () => navigation }));
 vi.mock("@/app/workspaceStore", () => ({ useWorkspaceStore: (select: (state: typeof workspace) => unknown) => select(workspace) }));
 vi.mock("@/domains/personal/usePinnedWorkEntries", () => ({ usePinnedWorkEntries: () => [] }));
@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 // The recorded fields a header status reads beside the Runs.
-const PROGRESS = { attention_run_id: null, pending_requests: [], work_items: [], continuation_conditions: [], observed_at: 0 };
+const PROGRESS = { attention_inference_id: null, pending_requests: [], work_items: [], continuation_conditions: [], observed_at: 0 };
 
 describe("connected personal product shell", () => {
   it("creates from the populated Home sidebar through the existing dialog beside the open chat", async () => {
@@ -70,14 +70,14 @@ describe("connected personal product shell", () => {
       expect(document.querySelector("[role=dialog] input")).toBe(name);
       await act(async () => document.querySelector("[role=dialog] form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
       expect(writes).toEqual([{ url: "https://remote.example/ui-api/v1/contexts", body: { name: "Source review", instructions: "" } }]);
-      await act(async () => { await vi.waitFor(() => expect(navigation.openContext).toHaveBeenCalledWith({ connectionId: "remote", contextId: "created", runId: null }, "progress"), untilObserved); });
+      await act(async () => { await vi.waitFor(() => expect(navigation.openContext).toHaveBeenCalledWith({ connectionId: "remote", contextId: "created", inferenceId: null }, "progress"), untilObserved); });
     } finally { await act(async () => root.unmount()); container.remove(); client.clear(); vi.restoreAllMocks(); workspace.activeCenterKind = "work"; activeConnection.id = "remote"; }
   });
   it("shows the Agent's activity in the chat column's header", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true; workspace.activeCenterKind = "home";
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", responsible: null });
-    client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, runs: [] });
+    client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, inferences: [] });
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
     const container = document.createElement("div"); const root = createRoot(container);
@@ -87,19 +87,19 @@ describe("connected personal product shell", () => {
       const header = container.querySelector(".agent-panel header");
       expect(header?.querySelector(".agent-status-line")?.getAttribute("data-state")).toBe("idle");
       expect(header?.querySelector(".personal-agent-title")?.textContent).toBe(t("personal.personalAgent"));
-      await act(async () => { client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, runs: [{ phase: "running" }] }); });
+      await act(async () => { client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, inferences: [{ phase: "running" }] }); });
       await act(async () => { await vi.waitFor(() => expect(header?.querySelector(".agent-status-line")?.getAttribute("data-state")).toBe("working"), untilObserved); });
-      await act(async () => { client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, runs: [{ phase: "returned" }] }); });
+      await act(async () => { client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, inferences: [{ phase: "returned" }] }); });
       await act(async () => { await vi.waitFor(() => expect(header?.querySelector(".agent-status-line")?.getAttribute("data-state")).toBe("idle"), untilObserved); });
       expect(header?.querySelector(".agent-status-line")?.textContent).not.toBe("");
     } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); workspace.activeCenterKind = "work"; }
   });
   it.each([
-    ["waiting", { runs: [{ run_id: "parked", phase: "waiting", admitted_at: 1 }] }],
-    ["paused", { paused: true, runs: [{ run_id: "parked", phase: "waiting", admitted_at: 1 }] }],
+    ["waiting", { inferences: [{ inference_id: "parked", phase: "waiting", admitted_at: 1 }] }],
+    ["paused", { paused: true, inferences: [{ inference_id: "parked", phase: "waiting", admitted_at: 1 }] }],
   ] as const)("draws the same dot for a %s workspace in the chat header and the page header", async (state, recorded) => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const target = { connectionId: "remote", contextId: "work", runId: null };
+    const target = { connectionId: "remote", contextId: "work", inferenceId: null };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", title: "Perdura", responsible: null });
     client.setQueryData(queryKeys.contextDetail("remote", "work"), { context_id: "work", layer: "workspace", parent_context_id: "personal", title: "Ticker", instructions: "Tick", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 });
@@ -121,13 +121,13 @@ describe("connected personal product shell", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     workspace.activeCenterKind = "work";
     const previousTarget = workspace.selectedContextTarget;
-    workspace.selectedContextTarget = { connectionId: "remote", contextId: "named-work", runId: null };
+    workspace.selectedContextTarget = { connectionId: "remote", contextId: "named-work", inferenceId: null };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     const detail = { context_id: "named-work", layer: "workspace", parent_context_id: "personal", title: "Personal", instructions: "Keep the supplied title", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 };
     client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", title: "Perdura", responsible: null });
     client.setQueryData(queryKeys.contextDetail("remote", "named-work"), detail);
-    client.setQueryData(queryKeys.contextProgress("remote", "named-work"), { ...PROGRESS, runs: [] });
-    client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, runs: [] });
+    client.setQueryData(queryKeys.contextProgress("remote", "named-work"), { ...PROGRESS, inferences: [] });
+    client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, inferences: [] });
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
     const container = document.createElement("div");
@@ -154,7 +154,7 @@ describe("connected personal product shell", () => {
       expect(title()).toBe("Personal");
       await act(async () => { client.setQueryData(queryKeys.contextDetail("remote", "named-work"), { ...detail, title: " ", revision: 2 }); });
       await act(async () => { await vi.waitFor(() => expect(title()).toBe(detail.instructions), untilObserved); });
-      workspace.selectedContextTarget = { connectionId: "remote", contextId: "personal", runId: null };
+      workspace.selectedContextTarget = { connectionId: "remote", contextId: "personal", inferenceId: null };
       client.setQueryData(queryKeys.contextDetail("remote", "personal"), { ...detail, context_id: "personal", layer: "personal", parent_context_id: null, title: "Current title" });
       await act(async () => root.render(view()));
       expect(title()).toBe("Current title");
@@ -173,7 +173,7 @@ describe("connected personal product shell", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     const progressKey = queryKeys.contextProgress("remote", "personal");
     client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", responsible: null });
-    client.setQueryData(progressKey, { ...PROGRESS, runs: [{ run_id: "earlier", phase: "returned", admitted_at: 1 }] });
+    client.setQueryData(progressKey, { ...PROGRESS, inferences: [{ inference_id: "earlier", phase: "returned", admitted_at: 1 }] });
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
     const deliveries: { resolve: () => void; reject: (error: Error) => void }[] = [];
@@ -193,23 +193,23 @@ describe("connected personal product shell", () => {
       expect(await settled()).toBe("working");
       await act(async () => { deliveries[0]?.resolve(); });
       expect(await settled()).toBe("working");
-      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, runs: [{ run_id: "earlier", phase: "returned", admitted_at: 1 }] }); });
+      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, inferences: [{ inference_id: "earlier", phase: "returned", admitted_at: 1 }] }); });
       expect(await settled()).toBe("working");
-      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, runs: [{ run_id: "earlier", phase: "returned", admitted_at: 1 }, { run_id: "answer", phase: "returned", admitted_at: 2 }] }); });
+      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, inferences: [{ inference_id: "earlier", phase: "returned", admitted_at: 1 }, { inference_id: "answer", phase: "returned", admitted_at: 2 }] }); });
       expect(await settled()).toBe("idle");
       await act(async () => container.querySelector<HTMLButtonElement>("[data-send]")?.click());
       expect(await settled()).toBe("working");
       await act(async () => { deliveries[1]?.reject(new Error("refused")); });
       expect(await settled()).toBe("idle");
       // An earlier failure the progress still states is not what the new message started.
-      const failed = [{ run_id: "earlier", phase: "failed", admitted_at: 1, failure: "Refused", failure_cause: null }];
-      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, attention_run_id: "earlier", runs: failed }); });
+      const failed = [{ inference_id: "earlier", phase: "failed", admitted_at: 1, failure: "Refused", failure_cause: null }];
+      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, attention_inference_id: "earlier", inferences: failed }); });
       expect(await settled()).toBe("failed");
       await act(async () => container.querySelector<HTMLButtonElement>("[data-send]")?.click());
       await act(async () => { deliveries[2]?.resolve(); });
-      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, attention_run_id: "earlier", runs: [...failed] }); });
+      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, attention_inference_id: "earlier", inferences: [...failed] }); });
       expect(await settled()).toBe("working");
-      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, attention_run_id: "earlier", runs: [{ run_id: "retry", phase: "queued", admitted_at: 3 }, ...failed] }); });
+      await act(async () => { client.setQueryData(progressKey, { ...PROGRESS, attention_inference_id: "earlier", inferences: [{ inference_id: "retry", phase: "queued", admitted_at: 3 }, ...failed] }); });
       expect(await settled()).toBe("working");
     } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); workspace.activeCenterKind = "work"; }
   });
@@ -258,7 +258,7 @@ it("opens the chat column on an incoming Personal conversation beside the unchan
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", responsible: null });
   client.setQueryData(queryKeys.contextDirectory("remote"), { items: [] });
-  client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, runs: [] });
+  client.setQueryData(queryKeys.contextProgress("remote", "personal"), { ...PROGRESS, inferences: [] });
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
@@ -268,7 +268,7 @@ it("opens the chat column on an incoming Personal conversation beside the unchan
     await act(async () => container.querySelector<HTMLButtonElement>(".personal-product-navigation-toggle")?.click());
     expect(container.querySelector(".personal-product-navigation-toggle")?.getAttribute("aria-expanded")).toBe("true");
     const revision = workspace.navigationRevision;
-    shellIntent.request = { target: { connectionId: "remote", contextId: "personal", runId: null }, focus: { kind: "message", channelId: "operator", messageId: "incoming-exact-message" }, sequence: 20 };
+    shellIntent.request = { target: { connectionId: "remote", contextId: "personal", inferenceId: null }, focus: { kind: "message", channelId: "operator", messageId: "incoming-exact-message" }, sequence: 20 };
     await act(async () => root.render(view()));
     expect(workspace.navigationRevision).toBe(revision);
     expect(container.querySelector(".agent-panel .personal-agent-title")?.textContent).toBe(t("personal.personalAgent"));

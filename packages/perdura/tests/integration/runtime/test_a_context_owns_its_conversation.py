@@ -74,7 +74,7 @@ def _messages(payload: object) -> list[object]:
 async def _runs(host: LaneHost, context_id: str) -> dict[str, dict[str, object]]:
     page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
-    return {str(item["run_id"]): item for item in page.json()["items"]}
+    return {str(item["inference_id"]): item for item in page.json()["items"]}
 
 
 async def _context(host: LaneHost, context_id: str) -> dict[str, object]:

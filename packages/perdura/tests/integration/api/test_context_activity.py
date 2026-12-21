@@ -352,11 +352,11 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     step = next(row for row in rows if row["kind"] == "code_run")
     # The Step that returned ended the Run: the job finished, and says so.
     returned = [row for row in rows if row["kind"] == "inference_returned"]
-    assert [row["run_id"] for row in returned] == [step["run_id"]]
+    assert [row["inference_id"] for row in returned] == [step["inference_id"]]
     identities = {identity for row in changes for identity in row["work_item_ids"]}
     assert len(identities) == 1
     for row in changes:
-        assert row["execution"]["run_id"] == step["run_id"]
+        assert row["execution"]["inference_id"] == step["inference_id"]
         assert row["execution"]["code_run_id"] == step["code_run_id"]
         assert row["detail"]["message_id"] == row["message_id"]
         assert {
@@ -1051,7 +1051,7 @@ initial = await tracked.complete(
                     "normal_context_id": str(completed.context_id),
                     "stress_context_id": stress.json()["context_id"],
                     "personal_context_id": personal.json()["context_id"],
-                    "run_id": execution["run_id"],
+                    "inference_id": execution["inference_id"],
                     "work_item_ids": [
                         item["work_item_id"] for item in plan.json()["work_items"]
                     ],

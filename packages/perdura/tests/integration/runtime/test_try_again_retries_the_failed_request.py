@@ -120,7 +120,7 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             )
             progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
             assert progress.status_code == 200, progress.text
-            assert progress.json()["runs"][0]["failure_cause"] == (
+            assert progress.json()["inferences"][0]["failure_cause"] == (
                 "model_request_failed"
             )
             (failed_admission,) = failed.code_runs.admissions

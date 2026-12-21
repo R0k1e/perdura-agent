@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Query, Request
 from perdura.api.http.boundary import invoke_application, request_call_context
+from perdura.api.http.dashboard.inference_address import InferenceQueryAddress
 from perdura.api.http.deps import ApplicationServicesDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundaryCallContext, BoundarySourcePlane
@@ -16,7 +17,7 @@ from perdura.contracts.dashboard.inferences import (
     DashboardInferenceRequestView,
     DashboardInferenceTurnPage,
 )
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, MessageId
 
 router = APIRouter(
     prefix="/ui-api/v1/contexts/{context_id}", responses=APPLICATION_PROBLEM_RESPONSES
@@ -36,7 +37,7 @@ async def code_runs(
     request: Request,
     context_id: str,
     services: ApplicationServicesDep,
-    run_id: str | None = None,
+    inference_id: InferenceQueryAddress,
     after: int | None = Query(default=None, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> DashboardCodeRunPage:
@@ -47,7 +48,7 @@ async def code_runs(
         services.code_runs.list_code_runs(
             _call(request),
             ContextId(context_id),
-            run_id=None if run_id is None else RunId(run_id),
+            inference_id=inference_id,
             after=after,
             limit=limit,
         ),
@@ -102,14 +103,14 @@ async def namespace(
 
 
 @router.get(
-    "/inferences/{run_id}/turns",
+    "/inferences/{inference_id}/turns",
     response_model=DashboardInferenceTurnPage,
     operation_id="dashboard.inference_turns",
 )
 async def inference_turns(
     request: Request,
     context_id: str,
-    run_id: str,
+    inference_id: str,
     services: ApplicationServicesDep,
     after: int | None = Query(default=None, ge=0),
     limit: int = Query(default=50, ge=1, le=500),
@@ -119,7 +120,7 @@ async def inference_turns(
         services.code_runs.turns(
             _call(request),
             ContextId(context_id),
-            RunId(run_id),
+            InferenceAddress(inference_id),
             after=after,
             limit=limit,
         ),
@@ -127,14 +128,14 @@ async def inference_turns(
 
 
 @router.get(
-    "/inferences/{run_id}/requests",
+    "/inferences/{inference_id}/requests",
     response_model=DashboardInferenceRequestPage,
     operation_id="dashboard.inference_requests",
 )
 async def inference_requests(
     request: Request,
     context_id: str,
-    run_id: str,
+    inference_id: str,
     services: ApplicationServicesDep,
     before: str | None = None,
     limit: int = Query(default=50, ge=1, le=500),
@@ -146,7 +147,7 @@ async def inference_requests(
         services.code_runs.requests(
             _call(request),
             ContextId(context_id),
-            RunId(run_id),
+            InferenceAddress(inference_id),
             before=None if before is None else MessageId(before),
             limit=limit,
         ),
@@ -154,14 +155,14 @@ async def inference_requests(
 
 
 @router.get(
-    "/inferences/{run_id}/requests/{request_id}",
+    "/inferences/{inference_id}/requests/{request_id}",
     response_model=DashboardInferenceRequestView,
     operation_id="dashboard.inference_request",
 )
 async def inference_request(
     request: Request,
     context_id: str,
-    run_id: str,
+    inference_id: str,
     request_id: str,
     services: ApplicationServicesDep,
 ) -> DashboardInferenceRequestView:
@@ -170,6 +171,9 @@ async def inference_request(
     return await invoke_application(
         request,
         services.code_runs.request(
-            _call(request), ContextId(context_id), RunId(run_id), MessageId(request_id)
+            _call(request),
+            ContextId(context_id),
+            InferenceAddress(inference_id),
+            MessageId(request_id),
         ),
     )

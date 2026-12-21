@@ -21,11 +21,11 @@ vi.mock("./PendingDecision", () => ({ PendingDecision: ({ messageId, contextId, 
 
 afterEach(() => { vi.restoreAllMocks(); openCenter.mockClear(); });
 
-const failedInference = [recordedCodeRun({ context_id: "workspace", run_id: "failed", code_run_id: "first", number: 0 }), recordedCodeRun({ context_id: "workspace", run_id: "failed", code_run_id: "broken", number: 1, status: "failed" })];
-const target = { connectionId: "remote", contextId: "workspace", runId: null };
-const run = { context_id: "workspace", run_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
-const result = (id: string): DashboardContextResultViewOutput => ({ unseen: false, context_id: "worker", source_context_id: "worker", source_run_id: "execution", result_id: id, title: `Report ${id}`, resources: [{ resource_id: `${id}-body`, name: "findings.md", media_type: "text/markdown" }], primary_resource_id: `${id}-body`, work_item_id: "work", version: 1, committed_at: 1 });
-const progressOf = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "workspace", observed_at: 1, cursor: "cursor", continuation_conditions: [], waits_only_for_reply: false, runs: [run], work_items: [], pending_requests: [], plan_counts: null, attention_run_id: null, ...overrides });
+const failedInference = [recordedCodeRun({ context_id: "workspace", inference_id: "failed", code_run_id: "first", number: 0 }), recordedCodeRun({ context_id: "workspace", inference_id: "failed", code_run_id: "broken", number: 1, status: "failed" })];
+const target = { connectionId: "remote", contextId: "workspace", inferenceId: null };
+const run = { context_id: "workspace", inference_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
+const result = (id: string): DashboardContextResultViewOutput => ({ unseen: false, context_id: "worker", source_context_id: "worker", source_inference_id: "execution", result_id: id, title: `Report ${id}`, resources: [{ resource_id: `${id}-body`, name: "findings.md", media_type: "text/markdown" }], primary_resource_id: `${id}-body`, work_item_id: "work", version: 1, committed_at: 1 });
+const progressOf = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "workspace", observed_at: 1, cursor: "cursor", continuation_conditions: [], waits_only_for_reply: false, inferences: [run], work_items: [], pending_requests: [], plan_counts: null, attention_inference_id: null, ...overrides });
 
 const receiptSummary = { context_id: "workspace", cursor: "cursor", observed_at: 1, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, active_seconds: 1, waiting_on_person_seconds: 1, code_run_count: 1, request_count: 0, open_request_count: 0, input_tokens: 12, output_tokens: 8, cost: 0.02, cost_basis: "billed" as const };
 const row = (goal: string, outcome: DashboardReceiptRowOutput["outcome"], updated_at: number, extra: Partial<DashboardReceiptRowOutput> = {}): DashboardReceiptRowOutput => ({
@@ -40,7 +40,7 @@ async function render({ progress = progressOf(), rows = [] as DashboardReceiptRo
     if (init?.method === "POST" && path.endsWith(":retry")) { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", control_revision: 2, status: "working" }); }
     if (init?.method === "POST" || init?.method === "PATCH") { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", title: "W", instructions, revision: 2, title_source: "manual", message_id: "m", channel_id: "c" }); }
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "Conversation", members: [], created_at: 1, is_default: true }]);
-    if (path.endsWith("/code-runs")) return Response.json({ context_id: "workspace", run_id: "failed", total: 2, items: [...failedInference], next_after: null });
+    if (path.endsWith("/code-runs")) return Response.json({ context_id: "workspace", inference_id: "failed", total: 2, items: [...failedInference], next_after: null });
     if (path.endsWith("/events")) return Response.json([]);
     if (path.includes("/resources/")) return new Response("Recorded findings", { headers: { "Content-Type": "text/markdown" } });
     return Response.json({});
@@ -101,8 +101,8 @@ it("pages through pending responses and opens the selected request’s Work rece
 });
 
 it("states a failed job's cause, retries through the retry control and links to settings and the failed CodeRun", async () => {
-  const failed = { ...run, run_id: "failed", phase: "failed" as const, failure: "Run environment unavailable; stage=lifecycle reason=hatch_build.py:165", failure_cause: "environment_failed" as const };
-  const view = await render({ progress: progressOf({ runs: [run, { ...failed, admitted_at: 5 }] }), status: "failed" });
+  const failed = { ...run, inference_id: "failed", phase: "failed" as const, failure: "Run environment unavailable; stage=lifecycle reason=hatch_build.py:165", failure_cause: "environment_failed" as const };
+  const view = await render({ progress: progressOf({ inferences: [run, { ...failed, admitted_at: 5 }] }), status: "failed" });
   const card = view.container.querySelector(".workspace-overview-failure");
   expect(card?.querySelector(".run-failure-cause")).not.toBeNull();
   const diagnosticText = failed.failure;
@@ -111,15 +111,15 @@ it("states a failed job's cause, retries through the retry control and links to 
   await act(async () => settings?.click());
   expect(openCenter).toHaveBeenCalledWith("settings", "push", { settingsSection: "models" });
   await act(async () => codeRun?.click());
-  expect(view.navigate).toHaveBeenCalledWith({ ...target, runId: "failed" }, "records", { kind: "code_run", codeRunId: "broken" });
+  expect(view.navigate).toHaveBeenCalledWith({ ...target, inferenceId: "failed" }, "records", { kind: "code_run", codeRunId: "broken" });
   await act(async () => retry?.click());
   await vi.waitFor(() => expect(view.writes).toEqual([{ path: "/ui-api/v1/contexts/workspace:retry", body: { expected_revision: 1 } }]), untilObserved);
   await view.done();
 });
 
 it("quotes the Agent's own reason when it reported the failure, and offers no Try again", async () => {
-  const failed = { ...run, run_id: "failed", phase: "failed" as const, failure: "The export folder does not exist", failure_cause: "agent_reported" as const };
-  const view = await render({ progress: progressOf({ runs: [{ ...failed, admitted_at: 5 }] }), status: "failed" });
+  const failed = { ...run, inference_id: "failed", phase: "failed" as const, failure: "The export folder does not exist", failure_cause: "agent_reported" as const };
+  const view = await render({ progress: progressOf({ inferences: [{ ...failed, admitted_at: 5 }] }), status: "failed" });
   const card = view.container.querySelector(".workspace-overview-failure");
   expect(card?.querySelector(".run-failure-reason")?.textContent).toBe(failed.failure);
   expect([...(card?.querySelectorAll("button") ?? [])].some(button => button.textContent === t("personal.overview.tryAgain"))).toBe(false);
@@ -128,9 +128,9 @@ it("quotes the Agent's own reason when it reported the failure, and offers no Tr
 
 it("names a missing workspace folder as the cause, with putting it back and trying again as the remedy", async () => {
   const folder = "/srv/projects/folder-a";
-  const failed = { ...run, run_id: "failed", phase: "failed" as const, failure: "FileNotFoundError: The workspace folder is missing", failure_cause: "workspace_folder_missing" as const, admitted_at: 5 };
-  const owner: DashboardContextDirectoryItemViewOutput = { context_id: "workspace", parent_context_id: null, layer: "workspace", title: "W", instructions: "Write a report", lifecycle: "open", revision: 1, availability: "available", waits_only_for_reply: false, failed_run_count: 1, latest_run: failed };
-  const view = await render({ progress: progressOf({ runs: [failed], attention_run_id: "failed" }), status: "failed", directory: [owner], folder });
+  const failed = { ...run, inference_id: "failed", phase: "failed" as const, failure: "FileNotFoundError: The workspace folder is missing", failure_cause: "workspace_folder_missing" as const, admitted_at: 5 };
+  const owner: DashboardContextDirectoryItemViewOutput = { context_id: "workspace", parent_context_id: null, layer: "workspace", title: "W", instructions: "Write a report", lifecycle: "open", revision: 1, availability: "available", waits_only_for_reply: false, failed_inference_count: 1, latest_inference: failed };
+  const view = await render({ progress: progressOf({ inferences: [failed], attention_inference_id: "failed" }), status: "failed", directory: [owner], folder });
   await vi.waitFor(() => {
     const card = view.container.querySelector(".workspace-overview-failure");
     expect(card?.querySelector(".run-failure-cause")?.textContent).toBe(t("personal.runFailure.cause.workspace_folder_missing"));
@@ -148,7 +148,7 @@ it("names a missing workspace folder as the cause, with putting it back and tryi
 });
 
 it("offers a workspace with no job its description, whose Start is the instructions edit", async () => {
-  const view = await render({ progress: progressOf({ runs: [] }), instructions: "" });
+  const view = await render({ progress: progressOf({ inferences: [] }), instructions: "" });
   const form = view.container.querySelector<HTMLFormElement>(".workspace-overview-start form");
   const control = form?.querySelector("textarea");
   expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);

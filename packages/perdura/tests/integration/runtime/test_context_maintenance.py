@@ -661,9 +661,9 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     for msg in history.json()["messages"]
                     if msg["message_id"] == anchor
                 )
-                (delivery,) = original["run_inbox_deliveries"]
+                (delivery,) = original["inference_inbox_deliveries"]
                 assert delivery["phase"] == "consumed"
-                assert delivery["run_failed"] is False
+                assert delivery["inference_failed"] is False
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )

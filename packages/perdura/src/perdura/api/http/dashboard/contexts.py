@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 from perdura.api.http.boundary import invoke_application, request_call_context
+from perdura.api.http.dashboard.inference_address import InferenceQueryAddress
 from perdura.api.http.deps import ApplicationServicesDep, DashboardMutationContextDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
@@ -41,7 +42,12 @@ from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
     DashboardPersonalDelegationView,
 )
-from perdura.primitive.identities import ContextId, MessageId, RunId, WorkItemId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    WorkItemId,
+)
 
 router = APIRouter(prefix="/ui-api/v1", responses=APPLICATION_PROBLEM_RESPONSES)
 
@@ -332,7 +338,7 @@ async def dashboard_context_applications(
     request: Request,
     context_id: str,
     application: ApplicationServicesDep,
-    run_id: str | None = None,
+    inference_id: InferenceQueryAddress,
 ) -> DashboardContextApplicationListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
@@ -340,7 +346,7 @@ async def dashboard_context_applications(
         application.contexts.applications(
             call,
             ContextId(context_id),
-            RunId(run_id) if run_id is not None else None,
+            inference_id,
         ),
     )
 
@@ -348,25 +354,31 @@ async def dashboard_context_applications(
 @router.get(
     "/contexts/{context_id}/inferences", response_model=DashboardInferenceListView
 )
-async def dashboard_context_runs(
+async def dashboard_context_inferences(
     request: Request, context_id: str, application: ApplicationServicesDep
 ) -> DashboardInferenceListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.runs(call, ContextId(context_id))
+        request, application.contexts.inferences(call, ContextId(context_id))
     )
 
 
 @router.get(
-    "/contexts/{context_id}/inferences/{run_id}",
+    "/contexts/{context_id}/inferences/{inference_id}",
     response_model=DashboardInferenceDetailView,
 )
-async def dashboard_context_run(
-    request: Request, context_id: str, run_id: str, application: ApplicationServicesDep
+async def dashboard_context_inference(
+    request: Request,
+    context_id: str,
+    inference_id: str,
+    application: ApplicationServicesDep,
 ) -> DashboardInferenceDetailView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.run(call, ContextId(context_id), RunId(run_id))
+        request,
+        application.contexts.inference(
+            call, ContextId(context_id), InferenceAddress(inference_id)
+        ),
     )
 
 

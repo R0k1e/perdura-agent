@@ -42,10 +42,10 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import (
     CapabilityToken,
     ContextId,
+    InferenceAddress,
     PluginContentDigest,
     PluginName,
     PrincipalId,
-    RunId,
 )
 from pydantic import TypeAdapter
 from returns.result import Failure, Result, Success
@@ -117,7 +117,7 @@ class PluginPortRuntime(Protocol):
     def state(self) -> InstanceState: ...
 
     async def plugin_configuration(
-        self, context_id: ContextId, run_id: RunId | None
+        self, context_id: ContextId, inference_id: InferenceAddress | None
     ) -> ResolvedContext:
         """Read an available Context or its exact frozen Run configuration."""
         ...
@@ -129,7 +129,7 @@ class _ResolvedPluginPort:
     port: PluginPort
     provider: PluginPortProvider
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     data_dir: Path | None = None
 
 
@@ -254,7 +254,7 @@ class PluginPortUseCases:
             if binding is None:
                 raise LookupError("Plugin asset capability no longer exists")
             configuration = await self._runtime.plugin_configuration(
-                context_id, binding.run_id
+                context_id, binding.inference_id
             )
             self._require_activation(binding, self._runtime.state, configuration)
             matches = tuple(
@@ -395,10 +395,10 @@ class PluginPortUseCases:
                     binding,
                     application.binding.content_digest,
                 )
-            if binding.run_id is not None:
+            if binding.inference_id is not None:
                 configuration = await self._runtime.plugin_configuration(
                     binding.context_id,
-                    binding.run_id,
+                    binding.inference_id,
                 )
         registry = (
             self._registry
@@ -420,7 +420,7 @@ class PluginPortUseCases:
             port=port,
             provider=provider,
             context_id=binding.context_id,
-            run_id=binding.run_id,
+            inference_id=binding.inference_id,
             data_dir=(
                 None
                 if binding.context_id is None
@@ -464,7 +464,7 @@ class PluginPortUseCases:
             port=port,
             provider=provider,
             context_id=None,
-            run_id=None,
+            inference_id=None,
         )
 
     @staticmethod
@@ -520,7 +520,7 @@ async def _invoke_port(
         instance_key=resolved.instance_key,
         port_name=resolved.port.name,
         context_id=resolved.context_id,
-        run_id=resolved.run_id,
+        inference_id=resolved.inference_id,
         request=request,
         data_dir=resolved.data_dir,
     )
@@ -534,7 +534,7 @@ async def dispatch_context_plugin_port(
     *,
     instance_key: PluginInstanceKey,
     context_id: ContextId,
-    run_id: RunId | None,
+    inference_id: InferenceAddress | None,
     port_name: str,
     request: JsonObject,
     data_dir: Path,
@@ -546,7 +546,9 @@ async def dispatch_context_plugin_port(
     if port is None or provider is None:
         raise LookupError("Context Plugin port is unavailable")
     return await _invoke_port(
-        _ResolvedPluginPort(instance_key, port, provider, context_id, run_id, data_dir),
+        _ResolvedPluginPort(
+            instance_key, port, provider, context_id, inference_id, data_dir
+        ),
         request,
     )
 

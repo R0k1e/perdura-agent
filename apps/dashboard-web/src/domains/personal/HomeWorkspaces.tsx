@@ -122,7 +122,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
   const rows = workspaces.map(item => {
     const title = viewWorkspaceTitle(item);
     const current = facts.get(item.context_id);
-    const target = { connectionId, contextId: item.context_id, runId: null };
+    const target = { connectionId, contextId: item.context_id, inferenceId: null };
     const pending = requests.get(item) ?? [];
     const request = pending[0];
     // The state the workspace's header and sidebar state, so its block, filter count and dot follow it.

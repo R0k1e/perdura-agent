@@ -32,7 +32,7 @@ from perdura.kernel.execution.usage import (
     turn_spend_usages,
 )
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import RunId, WorkItemId
+from perdura.primitive.identities import InferenceAddress, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
 
@@ -77,7 +77,7 @@ class ReceiptCodeRunFact(BaseModel):
 
     code_run_id: str | None
     number: int
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     work_item_ids: tuple[WorkItemId, ...]
     started_at: float
     terminal_at: float | None
@@ -90,7 +90,7 @@ class ReceiptCodeRunFact(BaseModel):
         return cls._measured(
             code_run_id=str(step.step_id),
             number=step_number(state, step.seq),
-            run_id=step.run_id,
+            inference_id=InferenceAddress(str(step.run_id)),
             work_item_ids=step.work_item_ids,
             started_at=float(step.started_at),
             terminal_at=None if step.terminal_at is None else float(step.terminal_at),
@@ -120,7 +120,7 @@ class ReceiptCodeRunFact(BaseModel):
         return cls._measured(
             code_run_id=str(record.code_run_id),
             number=record.seq,
-            run_id=code_run_public_execution_id(record),
+            inference_id=code_run_public_execution_id(record),
             work_item_ids=served_work_item_ids(state, record),
             started_at=float(record.submitted_at if began is None else began),
             terminal_at=None if record.settled_at is None else float(record.settled_at),
@@ -138,7 +138,7 @@ class ReceiptCodeRunFact(BaseModel):
         return cls._measured(
             code_run_id=None,
             number=turn.seq,
-            run_id=inference_turn_public_id(turn),
+            inference_id=inference_turn_public_id(turn),
             work_item_ids=turn.work_item_ids,
             started_at=float(
                 turn.completed_at if turn.requested_at is None else turn.requested_at
@@ -154,7 +154,7 @@ class ReceiptCodeRunFact(BaseModel):
         *,
         code_run_id: str | None,
         number: int,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         work_item_ids: tuple[WorkItemId, ...],
         started_at: float,
         terminal_at: float | None,
@@ -169,7 +169,7 @@ class ReceiptCodeRunFact(BaseModel):
         return cls.model_construct(
             code_run_id=code_run_id,
             number=number,
-            run_id=run_id,
+            inference_id=inference_id,
             work_item_ids=work_item_ids,
             started_at=started_at,
             terminal_at=terminal_at,
