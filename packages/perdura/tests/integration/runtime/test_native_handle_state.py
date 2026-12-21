@@ -121,6 +121,16 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                     item.outcome is CodeRunOutcome.SUCCEEDED
                     for item in final.code_runs.settled
                 ), [(item.outcome, item.traceback) for item in final.code_runs.settled]
+                (result_read,) = (
+                    item
+                    for item in final.operations.operations
+                    if item.request.name == "operation.result.read"
+                )
+                assert result_read.outcome is OperationOutcome.SUCCEEDED
+                assert isinstance(result_read.request.arguments, dict)
+                assert result_read.request.arguments["operation_id"] == str(
+                    operation_id
+                )
                 unread = json.loads((workspace / "unread.json").read_text())
                 read = json.loads((workspace / "read.json").read_text())
                 for observation in (unread, read):
