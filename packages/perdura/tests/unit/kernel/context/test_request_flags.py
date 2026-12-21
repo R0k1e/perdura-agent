@@ -78,6 +78,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.messages import DELIVERY_SUCCEEDED
 from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import (
@@ -540,6 +541,17 @@ def test_a_posted_message_states_the_flags_of_the_code_that_sent_it() -> None:
         }
     )
     assert posted_flags(limited, sent) == limit.flags
+    delivery = _with_fact(
+        limited,
+        DELIVERY_SUCCEEDED,
+        {
+            "delivery_id": "delivery",
+            "message_id": str(sent.message_id),
+            "provider_receipt": {"receipt_id": "accepted"},
+            "circuit_breaker": {"provider": "feishu"},
+        },
+    )
+    assert _carried(delivery, "input") == limit.flags
 
 
 def _waking_inputs() -> frozenset[MessageName]:
