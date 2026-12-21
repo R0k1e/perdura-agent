@@ -23,6 +23,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.native_active_run import start_native_run
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
@@ -491,7 +492,6 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
     async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
         inference.hold_first_response()
         async with open_lane_host(store) as host:
@@ -500,8 +500,17 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while not inference.received_payloads:
                     await anyio.sleep(0.01)
+            runtime = host_server_state(host.app).services.runtime
+            queued = await runtime.snapshot(ContextId(context_id))
+            (run,) = queued.runs
+            assert run.phase is RunPhase.QUEUED
+            step_id = await start_native_run(
+                runtime, ContextId(context_id), run.invocation.run_id
+            )
+            seeded = await runtime.snapshot(ContextId(context_id))
+            active = seeded.active_step(run.invocation.run_id)
+            assert active is not None and active.step_id == step_id
         inference.release_first_response()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
