@@ -11,7 +11,10 @@ from perdura.abi.context_observation import (
     ContextWorkObservation,
 )
 from perdura.abi.execution.context_operations import ContextHostOperation
-from perdura.abi.execution.current_context import get_sandbox_ctx
+from perdura.abi.execution.current_context import (
+    get_sandbox_ctx,
+    get_sandbox_ctx_optional,
+)
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_transform import agent_visible_gist
@@ -25,6 +28,7 @@ from perdura.abi.tool.communication_message import (
     communication_message_handle,
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
+from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
@@ -190,7 +194,7 @@ class AgentHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
-        description="An Agent reference. state() reads a flat, Step-frozen dict: instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Each Step refreshes held Handles.",
+        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Native code reads the authorized Context snapshot. A retained Step reads its boundary snapshot.",
         resource_type="context",
         identity_fields=("context_id",),
         tier=HandleDisclosureTier.CHAIN,
@@ -342,6 +346,21 @@ class AgentHandle(BaseHandle):
             ),
         ),
     )
+
+    class state(BaseHandle.state):
+        async def __call__(self) -> JsonObject:
+            ctx = get_sandbox_ctx_optional()
+            if ctx is not None and ctx.run_id is None:
+                handle = self._handle
+                if not isinstance(handle, AgentHandle):
+                    raise TypeError("Agent state requires an AgentHandle")
+                current = ResolvedObject.model_validate(
+                    await ctx.sys_call(OBJECT_GET, {"object_id": handle.context_id})
+                )
+                if current.handle_type != AgentHandle.contract.handle_type:
+                    raise ValueError("Agent state resolved a different Handle type")
+                self._handle = AgentHandle.model_validate(current.fields)
+            return await super().__call__()
 
     class cancel(HandleTool):
         async def __call__(self) -> JsonObject:
