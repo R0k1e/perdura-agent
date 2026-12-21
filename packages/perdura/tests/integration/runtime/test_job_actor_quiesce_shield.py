@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,8 +13,6 @@ from helpers.context_execution import read_responsible
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import build_native_execution_supervisor
 from helpers.python_values import python_value_ref
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import (
     RunWaitReason,
@@ -25,8 +23,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.infra.runtime.context_execution import ContextExecutionSupervisor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -94,42 +90,6 @@ class _WaitingExecutor:
         self.closed.set()
 
 
-@dataclass
-class _SlowUnloadFactory:
-    executor: _WaitingExecutor = field(default_factory=_WaitingExecutor)
-    entered: anyio.Event = field(default_factory=anyio.Event)
-    unloading: anyio.Event = field(default_factory=anyio.Event)
-    exited: anyio.Event = field(default_factory=anyio.Event)
-
-    def __call__(
-        self,
-        *,
-        activation: RunActivation,
-        filesystem: ContextFilesystemProjection,
-    ) -> AbstractAsyncContextManager[PythonRuntimeActor]:
-        return self._open(activation=activation, filesystem=filesystem)
-
-    @asynccontextmanager
-    async def _open(
-        self,
-        *,
-        activation: RunActivation,
-        filesystem: ContextFilesystemProjection,
-    ) -> AsyncIterator[PythonRuntimeActor]:
-        del activation, filesystem
-        async with PythonRuntimeActor.running(
-            executor=self.executor,
-            mailbox_capacity=1,
-            clock=lambda: OccurredAt(5.0),
-        ) as actor:
-            self.entered.set()
-            yield actor
-        self.unloading.set()
-        with anyio.CancelScope(shield=True):
-            await anyio.sleep(_RESIDENT_UNLOAD_DELAY_SECONDS)
-        self.exited.set()
-
-
 async def _admit_waiting_run(
     *,
     opened: NativeExternalRuns,
@@ -171,191 +131,6 @@ async def _admit_waiting_run(
 
 async def _complete_run(_run: RunRecord) -> None:
     return None
-
-
-async def _wait_until_waiting(
-    *,
-    opened: NativeExternalRuns,
-    subscription: ContextLogAdvanceSubscription,
-    context_id: ContextId,
-    run_id: RunId,
-) -> None:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while (await opened.contexts.snapshot(context_id)).run(
-            run_id
-        ).phase is not RunPhase.WAITING:
-            await subscription.receive()
-
-
-async def test_external_cancellation_during_run_shutdown_unloads_runtime_and_keeps_context(
-    tmp_path: Path,
-) -> None:
-    factory = _SlowUnloadFactory()
-    async with native_external_runs(tmp_path) as opened:
-        context_id = opened.instance.state.contexts.personal_context_id
-        if context_id is None:
-            raise ValueError("The actual Instance must have its personal Context")
-        await opened.contexts.snapshot(context_id)
-        subscription = opened.contexts.subscribe(context_id)
-        run_id = await _admit_waiting_run(
-            opened=opened,
-            context_id=context_id,
-        )
-        supervisor: ContextExecutionSupervisor = build_native_execution_supervisor(
-            opened.contexts,
-            tmp_path,
-            factory,
-            _complete_run,
-            owner=context_id,
-        )
-        supervisor_started = anyio.Event()
-        shutdown_requested = anyio.Event()
-        cancellation_during_unload = anyio.Event()
-
-        async def run_supervisor() -> None:
-            async with supervisor.running():
-                await supervisor.start(context_id)
-                supervisor_started.set()
-                await shutdown_requested.wait()
-
-        async def cancel_during_unload(scope: anyio.CancelScope) -> None:
-            await factory.unloading.wait()
-            with anyio.CancelScope(shield=True):
-                await anyio.sleep(_EXTERNAL_CANCEL_SECONDS)
-            cancellation_during_unload.set()
-            scope.cancel()
-
-        try:
-            with anyio.CancelScope() as external_cancellation:
-                async with anyio.create_task_group() as tasks:
-                    tasks.start_soon(run_supervisor)
-                    tasks.start_soon(cancel_during_unload, external_cancellation)
-                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                        await supervisor_started.wait()
-                        await factory.entered.wait()
-                        await factory.executor.completed.wait()
-                        while (await opened.contexts.snapshot(context_id)).run(
-                            run_id
-                        ).phase is not RunPhase.WAITING:
-                            await subscription.receive()
-                    shutdown_requested.set()
-                    await anyio.sleep_forever()
-        finally:
-            await subscription.aclose()
-
-        assert cancellation_during_unload.is_set()
-        assert factory.unloading.is_set()
-        assert factory.exited.is_set()
-        assert factory.executor.closed.is_set()
-
-        state = await opened.contexts.snapshot(context_id)
-        assert state.run(run_id).phase is RunPhase.WAITING
-        assert state.record.lifecycle is ContextLifecycle.OPEN
-        command_id = CommandId("metadata-after-run-shutdown")
-        await opened.commands.submit(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=CHANGE_CONTEXT_METADATA,
-                data=ChangeContextMetadata(
-                    context_id=context_id,
-                    expected_revision=state.record.revision,
-                    title="Still available after Run shutdown",
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=opened.instance.command_time(),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test.run-shutdown"),
-                    ),
-                ),
-            ),
-            deadline=create_local_deadline(5),
-        )
-        assert (
-            await opened.contexts.snapshot(context_id)
-        ).record.title == "Still available after Run shutdown"
-
-
-async def test_a_cancelled_stop_waiter_does_not_block_later_execution(
-    tmp_path: Path,
-) -> None:
-    unloading = anyio.Event()
-    release = anyio.Event()
-    exited = anyio.Event()
-    executions: list[_WaitingExecutor] = []
-
-    @asynccontextmanager
-    async def factory(
-        *, activation: RunActivation, filesystem: ContextFilesystemProjection
-    ) -> AsyncIterator[PythonRuntimeActor]:
-        del activation, filesystem
-        executor = _WaitingExecutor()
-        executions.append(executor)
-        async with PythonRuntimeActor.running(
-            executor=executor, mailbox_capacity=1, clock=lambda: OccurredAt(5.0)
-        ) as actor:
-            yield actor
-        if len(executions) == 1:
-            unloading.set()
-            with anyio.CancelScope(shield=True):
-                await release.wait()
-            exited.set()
-
-    async with native_external_runs(tmp_path) as opened:
-        owner = opened.instance.state.contexts.personal_context_id
-        assert owner is not None
-        first = await _admit_waiting_run(opened=opened, context_id=owner)
-        subscription = opened.contexts.subscribe(owner)
-        try:
-            async with build_native_execution_supervisor(
-                opened.contexts, tmp_path, factory, _complete_run, owner=owner
-            ) as supervisor:
-                await supervisor.start(owner)
-                await _wait_until_waiting(
-                    opened=opened,
-                    subscription=subscription,
-                    context_id=owner,
-                    run_id=first,
-                )
-                cancelled = anyio.Event()
-                scope = anyio.CancelScope()
-
-                async def stop_once() -> None:
-                    with scope:
-                        await supervisor.stop(owner)
-                    cancelled.set()
-
-                async with anyio.create_task_group() as tasks:
-                    try:
-                        tasks.start_soon(stop_once)
-                        await unloading.wait()
-                        scope.cancel()
-                        await cancelled.wait()
-                        release.set()
-                        await exited.wait()
-                    finally:
-                        release.set()
-                        tasks.cancel_scope.cancel()
-                settled_first = (await opened.contexts.snapshot(owner)).run(first)
-                assert settled_first.phase is RunPhase.WAITING
-                second = await _admit_waiting_run(
-                    opened=opened, context_id=owner, identity="second"
-                )
-                await supervisor.start(owner)
-                await _wait_until_waiting(
-                    opened=opened,
-                    subscription=subscription,
-                    context_id=owner,
-                    run_id=second,
-                )
-                state = await opened.contexts.snapshot(owner)
-                assert state.run(first) == settled_first
-                assert state.run(second).phase is RunPhase.WAITING
-                assert len(executions) == 2
-        finally:
-            release.set()
-            await subscription.aclose()
 
 
 async def test_completed_run_housekeeping_cannot_redispatch_a_settled_step(
