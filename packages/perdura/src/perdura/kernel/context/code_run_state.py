@@ -7,10 +7,10 @@ not a queue, and a CodeRun never waits for another one to finish.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, NewType
+from typing import TYPE_CHECKING, Annotated, NewType, Self
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
@@ -36,6 +36,7 @@ from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
@@ -723,7 +724,7 @@ class CodeRunState(BaseModel):
             self, lambda: {item.origin.run_id: item for item in self.admissions}
         ).get(run_id)
 
-    def active_inference(self) -> InferenceAdmission | None:
+    def _build_active_inference_index(self) -> tuple[InferenceAdmission, ...]:
         active = tuple(
             item
             for item in self.admissions
@@ -732,27 +733,61 @@ class CodeRunState(BaseModel):
         )
         if len(active) > 1:
             raise ValueError("A Context owns at most one active Inference")
+        return active
+
+    def active_inference(self) -> InferenceAdmission | None:
+        active = _ACTIVE_INFERENCE.of(self, self._build_active_inference_index)
         return active[0] if active else None
+
+    def model_copy(
+        self, *, update: Mapping[str, object] | None = None, deep: bool = False
+    ) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        if not deep and copied.admissions is self.admissions:
+            held = _ACTIVE_INFERENCE.held(self)
+            if held is not None:
+                copied._remember_active(held)
+        return copied
+
+    def _remember_active(self, active: tuple[InferenceAdmission, ...]) -> Self:
+        remember_carried(
+            _ACTIVE_INFERENCE,
+            self,
+            active,
+            rebuilt=self._build_active_inference_index,
+            name="native Inference lifecycle",
+        )
+        return self
+
+    def with_inference_admission(self, admission: InferenceAdmission) -> CodeRunState:
+        active = self.active_inference()
+        if (
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+        ):
+            if active is not None:
+                raise ValueError("A Context already has an active Inference")
+            active = admission
+        return self.model_copy(
+            update={"admissions": (*self.admissions, admission)}
+        )._remember_active(() if active is None else (active,))
 
     def with_inference_lifecycle(
         self, inference_id: OperationId, lifecycle: InferenceLifecycle
     ) -> CodeRunState:
-        current = self.inference_admission(inference_id)
-        if (
-            current is None
-            or current.lifecycle is None
-            or current.lifecycle.phase is not InferencePhase.QUEUED
-        ):
+        current = self.active_inference()
+        if current is None or current.origin.operation_id != inference_id:
             raise ValueError("Inference settlement requires its active admission")
-        return self.model_copy(
+        replacement = current.model_copy(update={"lifecycle": lifecycle})
+        copied = self.model_copy(
             update={
                 "admissions": tuple(
-                    item.model_copy(update={"lifecycle": lifecycle})
-                    if item.origin.operation_id == inference_id
-                    else item
-                    for item in self.admissions
+                    replacement if item is current else item for item in self.admissions
                 )
             }
+        )
+        return copied._remember_active(
+            (replacement,) if lifecycle.phase is InferencePhase.QUEUED else ()
         )
 
     def with_inference_skills(
@@ -766,13 +801,13 @@ class CodeRunState(BaseModel):
                 "Skill mutation requires the latest exact Inference admission"
             )
         current = self.admissions[-1]
-        return self.model_copy(
-            update={
-                "admissions": (
-                    *self.admissions[:-1],
-                    current.model_copy(update={"current_execution_skills": pins}),
-                )
-            }
+        replacement = current.model_copy(update={"current_execution_skills": pins})
+        active = self.active_inference()
+        copied = self.model_copy(
+            update={"admissions": (*self.admissions[:-1], replacement)}
+        )
+        return copied._remember_active(
+            () if active is None else (replacement if active is current else active,)
         )
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
@@ -858,6 +893,9 @@ _TURNS: DerivedIndex[CodeRunState, dict[MessageId, InferenceTurnRecord]] = (
     DerivedIndex()
 )
 _RUN_TURNS: DerivedIndex[CodeRunState, dict[RunId, tuple[InferenceTurnRecord, ...]]] = (
+    DerivedIndex()
+)
+_ACTIVE_INFERENCE: DerivedIndex[CodeRunState, tuple[InferenceAdmission, ...]] = (
     DerivedIndex()
 )
 _ADMISSIONS: DerivedIndex[CodeRunState, dict[OperationId, InferenceAdmission]] = (

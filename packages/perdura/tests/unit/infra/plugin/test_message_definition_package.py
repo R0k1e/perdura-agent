@@ -43,6 +43,12 @@ from perdura.infra.plugin.message_definition_package import (
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.code_run_state import InferenceLifecycle, InferencePhase
+from perdura.kernel.context.inference_admission import (
+    InferenceAdmitted,
+    inference_admission_message_definition,
+    native_admission_fact,
+)
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -58,6 +64,9 @@ from perdura.kernel.instance.plugin_messages import (
 from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
+)
+from perdura.kernel.messaging.definition_publication import (
+    prepare_definition_publications,
 )
 from perdura.kernel.messaging.definition_publication_names import (
     INSTANCE_PLUGIN_BOUND,
@@ -550,8 +559,9 @@ async def test_loader_accepts_skill_package_without_message_entrypoint() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("native", (False, True))
 async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_local_binding(
-    tmp_path: Path,
+    tmp_path: Path, native: bool
 ) -> None:
     manifest = _manifest()
     package = _package(manifest)
@@ -592,6 +602,7 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
         layer=AgentRole.WORKSPACE,
         title="Child",
         instructions="",
+        opened_message_id=MessageId("child-opened"),
     )
     state = bind_responsible(
         ContextState(
@@ -627,6 +638,20 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
         ),
         data=RunAdmitted(run=admitted),
     )
+    if native:
+        message = native_admission_fact(
+            state,
+            invocation=admitted.invocation.model_copy(
+                update={"wake_message_id": child.opened_message_id}
+            ),
+            configuration=configuration,
+            model_id="fake-model",
+            endpoint_id=endpoint_id,
+            skills=(),
+            message_id=message.meta.id,
+            occurred_at=message.meta.at,
+            source=message.meta.source,
+        )
     loader = PinnedPluginMessageDefinitionPublicationLoader(
         ResourcePluginPackageReader(
             state_selector=_instance_resources,
@@ -640,8 +665,40 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
     bootstrap = MessageDefinitionRegistry()
     bootstrap.close()
     definitions, installer = compose_effective_message_definition_registry(bootstrap)
-    publication = await loader.load(message, state)
-    installer.validate(publication)
+    (publication,) = await prepare_definition_publications(
+        (message,), state, loader, installer
+    )
     installer.install(committed_position=LogPosition(1), publication=publication)
     assert definitions.resolve_current(_MESSAGE_NAME).scope is MessageScope.CONTEXT
     assert state.record.declarations.plugin_bindings == ()
+
+    if native:
+        assert isinstance(message.data, InferenceAdmitted)
+        bad = message.model_copy(
+            update={"data": message.data.model_copy(update={"configuration": None})}
+        )
+        with pytest.raises(
+            PluginDefinitionPackageError, match="exact admitted configuration"
+        ):
+            await prepare_definition_publications((bad,), state, loader, installer)
+        projected = inference_admission_message_definition().reducer(state, message)
+        assert isinstance(projected, ContextState)
+        assert not projected.runs
+        active = projected.code_runs.active_inference()
+        assert active is not None
+        assert tuple(
+            item.name for item in (await loader.load_current(projected)).definitions
+        ) == (_MESSAGE_NAME,)
+        settled = projected.model_copy(
+            update={
+                "code_runs": projected.code_runs.with_inference_lifecycle(
+                    active.origin.operation_id,
+                    InferenceLifecycle(
+                        phase=InferencePhase.SUCCEEDED,
+                        terminal_message_id=MessageId("terminal"),
+                        settled_at=OccurredAt(4),
+                    ),
+                )
+            }
+        )
+        assert (await loader.load_current(settled)).definitions == ()

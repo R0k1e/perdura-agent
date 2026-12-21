@@ -27,6 +27,7 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
+from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMITTED
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.failure import RunFailure
@@ -45,7 +46,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict
 
-INFERENCE_ADMITTED = parse_message_name("inference.admitted")
 INFERENCE_TERMINATED = parse_message_name("inference.terminated")
 TERMINATE_INFERENCE = CommandName("inference.terminate")
 
@@ -464,19 +464,9 @@ def project_inference_admission(
             if position is None
             else retained_lifecycle(state.runs[position])
         )
-    if (
-        lifecycle is not None
-        and lifecycle.phase is InferencePhase.QUEUED
-        and code.active_inference() is not None
-    ):
-        raise ValueError("A Context already has an active Inference")
     projected = admission.model_copy(update={"lifecycle": lifecycle})
     return state.model_copy(
-        update={
-            "code_runs": code.model_copy(
-                update={"admissions": (*code.admissions, projected)}
-            )
-        }
+        update={"code_runs": code.with_inference_admission(projected)}
     )
 
 

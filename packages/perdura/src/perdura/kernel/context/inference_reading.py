@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunRecord
@@ -43,6 +44,26 @@ def historical_open_runs(state: ContextState) -> tuple[RunRecord, ...]:
         )
         is None
         or admission.lifecycle is None
+    )
+
+
+def active_execution_configurations(
+    state: ContextState,
+) -> tuple[tuple[RunId, ResolvedContext], ...]:
+    """Read each exact configuration that current execution still owns."""
+    legacy = tuple(
+        (run.invocation.run_id, run.configuration)
+        for run in historical_open_runs(state)
+    )
+    active = state.code_runs.active_inference()
+    if active is None:
+        return legacy
+    return (
+        *legacy,
+        (
+            active.origin.run_id,
+            state.inference_configuration(active.configuration_ref.sha256),
+        ),
     )
 
 

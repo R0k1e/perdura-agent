@@ -844,3 +844,42 @@ def test_native_subscription_code_messages_carry_the_subscription_flags() -> Non
     state = _with_messages(state, sent, reply)
     assert posted_flags(state, sent) == narrow
     assert _carried(state, "input") == narrow
+
+
+def test_active_inference_index_carries_exact_authority_between_state_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PERDURA_CROSS_CHECK_INCREMENTAL_STATE", "1")
+    narrow, wide = _native_state().code_runs.admissions
+    queued = narrow.model_copy(update={"lifecycle": InferenceLifecycle()})
+    queue = CodeRunState().with_inference_admission(queued)
+    assert queue.active_inference() is queued
+    carried = queue.model_copy()
+    assert carried.active_inference() is queued
+    updated = carried.with_inference_skills(queued.origin.operation_id, ())
+    active = updated.active_inference()
+    assert active is not None and active.current_execution_skills == ()
+    assert active.origin == queued.origin
+    with_retained = updated.with_inference_admission(wide)
+    assert with_retained.active_inference() is active
+
+    # A cold reader validates the same persisted evidence, including a retained
+    # historical admission supplied after the active one during upgrade.
+    reopened = CodeRunState.model_validate(with_retained.model_dump())
+    assert reopened.active_inference() == active
+    terminal = narrow.lifecycle
+    assert terminal is not None
+    settled = with_retained.with_inference_lifecycle(
+        queued.origin.operation_id, terminal
+    )
+    assert settled.active_inference() is None
+    assert settled.admissions[-1] is wide
+    assert settled.admissions[0].lifecycle == terminal
+    assert with_retained.active_inference() is active
+
+    duplicate = wide.model_copy(update={"lifecycle": InferenceLifecycle()})
+    with pytest.raises(ValueError, match="active Inference"):
+        updated.with_inference_admission(duplicate)
+    damaged = CodeRunState(admissions=(queued, duplicate))
+    with pytest.raises(ValueError, match="active Inference"):
+        damaged.active_inference()

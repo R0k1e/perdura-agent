@@ -22,6 +22,7 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.notice.message_visibility import MessageVisibility
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
+    INFERENCE_ADMITTED,
     INSTANCE_PLUGIN_BOUND,
     RUN_ADMITTED,
 )
@@ -370,14 +371,18 @@ class _CommittedMessageDefinitionInstaller:
             ) from error
 
     def _publication_scope(self, message: Message) -> MessageScope:
-        if message.meta.name in {CONTEXT_PLUGIN_BOUND, RUN_ADMITTED}:
+        if message.meta.name in {
+            CONTEXT_PLUGIN_BOUND,
+            INFERENCE_ADMITTED,
+            RUN_ADMITTED,
+        }:
             return MessageScope.CONTEXT
         if message.meta.name == INSTANCE_PLUGIN_BOUND:
             return MessageScope.INSTANCE
         raise DefinitionInstallationError(
             "CommittedMessageDefinitionInstaller.install: validated capability "
             "must carry instance.plugin_bound, context.plugin_bound, or "
-            "run.admitted; "
+            "inference.admitted or run.admitted; "
             f"message_id={message.meta.id!r} name={message.meta.name!r}"
         )
 

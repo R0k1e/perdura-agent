@@ -32,7 +32,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStillRunning,
     InferenceContextFull,
-    InferencePhase,
 )
 from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
@@ -170,6 +169,7 @@ def _unnamed_sources(state: ContextState) -> _Sources:
     Its work may be any that has not ended, or the latest.
     """
 
+    active = state.code_runs.active_inference()
     return (
         _OWN,
         *dict.fromkeys(
@@ -178,12 +178,7 @@ def _unnamed_sources(state: ContextState) -> _Sources:
                 *(run.invocation.run_id for run in state.runs[-1:]),
                 *(run.invocation.run_id for run in state.open_runs()),
                 *(item.origin.run_id for item in state.code_runs.admissions[-1:]),
-                *(
-                    item.origin.run_id
-                    for item in state.code_runs.admissions
-                    if item.lifecycle is not None
-                    and item.lifecycle.phase is InferencePhase.QUEUED
-                ),
+                *(() if active is None else (active.origin.run_id,)),
                 *(
                     source
                     for claim in state.code_runs.running

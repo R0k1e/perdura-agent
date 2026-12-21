@@ -90,6 +90,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginSkillReference,
 )
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.inference_reading import active_execution_configurations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
@@ -104,7 +105,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -1103,20 +1103,18 @@ async def _binding_references(
                     context_id=state.record.context_id,
                 )
             )
-        for run in state.runs:
-            if run.phase in SETTLED_RUN_PHASES:
-                continue
+        for execution_id, configuration in active_execution_configurations(state):
             if any(
                 plugin.name == name
                 and plugin.binding is not None
                 and plugin.binding.version == version
                 and plugin.binding.content_digest == content_digest
-                for plugin in run.configuration.plugins
+                for plugin in configuration.plugins
             ):
                 run_references.append(
                     PluginRunReference(
                         context_id=state.record.context_id,
-                        run_id=run.invocation.run_id,
+                        run_id=execution_id,
                     )
                 )
     return tuple(references), tuple(run_references)
