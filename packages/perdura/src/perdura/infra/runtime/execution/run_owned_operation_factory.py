@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
 from perdura.abi.execution.sandbox import SandboxProfile
@@ -32,9 +31,6 @@ from perdura.infra.runtime.execution.context_network_admission import (
 )
 from perdura.infra.runtime.execution.live_step_context import RunOwnedOperationBuilder
 from perdura.infra.runtime.execution.run_communication_operations import RunIMAdmission
-from perdura.infra.runtime.execution.run_event_operations import (
-    WebhookNetworkAdmission,
-)
 from perdura.infra.runtime.execution.run_interaction_operations import (
     InteractionSupportPort,
 )
@@ -46,9 +42,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOperationServices,
     RunOwnedOperationExecutor,
     SubmissionFileReader,
-)
-from perdura.infra.runtime.execution.run_webhook_network import (
-    RunWebhookNetworkAdmission,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import InstanceState
@@ -74,13 +67,6 @@ class RunOperationFactoryContexts(
 
 def _never_open() -> bool:
     return False
-
-
-class _NoCodeRunWebhook:
-    """Code has no webhook address of its own to admit here."""
-
-    async def admit_held(self, public_base_url: str, *, reason: str) -> None:
-        raise PermissionError("A webhook address requires its originating Step")
 
 
 class CodeRunIMAdmission:
@@ -121,7 +107,6 @@ class CodeRunOperations:
             live_permissions=factory.live_permissions_factory.for_code_run(
                 self.context_id, self.security
             ),
-            webhook_network=_NoCodeRunWebhook(),
         )
 
 
@@ -223,11 +208,6 @@ class NativeRunOwnedOperationBuilderFactory:
             deadline: LocalDeadline,
             mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
         ) -> RunOwnedOperationPort:
-            caller = ContextCaller(
-                context_id=invocation.context_id,
-                run_id=invocation.run_id,
-                operation_id=operation_id,
-            )
             return self.executor(
                 context_id=invocation.context_id,
                 run_id=invocation.run_id,
@@ -240,24 +220,6 @@ class NativeRunOwnedOperationBuilderFactory:
                 user_timezone=activation.settings.user_timezone,
                 live_permissions=live_permissions,
                 mailbox_handle_bindings=mailbox_handle_bindings,
-                webhook_network=RunWebhookNetworkAdmission(
-                    caller=caller,
-                    step_id=step_id,
-                    activation=activation,
-                    access=self.access,
-                    coordinator=self.coordinator,
-                    network_admission=self.network_admission(
-                        activation=activation,
-                        filesystem=filesystem_projection,
-                        operation_origin=OperationCommunicationOrigin(
-                            context_id=invocation.context_id,
-                            run_id=invocation.run_id,
-                            step_id=step_id,
-                            operation_id=operation_id,
-                            goal_epoch=activation.run.permission_goal_epoch,
-                        ),
-                    ),
-                ),
             )
 
         return build
@@ -275,7 +237,6 @@ class NativeRunOwnedOperationBuilderFactory:
         sandbox_profile: SandboxProfile,
         user_timezone: str | None,
         live_permissions: LivePermissionResolver,
-        webhook_network: WebhookNetworkAdmission,
         mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
     ) -> RunOwnedOperationExecutor:
         """The one executor of a recorded call, whichever origin made it."""
@@ -309,7 +270,6 @@ class NativeRunOwnedOperationBuilderFactory:
                 im_admission=self.im_admission,
                 instance_state=self.instance_state,
                 settings=self.settings,
-                webhook_network=webhook_network,
                 public_base_url=self.public_base_url,
                 endpoint_limit=self.endpoint_limit,
                 deliveries_per_minute=self.deliveries_per_minute,
