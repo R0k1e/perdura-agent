@@ -35,8 +35,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 _REPORT = "report.json"
-_OPENING = r"{\"opening\": {\"message_id\""
 _CHILD_ACTIVATION = "Observe the child directories now."
+_CHILD_OPENING = r"\nLook at the folder\n\n[Work history]\n(empty)\n[Tail]\n(empty)"
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -152,7 +152,7 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (turns[1], turns[5]) if native_execution() else turns,
+        (turns[0], turns[1], turns[4], turns[5]) if native_execution() else turns,
     ) as inference:
         if native_execution():
             text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
@@ -162,9 +162,10 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                     turns[2].summary, turns[2].code + return_expression()
                 ),
             )
-            inference.answer_when(_OPENING, turns[0])
-            inference.answer_when(_OPENING, "Ready to observe the shared folder.")
-            inference.answer_when(_OPENING, turns[4])
+            # The two Workspaces ask serially; the child asks concurrently.
+            # Its distinct initial standing instructions and empty Tail name
+            # the opening, unlike a prior opening retained in a tool result.
+            inference.answer_when(_CHILD_OPENING, "Ready to observe the shared folder.")
         async with open_lane_host(store_root) as host:
             await permitted_personal_context(host)
             first_id = await _create(host, "folder-first", folder)
