@@ -22,9 +22,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionId
-from perdura.bootstrap import context_background_services
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityEventFired,
     DashboardWorkActivityPage,
@@ -37,12 +35,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.runtime import event_source_binding
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.infra.runtime.event_source_binding import (
-    DataPlaneDeclarationsPort,
-    EventSourceBindingRuntime,
-    EventSourceBindingRuntimePort,
-)
-from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
@@ -50,7 +42,6 @@ from perdura.infra.runtime.native_notification import (
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
@@ -881,25 +872,6 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
             assert activity.root.execution.owner_context_id == context_id.root
 
 
-def _omit_resident_content_watches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Inject empty declarations so these cases isolate Agent file sources."""
-
-    async def empty(_run: RunRecord) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-        return ()
-
-    def bind(
-        *,
-        runtime: EventSourceBindingRuntimePort,
-        declarations: DataPlaneDeclarationsPort,
-        file_sources: FileWatchAuthority,
-    ) -> EventSourceBindingRuntime:
-        return EventSourceBindingRuntime(
-            runtime=runtime, declarations=empty, file_sources=file_sources
-        )
-
-    monkeypatch.setattr(context_background_services, "EventSourceBindingRuntime", bind)
-
-
 @pytest.mark.anyio
 async def test_a_context_with_no_file_subscription_asks_for_no_watcher(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -908,7 +880,6 @@ async def test_a_context_with_no_file_subscription_asks_for_no_watcher(
         def __init__(self, _roots: object) -> None:
             raise AssertionError("no file Event source asked for an OS watcher")
 
-    _omit_resident_content_watches(monkeypatch)
     monkeypatch.setattr(
         event_source_binding, "NativeNotifications", UnexpectedNotifications
     )
@@ -946,7 +917,6 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
             )
         return granted(roots)
 
-    _omit_resident_content_watches(monkeypatch)
     monkeypatch.setattr(
         event_source_binding, "NativeNotifications", quota_limited_notifications
     )

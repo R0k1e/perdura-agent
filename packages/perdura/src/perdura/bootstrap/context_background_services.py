@@ -6,7 +6,6 @@ from collections.abc import Callable
 
 from anyio import to_thread
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.module_reference import package_module_reference
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.communication_catch_up import CommunicationCatchUp
@@ -62,7 +61,6 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OccurredAt, OperationId, PluginName
 
 
@@ -80,14 +78,6 @@ def compose_context_observers(
     observer_quarantine: ObserverQuarantine,
     owns_live_operation: Callable[[OperationId], bool],
 ) -> ContextObserverSupervisor:
-    async def no_default_instruction_declarations(
-        run: RunRecord,
-    ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-        # Inferences read resident instructions when they ask; they do not
-        # register default instruction watches.
-        del run
-        return ()
-
     context_observers = ContextObserverSupervisor(
         diagnostics=runtime_diagnostic_sink,
         cleanup_timeout_seconds=shutdown_deadline,
@@ -105,7 +95,6 @@ def compose_context_observers(
         ),
         source_bindings=EventSourceBindingRuntime(
             runtime=plugin_library_runtime,
-            declarations=no_default_instruction_declarations,
             file_sources=execution_authorities.file_sources,
         ),
     )
