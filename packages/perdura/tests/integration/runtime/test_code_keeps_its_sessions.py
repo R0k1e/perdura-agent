@@ -232,6 +232,35 @@ async def test_a_shell_session_serves_the_next_code(
         assert used.value_excerpt == "True"
 
 
+async def test_a_dropped_session_closes_while_a_referenced_session_stays_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _conversation(tmp_path, monkeypatch) as conversation:
+        before = _session_shells()
+        kept = await conversation.run(
+            "keep-a-shell", "kept = await shell.new_session()\nTrue"
+        )
+        assert kept.outcome is CodeRunOutcome.SUCCEEDED, kept.traceback
+        kept_processes = _session_shells() - before
+        assert len(kept_processes) == 1
+        dropped = await conversation.run(
+            "open-another-shell", "dropped = await shell.new_session()\nTrue"
+        )
+        assert dropped.outcome is CodeRunOutcome.SUCCEEDED, dropped.traceback
+        dropped_processes = _session_shells() - before - kept_processes
+        assert len(dropped_processes) == 1
+
+        released = await conversation.run("drop-the-shell", "del dropped\nTrue")
+        assert released.outcome is CodeRunOutcome.SUCCEEDED, released.traceback
+        assert await _still_running(dropped_processes) == []
+        used = await conversation.run(
+            "use-kept-shell", "str(await kept.spawn(['echo', 'still-open']))"
+        )
+        assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
+        assert used.value_excerpt is not None
+        assert "still-open" in used.value_excerpt
+
+
 async def test_an_idle_shell_session_is_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
