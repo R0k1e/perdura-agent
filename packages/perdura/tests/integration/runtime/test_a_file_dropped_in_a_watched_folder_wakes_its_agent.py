@@ -304,6 +304,11 @@ async def test_a_native_file_watch_wakes_the_idle_workspace(
                 ),
                 what="the file Event to wake the native workspace",
             )
+            await inference.await_script_consumed()
+            event_prompt = str(inference.received_payloads[-1]["messages"])
+            expected_path = "sales.csv" if change == "created" else "report.csv"
+            assert expected_path in event_prompt
+            assert change in event_prompt
             after = _watch(fired)
             assert after is not None and after[0] == before[0]
             assert after[1] == 1
