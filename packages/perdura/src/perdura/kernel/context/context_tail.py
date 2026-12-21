@@ -28,6 +28,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     InferenceContextFull,
     InferenceNote,
+    InferencePhase,
 )
 from perdura.kernel.context.context_sections import (
     BUDGET_REASON_PREFIX,
@@ -39,6 +40,7 @@ from perdura.kernel.context.context_sections import (
     StagedMaintenance,
     context_entry_id,
 )
+from perdura.kernel.context.inference_admission import InferenceAdmitted
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.received_message import ContextMessageReceived
 from perdura.kernel.context.state import ContextState
@@ -164,6 +166,10 @@ def _settlement_entry(settlement: CodeRunSettlement) -> ContextEntry:
 
 
 def _is_maintenance_run(state: ContextState, run_id: object) -> bool:
+    if isinstance(run_id, str):
+        admission = state.code_runs.admission_for_legacy_run(RunId(run_id))
+        if admission is not None:
+            return admission.maintenance
     staged = state.context_sections.head.maintenance
     return staged is not None and staged.run_id == run_id
 
@@ -406,6 +412,10 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
                 urgent=True,
             )
         )
+    elif isinstance(data, InferenceAdmitted):
+        admission = data.admission
+        if admission.maintenance and sections.head.maintenance is None:
+            sections = _open_maintenance(sections, admission.origin.run_id)
     elif isinstance(data, RunAdmitted):
         run = data.run
         if is_idle_maintenance(run.invocation) and sections.head.maintenance is None:
@@ -414,13 +424,20 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
         sections = _work_requests(state, sections, message)
     staged = sections.head.maintenance
     if staged is not None:
-        position = state.run_position(staged.run_id)
-        if position is not None:
-            phase = state.runs[position].phase
-            if phase is RunPhase.SUCCEEDED:
+        admission = state.code_runs.admission_for_legacy_run(staged.run_id)
+        if admission is not None and admission.lifecycle is not None:
+            if admission.lifecycle.phase is InferencePhase.SUCCEEDED:
                 sections = publish_maintenance(sections)
-            elif phase in SETTLED_RUN_PHASES:
+            elif admission.lifecycle.phase is not InferencePhase.QUEUED:
                 sections = discard_maintenance(sections)
+        else:
+            position = state.run_position(staged.run_id)
+            if position is not None:
+                phase = state.runs[position].phase
+                if phase is RunPhase.SUCCEEDED:
+                    sections = publish_maintenance(sections)
+                elif phase in SETTLED_RUN_PHASES:
+                    sections = discard_maintenance(sections)
     if sections == state.context_sections:
         return state
     return state.model_copy(update={"context_sections": sections})

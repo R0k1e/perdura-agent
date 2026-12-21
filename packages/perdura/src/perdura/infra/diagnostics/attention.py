@@ -43,9 +43,12 @@ from perdura.app.code_run_views import code_run_error, stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.display_name import run_displays
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.display_name import inference_displays, run_displays
 from perdura.primitive.identities import ContextId, RunId
 
 _UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
@@ -188,6 +191,10 @@ def _context_occurrences(
     run_names = {
         str(run.invocation.run_id): display.name for run, display in run_displays(state)
     }
+    run_names.update(
+        (str(admission.origin.run_id), display.name)
+        for admission, display in inference_displays(state)
+    )
     facts = code_run_facts(state)
     occurrences = [
         *_code_run_occurrences(state, facts, run_names=run_names),
@@ -198,7 +205,7 @@ def _context_occurrences(
             diagnostics,
             context_id=context_id,
             run_names=run_names,
-            run_phases={run.invocation.run_id: run.phase for run in state.runs},
+            run_phases={run.run_id: run.phase for run in inference_read_facts(state)},
             numbers={str(fact.code_run_id): fact.number for fact in facts},
         )
     )
@@ -220,18 +227,19 @@ def _superseded(
     owns is superseded by one admitted after it; one without an Inference by
     one that completed after it.
     """
-    position = {run.invocation.run_id: index for index, run in enumerate(state.runs)}
+    runs = inference_read_facts(state)
+    position = {run.run_id: index for index, run in enumerate(runs)}
     latest = {
         fact.run_id: fact for fact in facts if fact.run_id is not None and fact.settled
     }
     succeeded: list[tuple[int, float | None]] = []
-    for index, run in enumerate(state.runs):
+    for index, run in enumerate(runs):
         if run.phase is RunPhase.SUCCEEDED:
             succeeded.append(
                 (index, None if run.settled_at is None else float(run.settled_at))
             )
             continue
-        fact = latest.get(run.invocation.run_id)
+        fact = latest.get(run.run_id)
         if (
             run.phase not in _UNRECOVERED_PHASES
             and fact is not None
@@ -356,6 +364,7 @@ def _outstanding_failures(
     that submitted it.
     """
 
+    runs = {run.run_id: run for run in inference_read_facts(state)}
     recovered: set[str] = set()
     outstanding: list[CodeRunFact] = []
     for fact in reversed(facts):
@@ -363,13 +372,13 @@ def _outstanding_failures(
         if fact.status is DashboardCodeRunStatus.SUCCEEDED:
             recovered.add(source)
         elif fact.failed and source not in recovered:
-            run = None if fact.run_id is None else state.run(fact.run_id)
+            run = None if fact.run_id is None else runs.get(fact.run_id)
             if run is None or not _succeeded_after(run, fact):
                 outstanding.append(fact)
     return tuple(reversed(outstanding))
 
 
-def _succeeded_after(run: RunRecord, fact: CodeRunFact) -> bool:
+def _succeeded_after(run: InferenceReadFacts, fact: CodeRunFact) -> bool:
     # An Inference may end while its CodeRuns still run; it recovered only the
     # failures it could have read.
     return run.phase is RunPhase.SUCCEEDED and (
@@ -439,8 +448,8 @@ def _inference_occurrences(
 
     stated = {fact.run_id for fact in facts if fact.step is not None and fact.failed}
     found: list[_Occurrence] = []
-    for run in state.runs:
-        run_id = run.invocation.run_id
+    for run in inference_read_facts(state):
+        run_id = run.run_id
         error = run.error
         if run.phase is not RunPhase.FAILED or error is None or run_id in stated:
             continue
@@ -449,7 +458,7 @@ def _inference_occurrences(
             _Occurrence(
                 kind=AttentionKind.INFERENCE_ERROR,
                 severity=RuntimeDiagnosticSeverity.ERROR,
-                context_id=run.invocation.context_id,
+                context_id=state.record.context_id,
                 run_id=run_id,
                 run_name=run_names.get(str(run_id)),
                 subject=error.developer.summary,

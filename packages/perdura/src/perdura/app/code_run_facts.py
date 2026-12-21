@@ -100,8 +100,12 @@ def require_code_run(state: ContextState, code_run_id: str) -> CodeRunFact:
 def inference_code_runs(state: ContextState, run_id: RunId) -> tuple[CodeRunFact, ...]:
     """The CodeRuns one Inference submitted, by number."""
 
-    run = state.run(run_id)
-    if run.step_ids:
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    if admission is None or admission.lifecycle is None:
+        run = state.run(run_id)
+    else:
+        run = None
+    if run is not None and run.step_ids:
         return tuple(step_fact(state, step) for step in state.steps_of(run_id))
     return tuple(
         _recorded_fact(state, record) for record in state.code_runs.records_of(run_id)

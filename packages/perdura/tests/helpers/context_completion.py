@@ -21,11 +21,12 @@ import anyio
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunPhase, RunRecord
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, RunId
 from perdura.primitive.json import JsonValue
 from perdura.sdk import Client
 from perdura.sdk import ContextId as RemoteContextId
@@ -67,6 +68,15 @@ class RunOutcome:
 
 
 def _work_stopped(state: ContextState) -> bool:
+    native = tuple(
+        item for item in state.code_runs.admissions if item.lifecycle is not None
+    )
+    if native:
+        if state.record.paused:
+            return True
+        return (
+            state.code_runs.active_inference() is None and not state.code_runs.pending
+        )
     if state.record.paused:
         return True
     if not state.runs:
@@ -106,17 +116,17 @@ def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
                 if projection is None
                 else projection.value
             )
-    return _last_code_run_value(state, run)
+    return _last_code_run_value(state, run.invocation.run_id)
 
 
-def _last_code_run_value(state: ContextState, run: RunRecord) -> JsonValue | None:
+def _last_code_run_value(state: ContextState, run_id: RunId) -> JsonValue | None:
     """The value the Run's last succeeded CodeRun ended with, when it had one.
 
     The record keeps the value's bounded `repr`; a literal reads back as the
     value, any other `repr` as its text.
     """
 
-    for record in reversed(state.code_runs.records_of(run.invocation.run_id)):
+    for record in reversed(state.code_runs.records_of(run_id)):
         settlement = state.code_runs.settlement(record.code_run_id)
         if settlement is None or settlement.outcome is not CodeRunOutcome.SUCCEEDED:
             continue
@@ -144,27 +154,45 @@ def _json_value(value: object, excerpt: str) -> JsonValue:
 def run_outcome(state: ContextState) -> RunOutcome:
     """How the latest Run of a Context ended, read from committed state."""
 
-    latest = state.runs[-1] if state.runs else None
+    facts = inference_read_facts(state)
+    latest = facts[-1] if facts else None
     if latest is None:
         status = RunOutcomeStatus.PENDING
     elif latest.phase is RunPhase.SUCCEEDED:
         status = RunOutcomeStatus.RETURNED
     elif latest.phase is RunPhase.CANCELLED:
         status = RunOutcomeStatus.CANCELLED
-    elif run_finally_failed(latest):
+    elif latest.phase is RunPhase.FAILED:
         status = RunOutcomeStatus.FAILED
     else:
         status = RunOutcomeStatus.PENDING
+    admission = (
+        None
+        if latest is None
+        else state.code_runs.admission_for_legacy_run(latest.run_id)
+    )
+    historical = next(
+        (
+            run
+            for run in state.runs
+            if latest is not None and run.invocation.run_id == latest.run_id
+        ),
+        None,
+    )
+    output = None
+    if latest is not None and status is RunOutcomeStatus.RETURNED:
+        if admission is not None and admission.lifecycle is not None:
+            output = _last_code_run_value(state, latest.run_id)
+        elif historical is not None:
+            output = _returned_output(state, historical)
     return RunOutcome(
         context_id=state.record.context_id,
         status=status,
-        output=None
-        if latest is None or status is not RunOutcomeStatus.RETURNED
-        else _returned_output(state, latest),
+        output=output,
         error=None
         if latest is None or latest.error is None
         else latest.error.developer.summary,
-        failure_origin=None if latest is None else latest.failure_claim_origin,
+        failure_origin=None if historical is None else historical.failure_claim_origin,
         state=state,
     )
 

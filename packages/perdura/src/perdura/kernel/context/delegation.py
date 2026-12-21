@@ -37,7 +37,7 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.communication.policy import validate_registered_context_resources
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.change import CONTEXT_CHANGED
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
@@ -506,11 +506,21 @@ def _decide_idle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     context = _state(state)
     reminder = command.reminder
+    if context.code_runs.admissions:
+        admission = context.code_runs.admissions[-1]
+        valid = (
+            admission.origin.run_id == reminder.after_run_id
+            and admission.lifecycle is not None
+            and admission.lifecycle.phase is not InferencePhase.QUEUED
+        )
+    else:
+        valid = bool(
+            context.runs and context.runs[-1].invocation.run_id == reminder.after_run_id
+        )
     if (
         reminder.context_id != context.record.context_id
         or context.record.lifecycle is not ContextLifecycle.OPEN
-        or not context.runs
-        or context.runs[-1].invocation.run_id != reminder.after_run_id
+        or not valid
     ):
         raise ContextCommandRefused("The idle reminder belongs to another moment")
     open_items = {

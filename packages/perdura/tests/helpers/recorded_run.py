@@ -20,6 +20,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.kernel.context.code_run_state import CodeRunOrigin
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.run.projections import StepProjection
@@ -74,7 +75,10 @@ class RecordedRun:
 
     @property
     def run_id(self) -> RunId:
-        return self.state.runs[0].invocation.run_id
+        facts = inference_read_facts(self.state)
+        if not facts:
+            raise LookupError("The Context has no recorded Inference or historical Run")
+        return facts[0].run_id
 
     def steps(self) -> tuple[StepProjection, ...]:
         """The Context's committed Steps in continuous sequence order."""

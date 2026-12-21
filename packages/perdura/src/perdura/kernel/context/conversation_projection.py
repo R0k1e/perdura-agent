@@ -16,6 +16,12 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.notice.message_visibility import (
+    ContextBroadcastAudience,
+    DeliveryOriginRunAudience,
+    MessageVisibilityContext,
+    WakeNever,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
@@ -31,6 +37,7 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     CodeRunSettlement,
+    InferencePhase,
 )
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
@@ -72,7 +79,7 @@ from perdura.kernel.syscall.messages import (
     SyscallSettledInError,
     SyscallSucceeded,
 )
-from perdura.primitive.identities import LogPosition, MessageId, OperationId
+from perdura.primitive.identities import LogPosition, MessageId, OperationId, RunId
 
 # A delegated result, a cancel request, an idle reminder and an inference that
 # ran full reach this Agent as inputs.
@@ -108,8 +115,16 @@ def is_completed_blocking_approval_reply(
         and isinstance(request.content.request, ApprovalRequest)
         and request.content.request.waits_for_decision
         and request.content.run_id is not None
-        and state.run(request.content.run_id).phase is RunPhase.SUCCEEDED
+        and _execution_succeeded(state, request.content.run_id)
     )
+
+
+def _execution_succeeded(state: ContextState, identity: RunId) -> bool:
+    admission = state.code_runs.admission_for_legacy_run(identity)
+    if admission is not None and admission.lifecycle is not None:
+        return admission.lifecycle.phase is InferencePhase.SUCCEEDED
+    position = state.run_position(identity)
+    return position is not None and state.runs[position].phase is RunPhase.SUCCEEDED
 
 
 def _answers_in_kind(
@@ -515,7 +530,29 @@ def project_conversation_input(
             return state
         return _own_input(state, position=position, message=message)
     if message.meta.name != MESSAGE_POSTED:
-        return state
+        if not definitions.has_presentation(message.meta.name):
+            return state
+        visibility = definitions.resolve_visibility(message.meta.name)
+        if not isinstance(
+            visibility.audience, (ContextBroadcastAudience, DeliveryOriginRunAudience)
+        ) or isinstance(visibility.wake, WakeNever):
+            return state
+        # A direct native Context has no Run receiver. Its committed facts are
+        # candidates in the Context's own inbox; wake readiness is decided at
+        # the scheduling boundary as for every other input.
+        if state.runs and not any(
+            state.run_position(item.origin.run_id) is None
+            for item in state.code_runs.admissions
+        ):
+            return state
+        context = MessageVisibilityContext(
+            context_id=state.record.context_id, committed_state=state
+        )
+        if visibility.admit is not None and not visibility.admit.predicate(
+            message, context
+        ):
+            return state
+        return _own_input(state, position=position, message=message)
     return _project_posted_input(state, position=position, message=message)
 
 
@@ -529,6 +566,7 @@ def _own_input(
             run
             for run in state.open_runs()
             if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
+            and state.code_runs.admission_for_legacy_run(run.invocation.run_id) is None
             and not is_idle_maintenance(run.invocation)
         ),
         None,

@@ -36,6 +36,7 @@ from perdura.kernel.context.unread_configuration import (
     RunConfigurationNotRead,
     StoredRunConfigurationInvalid,
     UnreadRunConfiguration,
+    configuration_digest,
 )
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -62,7 +63,7 @@ from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadli
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.change_names import committed_change_names
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import OperationId, RunId
 from returns.result import Failure
 
 # How long a loaded history stays after the owner last served anything.
@@ -171,6 +172,12 @@ class ContextActor:
             if not isinstance(run.configuration, UnreadRunConfiguration)
         }.values():
             complete = complete.with_read_configuration(configuration)
+        native_digests = {
+            item.configuration_ref.sha256 for item in current.code_runs.admissions
+        }
+        for configuration in current.run_configurations():
+            if configuration_digest(configuration) in native_digests:
+                complete = complete.with_inference_configuration(configuration)
         self._prepare_writer_indexes(complete)
         if self._history_loaded is not None:
             await self._history_loaded(complete)
@@ -191,6 +198,31 @@ class ContextActor:
         async with self._writer:
             await self._read_configuration_locked(run.configuration.sha256)
             return self.state.run(run_id)
+
+    async def read_inference_configuration(
+        self, inference_id: OperationId
+    ) -> ResolvedContext:
+        """Read the exact configuration named by a committed Inference."""
+        admission = self.state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        digest = admission.configuration_ref.sha256
+        try:
+            return self.state.inference_configuration(digest)
+        except StoredRunConfigurationInvalid:
+            pass
+        async with self._writer:
+            try:
+                return self.state.inference_configuration(digest)
+            except StoredRunConfigurationInvalid:
+                if self._read_run_configuration is None:
+                    raise
+            try:
+                configuration = await self._read_run_configuration(digest)
+            except ValueError as error:
+                raise StoredRunConfigurationInvalid(digest) from error
+            self._state = self.state.with_inference_configuration(configuration)
+            return self.state.inference_configuration(digest)
 
     async def _read_configuration_locked(self, digest: str) -> None:
         if self._read_run_configuration is None:

@@ -9,6 +9,7 @@ from functools import partial
 from typing import Protocol
 
 from anyio import to_thread
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.observability import (
     AttentionGroupView,
@@ -35,6 +36,10 @@ from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.code_run_views import stated_operations
 from perdura.contracts.dashboard.code_runs import DashboardOperationView
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
     iter_inference_usage,
@@ -134,7 +139,8 @@ class ObservabilityQueryProvider:
         self, context_id: ContextId, run_id: RunId
     ) -> InferenceObservabilityView:
         state = await self._reads.snapshot(context_id)
-        state.run(run_id)
+        if not any(run.run_id == run_id for run in inference_read_facts(state)):
+            raise ValueError(f"Inference {run_id} is not in Context {context_id}")
         diagnostics = await self._reads.diagnostics(
             context_id=context_id, run_id=run_id
         )
@@ -150,7 +156,7 @@ class ObservabilityQueryProvider:
         """
         state = await self._reads.snapshot(context_id)
         storage = await self._reads.context_storage(context_id)
-        run_ids = tuple(run.invocation.run_id for run in state.runs)
+        run_ids = tuple(run.run_id for run in inference_read_facts(state))
         diagnostics = (
             await self._reads.run_diagnostics(context_id=context_id, run_ids=run_ids)
             if run_ids
@@ -167,10 +173,11 @@ def _inference_view(
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
 ) -> InferenceObservabilityView:
     facts = tuple(fact for fact in code_run_facts(state) if fact.run_id == run_id)
+    run = next(item for item in inference_read_facts(state) if item.run_id == run_id)
     return InferenceObservabilityView(
         summary=_inference_summary(
             state,
-            run_id,
+            run,
             facts=facts,
             calls=_model_calls(state, run_id).get(run_id, ()),
             diagnostics=diagnostics,
@@ -201,12 +208,12 @@ def _context_view(
     inferences = tuple(
         _inference_summary(
             state,
-            run.invocation.run_id,
-            facts=tuple(submitted.get(run.invocation.run_id, ())),
-            calls=calls.get(run.invocation.run_id, ()),
-            diagnostics=diagnostics.get(run.invocation.run_id, ()),
+            run,
+            facts=tuple(submitted.get(run.run_id, ())),
+            calls=calls.get(run.run_id, ()),
+            diagnostics=diagnostics.get(run.run_id, ()),
         )
-        for run in state.runs
+        for run in inference_read_facts(state)
     )
     state_bytes, subtree_state_bytes, subtree_context_count = storage
     return ContextObservabilityView(
@@ -232,7 +239,7 @@ def _context_view(
 
 def _inference_summary(
     state: ContextState,
-    run_id: RunId,
+    run: InferenceReadFacts,
     *,
     facts: tuple[CodeRunFact, ...],
     calls: tuple[UsageMetrics, ...],
@@ -240,11 +247,19 @@ def _inference_summary(
 ) -> InferenceObservabilitySummaryView:
     return InferenceObservabilitySummaryView(
         context_id=state.record.context_id,
-        run_id=run_id,
-        status=ObservedRunPhase(state.run(run_id).phase.value),
+        run_id=run.run_id,
+        # The observability view uses waiting for suspended execution and
+        # running while a pause is still being settled.
+        status=(
+            ObservedRunPhase.WAITING
+            if run.phase is RunPhase.PAUSED
+            else ObservedRunPhase.RUNNING
+            if run.phase is RunPhase.PAUSING
+            else ObservedRunPhase(run.phase.value)
+        ),
         usage=_usage_totals(calls),
         operations=_operation_totals(state, facts),
-        compute_ms=run_compute_ms(state, run_id),
+        compute_ms=run_compute_ms(state, run.run_id),
         code_run_count=len(facts),
         failed_code_run_count=sum(fact.failed for fact in facts),
         warning_count=_severity_count(diagnostics, RuntimeDiagnosticSeverity.WARNING),

@@ -48,8 +48,6 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 from perdura.kernel.execution.agent_prompt_sections import me_binding, section_notation
 from perdura.kernel.execution.invocation_boundary import InvocationBoundary
 from perdura.kernel.execution.transcript_presentation import present_sections
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt
 
 
 def render_data_plane_sections(
@@ -70,9 +68,7 @@ def render_data_plane_sections(
 def build_data_plane_sections(
     *,
     plane: AgentDataPlane,
-    run: RunRecord,
     namespace: AgentDataPlaneNamespaceObservation,
-    run_started_at: OccurredAt,
     namespace_recovery: AgentDataPlaneNamespaceRecovery | None = None,
     invocation: InvocationBoundary | None = None,
     presentation: TranscriptPresentation = TranscriptPresentation.STATE_PROJECTING,

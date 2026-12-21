@@ -6,10 +6,19 @@ import json
 import sqlite3
 from hashlib import sha256
 
+from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.current_state_contracts import CONTEXT_INFERENCE_ADMISSION
-from perdura.kernel.context.inference_admission import historical_admission_record
+from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_INFERENCE_ADMISSION,
+    CONTEXT_RUN,
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
+)
+from perdura.kernel.context.inference_admission import (
+    historical_admission_record,
+    retained_lifecycle,
+)
 from perdura.kernel.context.inference_prompt_record import INFERENCE_PROMPT_RECORDED
 from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.context.messages import RUN_ADMITTED
@@ -25,6 +34,10 @@ from perdura.kernel.messaging.actor_current_state import (
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.json_codec import canonical_model_json
+from perdura.kernel.run.configuration_parts import (
+    RunConfigurationPart,
+    StoredRunConfiguration,
+)
 from perdura.kernel.run.configuration_storage import StoredRun, StoredRunMessage
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -38,7 +51,7 @@ from perdura.primitive.identities import (
 
 from .generation_upgrade import register_generation_migrator
 from .payload_bytes import decode_payload_bytes
-from .record_payload import pack_record_payload
+from .record_payload import pack_record_payload, unpack_record_payload
 
 _RUN_CHANGES = {"run.cancel_requested", "run.failed", "run.pause_requested"}
 
@@ -54,6 +67,41 @@ def _original(run: StoredRun, runs: dict[RunId, StoredRun]) -> RunInvocation | N
         seen.add(previous)
         invocation = ancestor.invocation
     return invocation
+
+
+def _interaction_mode(
+    connection: sqlite3.Connection, digest: str
+) -> RunInteractionMode | None:
+    row = connection.execute(
+        "SELECT payload_json FROM actor_state_record WHERE partition = ? AND record_key = ?",
+        (
+            CONTEXT_RUN_CONFIGURATION.partition.value,
+            str(actor_state_record_key(digest)),
+        ),
+    ).fetchone()
+    if row is None:
+        return None
+    stored = StoredRunConfiguration.model_validate_json(unpack_record_payload(row[0]))
+    values = {}
+    for part_digest in stored.parts.values():
+        part = connection.execute(
+            "SELECT payload_json FROM actor_state_record WHERE partition = ? AND record_key = ?",
+            (
+                CONTEXT_RUN_CONFIGURATION_PART.partition.value,
+                str(actor_state_record_key(part_digest)),
+            ),
+        ).fetchone()
+        if part is None:
+            return None
+        value = RunConfigurationPart.model_validate_json(unpack_record_payload(part[0]))
+        if value.sha256 != part_digest:
+            return None
+        values[part_digest] = value.value
+    try:
+        configuration = stored.hydrate(values.__getitem__)
+    except (ValueError, KeyError):
+        return None
+    return configuration.settings.interaction_mode or RunInteractionMode.INTERACTIVE
 
 
 def _retained_admissions(
@@ -147,7 +195,46 @@ def _retained_admissions(
             if record is not None:
                 admitted.append(record)
                 seen.add(inference_id)
-    return tuple(admitted)
+    # The Run admission in raw history precedes the provider dispatch. Its
+    # stored current projection names the actual terminal Message, including
+    # native replies whose reducer advanced the previously queued Run.
+    present = {
+        run.invocation.run_id: run
+        for (payload,) in connection.execute(
+            "SELECT payload_json FROM actor_state_record WHERE partition = ?",
+            (CONTEXT_RUN.partition.value,),
+        )
+        for run in (StoredRun.model_validate_json(unpack_record_payload(payload)),)
+    }
+    projected: list[InferenceAdmission] = []
+    for admission in admitted:
+        current = present.get(admission.origin.run_id)
+        if (
+            current is None
+            or current.invocation.operation_id != admission.origin.operation_id
+            or current.configuration_ref != admission.configuration_ref
+        ):
+            continue
+        lifecycle = retained_lifecycle(current)
+        if lifecycle is not None and lifecycle.terminal_message_id is not None:
+            terminal = connection.execute(
+                "SELECT occurred_at FROM message_log WHERE message_id = ? AND seq <= ?",
+                (str(lifecycle.terminal_message_id), through),
+            ).fetchone()
+            if terminal is None or terminal[0] != lifecycle.settled_at:
+                lifecycle = None
+        projected.append(
+            admission.model_copy(
+                update={
+                    "lifecycle": lifecycle,
+                    "execution_skills": current.execution_skills,
+                    "interaction_mode": _interaction_mode(
+                        connection, current.configuration_ref.sha256
+                    ),
+                }
+            )
+        )
+    return tuple(projected)
 
 
 def _materialize(connection: sqlite3.Connection, through: int) -> None:

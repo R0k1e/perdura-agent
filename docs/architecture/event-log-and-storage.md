@@ -207,7 +207,12 @@ WorkItems, subscriptions, communication, results and resources in the closed
 records; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
 that execution. Admission, lifecycle history, and the execution partition refer
-to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The
+to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The native Inference's keyed record stores its immutable admission and
+its lifecycle projection. The admission Message carries the configuration
+reference, and a transaction records the body in the same content-addressed
+configuration store. An input claim names the Inference's own identity;
+CodeRuns keep their separate claims and terminals. No new native execution
+emits a Run admission or Run terminal Message. The
 owning Context stores each configuration once under that digest in the keyed
 `context.run_configuration` partition: the revisions of its lineage, its short
 fields, and the content digest of each longer field. Each such field is kept
@@ -337,8 +342,10 @@ a conversation input. The step reads each payload unpacked and writes it back
 packed, and the log is again untouched. The Inference admission upgrade
 materializes keyed authority for historical native requests whose original
 Run admission and first non-naming provider request prove their identity,
-configuration reference and explicit request flags. The original log is
-unchanged; incomplete source histories retain their original read contract.
+configuration reference and explicit request flags. The current lifecycle is
+materialized only from the matching stored execution and its actual terminal
+Message. The original log is unchanged. Incomplete source histories retain
+their original read contract.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

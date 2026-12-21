@@ -14,6 +14,7 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import ProviderCapability
 from perdura.abi.plugin.runtime_settings import ToolRuntimeConfigServicePort
+from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.plugin_host.code_run_tool_surface import code_run_tool_docs
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
@@ -56,7 +57,7 @@ class _NoMemory:
     owners: tuple[ContextId, ...] = ()
 
     async def authorize(self, owner: ContextId, access: FileAccess) -> Never:
-        raise PermissionError("Memory tools require an originating Run")
+        raise PermissionError("Memory tools require an originating CodeRun")
 
     def __call__(self, owner: ContextId) -> None:
         return None
@@ -66,20 +67,46 @@ async def _memory(
     runtime: ContextPythonRuntimeFactory,
     request: SyscallRequest,
     operations: RunOwnedOperationExecutor,
+    configuration: ResolvedContext,
+    policy: CurrentFilePolicy,
+    security: RequestFlags,
 ) -> MemoryRuntimeResolver:
-    """The memory of the Run whose inference wrote this code, or of the latest."""
-
-    state = operations.snapshot()
-    if not str(request.name).startswith("memory.") or not state.runs:
+    if not str(request.name).startswith("memory."):
         return _NoMemory()
+    state = operations.snapshot()
     claim = calling_code(state, state.operations.require(operations.operation_id))
-    submission = (
-        None if claim is None else state.code_runs.submission(claim.code_run_id)
-    )
+    if claim is None:
+        return _NoMemory()
+    submission = state.code_runs.submission(claim.code_run_id)
+    record = state.code_runs.record(claim.code_run_id)
     origin = None if submission is None else submission.inference_origin
-    run = state.runs[-1] if origin is None else state.run(origin.run_id)
-    await runtime.memory.binding(run)
-    return runtime.memory.resolver(run)
+    admission = (
+        state.code_runs.inference_admission(origin.operation_id)
+        if origin is not None
+        else None
+        if record is None or record.run_id is None
+        else state.code_runs.admission_for_legacy_run(record.run_id)
+    )
+    if admission is None and (
+        origin is not None or (record is not None and record.run_id is not None)
+    ):
+        raise PermissionError("Memory call has no admitted originating Inference")
+    if admission is not None:
+        execution = await runtime.configurations.inference_execution(
+            state, admission.origin.operation_id
+        )
+        configuration = execution.configuration
+    return await runtime.memory.native_resolver(
+        NativeMemoryCaller(
+            context_id=state.record.context_id,
+            configuration=configuration,
+            permission_goal_epoch=policy.goal_epoch,
+            security=security,
+            inference=admission,
+            operation_id=operations.operation_id,
+            claim_id=claim.claim_id,
+        )
+    )
 
 
 async def code_run_kernel_context(
@@ -193,7 +220,9 @@ async def code_run_kernel_context(
         process_boundary=boundary,
         pending_signals=frozenset(),
         runtime_config_resolver=runtime_config,
-        memory_runtime_resolver=await _memory(runtime, request, operations),
+        memory_runtime_resolver=await _memory(
+            runtime, request, operations, configuration, policy, security
+        ),
         run_owned_operations=operations,
         context_operations=contexts,
         live_permissions=operations.services.live_permissions,

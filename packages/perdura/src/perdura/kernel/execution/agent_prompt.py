@@ -521,9 +521,7 @@ def render_agent_prompt(
     presentation = window_policy.transcript_presentation
     data_plane_sections = build_data_plane_sections(
         plane=context.data_plane,
-        run=run,
         namespace=namespace,
-        run_started_at=run_started_at,
         namespace_recovery=namespace_recovery,
         invocation=invocation,
         presentation=presentation,

@@ -267,15 +267,25 @@ def _require_live_code(
     if submission.cancel_reason is not None:
         raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin
+    if require_interactive and request is not None:
+        admission = queue.inference_admission(request.operation_id)
+        interaction_mode = (
+            current.run(request.run_id).configuration.settings.interaction_mode
+            if admission is None and current.run_position(request.run_id) is not None
+            else None
+            if admission is None
+            else admission.interaction_mode
+        )
+        if (
+            interaction_mode is None
+            or interaction_mode is RunInteractionMode.NON_INTERACTIVE
+        ):
+            raise ContextCommandRefused(
+                "Permission request operation is stopped or belongs to an unavailable goal"
+            )
     if (
         claim.context_id != source.context_id
         or claim.goal_revision != queue.goal_revision.value
-        or (
-            require_interactive
-            and request is not None
-            and current.run(request.run_id).configuration.settings.interaction_mode
-            is RunInteractionMode.NON_INTERACTIVE
-        )
     ):
         raise ContextCommandRefused(
             "Permission request operation is stopped or belongs to an unavailable goal"

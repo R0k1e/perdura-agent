@@ -116,11 +116,9 @@ def _me_section() -> str:
     return render_data_plane_sections(
         build_data_plane_sections(
             plane=_plane(),
-            run=_run(),
             namespace=AgentDataPlaneNamespaceObservation(
                 functions=(), handles=(), variables=(), variable_memory_total_bytes=0
             ),
-            run_started_at=_STARTED_AT,
         )
     )
 
@@ -198,9 +196,7 @@ def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(
                 code_history=None,
                 timezone_policy=TimezonePolicy(),
             ),
-            run=_run(),
             namespace=_namespace(),
-            run_started_at=_STARTED_AT,
         )
     )
     printed_paths = _extract_printed_me_paths(me_section)

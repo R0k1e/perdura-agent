@@ -15,6 +15,7 @@ from helpers.queued_inference import scripted_inference
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.persistence.message_log import PERSISTENCE_FORMAT_REVISION
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -94,6 +95,11 @@ async def test_a_retained_native_inference_recovers_its_authority(
                 identity["reply_prompt_message_ids"][0]
             )
             assert admission.model_id == identity["model_id"]
+            assert admission.lifecycle is not None
+            assert admission.lifecycle.phase is InferencePhase.SUCCEEDED
+            assert admission.lifecycle.terminal_message_id == MessageId(
+                identity["turn_message_ids"][-1]
+            )
             assert admission.configuration_ref.model_dump(mode="json") == configuration
             assert (
                 admission.request_flags.model_dump(mode="json", exclude_none=True)

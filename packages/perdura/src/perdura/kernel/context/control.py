@@ -10,7 +10,13 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_reading import historical_runs
+from perdura.kernel.context.run_attention import (
+    inference_needing_attention,
+    latest_inference,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -84,16 +90,32 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     current = next(
         (
             run
-            for run in context.runs
+            for run in historical_runs(context)
             if run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
         ),
         None,
     )
+    active = context.code_runs.active_inference()
     if request.action is ContextControlAction.RETRY:
+        if active is not None:
+            raise ContextCommandRefused("The Context is already working")
+        failed = inference_needing_attention(context)
+        if failed is not None and not context.record.paused and current is None:
+            return (_controlled(request, context, failed.origin.run_id),)
         return (_controlled(request, context, _retried_execution(context, current)),)
+    if active is not None:
+        return (_controlled(request, context, active.origin.run_id),)
     if request.action is ContextControlAction.RESUME and current is None:
         previous_id = context.record.control_execution_id
         if previous_id is not None:
+            admission = context.code_runs.admission_for_legacy_run(previous_id)
+            if admission is not None and admission.lifecycle is not None:
+                execution_id = (
+                    previous_id
+                    if admission.lifecycle.phase is InferencePhase.PAUSED
+                    else None
+                )
+                return (_controlled(request, context, execution_id),)
             previous = context.run(previous_id)
             if previous.phase is RunPhase.PAUSED:
                 current = previous
@@ -115,7 +137,15 @@ def _retried_execution(context: ContextState, current: RunRecord | None) -> RunI
         raise ContextCommandRefused("A paused Context resumes instead")
     if current is not None:
         raise ContextCommandRefused("The Context is already working")
-    latest = context.runs[-1] if context.runs else None
+    runs = historical_runs(context)
+    latest = runs[-1] if runs else None
+    native = latest_inference(context)
+    if native is not None and (
+        latest is None
+        or latest.admitted_at is None
+        or native.admitted_at > latest.admitted_at
+    ):
+        raise ContextCommandRefused("Only a Context whose latest work failed retries")
     if latest is None or not run_finally_failed(latest):
         raise ContextCommandRefused("Only a Context whose latest work failed retries")
     if latest.failure_claim_origin is RunFailureClaimOrigin.AGENT_CLAIMED:

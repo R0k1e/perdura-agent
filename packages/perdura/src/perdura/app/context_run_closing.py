@@ -27,7 +27,13 @@ from perdura.abi.notice.message import (
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_close_completion import ContextCloseCommandPort
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
+from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
@@ -112,7 +118,7 @@ class ContextRunClosing:
                 raise ValueError(
                     "Run close settlement requires its own closing Context"
                 )
-            for run in state.runs:
+            for run in historical_runs(state):
                 if run.phase in SETTLED_RUN_PHASES or run.phase is RunPhase.CANCELLING:
                     continue
                 command_id = CommandId(
@@ -155,6 +161,43 @@ class ContextRunClosing:
                         current.run(run.invocation.run_id).phase
                         not in SETTLED_RUN_PHASES
                     ):
+                        raise
+            active = state.code_runs.active_inference()
+            if active is not None:
+                command_id = CommandId(
+                    derive_intent_digest(
+                        "context.close.cancel_inference",
+                        str(context_id),
+                        str(state.record.revision),
+                        str(active.origin.operation_id),
+                    )
+                )
+                try:
+                    await self._commands.submit_held(
+                        context_id,
+                        Command(
+                            command_id=command_id,
+                            name=TERMINATE_INFERENCE,
+                            data=TerminateInference(
+                                context_id=context_id,
+                                inference_id=active.origin.operation_id,
+                                phase=InferencePhase.CANCELLED,
+                                message_id=derive_message_id(command_id, 0),
+                                occurred_at=self._clock(),
+                                source=RuntimeMessageSource(
+                                    kind=MessageSourceKind.RUNTIME,
+                                    content_authority=MessageAuthority.RUNTIME,
+                                    component_id=RuntimeComponentId(
+                                        "context.close.cancel_inference"
+                                    ),
+                                ),
+                            ),
+                        ),
+                        deadline=self._deadline(),
+                    )
+                except ContextCommandRefused:
+                    current = await self._contexts.snapshot(context_id)
+                    if current.code_runs.active_inference() is not None:
                         raise
             await self._cancel_waiting_calls_held(context_id)
             await self.close_open_descendants_held(

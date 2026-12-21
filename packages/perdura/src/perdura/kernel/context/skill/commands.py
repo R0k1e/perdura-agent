@@ -15,6 +15,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.skill import (
     ExecutionSkillPin,
@@ -39,7 +40,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-type SkillAvailability = Callable[[RunRecord, PluginName, str], bool]
+type SkillAvailability = Callable[[ResolvedContext, PluginName, str], bool]
 
 ACTIVATE_RUN_SKILL = CommandName("run.activate_skill")
 DEACTIVATE_RUN_SKILL = CommandName("run.deactivate_skill")
@@ -168,7 +169,7 @@ class _SkillMutation:
         )
         context = _state(state)
         if isinstance(request, ActivateRunSkill) and not self.skill_is_effective(
-            context.run(request.run_id), request.plugin_name, request.name
+            context.run(request.run_id).configuration, request.plugin_name, request.name
         ):
             raise RunSkillRefused(RunSkillRefusalReason.NOT_EFFECTIVE, request.name)
         payload = self.payload_model.model_validate(

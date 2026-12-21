@@ -237,6 +237,11 @@ class DashboardSearchUseCases:
                     run.transitioned_at or run.started_at or run.admitted_at
                     for run in owner.state.runs
                 ),
+                *(
+                    admission.lifecycle.settled_at or admission.admitted_at
+                    for admission in owner.state.code_runs.admissions
+                    if admission.lifecycle is not None
+                ),
                 messages[-1].occurred_at if messages else None,
             )
             recorded = [at for at in times if at is not None]

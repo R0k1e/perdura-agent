@@ -57,7 +57,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation import (
@@ -238,31 +238,52 @@ def idle_work_reminder(state: ContextState) -> Command | None:
     if (
         state.record.lifecycle is not ContextLifecycle.OPEN
         or state.record.paused
-        or not state.runs
         or state.code_runs.pending
     ):
         return None
-    last = state.runs[-1]
-    if last.phase not in SETTLED_RUN_PHASES or last.step_ids:
-        # Only an Agent on the CodeRun runtime is reminded: its executions
-        # record no Steps.
-        return None
-    woken_by = last.invocation.wake_message_id
-    if woken_by is not None and state.inbox.has_frame(woken_by):
-        if state.inbox.frame(woken_by).meta.name == WORK_IDLE_REMINDED:
+    if state.code_runs.admissions:
+        last_admission = state.code_runs.admissions[-1]
+        lifecycle = last_admission.lifecycle
+        if (
+            lifecycle is None
+            or lifecycle.phase is InferencePhase.QUEUED
+            or lifecycle.settled_at is None
+        ):
             return None
+        after_id = last_admission.origin.run_id
+        settled_at = lifecycle.settled_at
+        woken_by = last_admission.request_message_id
+    elif state.runs:
+        last = state.runs[-1]
+        if (
+            last.phase not in SETTLED_RUN_PHASES
+            or last.step_ids
+            or last.transitioned_at is None
+        ):
+            return None
+        after_id = last.invocation.run_id
+        settled_at = last.transitioned_at
+        woken_by = last.invocation.wake_message_id
+    else:
+        return None
+    if (
+        woken_by is not None
+        and state.inbox.has_frame(woken_by)
+        and state.inbox.frame(woken_by).meta.name == WORK_IDLE_REMINDED
+    ):
+        return None
     forgotten = tuple(
         item.work_item_id
         for item in state.work.open_items(state.record.context_id)
         if item.waiting_for is None
     )
-    if not forgotten or last.transitioned_at is None:
+    if not forgotten:
         return None
     command_id = CommandId(
         derive_intent_digest(
             "work.remind_idle",
             str(state.record.context_id),
-            str(last.invocation.run_id),
+            str(after_id),
         )
     )
     return Command(
@@ -271,11 +292,11 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         data=RemindIdleWork(
             reminder=WorkIdleReminded(
                 context_id=state.record.context_id,
-                after_run_id=last.invocation.run_id,
+                after_run_id=after_id,
                 open_work_item_ids=forgotten,
             ),
             message_id=derive_message_id(command_id, 0),
-            occurred_at=last.transitioned_at,
+            occurred_at=settled_at,
             source=_SOURCE,
         ),
     )

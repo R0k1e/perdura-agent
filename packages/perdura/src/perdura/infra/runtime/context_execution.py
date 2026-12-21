@@ -104,6 +104,9 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceExecution,
+    InferencePhase,
     code_run_id_forms,
     event_code_command_id,
 )
@@ -117,6 +120,10 @@ from perdura.kernel.context.events.registration import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
 from perdura.kernel.context.operation_source import (
     calls_left_by_code,
     outlived_its_code,
@@ -307,6 +314,10 @@ class ExecutionConfigurations(Protocol):
 
     async def run_with_configuration(self, run: RunRecord) -> RunRecord: ...
 
+    async def inference_execution(
+        self, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution: ...
+
 
 class RunRuntimeFactory(Protocol):
     def __call__(
@@ -393,7 +404,7 @@ class ContinueCodeCalls(Protocol):
 
 class ExecuteContextInference(Protocol):
     async def __call__(
-        self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        self, state: ContextState, execution: InferenceExecution
     ) -> None: ...
 
 
@@ -629,7 +640,9 @@ class ContextRunLoop:
         if state.record.context_id != self.context_id:
             raise ValueError("Run execution snapshot belongs to another Context")
         if isinstance(state, CurrentContextState) and (
-            state.open_runs() or state.has_active_step()
+            state.open_runs()
+            or state.has_active_step()
+            or state.code_runs.active_inference() is not None
         ):
             return await self._snapshot()
         return state
@@ -679,6 +692,63 @@ class ContextRunLoop:
                 "Execution requires its canonical Run admission or transition"
             )
         return anchor
+
+    async def _terminate_inference(
+        self,
+        admission: InferenceAdmission,
+        phase: InferencePhase,
+        *,
+        anchor: MessageId,
+        occurred_at: OccurredAt,
+        failure: RunFailure | None = None,
+    ) -> None:
+        command_id = derive_downstream_command_id(anchor, TERMINATE_INFERENCE)
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=TERMINATE_INFERENCE,
+                data=TerminateInference(
+                    context_id=self.context_id,
+                    inference_id=admission.origin.operation_id,
+                    phase=phase,
+                    failure=failure,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=occurred_at,
+                    source=_SOURCE,
+                ),
+            )
+        )
+
+    async def _fail_inference(
+        self, admission: InferenceAdmission, error: Exception
+    ) -> None:
+        current = await self._contexts.current(self.context_id)
+        active = current.code_runs.active_inference()
+        if (
+            active is None
+            or active.origin.operation_id != admission.origin.operation_id
+        ):
+            return
+        request = error if isinstance(error, InferenceRequestFailed) else None
+        failure = RunFailure(
+            category=error_category(error),
+            developer=DeveloperDiagnostic(summary=str(error)),
+            agent_sentence=stated_text_sentence(
+                None, str(error), FailureClause.DID_NOT_COMPLETE, subject="This Agent"
+            )
+            if request is None
+            else request.agent_sentence,
+            exit_code=1,
+            model_failure=None if request is None else request.model_failure,
+            limit=None if request is None else request.limit,
+        )
+        await self._terminate_inference(
+            admission,
+            InferencePhase.FAILED,
+            anchor=admission.admission_message_id,
+            occurred_at=self._clock(),
+            failure=failure,
+        )
 
     async def _fail_run(self, run: RunRecord) -> None:
         command_id = derive_downstream_command_id(self._anchor(run), FAIL_RUN)
@@ -1111,7 +1181,24 @@ class ContextRunLoop:
         """
 
         state = await self._contexts.current(self.context_id)
+        active = state.code_runs.active_inference()
+        if (
+            active is not None
+            and active.maintenance
+            and state.context_sections.staged_edits_of(active.origin.run_id)
+        ):
+            await self._fail_inference(
+                active,
+                RuntimeError(
+                    "The Host stopped during this Maintenance; its edits were discarded"
+                ),
+            )
         for run in state.runs:
+            if (
+                state.code_runs.admission_for_legacy_run(run.invocation.run_id)
+                is not None
+            ):
+                continue
             if run.phase is RunPhase.QUEUED and state.context_sections.staged_edits_of(
                 run.invocation.run_id
             ):
@@ -1180,32 +1267,30 @@ class ContextRunLoop:
         self,
         execute: ExecuteContextInference,
         state: ContextState,
-        run: RunRecord,
-        origin: ContextInferenceOrigin,
+        execution: InferenceExecution,
     ) -> None:
+        admission = execution.admission
         try:
-            await execute(await self._with_carried_steps(state), run, origin)
+            await execute(await self._with_carried_steps(state), execution)
             current = await self._contexts.current(self.context_id)
-            if current.run(run.invocation.run_id).phase not in SETTLED_RUN_PHASES:
+            active = current.code_runs.active_inference()
+            if (
+                active is not None
+                and active.origin.operation_id == admission.origin.operation_id
+            ):
                 raise ValueError(
-                    "Inference returned without settling its queued execution"
+                    "Inference returned without settling its admitted execution"
                 )
         except ProviderRequestStopped:
-            # The Host stop ended the model request. The Run stays queued, and
-            # the next start asks the model again.
+            # The Host stop leaves the same immutable admission queued. The
+            # next Host resumes the already recorded model/tool loop.
             logger.info(
-                "[context-execution] host stop left a queued inference "
-                "context_id={} run_id={}",
+                "[context-execution] host stop left a queued inference context_id={} inference_id={}",
                 self.context_id,
-                run.invocation.run_id,
+                admission.origin.operation_id,
             )
         except Exception as error:
-            current = await self._contexts.current(self.context_id)
-            if current.run(run.invocation.run_id).phase in SETTLED_RUN_PHASES:
-                # Cancelled while it waited: nothing is left to fail.
-                logger.debug("Inference stopped after its Run ended: {}", error)
-            else:
-                await self._fail(run, error)
+            await self._fail_inference(admission, error)
         finally:
             self._dispatching = None
             self._wake()
@@ -1483,6 +1568,28 @@ class ContextRunLoop:
             and record.control_message_id is not None
             and record.control_occurred_at is not None
         ):
+            admission = state.code_runs.admission_for_legacy_run(
+                record.control_execution_id
+            )
+            if admission is not None and admission.lifecycle is not None:
+                if (
+                    admission.lifecycle.phase is InferencePhase.QUEUED
+                    and record.control_action
+                    in {ContextControlAction.PAUSE, ContextControlAction.CANCEL}
+                ):
+                    phase = (
+                        InferencePhase.PAUSED
+                        if record.control_action is ContextControlAction.PAUSE
+                        else InferencePhase.CANCELLED
+                    )
+                    await self._terminate_inference(
+                        admission,
+                        phase,
+                        anchor=record.control_message_id,
+                        occurred_at=record.control_occurred_at,
+                    )
+                    return True
+                return False
             controlled = state.run(record.control_execution_id)
             if controlled.phase in {
                 RunPhase.QUEUED,
@@ -1573,6 +1680,11 @@ class ContextRunLoop:
                     )
             await self._prune_values(state)
         for run in state.runs:
+            if (
+                state.code_runs.admission_for_legacy_run(run.invocation.run_id)
+                is not None
+            ):
+                continue
             if run.phase not in SETTLED_RUN_PHASES:
                 self._unsettled_runs.add(run.invocation.run_id)
                 continue
@@ -1593,12 +1705,50 @@ class ContextRunLoop:
             await self._complete_run(run)
         # Completion may wait while the dispatched Step commits its terminal fact.
         state = await self._supervised_state()
-        mutating = tuple(run for run in state.runs if run.phase in MUTATING_RUN_PHASES)
+        mutating = tuple(
+            run
+            for run in state.runs
+            if run.phase in MUTATING_RUN_PHASES
+            and state.code_runs.admission_for_legacy_run(run.invocation.run_id) is None
+        )
         if len(mutating) > 1:
             raise ValueError("A Context owns at most one mutating Run")
         if self._dispatching is not None:
             return self._cancellation_remaining(mutating[0]) if mutating else None
         if self._stopping:
+            return None
+        active = state.code_runs.active_inference()
+        if active is not None and not mutating:
+            if state.record.lifecycle is not ContextLifecycle.OPEN:
+                return None
+            execute = self._execute_inference
+            if execute is None:
+                raise ValueError("An admitted Inference requires its native executor")
+            try:
+                execution = await self._configurations.inference_execution(
+                    state, active.origin.operation_id
+                )
+            except (LookupError, ValueError) as error:
+                await self._fail_inference(active, error)
+                return None
+            group = self._group
+            if group is None:
+                raise RuntimeError("Context inference has no lifetime")
+            if self._stopping or provider_stop_marked():
+                return None
+            current = await self._supervised_state()
+            selected = current.code_runs.active_inference()
+            if (
+                selected is None
+                or selected.origin.operation_id != active.origin.operation_id
+                or self._stopping
+                or provider_stop_marked()
+            ):
+                return None
+            self._dispatching = active.admission_message_id
+            group.start_soon(
+                self._dispatch_context_inference, execute, current, execution
+            )
             return None
         if mutating and state.active_step(mutating[0].invocation.run_id) is not None:
             run = mutating[0]
@@ -1627,47 +1777,25 @@ class ContextRunLoop:
                 return await self._escalate_if_due(mutating[0])
             return None
         if not mutating:
-            queued = tuple(run for run in state.runs if run.phase is RunPhase.QUEUED)
+            queued = tuple(
+                run
+                for run in state.runs
+                if run.phase is RunPhase.QUEUED
+                and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
+                is None
+            )
             if queued:
                 if len(queued) != 1:
                     raise ValueError("A Context admits one execution at a time")
                 selected = queued[0]
-                try:
-                    await self._prepare_plugins(selected)
-                except RunPluginsUnavailable as error:
-                    await self._fail(selected, error)
-                    return None
-                execute = self._execute_inference
-                origin = (
-                    None if execute is None else self._inference_origin(state, selected)
-                )
-                if execute is not None and origin is None:
-                    # Inference answers every wake; no queued Run falls back
-                    # to a Step.
-                    await self._fail(
-                        selected,
-                        ValueError("Queued execution has no Inbox input to answer"),
-                    )
-                    return None
-                if execute is not None and origin is not None:
-                    group = self._group
-                    if group is None:
-                        raise RuntimeError("Context inference has no lifetime")
-                    if self._stopping or provider_stop_marked():
-                        return None
-                    self._dispatching = origin.input_message_id
-                    group.start_soon(
-                        self._dispatch_context_inference,
-                        execute,
-                        state,
-                        selected,
-                        origin,
-                    )
-                    return None
-                try:
-                    await self._start(selected)
-                except Exception as error:
-                    await self._fail(selected, error)
+                if self._execute_inference is not None:
+                    await self._fail_run(selected)
+                else:
+                    try:
+                        await self._prepare_plugins(selected)
+                        await self._start(selected)
+                    except Exception as error:
+                        await self._fail(selected, error)
             return None
         run = mutating[0]
         if run.phase is RunPhase.CANCELLING:

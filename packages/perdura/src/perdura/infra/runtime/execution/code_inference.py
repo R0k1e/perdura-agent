@@ -9,7 +9,6 @@ from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.provider import (
     ModelCompletion,
@@ -47,7 +46,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     to_llm_message,
 )
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -64,7 +63,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
 )
 from returns.result import Failure, Result, Success
 
@@ -222,13 +220,16 @@ class RegistryCodeInference:
             if recorded is None:
                 if turn and inference_origin is not None and self.state_access:
                     current = await self.state_access.current(self.context_id)
+                    admission = current.code_runs.inference_admission(
+                        inference_origin.operation_id
+                    )
                     if (
-                        current.run(inference_origin.run_id).phase
-                        is not RunPhase.QUEUED
+                        admission is None
+                        or admission.lifecycle is None
+                        or admission.lifecycle.phase is not InferencePhase.QUEUED
                     ):
-                        # Cancelled or paused while a CodeRun ran: the result
-                        # reaches the model as an Inbox input instead.
-                        raise InferenceRunEnded(inference_origin.run_id)
+                        # A cancelled or paused Inference cannot read another code result inline.
+                        raise InferenceRunEnded(inference_origin.operation_id)
                 if (
                     turn
                     and full_origin is not None
@@ -560,11 +561,11 @@ def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
 
 
 class InferenceRunEnded(Exception):
-    """The Run an inference answers ended before its next turn."""
+    """The admitted Inference ended before its next turn."""
 
-    def __init__(self, run_id: RunId) -> None:
-        super().__init__(f"The Run ended before the inference's next turn: {run_id}")
-        self.run_id = run_id
+    def __init__(self, inference_id: OperationId) -> None:
+        super().__init__(f"The Inference ended before its next turn: {inference_id}")
+        self.inference_id = inference_id
 
 
 __all__ = [

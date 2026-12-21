@@ -8,11 +8,13 @@ not a queue, and a CodeRun never waits for another one to finish.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, NewType
+from typing import TYPE_CHECKING, Annotated, NewType
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
+from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
@@ -31,7 +33,9 @@ from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
@@ -55,6 +59,9 @@ from pydantic import (
     JsonValue,
     model_validator,
 )
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.resolution import ResolvedContext
 
 CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
@@ -109,6 +116,40 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
+class InferencePhase(StrEnum):
+    QUEUED = "queued"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+
+
+class InferenceLifecycle(BaseModel):
+    """Current-state projection of an admission and its exact terminal fact."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase: InferencePhase = InferencePhase.QUEUED
+    terminal_message_id: MessageId | None = None
+    settled_at: OccurredAt | None = None
+    failure: RunFailure | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _terminal_has_evidence(self) -> InferenceLifecycle:
+        queued = self.phase is InferencePhase.QUEUED
+        if queued != (self.terminal_message_id is None and self.settled_at is None):
+            raise ValueError(
+                "Inference lifecycle requires the exact terminal Message and time"
+            )
+        if not queued and (self.terminal_message_id is None or self.settled_at is None):
+            raise ValueError("Terminal Inference requires its committed evidence")
+        if (self.phase is InferencePhase.FAILED) != (self.failure is not None):
+            raise ValueError("Only a failed Inference carries a failure")
+        return self
+
+
 class InferenceAdmission(BaseModel):
     """The immutable authority of an Inference, recorded before model dispatch."""
 
@@ -124,13 +165,36 @@ class InferenceAdmission(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     request_message_id: MessageId
+    additional_input_ids: tuple[MessageId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     communication_origin: RunCommunicationOrigin | None = None
     model_id: str | None = None
     configuration_ref: RunConfigurationRef
     request_flags: RequestFlags
+    interaction_mode: RunInteractionMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     permission_goal_epoch: int = Field(ge=0)
     goal_revision: int = Field(ge=0)
     responsible_endpoint_id: EndpointId
+    maintenance: bool = Field(default=False, exclude_if=lambda value: not value)
+    execution_skills: tuple[ExecutionSkillPin, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    # Only the materialized projection has a lifecycle. Raw admission facts
+    # stay immutable; the terminal Message advances this field.
+    lifecycle: InferenceLifecycle | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+@dataclass(frozen=True)
+class InferenceExecution:
+    """The admitted request and its resolved content while the Host dispatches it."""
+
+    admission: InferenceAdmission
+    configuration: ResolvedContext
 
 
 class InferenceContextFull(BaseModel):
@@ -639,6 +703,38 @@ class CodeRunState(BaseModel):
         return _RUN_ADMISSIONS.of(
             self, lambda: {item.origin.run_id: item for item in self.admissions}
         ).get(run_id)
+
+    def active_inference(self) -> InferenceAdmission | None:
+        active = tuple(
+            item
+            for item in self.admissions
+            if item.lifecycle is not None
+            and item.lifecycle.phase is InferencePhase.QUEUED
+        )
+        if len(active) > 1:
+            raise ValueError("A Context owns at most one active Inference")
+        return active[0] if active else None
+
+    def with_inference_lifecycle(
+        self, inference_id: OperationId, lifecycle: InferenceLifecycle
+    ) -> CodeRunState:
+        current = self.inference_admission(inference_id)
+        if (
+            current is None
+            or current.lifecycle is None
+            or current.lifecycle.phase is not InferencePhase.QUEUED
+        ):
+            raise ValueError("Inference settlement requires its active admission")
+        return self.model_copy(
+            update={
+                "admissions": tuple(
+                    item.model_copy(update={"lifecycle": lifecycle})
+                    if item.origin.operation_id == inference_id
+                    else item
+                    for item in self.admissions
+                )
+            }
+        )
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(

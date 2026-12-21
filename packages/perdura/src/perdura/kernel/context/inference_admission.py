@@ -1,27 +1,217 @@
 """The native Inference request authority admitted with its input."""
 
+from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.models import retain_definition_pins
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.messaging.command import (
+    ActorScope,
+    CommandDefinition,
+    default_fingerprint_projector,
+)
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.run.configuration_storage import configuration_ref
+from perdura.kernel.run.failure import RunFailure
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunFacts, RunInvocation, RunRecord
-from perdura.kernel.run.runtime_projection import run_flags
+from perdura.kernel.run.runtime_projection import explicit_run_security, run_flags
 from perdura.primitive.identities import (
+    CommandName,
+    ContextId,
+    EndpointId,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
     SchemaVersion,
 )
+from pydantic import BaseModel, ConfigDict
 
 INFERENCE_ADMITTED = parse_message_name("inference.admitted")
+INFERENCE_TERMINATED = parse_message_name("inference.terminated")
+TERMINATE_INFERENCE = CommandName("inference.terminate")
+
+
+class InferenceAdmitted(BaseModel):
+    """Logical admission and its configuration body for the committing transaction.
+
+    Only the admission is stored in the raw Message. The body goes into the
+    existing content-addressed configuration records and is hydrated on replay.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    admission: InferenceAdmission
+    configuration: ResolvedContext | None = None
+
+
+def native_admission_fact(
+    state: ContextState,
+    *,
+    invocation: RunInvocation,
+    configuration: ResolvedContext,
+    model_id: str | None,
+    endpoint_id: EndpointId,
+    skills: tuple[ExecutionSkillPin, ...],
+    additional_input_ids: tuple[MessageId, ...] = (),
+    message_id: MessageId,
+    occurred_at: OccurredAt,
+    source: MessageSource,
+) -> Message:
+    """Freeze a direct native request without creating a Run execution."""
+    original = invocation
+    if invocation.recovery_of is not None:
+        original = state.original_invocation(state.run(invocation.recovery_of))
+    if original.input_message_id is None or invocation.input_message_id is None:
+        raise ContextCommandRefused("Inference admission requires its actual input")
+    return Message(
+        meta=MessageMeta(
+            id=message_id, name=INFERENCE_ADMITTED, at=occurred_at, source=source
+        ),
+        data=InferenceAdmitted(
+            admission=InferenceAdmission(
+                context_id=state.record.context_id,
+                origin=ContextInferenceOrigin(
+                    run_id=invocation.run_id,
+                    operation_id=invocation.operation_id,
+                    input_message_id=original.input_message_id,
+                ),
+                admission_message_id=message_id,
+                admitted_at=occurred_at,
+                request_message_id=invocation.input_message_id,
+                additional_input_ids=additional_input_ids,
+                communication_origin=original.communication_origin,
+                model_id=model_id,
+                configuration_ref=configuration_ref(configuration),
+                request_flags=explicit_run_security(configuration),
+                interaction_mode=configuration.settings.interaction_mode
+                or RunInteractionMode.INTERACTIVE,
+                permission_goal_epoch=state.record.permission_goal_epoch,
+                goal_revision=state.code_runs.goal_revision.value,
+                responsible_endpoint_id=endpoint_id,
+                maintenance=is_idle_maintenance(invocation),
+                execution_skills=skills,
+            ),
+            configuration=configuration,
+        ),
+    )
+
+
+class InferenceTerminated(BaseModel):
+    """A native inference whose operator or failed dispatch ended its input."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    context_id: ContextId
+    inference_id: OperationId
+    phase: InferencePhase
+    failure: RunFailure | None = None
+
+
+class TerminateInference(InferenceTerminated):
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: MessageSource
+
+
+def _termination(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+    if not isinstance(data, TerminateInference) or not isinstance(state, ContextState):
+        raise ValueError("Inference termination requires its typed Context")
+    if data.phase not in {
+        InferencePhase.FAILED,
+        InferencePhase.CANCELLED,
+        InferencePhase.PAUSED,
+    }:
+        raise ContextCommandRefused(
+            "Only cancellation, pause and failure use explicit Inference termination"
+        )
+    active = state.code_runs.active_inference()
+    if (
+        data.context_id != state.record.context_id
+        or active is None
+        or active.origin.operation_id != data.inference_id
+    ):
+        raise ContextCommandRefused(
+            "Inference termination must name the active admission"
+        )
+    if (data.phase is InferencePhase.FAILED) != (data.failure is not None):
+        raise ContextCommandRefused("Only a failed Inference carries a failure")
+    return (
+        Message(
+            meta=MessageMeta(
+                id=data.message_id,
+                name=INFERENCE_TERMINATED,
+                at=data.occurred_at,
+                source=data.source,
+            ),
+            data=InferenceTerminated(
+                context_id=data.context_id,
+                inference_id=data.inference_id,
+                phase=data.phase,
+                failure=data.failure,
+            ),
+        ),
+    )
+
+
+def _reduce_termination(state: BaseModel, message: Message) -> ContextState:
+    data = message.data
+    if (
+        not isinstance(state, ContextState)
+        or not isinstance(data, InferenceTerminated)
+        or data.context_id != state.record.context_id
+    ):
+        raise ValueError("Inference termination belongs to its owning Context")
+    return state.model_copy(
+        update={
+            "code_runs": state.code_runs.with_inference_lifecycle(
+                data.inference_id,
+                InferenceLifecycle(
+                    phase=data.phase,
+                    terminal_message_id=message.meta.id,
+                    settled_at=message.meta.at,
+                    failure=data.failure,
+                ),
+            )
+        }
+    )
+
+
+def inference_termination_message_definition() -> MessageDefinition:
+    return MessageDefinition(
+        name=INFERENCE_TERMINATED,
+        scope=MessageScope.CONTEXT,
+        payload=InferenceTerminated,
+        schema_version=SchemaVersion(1),
+        reducer=_reduce_termination,
+    )
+
+
+def inference_termination_command_definition() -> CommandDefinition:
+    return CommandDefinition(
+        name=TERMINATE_INFERENCE,
+        actor_scope=ActorScope.CONTEXT,
+        input_model=TerminateInference,
+        fingerprint_projector=default_fingerprint_projector(TerminateInference),
+        authorizer=lambda request, state: isinstance(request, TerminateInference)
+        and isinstance(state, ContextState)
+        and request.context_id == state.record.context_id,
+        decision=_termination,
+        emitted_message_names=(INFERENCE_TERMINATED,),
+    )
 
 
 def inference_admission_message_id(run_admission_id: MessageId) -> MessageId:
@@ -53,42 +243,55 @@ def admitted_inference_fact(
                 at=occurred_at,
                 source=source,
             ),
-            data=InferenceAdmission(
-                context_id=state.record.context_id,
-                origin=ContextInferenceOrigin(
-                    run_id=invocation.run_id,
-                    operation_id=invocation.operation_id,
-                    input_message_id=original.input_message_id,
-                ),
-                admission_message_id=message_id,
-                admitted_at=occurred_at,
-                request_message_id=invocation.input_message_id,
-                communication_origin=original.communication_origin,
-                model_id=run.effective_model_id,
-                configuration_ref=configuration_ref(run.configuration),
-                request_flags=run_flags(run),
-                permission_goal_epoch=run.permission_goal_epoch,
-                goal_revision=state.code_runs.goal_revision.value,
-                responsible_endpoint_id=run.responsible_endpoint_id,
+            data=InferenceAdmitted(
+                admission=InferenceAdmission(
+                    context_id=state.record.context_id,
+                    origin=ContextInferenceOrigin(
+                        run_id=invocation.run_id,
+                        operation_id=invocation.operation_id,
+                        input_message_id=original.input_message_id,
+                    ),
+                    admission_message_id=message_id,
+                    admitted_at=occurred_at,
+                    request_message_id=invocation.input_message_id,
+                    communication_origin=original.communication_origin,
+                    model_id=run.effective_model_id,
+                    configuration_ref=configuration_ref(run.configuration),
+                    request_flags=run_flags(run),
+                    interaction_mode=run.configuration.settings.interaction_mode
+                    or RunInteractionMode.INTERACTIVE,
+                    permission_goal_epoch=run.permission_goal_epoch,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    responsible_endpoint_id=run.responsible_endpoint_id,
+                    maintenance=is_idle_maintenance(invocation),
+                    execution_skills=run.execution_skills,
+                )
             ),
         ),
     )
 
 
 def _reduce(state: ContextState, message: Message) -> ContextState:
-    admission = message.data
+    data = message.data
+    if not isinstance(data, InferenceAdmitted):
+        raise ValueError("Inference admission must have its typed logical fact")
+    admission = data.admission
     if (
-        not isinstance(admission, InferenceAdmission)
-        or admission.context_id != state.record.context_id
+        admission.context_id != state.record.context_id
         or admission.admission_message_id != message.meta.id
         or admission.admitted_at != message.meta.at
     ):
         raise ValueError("Inference admission belongs to its exact Context and Message")
-    return project_inference_admission(state, admission)
+    return project_inference_admission(
+        state, admission, configuration=data.configuration
+    )
 
 
 def project_inference_admission(
-    state: ContextState, admission: InferenceAdmission
+    state: ContextState,
+    admission: InferenceAdmission,
+    *,
+    configuration: ResolvedContext | None = None,
 ) -> ContextState:
     code = state.code_runs
     if (
@@ -96,12 +299,114 @@ def project_inference_admission(
         or code.admission_for_legacy_run(admission.origin.run_id) is not None
     ):
         raise ValueError("Inference admission identity is already committed")
+    if configuration is not None and not isinstance(
+        configuration, UnreadRunConfiguration
+    ):
+        if configuration_ref(configuration) != admission.configuration_ref:
+            raise ValueError(
+                "Inference configuration content differs from its admission"
+            )
+        state = state.with_inference_configuration(configuration)
+    position = state.run_position(admission.origin.run_id)
+    if position is None and admission.legacy_proof_message_id is None:
+        if configuration is None or isinstance(configuration, UnreadRunConfiguration):
+            raise ValueError(
+                "A native Inference requires its admitted configuration body"
+            )
+        input_id = state.inbox_id(admission.origin.input_message_id)
+        primary = state.conversation_input(input_id)
+        if primary is None and not (
+            admission.maintenance
+            or state.is_opening_input(input_id)
+            or state.inbox.has_frame(input_id)
+            or admission.request_message_id == state.record.control_message_id
+        ):
+            raise ContextCommandRefused(
+                "Inference admission requires the actual Context input"
+            )
+        input_ids = frozenset((input_id, *admission.additional_input_ids))
+        selected = tuple(
+            entry
+            for entry in state.conversation_inputs
+            if entry.message_id in input_ids
+        )
+        if any(entry.claimed for entry in selected) or any(
+            state.conversation_input(extra) is None
+            for extra in admission.additional_input_ids
+        ):
+            raise ContextCommandRefused(
+                "The Inference input already has a consumer or is absent"
+            )
+        if selected:
+            claim = InputClaim(
+                kind=InputClaimKind.INFERENCE,
+                consumer_id=str(admission.origin.operation_id),
+            )
+            state = state.model_copy(
+                update={
+                    "conversation_inputs": tuple(
+                        entry.model_copy(update={"claimed_by": claim})
+                        if entry.message_id in input_ids
+                        else entry
+                        for entry in state.conversation_inputs
+                    )
+                }
+            )
+        state = state.model_copy(
+            update={
+                "definition_pins": retain_definition_pins(
+                    state.definition_pins,
+                    (
+                        item.binding
+                        for item in configuration.plugins
+                        if item.binding is not None
+                    ),
+                )
+            }
+        )
+    lifecycle = admission.lifecycle
+    if lifecycle is None:
+        lifecycle = (
+            InferenceLifecycle()
+            if position is None
+            else retained_lifecycle(state.runs[position])
+        )
+    if (
+        lifecycle is not None
+        and lifecycle.phase is InferencePhase.QUEUED
+        and code.active_inference() is not None
+    ):
+        raise ValueError("A Context already has an active Inference")
+    projected = admission.model_copy(update={"lifecycle": lifecycle})
     return state.model_copy(
         update={
             "code_runs": code.model_copy(
-                update={"admissions": (*code.admissions, admission)}
+                update={"admissions": (*code.admissions, projected)}
             )
         }
+    )
+
+
+def retained_lifecycle(run: RunFacts) -> InferenceLifecycle | None:
+    """Translate only exact lifecycle evidence on a historical native Run."""
+    if run.phase is RunPhase.QUEUED:
+        return InferenceLifecycle()
+    phases = {
+        RunPhase.SUCCEEDED: InferencePhase.SUCCEEDED,
+        RunPhase.FAILED: InferencePhase.FAILED,
+        RunPhase.CANCELLED: InferencePhase.CANCELLED,
+        RunPhase.PAUSED: InferencePhase.PAUSED,
+    }
+    phase = phases.get(run.phase)
+    if phase is None or run.transition_message_id is None or run.settled_at is None:
+        return None
+    if phase is InferencePhase.FAILED and run.error is None:
+        return None
+    return InferenceLifecycle(
+        phase=phase,
+        terminal_message_id=run.transition_message_id,
+        settled_at=run.settled_at,
+        failure=run.error if phase is InferencePhase.FAILED else None,
     )
 
 
@@ -135,6 +440,12 @@ def retained_inference_admission(
         model_id=model_id,
         evidence_message_id=evidence_message_id,
         goal_revision=state.code_runs.goal_revision.value,
+        interaction_mode=None
+        if isinstance(run.configuration, UnreadRunConfiguration)
+        else (
+            run.configuration.settings.interaction_mode
+            or RunInteractionMode.INTERACTIVE
+        ),
     )
     return state if admission is None else project_inference_admission(state, admission)
 
@@ -148,6 +459,7 @@ def historical_admission_record(
     model_id: str,
     evidence_message_id: MessageId,
     goal_revision: int,
+    interaction_mode: RunInteractionMode | None = None,
 ) -> InferenceAdmission | None:
     """Materialize only authority identified by actual retained native evidence."""
 
@@ -176,9 +488,13 @@ def historical_admission_record(
         model_id=model_id,
         configuration_ref=configuration,
         request_flags=run.request_flags,
+        interaction_mode=interaction_mode,
         permission_goal_epoch=run.permission_goal_epoch,
         goal_revision=goal_revision,
         responsible_endpoint_id=run.responsible_endpoint_id,
+        maintenance=is_idle_maintenance(invocation),
+        execution_skills=run.execution_skills,
+        lifecycle=retained_lifecycle(run),
     )
 
 
@@ -186,7 +502,7 @@ def inference_admission_message_definition() -> MessageDefinition:
     return MessageDefinition(
         name=INFERENCE_ADMITTED,
         scope=MessageScope.CONTEXT,
-        payload=InferenceAdmission,
+        payload=InferenceAdmitted,
         schema_version=SchemaVersion(1),
         reducer=_reduce,
     )

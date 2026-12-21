@@ -214,7 +214,15 @@ def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
 
 
 def _known(state: ContextState, run_id: RunId | None) -> tuple[RunId, ...]:
-    return () if run_id is None or state.run_position(run_id) is None else (run_id,)
+    return (
+        ()
+        if run_id is None
+        or (
+            state.run_position(run_id) is None
+            and state.code_runs.admission_for_legacy_run(run_id) is None
+        )
+        else (run_id,)
+    )
 
 
 def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:

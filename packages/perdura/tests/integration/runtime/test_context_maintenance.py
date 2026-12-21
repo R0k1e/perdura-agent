@@ -32,7 +32,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -70,7 +69,11 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    CodeRunSubmission,
+    InferencePhase,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
@@ -94,7 +97,6 @@ from perdura.kernel.context.work.records import WorkCancellationReason
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
@@ -280,14 +282,17 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 is None
             )
-            assert not runtime.resident_state(context).runs
+            assert not runtime.resident_state(context).code_runs.admissions
+            assert runtime.resident_state(context).runs == ()
             await converse(host, context_id, "Leave some names to maintain")
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
-            waiting = runtime.resident_state(context)
+            waiting = await runtime.snapshot(context)
             assert waiting.steps == ()
-            assert waiting.runs[-1].phase is RunPhase.SUCCEEDED
-            settled_at = waiting.runs[-1].settled_at
+            (normal_admission,) = waiting.code_runs.admissions
+            assert normal_admission.lifecycle is not None
+            assert normal_admission.lifecycle.phase is InferencePhase.SUCCEEDED
+            settled_at = normal_admission.lifecycle.settled_at
             assert settled_at is not None
             assert deadline == settled_at + 1800
             if paused:
@@ -308,7 +313,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                     )
                     is None
                 )
-                assert len(runtime.resident_state(context).runs) == 1
+                assert len(runtime.resident_state(context).code_runs.admissions) == 1
                 return
 
             assert (
@@ -317,7 +322,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 == deadline
             )
-            assert len(runtime.resident_state(context).runs) == 1
+            assert len(runtime.resident_state(context).code_runs.admissions) == 1
             owner = PublicContextId(context_id)
             before = (await host.sdk.contexts.state(owner)).unwrap()
             inference.load(("Maintained.",))
@@ -358,8 +363,8 @@ async def test_native_idle_schedule_maintains_the_context_once(
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 2
+                and snapshot.code_runs.active_inference() is None,
                 what="the idle Maintenance execution to settle",
             )
             assert settled.communication.posted_message(boundary.message_id) == boundary
@@ -368,8 +373,12 @@ async def test_native_idle_schedule_maintains_the_context_once(
             ).content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Arrived during Maintenance"
             )
-            assert settled.steps == ()
-            assert is_idle_maintenance(settled.runs[-1].invocation)
+            assert (await runtime.snapshot(context)).steps == ()
+            assert settled.runs == ()
+            maintenance_admission = settled.code_runs.admissions[-1]
+            assert maintenance_admission.maintenance
+            assert maintenance_admission.lifecycle is not None
+            assert maintenance_admission.lifecycle.phase is InferencePhase.SUCCEEDED
             after = (await host.sdk.contexts.state(owner)).unwrap()
             assert after.status is before.status
             # The Agent's own message is no input, whenever it is looked at.
@@ -380,7 +389,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 )
                 is None
             )
-            assert len(runtime.resident_state(context).runs) == 2
+            assert len(runtime.resident_state(context).code_runs.admissions) == 2
 
 
 @pytest.mark.anyio
@@ -431,7 +440,6 @@ async def test_a_returned_workspace_runs_no_idle_maintenance(
 async def test_a_message_behind_a_queued_native_maintenance_follows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
@@ -443,8 +451,8 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                and snapshot.code_runs.active_inference() is None,
                 what="the conversation to finish before Maintenance",
             )
             inference.load(("Maintained.", "The answer."))
@@ -457,22 +465,24 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
                 await runtime.conversations.dispatch_pending_context_conversation(
                     context
                 )
-                queued = [
-                    run
-                    for run in runtime.resident_state(context).runs
-                    if run.phase is RunPhase.QUEUED
-                ]
-                assert len(queued) == 1
+                queued = runtime.resident_state(context).code_runs.active_inference()
+                assert queued is not None and queued.maintenance
+                assert (
+                    queued.lifecycle is not None
+                    and queued.lifecycle.phase is InferencePhase.QUEUED
+                )
             finally:
                 inference.release_first_response()
             answered = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 3
-                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 3
+                and snapshot.code_runs.active_inference() is None,
                 what="the message to be answered after Maintenance",
             )
-            assert answered.runs[-1].phase is RunPhase.SUCCEEDED
+            assert answered.runs == ()
+            terminal = answered.code_runs.admissions[-1].lifecycle
+            assert terminal is not None and terminal.phase is InferencePhase.SUCCEEDED
 
 
 @pytest.mark.anyio
@@ -1957,7 +1967,6 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
 async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coalesced: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     starting = anyio.Event()
     release = anyio.Event()
     open_residency = ContextCodeRuntimeFactory.__call__
@@ -2019,6 +2028,8 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 ),
                 what="the active CodeRun before Context control",
             )
+            cancelled_inference = running.code_runs.active_inference()
+            assert cancelled_inference is not None
             owner = PublicContextId(context)
             try:
                 cancelled = (
@@ -2060,6 +2071,20 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             (stopped_code,) = stopped.code_runs.settled
             assert stopped_code.outcome is CodeRunOutcome.CANCELLED
             assert stopped_code.claim == running.code_runs.running[0]
+            stopped_inference = stopped.code_runs.inference_admission(
+                cancelled_inference.origin.operation_id
+            )
+            assert (
+                stopped_inference is not None
+                and stopped_inference.lifecycle is not None
+            )
+            assert stopped_inference.lifecycle.phase is InferencePhase.CANCELLED
+            assert (
+                stopped_inference.model_copy(
+                    update={"lifecycle": cancelled_inference.lifecycle}
+                )
+                == cancelled_inference
+            )
 
             await post_directed_message(host, context, "Multiply 6 by 7")
             completed = await wait_for_context_state(
@@ -2070,6 +2095,7 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             )
             assert completed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert completed.code_runs.settled[-1].value_excerpt == "42"
+            assert completed.runs == ()
             assert not completed.steps
 
 

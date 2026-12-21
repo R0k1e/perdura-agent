@@ -256,15 +256,40 @@ class ContextState(BaseModel):
             self,
             lambda: {
                 configuration_digest(configuration): configuration
-                for configuration in _INDEXES.of(
-                    self, lambda: _index(self)
-                ).configurations
+                for configuration in self.run_configurations()
+                if not isinstance(configuration, UnreadRunConfiguration)
             },
         )
         try:
             return by_digest[digest]
         except KeyError as error:
             raise StoredRunConfigurationInvalid(digest) from error
+
+    def with_inference_configuration(
+        self, configuration: ResolvedContext
+    ) -> ContextState:
+        """Keep the content-addressed body an admitted Inference names."""
+        digest = configuration_digest(configuration)
+        records = self.stored_configurations.records
+        if any(
+            configuration_digest(item) == digest
+            and not isinstance(item, UnreadRunConfiguration)
+            for item in records
+        ):
+            return self
+        updated = tuple(
+            configuration if configuration_digest(item) == digest else item
+            for item in records
+        )
+        if not any(configuration_digest(item) == digest for item in records):
+            updated = (*updated, configuration)
+        return self.model_copy(
+            update={
+                "stored_configurations": self.stored_configurations.model_copy(
+                    update={"records": updated}
+                )
+            }
+        )
 
     def with_read_configuration(self, configuration: ResolvedContext) -> ContextState:
         """The same state, its Runs that name this configuration holding its body."""
@@ -365,7 +390,9 @@ class ContextState(BaseModel):
         )
 
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
-        return origin in _INDEXES.of(self, lambda: _index(self)).run_origins
+        return origin in _INDEXES.of(self, lambda: _index(self)).run_origins or any(
+            item.communication_origin == origin for item in self.code_runs.admissions
+        )
 
     def open_runs(self) -> tuple[RunRecord, ...]:
         index = _INDEXES.of(self, lambda: _index(self))

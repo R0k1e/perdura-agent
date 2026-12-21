@@ -26,6 +26,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_lifecycle_use_cases import require_workspace_target
+from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -314,11 +315,12 @@ class ContextDeletionUseCases:
             state = await self._runtime.snapshot(owner)
             if state.record.lifecycle not in _LIVE_OWNERS:
                 continue
+            active_inference = state.code_runs.active_inference()
             live_runs = tuple(
                 run.invocation.run_id
-                for run in state.runs
+                for run in historical_runs(state)
                 if run.phase not in SETTLED_RUN_PHASES
-            )
+            ) + (() if active_inference is None else (active_inference.origin.run_id,))
             for reference in state.references:
                 if reference.source_context_id not in members:
                     continue

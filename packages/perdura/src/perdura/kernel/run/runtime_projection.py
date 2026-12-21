@@ -172,11 +172,10 @@ def code_run_security(
 
 
 def submitted_now_security(
-    state: ContextState, run: RunRecord, *, instance: RequestFlags
+    state: ContextState, flags: RequestFlags, *, instance: RequestFlags
 ) -> RequestFlags:
-    """The flags code this Run submits now would run under."""
+    """The flags code submitted now would run under beside current code."""
 
-    flags = admitted_request_flags(state, run.invocation.run_id)
     limit = limit_beside_running_code(state, flags, instance=instance)
     return flags if limit is None else limit.flags
 

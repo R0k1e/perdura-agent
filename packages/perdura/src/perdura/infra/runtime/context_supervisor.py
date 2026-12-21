@@ -475,6 +475,12 @@ class ContextSupervisor:
         """One Run with its configuration, which an ended Run holds unread."""
         return await (await self._owner(self._entry(context_id))).read_run(run_id)
 
+    async def read_inference_configuration(
+        self, context_id: ContextId, inference_id: OperationId
+    ) -> ResolvedContext:
+        actor = await self._owner(self._entry(context_id))
+        return await actor.read_inference_configuration(inference_id)
+
     async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
         """Read the recorded lifecycle for startup reconciliation without opening an owner."""
         return (await self.read_routing_metadata(context_id)).lifecycle

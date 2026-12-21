@@ -10,7 +10,12 @@ from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.context.code_run_state import CodeGoalRevision, CodeRunState
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunState,
+    InferenceAdmission,
+    InferencePhase,
+)
 from perdura.kernel.context.context_sections import ContextSections, assemble_sections
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
@@ -221,7 +226,9 @@ def _configuration_part_segment(state: ContextState) -> PartitionSegment:
 
 
 def _run_configurations(
-    materialization: ActorCurrentStateMaterialization, runs: tuple[StoredRun, ...]
+    materialization: ActorCurrentStateMaterialization,
+    runs: tuple[StoredRun, ...],
+    admissions: tuple[InferenceAdmission, ...],
 ) -> tuple[StoredConfigurations, dict[str, ResolvedContext]]:
     """The configurations as stored, and what each Run holds of its own.
 
@@ -234,6 +241,12 @@ def _run_configurations(
         CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
     )
     sizes = {run.configuration_ref.sha256: run.configuration_ref.size for run in runs}
+    sizes.update(
+        {
+            admission.configuration_ref.sha256: admission.configuration_ref.size
+            for admission in admissions
+        }
+    )
     stored: dict[str, ResolvedContext] = {}
     for key in materialization.record_keys(CONTEXT_RUN_CONFIGURATION.partition):
         (digest,) = parse_actor_state_record_key(key)
@@ -249,6 +262,16 @@ def _run_configurations(
             )
         if digest not in held:
             held[digest] = UnreadRunConfiguration.named(digest, sizes[digest])
+    for admission in admissions:
+        digest = admission.configuration_ref.sha256
+        if (
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+            and digest not in read
+        ):
+            raise ValueError(
+                "Active Inference configurations must match their admission references"
+            )
     return (
         StoredConfigurations(
             records=tuple(stored.values()),
@@ -898,8 +921,9 @@ def _current_fields(
     ):
         raise ValueError("Persisted permission rule belongs to another Context")
     stored_runs = CONTEXT_RUN.payloads(materialization)
+    admissions = CONTEXT_INFERENCE_ADMISSION.payloads(materialization)
     stored_configurations, configurations = _run_configurations(
-        materialization, stored_runs
+        materialization, stored_runs, admissions
     )
     claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
     return {
@@ -963,7 +987,7 @@ def _current_fields(
                     key=lambda turn: turn.seq,
                 )
             ),
-            admissions=CONTEXT_INFERENCE_ADMISSION.payloads(materialization),
+            admissions=admissions,
         ),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
