@@ -28,11 +28,6 @@ _ABSENT = {
     "browser": "Code has no browser yet; web.request and web.search read pages.",
     "mcp": "Code cannot reach MCP servers yet.",
     **dict.fromkeys(
-        ("events.source.file", "events.source.webhook", "events.webhook"),
-        "Code cannot subscribe to files or webhooks yet; "
-        "timers, messages and WorkItems are available.",
-    ),
-    **dict.fromkeys(
         (
             "comms.email",
             "comms.feishu",

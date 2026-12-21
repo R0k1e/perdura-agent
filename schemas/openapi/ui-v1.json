@@ -23891,7 +23891,7 @@
       },
       "SubscriptionAction": {
         "additionalProperties": false,
-        "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A scheduled command asks when one of\nits firings is refused, and the card's items name the refused access.\nAllow once on it covers that subscription's observations and actions\nuntil it is cancelled or the current goal settles.",
+        "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A scheduled command asks when one of\nits firings is refused, and the card's items name the refused access.\nAllow once on a file watch covers that watch's own observations until it\nis cancelled, also after a restart, and no other read. Allow once on a\nscheduled command covers the one firing that asked.",
         "properties": {
           "kind": {
             "const": "subscription",
