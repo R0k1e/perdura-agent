@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
+    NamingAnswer,
     QueuedInferenceServer,
     execute_python_turn,
     return_expression,
@@ -22,6 +23,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
@@ -64,12 +66,20 @@ async def test_common_variable_names_are_free_and_the_renamed_surfaces_work(
             _RETURN_THE_REPORT,
         )
     )
+    lane_inference.naming_answers.append(NamingAnswer(run_name="common variable names"))
     run = await execute_agent_program(
         host.sdk,
         "bind common variable names then use comms, man and wiki",
         permissions=_OWNED_CONTEXT_PERMISSIONS,
     )
 
+    assert all(
+        code_run.outcome is CodeRunOutcome.SUCCEEDED
+        for code_run in run.state.code_runs.settled
+    ), [
+        (code_run.outcome, code_run.traceback)
+        for code_run in run.state.code_runs.settled
+    ]
     report = json_object(run.output, context="agent names run output")
     assert report == {
         "variables": ["an image", {"kind": "mapping"}, ["state"]],
