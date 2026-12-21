@@ -32,7 +32,6 @@ from perdura.sdk import ContextId as RemoteContextId
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result, Success
 
-from helpers.execution_path import native_execution
 from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -60,11 +59,11 @@ class RunOutcome:
 
     @property
     def step_count(self) -> int:
-        """How many Steps, or on the native path CodeRuns, the Context ran."""
+        """Count the executions of the live Context or its retained Step-format fixture."""
 
-        if native_execution():
-            return len(self.state.code_runs.records)
-        return len(self.state.steps)
+        if self.state.runs and self.state.runs[-1].step_ids:
+            return len(self.state.steps)
+        return len(self.state.code_runs.records)
 
 
 def _work_stopped(state: ContextState) -> bool:
@@ -90,17 +89,24 @@ def _work_stopped(state: ContextState) -> bool:
 
 
 def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
-    if native_execution():
-        return _last_code_run_value(state, run)
-    for step in reversed(state.steps):
-        if step.run_id != run.invocation.run_id:
-            continue
-        terminal = step.terminal
-        if terminal is None or terminal.output is None or terminal.output.value is None:
-            continue
-        projection = terminal.output.public_projection
-        return terminal.output.value_excerpt if projection is None else projection.value
-    return None
+    if run.step_ids:
+        for step in reversed(state.steps):
+            if step.run_id != run.invocation.run_id:
+                continue
+            terminal = step.terminal
+            if (
+                terminal is None
+                or terminal.output is None
+                or terminal.output.value is None
+            ):
+                continue
+            projection = terminal.output.public_projection
+            return (
+                step.terminal.output.value_excerpt
+                if projection is None
+                else projection.value
+            )
+    return _last_code_run_value(state, run)
 
 
 def _last_code_run_value(state: ContextState, run: RunRecord) -> JsonValue | None:

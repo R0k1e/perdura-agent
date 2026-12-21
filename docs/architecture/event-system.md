@@ -79,37 +79,10 @@ in Instance state until explicitly removed after its active Event subscriptions
 are removed. A webhook firing's `event.fired`
 item states the authority `external`.
 
-On the Step path the Context retains one default subscription per declared
-resident-content root, reused for the Context's lifetime. The resident process
-binds that subscription to its current paths. The CodeRun path registers none
-and does not bind one an earlier Step left: every inference reads `AGENTS.md`
-as it is at that moment, and a change of the file wakes nobody. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
-depend on a notification arriving, because macOS FSEvents can drop one under
-filesystem load without saying so. For them the binding compares each declared
-path's own entry, `(st_size, st_mtime_ns)` or absent, on every trigger it
-already has at a filesystem moment -- a CodeRun settling after Agent code ran, an
-inference starting or ending, a file subscription registered or withdrawn, a change of
-the file policy of the Context or an ancestor, a watcher batch, a watcher start,
-and the one reconcile that follows the Context's observers starting -- and that
-comparison alone fires: a path appearing fires `created`, a different entry
-fires `modified`, a path's first reading and a deletion fire nothing. Only the
-live declared paths are read, so a moment costs nothing per ended
-CodeRun, and nothing is timed, polled or traversed. A log advance that is none
-of these moments, such as Operation bookkeeping, reconciles no file work; work a
-moment could not finish, such as a root that does not exist yet, is retried at
-every advance until it is done. An ancestor's policy change reaches a
-descendant at the descendant's next advance, because no signal carries one
-Context's commit to another's binding.
-A default subscription checks only those fixed files at the top of its root: when its watcher's
-notifications are rebuilt, it arms its root directory alone and reads no entry
-below it, because a notification for it only runs the comparison. For the same
-reason a watcher batch whose every hint names an entry of such a root that is
-neither a declared path, its ancestor nor its direct entry runs no census and
-no comparison: a CodeRun's own writes into its workspace change no declared entry.
-A hint without a name, a hint for the root itself and a hint for a root an Agent
-subscription watches still run both. One watcher batch, and one watcher start,
-derives each watch's storage profile once; every held source is still checked
-at each acquisition.
+The Host registers no default subscription for resident instruction content
+and does not bind one an earlier Step left. Every inference reads `AGENTS.md`
+as it is at that moment, and a change of the file wakes nobody. Prior default
+subscriptions remain readable as retained history.
 
 A watcher start compares twice, because a write can land while its
 notifications are being armed, where nothing would report it. The notifier

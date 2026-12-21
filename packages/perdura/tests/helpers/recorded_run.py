@@ -19,7 +19,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.contracts.dashboard.code_runs import DashboardCodeRunOrigin
+from perdura.kernel.context.code_run_state import CodeRunOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.run.projections import StepProjection
@@ -36,12 +36,11 @@ from helpers.context_completion import (
     context_family,
     wait_for_outcome,
 )
-from helpers.execution_path import NoNativeEquivalent, native_execution
+from helpers.execution_path import NoNativeEquivalent
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     read_test_context_state,
     read_test_context_step_context,
-    read_test_context_steps,
 )
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
@@ -66,7 +65,7 @@ class RecordedRun:
     execution: tuple[ContextState, ...]
     inference: QueuedInferenceServer
     written_report: JsonObject | None = None
-    # The prompt of every CodeRun, by id; empty on the Step path.
+    # The prompt of every live CodeRun, by id.
     code_run_prompts: Mapping[StepId, RecordedStepPrompt] = field(default_factory=dict)
 
     @property
@@ -80,12 +79,12 @@ class RecordedRun:
     def steps(self) -> tuple[StepProjection, ...]:
         """The Context's committed Steps in continuous sequence order."""
 
-        if native_execution():
-            raise NoNativeEquivalent(
-                "A Step record",
-                instead="read state.code_runs records and settlements",
-            )
-        return self.state.steps
+        if self.state.runs and self.state.runs[-1].step_ids:
+            return self.state.steps
+        raise NoNativeEquivalent(
+            "A Step record",
+            instead="read state.code_runs records and settlements",
+        )
 
     def operations(self) -> tuple[OperationRecord, ...]:
         """Operations of the Context and every Context below it."""
@@ -96,7 +95,7 @@ class RecordedRun:
         )
 
     async def step_context(self, step_id: StepId) -> RecordedStepPrompt:
-        if native_execution():
+        if step_id in self.code_run_prompts:
             return self.code_run_prompts[step_id]
         return step_decision_prompt(self.state, step_id)
 
@@ -218,13 +217,13 @@ async def _record(
         else None
     )
     code_run_prompts: dict[StepId, RecordedStepPrompt] = {}
-    if native_execution():
-        for code_run in await host.read(read_test_context_steps, context_id):
-            if code_run.code_run.origin is not DashboardCodeRunOrigin.INFERENCE:
-                continue
-            code_run_prompts[code_run.step_id] = await host.read(
-                read_test_context_step_context, context_id, code_run.step_id
-            )
+    for code_run in state.code_runs.records:
+        if code_run.origin is not CodeRunOrigin.INFERENCE:
+            continue
+        code_run_id = StepId(str(code_run.code_run_id))
+        code_run_prompts[code_run_id] = await host.read(
+            read_test_context_step_context, context_id, code_run_id
+        )
     return RecordedRun(
         store_root=host.store_root,
         result=result,
