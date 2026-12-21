@@ -13,7 +13,7 @@ statement = "Authorized migrating the common-variable, pathlib-memory, and worke
 
 [change.contract]
 version = 1
-approved_base = "7aedc88b"
+approved_base = "7aedc88b087c43d7c73f05b0f9ff3c7176605fa0"
 
 [[change.contract.requirements]]
 id = "REQ-001"

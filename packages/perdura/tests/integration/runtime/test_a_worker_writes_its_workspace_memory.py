@@ -9,7 +9,11 @@ from helpers.context_completion import (
 )
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -32,22 +36,26 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
         execute_python_turn(
             "Delegate the note to a worker.",
             'worker = await agents.create("Record the deploy window")\n'
-            'return {"worker": str(worker.context_id)}',
+            'await worker.send("Record the deploy window")\n'
+            "worker_id = str(worker.context_id)\n"
+            'report = {"worker": worker_id}\n' + return_expression("report"),
         ),
         execute_python_turn(
             "Record the fact in workspace memory.",
             'written = await wiki.write("deploy-window.md", "insight", '
             '"Deploy window", "Releases run Tuesday 09:00-11:00 UTC.", '
-            'description="When releases may run")\n'
-            'report = {"written": written, "worker": str(me.context.context_id)}',
+            'description="When releases may run", scope="workspace")\n'
+            "worker_id = str(me.context_id)\n"
+            'report = {"written": written, "worker": worker_id}\n'
+            + return_expression("report"),
         ),
-        execute_python_turn("Return the write.", "return report"),
         execute_python_turn(
             "Read the worker's note from the workspace store.",
-            'note = await wiki.read((me.workspace / "memory") / "deploy-window.md")\n'
-            'report = {"content": note["content"], "workspace": str(me.context.context_id)}',
+            'note = await wiki.read("deploy-window.md", context=me.parent)\n'
+            "workspace_id = str(me.parent.context_id)\n"
+            'report = {"content": note["content"], "workspace": workspace_id}\n'
+            + return_expression("report"),
         ),
-        execute_python_turn("Return what the workspace read.", "return report"),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
@@ -70,6 +78,7 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
             assert isinstance(delegated, dict), delegated
             worker_id = delegated["worker"]
             assert isinstance(worker_id, str), delegated
+            assert worker_id != workspace_id.root
             worker = await wait_for_store_outcome(store_root, ContextId(worker_id))
             written = worker.output
             assert isinstance(written, dict), worker

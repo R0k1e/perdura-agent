@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import pytest
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     json_object,
@@ -33,7 +37,7 @@ memory = ["state"]""",
 _REACH_THE_RENAMED_SURFACES = execute_python_turn(
     "Reaching comms, man and wiki.",
     """page = await man("web")
-hits = await wiki.search("nothing stored yet", context=me.context)
+hits = await wiki.search("nothing stored yet", context=me.get(me.context_id))
 report = {
     "variables": [im, info, memory],
     "comms_lists_profiles": callable(comms.list_configured),
@@ -44,7 +48,7 @@ report = {
 
 _RETURN_THE_REPORT = execute_python_turn(
     "Returning the report.",
-    """return report""",
+    return_expression("report"),
 )
 
 
