@@ -375,7 +375,7 @@ async def test_native_code_calls_a_server_declared_by_its_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     received: list[str | None] = []
-    credential = "Bearer counter-board-fixture"
+    credential = "counter-board-fixture"
     async with (
         running_mcp_fixture(_counting_server(), received) as url,
         _conversation(tmp_path / "instance", monkeypatch) as conversation,
@@ -478,7 +478,7 @@ async def test_native_code_calls_a_server_declared_by_its_package(
         )
         assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
         assert used.value_excerpt == "True"
-        assert set(received) == {credential}
+        assert set(received) == {f"Bearer {credential}"}
         assert credential not in json.dumps(conversation.inference.received_payloads)
 
 
