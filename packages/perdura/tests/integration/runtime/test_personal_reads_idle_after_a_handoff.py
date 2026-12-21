@@ -13,10 +13,12 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, configure_local_provider
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
@@ -110,9 +112,22 @@ await item.complete(title="Framework comparison", files=[str(path)])""",
             )
             assert progress.status_code == 200, progress.text
             detail = progress.json()
-            assert detail["waits_only_for_reply"], detail
-            assert len(detail["runs"]) == 3
-            assert all(run["name_source"] is None for run in detail["runs"])
+            assert context_execution_status(settled) is ContextExecutionStatus.IDLE
+            assert not detail["paused"]
+            assert not detail["pending_requests"]
+            assert detail["attention_run_id"] is None
+            assert detail["code_execution"] is None
+            assert detail["runs"] and all(
+                run["phase"] == "succeeded" for run in detail["runs"]
+            )
+            history = await host.http.get(
+                f"/ui-api/v1/contexts/{personal_id}/inferences"
+            )
+            assert history.status_code == 200, history.text
+            rows = history.json()["items"]
+            assert len(rows) == 3
+            assert all(run["name_source"] is None for run in rows)
+            assert not any("/" in run["name"] for run in rows)
             assert not settled.run_names
             assert inference.request_count == 10
             assert inference.exhausted_requests == 0
