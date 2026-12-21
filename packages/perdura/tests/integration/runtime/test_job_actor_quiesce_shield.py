@@ -1,193 +1,131 @@
-"""Context Run shutdown closes its runtime and preserves the Context writer."""
+"""Settled native code stays settled while the Context's inference is cleaned up."""
 
-from __future__ import annotations
-
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_execution import read_responsible
+from helpers.actor_deadline import actor_test_deadline
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import build_native_execution_supervisor
-from helpers.python_values import python_value_ref
+from helpers.python_values import encoded_python_value
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.run_wait_reason import (
-    RunWaitReason,
-    RunWaitReasonKind,
-)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.kernel.context.commands import AdmitRun
-from perdura.kernel.context.definitions import ADMIT_RUN
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.code_run_definitions import SubmitCodeRun
+from perdura.kernel.context.code_run_state import (
+    SUBMIT_CODE_RUN,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.directives import (
-    ExecuteCommittedStep,
-    RunActivation,
-    StepExecutionReport,
-)
-from perdura.kernel.execution.models import (
-    StepCompletedExit,
-    StepExitKind,
-    StepOutput,
-)
-from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.run.commands import RunReturn, RunWait
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    OccurredAt,
-    OperationId,
-    RunId,
+    MessageId,
     RuntimeComponentId,
 )
 
-_RESIDENT_UNLOAD_DELAY_SECONDS = 1.0
-_EXTERNAL_CANCEL_SECONDS = 0.2
+_SOURCE = RuntimeMessageSource(
+    kind=MessageSourceKind.RUNTIME,
+    content_authority=MessageAuthority.RUNTIME,
+    component_id=RuntimeComponentId("test.native-shutdown"),
+)
+
 pytestmark = [
+    pytest.mark.anyio,
     pytest.mark.contract_family("runtime.context"),
     pytest.mark.no_dashboard_release_input,
 ]
 
 
-@dataclass
-class _WaitingExecutor:
-    completed: anyio.Event = field(default_factory=anyio.Event)
-    closed: anyio.Event = field(default_factory=anyio.Event)
-
-    async def execute(
-        self,
-        directive: ExecuteCommittedStep,
-        *,
-        execution_deadline: LocalDeadline,
-    ) -> StepExecutionReport:
-        del directive, execution_deadline
-        output = StepOutput(value=None)
-        self.completed.set()
-        return StepExecutionReport(
-            exit=StepCompletedExit(kind=StepExitKind.COMPLETED, output=output),
-            transition=RunWait(
-                message_ids=(),
-                reason=RunWaitReason(kind=RunWaitReasonKind.REQUESTED),
-            ),
-        )
-
-    async def close(self) -> None:
-        self.closed.set()
-
-
-async def _admit_waiting_run(
-    *,
-    opened: NativeExternalRuns,
-    context_id: ContextId,
-    identity: str = "shutdown-waiting",
-) -> RunId:
-    state = await opened.contexts.snapshot(context_id)
-    lineage = ContextLineage(nodes=(state.record,))
-    command_id = CommandId(f"admit-{identity}-run")
-    run_id = RunId(f"{identity}-run")
-    await opened.contexts.submit(
-        context_id,
+async def _submit_code(
+    opened: NativeExternalRuns, owner: ContextId, identity: str
+) -> CodeRunId:
+    code_run_id = CodeRunId(identity)
+    await opened.commands.submit(
+        owner,
         Command(
-            command_id=command_id,
-            name=ADMIT_RUN,
-            data=AdmitRun(
-                invocation=RunInvocation(
-                    context_id=context_id,
-                    run_id=run_id,
-                    operation_id=OperationId(f"{identity}-operation"),
-                ),
-                lineage=lineage,
-                configuration=resolve_context(lineage),
-                responsible=read_responsible(state),
-                message_id=derive_message_id(command_id, 0),
+            command_id=CommandId(f"submit-{identity}"),
+            name=SUBMIT_CODE_RUN,
+            data=SubmitCodeRun(
+                message_id=MessageId(f"submitted-{identity}"),
                 occurred_at=opened.instance.command_time(),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("test.run-shutdown"),
+                source=_SOURCE,
+                submission=CodeRunSubmission(
+                    code_run_id=code_run_id,
+                    context_id=owner,
+                    canonical_code="42",
+                    inputs=CodeRuntimePreparation(args=encoded_python_value({})),
                 ),
-                system_recovery_ceiling=3,
             ),
         ),
-        deadline=create_local_deadline(5),
+        deadline=actor_test_deadline(),
     )
-    return run_id
+    return code_run_id
 
 
-async def _complete_run(_run: RunRecord) -> None:
-    return None
-
-
-async def test_completed_run_housekeeping_cannot_redispatch_a_settled_step(
+async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
     tmp_path: Path,
 ) -> None:
     second_started = anyio.Event()
     release_second = anyio.Event()
     housekeeping = anyio.Event()
     release_housekeeping = anyio.Event()
-    executions: list[RunId] = []
-    first: RunId | None = None
-    second: RunId | None = None
+    executions: list[CodeRunId] = []
 
-    class ReturningExecutor(_WaitingExecutor):
-        async def execute(
-            self, directive: ExecuteCommittedStep, *, execution_deadline: LocalDeadline
-        ) -> StepExecutionReport:
-            run_id = directive.run.invocation.run_id
-            executions.append(run_id)
-            if run_id == second:
-                second_started.set()
-                await release_second.wait()
-            value = python_value_ref(str(directive.step_id), "return-value")
-            return StepExecutionReport(
-                exit=StepCompletedExit(
-                    kind=StepExitKind.COMPLETED, output=StepOutput(value=value)
-                ),
-                transition=RunReturn(value=value),
-            )
-
-    @asynccontextmanager
-    async def factory(
-        *, activation: RunActivation, filesystem: ContextFilesystemProjection
-    ) -> AsyncIterator[PythonRuntimeActor]:
-        del activation, filesystem
-        async with PythonRuntimeActor.running(
-            executor=ReturningExecutor(),
-            mailbox_capacity=1,
-            clock=lambda: OccurredAt(5),
-        ) as actor:
-            yield actor
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        executions.append(claim.code_run_id)
+        if submission.code_run_id == "second":
+            second_started.set()
+            await release_second.wait()
+        return CodeRunSettlement(
+            claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
+        )
 
     async with native_external_runs(tmp_path) as opened:
-        owner = opened.instance.state.contexts.personal_context_id
-        assert owner is not None
+        response = await opened.client.post(
+            "/api/v1/contexts",
+            headers={"Idempotency-Key": "housekeeping-owner"},
+            json={
+                "instructions": "Keep settled code settled",
+                "spec": {"model_id": "model", "mcp_servers": []},
+            },
+        )
+        assert response.status_code == 200, response.text
+        owner = ContextId(response.json()["context_id"])
+        await opened.conversation.dispatch_pending_context_conversation(owner)
+        (initial,) = (await opened.contexts.snapshot(owner)).runs
+        assert initial.phase is RunPhase.QUEUED
         subscription = opened.contexts.subscribe(owner)
 
-        async def wait_terminal(run_id: RunId) -> None:
-            while (await opened.contexts.snapshot(owner)).run(
-                run_id
-            ).phase is not RunPhase.SUCCEEDED:
-                await subscription.receive()
+        async def wait_settled(identity: CodeRunId) -> None:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while True:
+                    state = await opened.contexts.snapshot(owner)
+                    settlement = state.code_runs.settlement(identity)
+                    if settlement is not None:
+                        assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+                        return
+                    await subscription.receive()
 
         async def complete(run: RunRecord) -> None:
             if (
-                run.invocation.run_id == first
-                and second_started.is_set()
+                run.invocation.run_id == initial.invocation.run_id
                 and not housekeeping.is_set()
             ):
                 housekeeping.set()
@@ -195,54 +133,56 @@ async def test_completed_run_housekeeping_cannot_redispatch_a_settled_step(
 
         try:
             async with build_native_execution_supervisor(
-                opened.contexts, tmp_path, factory, complete, owner=owner
+                opened.contexts,
+                tmp_path,
+                complete,
+                owner=owner,
+                execute_code=execute,
             ) as supervisor:
-                first = await _admit_waiting_run(
-                    opened=opened, context_id=owner, identity="first-return"
-                )
-                await supervisor.start(owner)
-                await wait_terminal(first)
-                second = await _admit_waiting_run(
-                    opened=opened, context_id=owner, identity="second-return"
-                )
-                await second_started.wait()
-                state = await opened.contexts.snapshot(owner)
-                command_id = CommandId("wake-housekeeping")
-                await opened.commands.submit(
-                    owner,
-                    Command(
-                        command_id=command_id,
-                        name=CHANGE_CONTEXT_METADATA,
-                        data=ChangeContextMetadata(
-                            context_id=owner,
-                            expected_revision=state.record.revision,
-                            title="Observe while a Step completes",
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=opened.instance.command_time(),
-                            source=RuntimeMessageSource(
-                                kind=MessageSourceKind.RUNTIME,
-                                content_authority=MessageAuthority.RUNTIME,
-                                component_id=RuntimeComponentId("test.run-shutdown"),
+                try:
+                    await supervisor.start(owner)
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        await housekeeping.wait()
+                    first = await _submit_code(opened, owner, "first")
+                    await wait_settled(first)
+                    second = await _submit_code(opened, owner, "second")
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        await second_started.wait()
+                    state = await opened.contexts.snapshot(owner)
+                    await opened.commands.submit(
+                        owner,
+                        Command(
+                            command_id=CommandId("wake-housekeeping"),
+                            name=CHANGE_CONTEXT_METADATA,
+                            data=ChangeContextMetadata(
+                                context_id=owner,
+                                expected_revision=state.record.revision,
+                                title="Observe while code runs",
+                                message_id=MessageId("housekeeping-observation"),
+                                occurred_at=opened.instance.command_time(),
+                                source=_SOURCE,
                             ),
                         ),
-                    ),
-                    deadline=create_local_deadline(5),
-                )
-                await housekeeping.wait()
-                release_second.set()
-                await wait_terminal(second)
-                third = await _admit_waiting_run(
-                    opened=opened, context_id=owner, identity="third-return"
-                )
-                release_housekeeping.set()
-                await supervisor.start(owner)
-                # Commits finish on the message log's worker thread, which task
-                # quiescence cannot see; wait for the committed terminal phase.
-                await wait_terminal(third)
-                state = await opened.contexts.snapshot(owner)
-                assert state.run(third).phase is RunPhase.SUCCEEDED
-                assert executions == [first, second, third]
+                        deadline=actor_test_deadline(),
+                    )
+                    release_second.set()
+                    await wait_settled(second)
+                    release_housekeeping.set()
+                    await supervisor.stop(owner)
+                    await supervisor.start(owner)
+                    third = await _submit_code(opened, owner, "third")
+                    await wait_settled(third)
+                    state = await opened.contexts.snapshot(owner)
+                    assert (
+                        state.run(initial.invocation.run_id).phase is RunPhase.SUCCEEDED
+                    )
+                    assert executions == [first, second, third]
+                    assert tuple(
+                        item.claim.code_run_id for item in state.code_runs.settled
+                    ) == (first, second, third)
+                    assert not state.code_runs.pending
+                finally:
+                    release_second.set()
+                    release_housekeeping.set()
         finally:
-            release_second.set()
-            release_housekeeping.set()
             await subscription.aclose()
