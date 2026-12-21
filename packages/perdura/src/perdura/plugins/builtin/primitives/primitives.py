@@ -184,19 +184,33 @@ class InfoTool(Tool):
         provenance = function_provenance(public_path)
         if provenance is None:
             return rendered
-        lines = [str(rendered), "", f"Defined at Step {provenance.created_step_id}."]
-        if provenance.last_modified_step_id != provenance.created_step_id:
-            lines.append(f"Last modified at Step {provenance.last_modified_step_id}.")
         source = await self._ctx.sys_call(
             RunOperation.CANONICAL_CODE.value,
             {"step_id": str(provenance.last_modified_step_id)},
         )
+        modified = self._source_label(provenance.last_modified_step_id, source)
+        created = modified
+        if provenance.last_modified_step_id != provenance.created_step_id:
+            original = await self._ctx.sys_call(
+                RunOperation.CANONICAL_CODE.value,
+                {"step_id": str(provenance.created_step_id)},
+            )
+            created = self._source_label(provenance.created_step_id, original)
+        lines = [str(rendered), "", f"Defined at {created}."]
+        if provenance.last_modified_step_id != provenance.created_step_id:
+            lines.append(f"Last modified at {modified}.")
         if not isinstance(source, Mapping):
             return rendered.model_copy(update={"text": "\n".join(lines)})
         canonical_code = source.get("canonical_code")
         if not isinstance(canonical_code, str):
             return rendered.model_copy(update={"text": "\n".join(lines)})
         lines.append("")
-        lines.append(f"Source as of Step {provenance.last_modified_step_id}:")
+        lines.append(f"Source as of {modified}:")
         lines.append(canonical_code)
         return rendered.model_copy(update={"text": "\n".join(lines)})
+
+    @staticmethod
+    def _source_label(identity: str, source: object) -> str:
+        if isinstance(source, Mapping) and isinstance(source.get("code_run_id"), str):
+            return f"CodeRun {source['code_run_id']}"
+        return f"Step {identity}"

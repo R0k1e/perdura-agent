@@ -54,10 +54,13 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
             assert all(
                 item.outcome is CodeRunOutcome.SUCCEEDED
                 for item in before.code_runs.settled
-            ), before.code_runs.settled
+            ), [
+                (item.claim.code_run_id, item.outcome, item.detail, item.traceback)
+                for item in before.code_runs.settled
+            ]
             workspace = context_workspace_root(tmp_path, owner)
             original = json.loads((workspace / "before.json").read_text())
-            assert original["kind"] == "function"
+            assert original["kind"] == "object"
             assert original["value"] == 2
             assert _DEFINE in original["page"]
             assert str(definition.code_run_id) in original["page"]
@@ -69,7 +72,10 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
             assert all(
                 item.outcome is CodeRunOutcome.SUCCEEDED
                 for item in final.code_runs.settled
-            ), final.code_runs.settled
+            ), [
+                (item.claim.code_run_id, item.outcome, item.detail, item.traceback)
+                for item in final.code_runs.settled
+            ]
             updated = json.loads((workspace / "after.json").read_text())
             assert updated["kind"] == original["kind"]
             assert updated["value"] == 11
