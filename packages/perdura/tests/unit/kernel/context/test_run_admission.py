@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import context_commands, context_message_registry
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from perdura.abi.execution.context import ExecutionSettings
@@ -31,6 +31,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -234,6 +235,30 @@ def _admit(state: ContextState, invocation: RunInvocation) -> ContextState:
         responsible=read_responsible(state),
         system_recovery_ceiling=3,
     )
+
+
+def test_an_unopened_context_cannot_authorize_a_run_before_its_opening() -> None:
+    state = _state()
+    assert state.record.opened_message_id is None
+    lineage = ContextLineage(nodes=(state.record,))
+    request = AdmitRun(
+        invocation=_invoke("premature"),
+        lineage=lineage,
+        configuration=resolve_context(lineage),
+        responsible=read_responsible(state),
+        message_id=MessageId("premature-admission"),
+        occurred_at=OccurredAt(1),
+        source=SOURCE,
+        system_recovery_ceiling=3,
+    )
+    definition = next(
+        definition
+        for definition in context_commands(StepExecutionConfig())
+        if definition.name == ADMIT_RUN
+    )
+
+    assert not definition.authorizer(request, state)
+    assert state.runs == () and state.steps == ()
 
 
 def test_retry_returns_the_committed_identity_without_another_invocation() -> None:
