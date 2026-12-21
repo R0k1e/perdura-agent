@@ -45,6 +45,7 @@ from perdura.abi.plugin.provider import ProviderCapability
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin_host.runtime_config_binding import RuntimeConfigResolver
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_media_inputs_root,
@@ -54,7 +55,6 @@ from perdura.infra.runtime.execution.live_step_context import (
     LiveStepKernelContextFactory,
     PackageMcpServerResolver,
     RunOwnedOperationBuilder,
-    RuntimeConfigResolver,
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.network_routes import (

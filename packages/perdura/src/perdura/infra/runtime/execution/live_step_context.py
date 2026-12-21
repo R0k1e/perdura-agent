@@ -72,6 +72,7 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
+from perdura.app.plugin_host.runtime_config_binding import RuntimeConfigResolver
 from perdura.infra.runtime.execution.host_execution_file_admission import (
     CurrentFilePolicyResolver,
     HostExecutionFileAdmission,
@@ -101,10 +102,6 @@ from perdura.primitive.identities import (
     StepId,
 )
 from returns.result import Success
-
-
-class RuntimeConfigResolver(Protocol):
-    async def __call__(self, plugin_name: str) -> ToolRuntimeConfigServicePort: ...
 
 
 class PackageMcpServerResolver(Protocol):
@@ -556,5 +553,4 @@ __all__ = [
     "LiveStepKernelContextFactory",
     "PackageMcpServerResolver",
     "RunOwnedOperationBuilder",
-    "RuntimeConfigResolver",
 ]
