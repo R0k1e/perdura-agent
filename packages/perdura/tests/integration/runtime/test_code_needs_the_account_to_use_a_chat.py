@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from helpers.attached_im_chat import attach_chat, chat_activation_turns, set_rules
 from helpers.conversation_runs import post_directed_message
+from helpers.delivery_notice_inference import delivery_inputs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -15,6 +16,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
@@ -100,7 +102,10 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                 inference.release_first_response()
                 transport.close()
         monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-        inference.load(["Noted.", "The chat was tried."])
+        replies = ["Noted.", "The chat was tried."]
+        if expected[1] == "done":
+            replies.append("The delivery was accepted.")
+        inference.load(replies)
         inference.answer_when(
             "use-the-chat",
             execute_python_turn(
@@ -158,12 +163,27 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                 assert run.value_excerpt is not None
                 assert literal_eval(run.value_excerpt) == expected
                 if expected[1] == "done":
-                    await wait_for_context_state(
+                    reported = await wait_for_context_state(
                         server,
                         context_id=chat.context_id,
-                        predicate=lambda _: len(transport.messages) > delivered,
-                        what="the chat to receive the message",
+                        predicate=lambda _: (
+                            len(transport.messages) > delivered
+                            and bool(delivery_inputs(inference.received_payloads))
+                        ),
+                        what="the chat to receive the message and the Agent to read its outcome",
                     )
+                    (posted,) = [
+                        message
+                        for message in reported.communication.messages
+                        if isinstance(message.content, TextMessageContent)
+                        and message.content.text == _FROM_CODE
+                    ]
+                    (notice,) = delivery_inputs(inference.received_payloads)
+                    assert notice["body"] == {
+                        "message_id": str(posted.message_id),
+                        "subject": None,
+                        "refused_recipients": [],
+                    }
                 texts = [str(content) for _, content in transport.messages[delivered:]]
                 assert sum(_FROM_CODE in text for text in texts) == (
                     1 if expected[1] == "done" else 0

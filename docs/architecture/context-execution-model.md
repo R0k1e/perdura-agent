@@ -145,6 +145,7 @@ its own; the open Run holds only what the Inbox delivered to it.
 | Long-running reminder | Yes, without failing anything |
 | A result consumed by a live `await` | No |
 | A delegated result nobody awaits | Wakes the delegator once |
+| Terminal external delivery of a queued CodeRun send | Wakes the sender once; acceptance, partial recipient refusal or abandonment is visible |
 | Instructions revised by the creator | Yes |
 | A Skill activated or deactivated | Only within a running Step chain; the next inference's prompt holds the change |
 | Maintenance due | Starts a Maintenance inference |
@@ -308,7 +309,7 @@ reported as that limit, whatever kept failing.
 
 With the asynchronous runtime, every queued Run is one inference over one
 Inbox input: a message, a CodeRun settlement or reminder, a Handle or child
-result, an instructions revision, or the Context opening. No queued Run falls back to
+result, an external delivery outcome, an instructions revision, or the Context opening. No queued Run falls back to
 a Step. An inference is a tool loop. A turn that calls no tool ends the
 inference: `inference.reply_recorded` (an `InferenceEnded`) settles the Run,
 consumes its input and keeps the turn's text as one of the Context's latest
