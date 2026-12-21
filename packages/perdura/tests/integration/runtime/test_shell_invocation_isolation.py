@@ -22,7 +22,11 @@ from helpers.host_environment import real_host_execution_snapshot
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.process_environment import HostExecutionPolicy
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.plugin.shell_runtime import ShellCancelOutcome, ShellRunningAs
+from perdura.abi.plugin.shell_runtime import (
+    ShellCancelOutcome,
+    ShellRunningAs,
+    ShellSessionEndedItself,
+)
 from perdura.abi.tool.results import ShellStream
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
@@ -768,6 +772,79 @@ async def test_stopping_a_script_leaves_no_process_it_started(
         async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             while any(process_identity_still_alive(identity) for identity in owned):
                 await asyncio.sleep(0.05)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "options", [("-e",), ("-u",), ("-o", "pipefail"), ("-eu", "-o", "pipefail")]
+)
+async def test_a_session_with_strict_options_runs_on(
+    tmp_path: Path, options: tuple[str, ...]
+) -> None:
+    """A command that fails is reported by its exit code, whatever ran it."""
+
+    async def ran(*command: str) -> tuple[str, int | None]:
+        result = await asyncio.wait_for(
+            shell.execute(command, None), RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+        return result.stdout, result.exit_code
+
+    async with _session_in_this_test(tmp_path) as shell:
+        before = await ran("set", "+o")
+        assert await ran("set", *options) == ("", 0)
+        strict = await ran("set", "+o")
+        assert strict != before
+
+        assert await ran("bash", "-c", "echo external") == ("external", 0)
+        assert await ran("bash", "-c", "echo said; exit 7") == ("said", 7)
+        assert (await ran("cd", "missing"))[1] == 1
+        assert (await ran("no-such-command"))[1] == 127
+        hung = await shell.spawn(("sleep", "600"), None)
+        await _started(hung)
+        assert (
+            await shell.cancel_invocation(hung.invocation_id)
+            is ShellCancelOutcome.CANCELLED
+        )
+        # The command leaves unread more than a pipe holds.
+        fed = await shell.spawn_with_env(
+            ("bash", "-c", "exec <&-; echo unread"), None, stdin_text="x" * 200_000
+        )
+        unread = await asyncio.wait_for(
+            fed.result(), RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+        assert (unread.stdout, unread.exit_code) == ("unread", 0)
+
+        assert await ran("set", "+o") == strict
+        assert shell.failure_summary is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "script",
+    [
+        "set -e\necho begun >> steps\nfalse\necho after >> steps\n",
+        "set -u\necho begun >> steps\necho $missing\necho after >> steps\n",
+    ],
+)
+async def test_a_strict_script_the_session_runs_itself_ends_where_it_fails(
+    tmp_path: Path, script: str
+) -> None:
+    """The options keep their meaning: the bash that ran the script exits."""
+
+    (tmp_path / "strict.sh").write_text(script)
+    async with _session_in_this_test(tmp_path) as shell:
+        separate = await asyncio.wait_for(
+            shell.execute(("bash", "strict.sh"), None),
+            RUNTIME_OBSERVATION_BUDGET_SECONDS,
+        )
+        sourced = await shell.spawn(("source", "strict.sh"), None)
+        with pytest.raises(ShellSessionEndedItself) as raised:
+            await asyncio.wait_for(sourced.result(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+        assert separate.exit_code
+        assert raised.value.exit_status == separate.exit_code
+        assert shell.failure_summary is not None
+        assert (tmp_path / "steps").read_text().split() == ["begun", "begun"]
 
 
 @pytest.mark.anyio
