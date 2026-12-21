@@ -12,6 +12,7 @@ from perdura.abi.execution.syscall import StepOperationOrigin
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.context.conversation_lineage import ConversationHead
+from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_state import (
     advance_code_history_window,
@@ -225,14 +226,14 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
     if run.phase not in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}:
         raise ValueError("Step exit requires an executing Run")
     if exited.captured_files is not None:
-        operations = exited.captured_files.settle(
-            context.operations,
+        context = settle_captured_files(
+            context,
+            exited.captured_files,
             context_id=exited.context_id,
             run_id=exited.run_id,
             origin=StepOperationOrigin(step_id=exited.step_id),
             anchor=message.meta,
         )
-        context = context.model_copy(update={"operations": operations})
     terminal = exited.terminal
     execution = exited.execution
     transition = exited.transition

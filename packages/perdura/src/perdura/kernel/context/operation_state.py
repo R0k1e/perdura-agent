@@ -7,6 +7,7 @@ from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
     CodeRunOperationOrigin,
+    OperationOrigin,
     OperationPhase,
     OperationState,
     StepOperationOrigin,
@@ -15,12 +16,17 @@ from perdura.abi.execution.web_transfer_admission import (
     WebTransferAdmission,
     WebTransferKind,
 )
-from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
+from perdura.abi.notice.message import (
+    Message,
+    MessageMeta,
+    require_closed_frozen_model_instance,
+)
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.grounded_write_gate import (
     merge_grounded_write_versions,
     operation_grounded_write_versions,
@@ -44,6 +50,41 @@ def select_context_operations(state: BaseModel) -> OperationState:
     return require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.select"
     ).operations
+
+
+def settle_captured_files(
+    context: ContextState,
+    captures: CapturedFileOperations,
+    *,
+    context_id: ContextId,
+    run_id: RunId | None,
+    origin: OperationOrigin,
+    anchor: MessageMeta,
+) -> ContextState:
+    """Commit the already completed captures and their observed byte versions."""
+    operations = captures.settle(
+        context.operations,
+        context_id=context_id,
+        run_id=run_id,
+        origin=origin,
+        anchor=anchor,
+    )
+    versions = merge_grounded_write_versions(
+        context.grounded_write_versions,
+        (
+            version
+            for capture in (*captures.writes, *captures.reads)
+            for version in operation_grounded_write_versions(
+                operations.require(capture.operation_id)
+            )
+        ),
+    )
+    return context.model_copy(
+        update={
+            "operations": operations,
+            "grounded_write_versions": versions,
+        }
+    )
 
 
 def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:

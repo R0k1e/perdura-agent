@@ -79,6 +79,7 @@ from perdura.kernel.context.context_sections import (
     ContextEdit,
     EditSources,
 )
+from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     ScheduleCancelled,
@@ -470,18 +471,30 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
                 ),
                 "settled": (
                     *queue.settled,
-                    fact.model_copy(update={"source_reads": None}),
+                    fact.model_copy(
+                        update={"source_reads": None, "captured_files": None}
+                    ),
                 ),
             }
         )
     raise ValueError("Unknown code run fact")
 
 
-def _with_source_reads(
+def _with_file_reads(
     state: ContextState, settlement: CodeRunSettlement, anchor: MessageMeta
 ) -> ContextState:
     """The Context with the reads a settlement carries in its ledger."""
 
+    origin = CodeRunOperationOrigin(claim_message_id=settlement.claim.claim_id)
+    if settlement.captured_files is not None:
+        state = settle_captured_files(
+            state,
+            settlement.captured_files,
+            context_id=settlement.claim.context_id,
+            run_id=None,
+            origin=origin,
+            anchor=anchor,
+        )
     if settlement.source_reads is None:
         return state
     return state.model_copy(
@@ -490,9 +503,7 @@ def _with_source_reads(
                 state.operations,
                 settlement.source_reads,
                 context_id=settlement.claim.context_id,
-                origin=CodeRunOperationOrigin(
-                    claim_message_id=settlement.claim.claim_id
-                ),
+                origin=origin,
                 anchor=anchor,
             )
         }
@@ -522,7 +533,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     queue = _with_records(state, queue, data, message)
     if isinstance(data, CodeRunSettlement):
         state = _hold_stalled_subscription(state, submission, data)
-        state = _with_source_reads(state, data, message.meta)
+        state = _with_file_reads(state, data, message.meta)
     if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
         committed = data.namespace_commit
         if (
@@ -1505,7 +1516,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             source=data.source,
         )
         fact, edited = _context_edit(
-            _with_source_reads(state, fact, settling), data, fact, head
+            _with_file_reads(state, fact, settling), data, fact, head
         )
         if data.namespace is not None and fact.namespace_commit is not None:
             edits = (

@@ -26,6 +26,7 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -383,6 +384,9 @@ class CodeRunSettlement(BaseModel):
     # The files this code read and had not reported; the Context records them
     # as one Operation at settlement and keeps them there, not here.
     source_reads: CapturedSourceReads | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    captured_files: CapturedFileOperations | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # What the Agent is told about its context edit: entries restored, edits

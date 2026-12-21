@@ -567,6 +567,7 @@ async def _run(
         if callable(drain):
             drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
+        report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")

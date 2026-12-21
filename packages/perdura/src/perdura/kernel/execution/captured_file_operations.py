@@ -17,7 +17,6 @@ from perdura.abi.execution.syscall import (
     OperationOrigin,
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -39,12 +38,12 @@ class CapturedFileOperations(BaseModel):
     @model_validator(mode="after")
     def validate_captures(self) -> Self:
         if not self.writes and not self.reads:
-            raise ValueError("Step exit capture requires one or more file operations")
+            raise ValueError("A file capture requires one or more file operations")
         if any(
             write.op_name not in CAPTURED_FILE_WRITE_OPS or not write.resolved()
             for write in self.writes
         ) or any(read.op_name not in CAPTURED_FILE_READ_OPS for read in self.reads):
-            raise ValueError("Step exit capture requires resolved file operations")
+            raise ValueError("A file capture requires resolved file operations")
         return self
 
     def settle(
@@ -52,8 +51,8 @@ class CapturedFileOperations(BaseModel):
         operations: NativeOperationState,
         *,
         context_id: ContextId,
-        run_id: RunId,
-        origin: StepOperationOrigin,
+        run_id: RunId | None,
+        origin: OperationOrigin,
         anchor: MessageMeta,
     ) -> NativeOperationState:
         return operations.append_many(
