@@ -690,20 +690,15 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
             server = host_server_state(host.app)
             parent_id = await permitted_personal_context(host)
             await post_directed_message(host, parent_id, "Open the field log")
-            parent = await wait_for_context_state(
+            opened = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) == 2
-                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
-                what="the parent to delegate and read precisely one setup result notification",
+                predicate=lambda state: bool(state.code_runs.settled),
+                what="the parent's initial delegation CodeRun",
             )
-            assert len(parent.code_runs.settled) == 2
-            assert all(
-                code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in parent.code_runs.settled
-            ), parent.code_runs.settled
-            assert len(parent.inbox.frames_named(DELEGATION_SETTLED)) == 1
-            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            assert opened.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                opened.code_runs.settled[0].traceback
+            )
             (child_id,) = [
                 row["context_id"]
                 for row in _agent_directory(host)
@@ -721,6 +716,20 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
                 child.code_runs.settled[0].traceback
             )
             assert len(child.results.versions) == 2
+            parent = await wait_for_context_state(
+                server,
+                context_id=parent_id,
+                predicate=lambda state: len(state.runs) == 2
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the parent to delegate and read precisely one setup result notification",
+            )
+            assert len(parent.code_runs.settled) == 2
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in parent.code_runs.settled
+            ), parent.code_runs.settled
+            assert len(parent.inbox.frames_named(DELEGATION_SETTLED)) == 1
+            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
             setup_events = (
                 await host.http.get(f"/ui-api/v1/contexts/{child_id}/events")
             ).json()
