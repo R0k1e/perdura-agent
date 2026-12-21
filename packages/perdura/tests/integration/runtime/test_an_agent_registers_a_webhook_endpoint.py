@@ -14,18 +14,16 @@ import httpx
 import pytest
 from helpers.config_service import build_test_secret_backend
 from helpers.context_completion import (
-    RunOutcomeStatus,
-    run_outcome,
     wait_for_store_completion,
 )
+from helpers.conversation_runs import answered
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.instance_administration import open_instance_administration
 from helpers.queued_inference import (
-    STEP_REPORT_FILE_PREFIX,
     QueuedInferenceServer,
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
     written_report_return,
 )
@@ -67,7 +65,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.security_commands import ContextSecretChanged
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.webhooks import (
     RECEIVE_WEBHOOK_DELIVERY,
     REGISTER_WEBHOOK_ENDPOINT,
@@ -106,12 +106,17 @@ _PROPOSED_ENDPOINT_ID = "orders-proposal"
 _INSTANCE_OVERLAY = f"public_base_url: {_PUBLIC_BASE}\n"
 
 
+@pytest.fixture(autouse=True)
+def _native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+
+
 def _hmac_header(body: bytes, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
-def _register_program(*, extra: str = "", park: bool = False) -> object:
-    return execute_python_turn(
+def _register_program(*, extra: str = "") -> object:
+    return code_tool_turn(
         "Registering a webhook endpoint.",
         """try:
     endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
@@ -134,21 +139,12 @@ else:
     }
 """
         + extra
-        + (
-            f"""import json
-from pathlib import Path
-(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json").write_text(
-    json.dumps(report), encoding="utf-8"
-)
-await suspend()"""
-            if park
-            else written_report_return()
-        ),
+        + written_report_return(),
     )
 
 
 def _register_and_subscribe_program() -> object:
-    return execute_python_turn(
+    return code_tool_turn(
         "Registering a webhook endpoint and subscribing to it.",
         """endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
 subscription = await events.subscribe(
@@ -166,9 +162,9 @@ report = {
 
 
 def _register_subscribe_and_park_program() -> object:
-    return execute_python_turn(
-        "Registering a webhook endpoint and parking until a delivery arrives.",
-        f"""try:
+    return code_tool_turn(
+        "Registering a webhook endpoint for later deliveries.",
+        """try:
     await events.webhook.register("plain", secret="visible-secret")  # pragma: allowlist secret
 except OperationFailure as failure:
     plaintext_failure = str(failure.error.code)
@@ -179,25 +175,18 @@ subscription = await events.subscribe(
     source=events.source.webhook(endpoint["endpoint_id"]),
 )
 listed = await events.webhook.list()
-report = {{
+report = {
     "plaintext_failure": plaintext_failure,
     "endpoint": endpoint,
     "listed": listed,
     "subscription_id": subscription.subscription_id,
-}}
-import json
-from pathlib import Path
-(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json").write_text(
-    json.dumps(report), encoding="utf-8"
-)
-await suspend()""",
+}
+"""
+        + written_report_return(),
     )
 
 
-_RETURN_AFTER_WAKE_PROGRAM = execute_python_turn(
-    "The parked Step has already finished its work.",
-    """return True""",
-)
+_RETURN_AFTER_WAKE_PROGRAM = "The webhook delivery arrived."
 
 
 def _network_rule() -> ObjectPermissionRuleDraft:
@@ -274,17 +263,16 @@ async def _wait_for_report(
                     store_root,
                     ContextId(context_id),
                     context=context,
-                    step_index=0,
                 )
             except AssertionError:
                 snapshot = host_server_state(app).services.runtime.resident_state(
                     ContextId(context_id)
                 )
-                for step in snapshot.steps:
-                    if step.terminal is not None and step.terminal.error is not None:
+                for code in snapshot.code_runs.settled:
+                    if code.outcome is not CodeRunOutcome.SUCCEEDED:
                         raise AssertionError(
-                            f"{context}: Step failed before writing its report: "
-                            f"{step.terminal.error.developer.summary}"
+                            f"{context}: CodeRun failed before writing its report: "
+                            f"{code.detail or code.traceback}"
                         ) from None
                 await anyio.sleep(0.05)
 
@@ -415,7 +403,7 @@ async def _wait_for_fire(
     app: object,
     context_id: ContextId,
     endpoint_id: str,
-) -> None:
+) -> ContextState:
     runtime = host_server_state(app).services.runtime
     try:
         with anyio.fail_after(FILE_NOTIFICATION_BACKSTOP_SECONDS):
@@ -424,9 +412,16 @@ async def _wait_for_fire(
                 if any(
                     item.fire_count > 0
                     and isinstance(item.subscription.source, WebhookEventSource)
+                    and str(item.subscription.source.endpoint_id) == endpoint_id
+                    and item.last_fired_message_id is not None
+                    and any(
+                        run.invocation.wake_message_id == item.last_fired_message_id
+                        and run.phase is RunPhase.SUCCEEDED
+                        for run in snapshot.runs
+                    )
                     for item in snapshot.events.subscriptions
                 ):
-                    return
+                    return snapshot
                 await anyio.sleep(0.05)
     except TimeoutError as error:
         raise AssertionError(
@@ -492,12 +487,11 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
     monkeypatch.setattr(SecretOperationBackend, "set_generated", generate)
     monkeypatch.setattr(SecretOperationBackend, "resolve", resolve)
     monkeypatch.setattr(InstanceLifecycle, "submit_instance", submit)
-    initial = execute_python_turn(
-        "Create one webhook lifetime, then wait for the operator.",
-        """endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
-await suspend()""",
+    initial = code_tool_turn(
+        "Create one webhook lifetime.",
+        """endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")""",
     )
-    retry = execute_python_turn(
+    retry = code_tool_turn(
         "Retry the same proposal after its current authority changed.",
         """try:
     await events.webhook.register("orders", endpoint_id="orders-proposal")
@@ -509,7 +503,7 @@ else:
         + written_report_return(),
     )
     store_root = tmp_path / "instance"
-    async with _open_host(store_root, monkeypatch, (initial, retry)) as (
+    async with _open_host(store_root, monkeypatch, (initial, "Registered.", retry)) as (
         app,
         client,
         inference,
@@ -523,7 +517,7 @@ else:
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.WAITING,
+            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
             what="the first webhook creation to finish before changing authority",
         )
         [creation] = registrations
@@ -595,8 +589,9 @@ else:
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: run_outcome(snapshot).status
-            is not RunOutcomeStatus.PENDING,
+            predicate=lambda snapshot: answered(
+                snapshot, str(sent.unwrap().message_id)
+            ),
             what="the explicit webhook replay refusal report",
         )
         report = await read_written_json_object(
@@ -657,7 +652,6 @@ async def test_a_creation_proposal_replays_conflicts_and_stays_spent_after_remov
     monkeypatch.setattr(SecretOperationBackend, "resolve", resolve)
     monkeypatch.setattr(InstanceLifecycle, "submit_instance", submit)
     program = _register_program(
-        park=True,
         extra="""
 if report["registered"]:
     proposed_id = endpoint["endpoint_id"]
@@ -670,7 +664,7 @@ if report["registered"]:
         report["changed_type"] = None
 """,
     )
-    remove_program = execute_python_turn(
+    remove_program = code_tool_turn(
         "Remove the webhook with its exact generated credential authority.",
         """if report["registered"]:
     await events.webhook.remove(proposed_id)
@@ -702,7 +696,7 @@ if report["registered"]:
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.WAITING,
+            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
             what="the exact creation replay to finish before authorizing removal",
         )
         [creation] = {command.command_id: command for command in registrations}.values()
@@ -746,8 +740,9 @@ if report["registered"]:
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: run_outcome(snapshot).status
-            is not RunOutcomeStatus.PENDING,
+            predicate=lambda snapshot: answered(
+                snapshot, str(sent.unwrap().message_id)
+            ),
             what="the explicit webhook removal and spent-proposal report",
         )
         report = await read_written_json_object(
@@ -843,6 +838,13 @@ async def test_register_subscribe_and_a_verified_delivery_fires(
         context_id = ContextId(started.context_id)
         secret = _plaintext_secret(store_root, app, context_id, secret_name)
         await _wait_for_attached_target(app, endpoint["endpoint_id"], context_id)
+        await wait_for_context_state(
+            host_server_state(app),
+            context_id=str(context_id),
+            predicate=lambda snapshot: bool(snapshot.runs)
+            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+            what="the registration inference to end before the webhook delivery",
+        )
         body = json.dumps({"order": "42"}).encode("utf-8")
         accepted = await _post_delivery(
             app,
@@ -922,8 +924,13 @@ async def test_pending_delivery_fires_once_after_host_restart(
         )
         assert pending.routed_message_id is None
 
-    async with _open_host(store_root, monkeypatch, ()) as (app, _client, _inference):
-        await _wait_for_fire(app, context_id, endpoint_id)
+    async with _open_host(store_root, monkeypatch, (_RETURN_AFTER_WAKE_PROGRAM,)) as (
+        app,
+        _client,
+        inference,
+    ):
+        woke = await _wait_for_fire(app, context_id, endpoint_id)
+        assert inference.request_count == 1
         runtime = host_server_state(app).services.runtime
         with anyio.fail_after(FILE_NOTIFICATION_BACKSTOP_SECONDS):
             while True:
@@ -940,6 +947,7 @@ async def test_pending_delivery_fires_once_after_host_restart(
     async with _open_host(store_root, monkeypatch, ()) as (app, _client, _inference):
         runtime = host_server_state(app).services.runtime
         context = await runtime.context_snapshot(context_id)
+        assert len(context.runs) == len(woke.runs)
         subscription = next(
             item
             for item in context.events.subscriptions
@@ -1034,7 +1042,7 @@ async def test_another_context_cannot_list_subscribe_or_remove_an_owned_endpoint
         endpoint_id = owner_report["endpoint"]["endpoint_id"]
 
         inference.enqueue_response(
-            execute_python_turn(
+            code_tool_turn(
                 "Listing, subscribing and removing from another Context.",
                 f"""
 async def refused(call):
