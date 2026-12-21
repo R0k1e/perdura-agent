@@ -108,6 +108,10 @@ async def test_code_reads_current_agent_state_without_widening_authority(
             parent = await runtime.context_snapshot(ContextId(personal_id))
             assert len(parent.runs) == 1
             assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert runtime.contexts.history_loads(child_id) == 0
             inference.enqueue_response(
                 code_tool_turn(
                     "Read the child's initial canonical snapshot.",
@@ -129,6 +133,7 @@ assert await resolved.state() == frozen""",
             await converse(host, personal_id, "Read the initial state")
             parent = await runtime.context_snapshot(ContextId(personal_id))
             _assert_successful_code(parent, 2)
+            assert runtime.contexts.history_loads(child_id) == 0
             inference.enqueue_response(
                 code_tool_turn(
                     "Cancel the timer and replace the delivered file.",
