@@ -238,6 +238,19 @@ async def test_a_file_rewritten_in_place_while_the_agent_is_parked_wakes_it_once
     assert fire_count == 1
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Build a file subscription from repr-quoted fixture path and change data; the fixed Python source launches no process.",
+)
+def _native_watch_turn(pattern: str, change: str):
+    return execute_python_turn(
+        "Watch the named folder.",
+        "await events.subscribe(\n"
+        f"    source=events.source.file.watch([{pattern!r}], changes=[{change!r}]),\n"
+        ")",
+    )
+
+
 @pytest.mark.parametrize("change", ["created", "modified"])
 async def test_a_native_file_watch_wakes_the_idle_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -253,12 +266,7 @@ async def test_a_native_file_watch_wakes_the_idle_workspace(
     existing = folder / "report.csv"
     existing.write_text("region,amount\nnorth,10\n", encoding="utf-8")
     pattern = str(folder if change == "created" else existing)
-    subscribe = execute_python_turn(
-        "Watch the named folder.",
-        "await events.subscribe(\n"
-        f"    source=events.source.file.watch([{pattern!r}], changes=[{change!r}]),\n"
-        ")",
-    )
+    subscribe = _native_watch_turn(pattern, change)
     root = tmp_path / "instance"
     async with scripted_inference(
         root, monkeypatch, (subscribe, "Watching.")
