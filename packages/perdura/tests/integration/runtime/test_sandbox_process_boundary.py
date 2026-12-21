@@ -1803,7 +1803,7 @@ async def test_managed_code_reuses_one_live_python_process(
                 "values = await asyncio.gather(\n"
                 "    asyncio.sleep(0, result=args['initial']), asyncio.sleep(0, result=2)\n"
                 ")\n"
-                "return len(values)\n"
+                "len(values)\n"
             ),
             context=context,
             code_preparation=CodeRuntimePreparation(
@@ -1817,7 +1817,7 @@ async def test_managed_code_reuses_one_live_python_process(
                 ordinal=1,
             ),
             canonical_code=(
-                "return await asyncio.sleep(0, result=sum(values) + args['offset'])\n"
+                "await asyncio.sleep(0, result=sum(values) + args['offset'])\n"
             ),
             context=context,
             code_preparation=CodeRuntimePreparation(
@@ -1835,7 +1835,7 @@ async def test_managed_code_reuses_one_live_python_process(
                 token=SubmissionToken("inputs-are-per-code-run"),
                 ordinal=2,
             ),
-            canonical_code="assert args == {}\nreturn sum(values)",
+            canonical_code="assert args == {}\nsum(values)",
             code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
             context=context,
         )
@@ -1906,7 +1906,7 @@ async def test_managed_code_reuses_one_live_python_process(
                     token=SubmissionToken("recover"),
                     ordinal=0,
                 ),
-                canonical_code="return sum(values)\n",
+                canonical_code="sum(values)\n",
                 context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
                 code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
             )
@@ -1981,7 +1981,7 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
                 token=SubmissionToken("finish"),
                 ordinal=1,
             ),
-            canonical_code="return result\n",
+            canonical_code="result\n",
             code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
             context=context,
         )
@@ -2097,7 +2097,7 @@ else:
 third = asyncio.create_task(wait(asyncio.Event()))
 value = await second
 assert await third == value
-return value
+value
 """,
             code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
             context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
