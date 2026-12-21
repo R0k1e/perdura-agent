@@ -50,7 +50,7 @@ from perdura.abi.plugin.permission_refusal import (
     DeniedPermissionRefusal,
     UnavailablePermissionRefusal,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_runtime_cache_key,
@@ -277,7 +277,7 @@ async def test_host_default_login_shell_reads_system_profile_without_denial(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=_CONTEXT_ID,
-                owner=StepShellLaunchOwner(_RUN_ID),
+                owner=AgentShellLaunchOwner(_RUN_ID),
                 process_boundary=boundary,
                 sandbox_profile=launch.plan.profile,
                 filesystem_plan=launch.plan,
@@ -558,7 +558,7 @@ async def _task_shell_session(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=_CONTEXT_ID,
-                owner=StepShellLaunchOwner(_RUN_ID),
+                owner=AgentShellLaunchOwner(_RUN_ID),
                 process_boundary=boundary,
                 sandbox_profile=launch.plan.profile,
                 filesystem_plan=launch.plan,

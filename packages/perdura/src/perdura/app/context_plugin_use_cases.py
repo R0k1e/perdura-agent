@@ -23,6 +23,7 @@ from perdura.abi.plugin.configuration import (
     PluginConfigCredentialReference,
 )
 from perdura.abi.plugin.credential_admission import MessagingCredentialAdmissionOrigin
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.gateway import IMSetupSessionStartRequest, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.im_setup_permission import im_setup_permission
@@ -102,6 +103,7 @@ from perdura.contracts.dashboard.plugins import DashboardRefusedPluginConfigView
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextPluginConfiguration
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
@@ -349,7 +351,7 @@ class ContextPluginUseCases:
         async def operation():
             async with self._runtime.hold():
                 state = await self._runtime.snapshot(call, context_id)
-                configuration = await self._queries.configuration_for_held(
+                configuration = await self._queries.read_configuration_held(
                     state, run_id
                 )
                 return await self._read(state, configuration, name, run_id)
@@ -419,6 +421,9 @@ class ContextPluginUseCases:
         run_id: RunId | None,
     ) -> DashboardContextPluginConfigView:
         lineage = await self._queries.lineage_for_held(state)
+        # Closure can release materialized views while this read awaits the
+        # lineage. Prepare the view immediately before the synchronous projection.
+        await self._queries.prepare_configuration(configuration)
         selected, registry, owner, package = self._selection(configuration, name)
         units = registry.plugin_config_inheritance_units(name)
         effective = effective_context_plugin_configuration(
@@ -544,7 +549,7 @@ class ContextPluginUseCases:
                 updated = await self._runtime.snapshot(call.call, context_id)
                 return await self._read(
                     updated,
-                    await self._queries.configuration_for_held(updated),
+                    await self._queries.read_configuration_held(updated),
                     name,
                     None,
                 )
@@ -566,7 +571,6 @@ class ContextPluginUseCases:
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
-            run = source.run(caller.run_id)
             configuration = await self._queries.configuration_for_held(state)
 
             async def submit(command: Command) -> AppendReceipt:
@@ -582,7 +586,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=run.responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 submit,
                 agent=True,
@@ -600,7 +604,10 @@ class ContextPluginUseCases:
                 caller, target_context_id, FileAccess.READ_WRITE
             )
             return await self._read(
-                updated, await self._queries.configuration_for_held(updated), name, None
+                updated,
+                await self._queries.read_configuration_held(updated),
+                name,
+                None,
             )
 
     async def register_agent_mcp_server(
@@ -637,7 +644,6 @@ class ContextPluginUseCases:
                 is not None
             ):
                 return registration
-            run = source.run(caller.run_id)
             configuration = await self._queries.configuration_for_held(state)
             _selected, registry, _owner, _package = self._selection(
                 configuration, plugin
@@ -692,7 +698,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=run.responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 submit,
                 agent=False,
@@ -976,9 +982,12 @@ class ContextPluginUseCases:
                     raise PermissionError(
                         "Current object permissions refuse IM setup completion"
                     )
-                if lifecycle.run_id is None:
-                    raise ContextAccessDenied("IM setup lifecycle has no owning Run")
-                run = state.run(lifecycle.run_id)
+                # The Run's endpoint for a Step, the Agent's own for code.
+                endpoint_id = (
+                    context_endpoint_id(context_id)
+                    if lifecycle.run_id is None
+                    else state.run(lifecycle.run_id).responsible_endpoint_id
+                )
                 request = ContextPluginConfigPatchRequest(
                     expected_revision=state.record.revision,
                     values=dict(values),
@@ -1001,7 +1010,7 @@ class ContextPluginUseCases:
                     key,
                     EndpointMessageSource(
                         kind=MessageSourceKind.ENDPOINT,
-                        endpoint_id=run.responsible_endpoint_id,
+                        endpoint_id=endpoint_id,
                     ),
                     submit,
                     agent=True,
@@ -1563,7 +1572,6 @@ class ContextPluginUseCases:
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
-            run = source.run(caller.run_id)
             configuration = await self._queries.configuration_for_held(state)
             await self._binding_held(
                 state,
@@ -1573,7 +1581,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=run.responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 lambda command: self._agent.submit_target(
                     caller, target_context_id, command

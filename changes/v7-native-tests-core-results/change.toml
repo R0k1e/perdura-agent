@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-core-results"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Continue M2 with core result and safety scenarios covering filesystem observations, namespace isolation, role admission, Context settings, and public SDK results."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "a7fe8158215685408a6821dfe72ca1b5cd799e3c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Core execution and public-reader test scripts finish through the native result path and retain all applicable legacy behavior evidence."
+acceptance = ["Migrated tests pass with the default and native runtime selected, preserving file and namespace isolation, role checks, public data and recorded error assertions.", "After the open-tools member is in the verified common base, native file, wiki and settings tests exercise their actual tool operations."]
+
+[change.contract.autonomy]
+allowed = ["Migrate direct terminal expressions and equivalent native test record reads."]
+requires_confirmation = ["Changing product behavior or a decision listed in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate the cohesive core-result cohort and verify the old path. Validate native filesystem, wiki and settings scenarios after the open-tools member is in this stack's verified common base."

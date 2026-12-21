@@ -41,7 +41,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OperationId,
-    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict
@@ -133,8 +132,8 @@ class HeldObjectAuthority(Protocol):
 
 
 @runtime_checkable
-class RunResourceAuthority(Protocol):
-    """List and close the sessions a host-resident driver holds for one Task.
+class HeldSessionAuthority(Protocol):
+    """List and close the sessions a host-resident driver holds for one Context.
 
     Both are acts on the driver's own table. ``held_by`` is a read of it and
     starts no call into the process, browser or server the driver drives. The
@@ -143,16 +142,14 @@ class RunResourceAuthority(Protocol):
     asking the driver what it holds and comparing.
     """
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
-        """Return every session this driver holds that *run_id* owns."""
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
+        """Return every session this driver holds for *context_id*."""
         ...
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        """Close one session ``held_by`` returned for the same Task."""
+        """Close one session ``held_by`` returned for the same Context."""
         ...
 
 
@@ -176,12 +173,12 @@ class ResourceAuthorityIndex(Protocol):
         """Return the nearest bound owner's driver that holds *handle_type*."""
         ...
 
-    def run_resource_authorities(
+    def session_authorities(
         self,
         *,
         chain: ContributionOwnerChain,
-    ) -> tuple[RunResourceAuthority, ...]:
-        """Return every driver on *chain* that lists the sessions a Task holds."""
+    ) -> tuple[HeldSessionAuthority, ...]:
+        """Return every driver on *chain* that lists the sessions a Context holds."""
         ...
 
 

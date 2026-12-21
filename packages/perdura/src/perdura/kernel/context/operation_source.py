@@ -7,6 +7,7 @@ An origin that has no such evidence is refused.
 """
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
@@ -18,21 +19,21 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId, MessageId, OperationId
+from perdura.primitive.identities import ContextId, EndpointId, MessageId, OperationId
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class CodeRunCaller(BaseModel):
-    """A call a CodeRun makes. It names no Run, so no Run operation accepts it."""
+def caller_endpoint(state: ContextState, caller: ContextCaller) -> EndpointId:
+    """The endpoint a call acts as: its Run's, or the Agent's own for code."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    operation_id: OperationId
+    if caller.run_id is None:
+        return context_endpoint_id(caller.context_id)
+    return state.run(caller.run_id).responsible_endpoint_id
 
 
 class CodeRunOperationSource(BaseModel):
