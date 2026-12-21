@@ -642,3 +642,43 @@ async def test_a_native_failed_code_run_that_changes_a_file_each_time_makes_prog
         assert isinstance(operation.request.arguments, dict)
         written_contents.append(operation.request.arguments["after_text"])
     assert written_contents == ["a", "b", "a", "b", "a", "b"]
+    assert all(
+        settlement.progress is not None and settlement.progress.state_changed
+        for settlement in recorded.state.code_runs.settled
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "writes",
+    [
+        pytest.param("path.write_text('a')", id="identical-bytes"),
+        pytest.param(
+            "path.write_text('temporary')\npath.write_text('a')",
+            id="restored-bytes",
+        ),
+    ],
+)
+async def test_a_native_failed_code_run_that_leaves_file_bytes_unchanged_is_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writes: str
+) -> None:
+    write_then_fail = (
+        "from pathlib import Path\n"
+        "path = Path('progress.txt')\n"
+        f"{writes}\n"
+        "raise ValueError('not ready')"
+    )
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        (write_then_fail,) * 5,
+        # Creating the file is progress. Its first unchanged observation is
+        # new; the next three repeat it and close the inference's code tool.
+        expected_streaks=(0, 0, 1, 2, 3),
+    )
+    first, *unchanged = recorded.state.code_runs.settled
+    assert first.progress is not None and first.progress.state_changed
+    assert all(
+        settlement.progress is not None and not settlement.progress.state_changed
+        for settlement in unchanged
+    )
