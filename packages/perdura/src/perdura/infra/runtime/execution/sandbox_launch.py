@@ -37,7 +37,6 @@ from perdura.infra.runtime.execution.run_network_admission import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxStepProcess
 from perdura.infra.runtime.execution.sandbox_tool_surface import (
     SandboxRuntimeQueries,
     SandboxToolSurfaceResolver,
@@ -50,6 +49,7 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.infra.runtime.sandbox.process_contract import SandboxStepProcess
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
 from perdura.infra.runtime.sandbox.temp_root import (
