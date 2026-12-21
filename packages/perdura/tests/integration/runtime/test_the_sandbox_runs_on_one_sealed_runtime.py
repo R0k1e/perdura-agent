@@ -32,6 +32,7 @@ from perdura.infra.runtime.execution.python_runtime_source import (
     PythonRuntimeSource,
 )
 from perdura.infra.runtime.execution.task_environment import SealedRuntime
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import (
@@ -89,6 +90,15 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
                             f"report the environment {host}.{context}",
                             permissions=owned_context_permissions(),
                         )
+                        settlements = [
+                            run.state.code_runs.settlement(record.code_run_id)
+                            for record in run.state.code_runs.records
+                        ]
+                        assert settlements and all(
+                            item is not None
+                            and item.outcome is CodeRunOutcome.SUCCEEDED
+                            for item in settlements
+                        ), [item.detail if item else None for item in settlements]
                         reports.append(run.output)
                         # Two code calls and the final tool-result completion.
                         assert inference.request_count - requests_before == 3

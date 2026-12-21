@@ -149,7 +149,7 @@ async def _refusals_observation(
                 assert settlements and all(
                     item is not None and item.outcome is CodeRunOutcome.SUCCEEDED
                     for item in settlements
-                ), settlements
+                ), [item.detail if item else None for item in settlements]
                 return await read_written_json_object(
                     store_root,
                     ContextId(run.context_id),
