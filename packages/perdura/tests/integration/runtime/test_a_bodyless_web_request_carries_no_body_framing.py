@@ -62,6 +62,10 @@ def _get_turn(origin: WireRecordingOrigin):
     )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The scripts issue only a fixed loopback GET and read its response; they do not start processes or install packages.",
+)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_reaches_an_authorized_origin_without_tool_approval(
     host: LaneHost, lane_inference: QueuedInferenceServer
