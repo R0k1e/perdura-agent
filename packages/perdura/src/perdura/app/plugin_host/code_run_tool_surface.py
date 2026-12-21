@@ -69,7 +69,16 @@ def code_run_tool_docs(
 
     full = registry.build_context_tool_docs_snapshot(configuration)
     tools = tuple(tool for tool in full.tool_specs if not _is_absent(tool))
-    declared = {handle.handle_type: handle for handle in full.handle_specs}
+    bindings = {
+        binding.contract.handle_type: binding
+        for binding in registry.iter_handle_classes()
+    }
+    declared = {
+        handle.handle_type: bindings[handle.handle_type].native_contract(handle)
+        if handle.handle_type in bindings
+        else handle
+        for handle in full.handle_specs
+    }
     reached = reachable_handle_specs(
         [*(tool.handle_type for tool in tools if tool.handle_type), *_RECEIVERS],
         declared.get,

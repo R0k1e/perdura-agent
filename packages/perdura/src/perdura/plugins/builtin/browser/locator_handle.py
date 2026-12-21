@@ -60,6 +60,8 @@ from perdura.plugins.builtin.browser.locator_members import (
     SAVE_PATH_PARAMETER,
     LocatorMember,
     LocatorMemberKind,
+    MemberParameter,
+    ParameterKind,
     ResultAdapter,
     bind_member_arguments,
 )
@@ -507,9 +509,26 @@ def call_members[HandleT: BaseHandle](
     """Give a handle class one HandleTool for each member that is a kernel operation."""
 
     def install(handle_class: type[HandleT]) -> type[HandleT]:
+        native_signatures: dict[str, str] = {}
         for member in members:
             if member.crosses_the_kernel and member.name not in skip:
                 setattr(handle_class, member.name, _call_tool(member))
+                if (
+                    member.playwright_timeout
+                    and member.adapter is not ResultAdapter.ASYNC_HANDLE
+                ):
+                    parameter = MemberParameter(
+                        name="timeout",
+                        kind=ParameterKind.KEYWORD_ONLY,
+                        required=False,
+                        annotation="float | None",
+                        default=None,
+                    )
+                    native = member.model_copy(
+                        update={"parameters": (*member.parameters, parameter)}
+                    )
+                    native_signatures[member.name] = native.signature_text
+        handle_class.native_method_signatures = native_signatures
         return handle_class
 
     return install

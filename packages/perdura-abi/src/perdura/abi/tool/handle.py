@@ -352,6 +352,7 @@ class BaseHandle(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     contract: ClassVar[HandleSpec]
+    native_method_signatures: ClassVar[Mapping[str, str]] = {}
     __perdura_builtin_handle__: ClassVar[bool]
 
     reference: ReferenceState = Field(default=ReferenceState.PRESENT, exclude=True)
