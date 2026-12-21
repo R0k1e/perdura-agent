@@ -56,8 +56,9 @@ for lookup in [lambda: me.get({context_id!r}), lambda: AgentHandle(context_id={c
     try:
         unrelated = lookup()
         await unrelated.state()
-    except OperationFailed:
-        pass
+    except OperationFailed as failure:
+        assert failure.error.category.value == "policy"
+        assert failure.error.code == "context_access_denied"
     else:
         raise AssertionError("An unrelated Agent's state was admitted")""",
     )

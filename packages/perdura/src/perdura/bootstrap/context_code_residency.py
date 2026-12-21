@@ -68,6 +68,8 @@ from perdura.abi.tool.object_reference import (
     ResolvedObject,
 )
 from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextLineageNotOpen,
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
     require_context_control_access,
@@ -835,10 +837,25 @@ class ContextCodeEffects:
                     raise PermissionError("me.get requires a CodeRun claim")
                 lookup = ObjectGetRequest.model_validate(request.arguments)
                 resolved = await self._get_object(lookup, origin, operation_id)
-            except (LookupError, PermissionDeniedError, ValueError) as refusal:
+            except (
+                ContextLineageNotOpen,
+                LookupError,
+                PermissionDeniedError,
+                ValueError,
+            ) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except ContextAccessDenied as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("context_access_denied"),
+                        summary=str(refusal),
+                        details={},
                     )
                 )
             return RecordedSyscallSuccess(
