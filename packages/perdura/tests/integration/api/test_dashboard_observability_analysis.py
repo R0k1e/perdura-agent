@@ -11,6 +11,7 @@ import pytest
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -173,13 +174,17 @@ async def test_inference_route_survives_a_restart_and_refuses_a_deleted_owner(
                 path = f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
                 initial = await host.http.get(path)
                 initial.raise_for_status()
-                assert initial.json()["summary"]["code_run_count"] == 1
+                assert initial.json()["summary"]["code_run_count"] == (
+                    0 if native_execution() else 1
+                )
                 inference.release[0].set()
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await inference.entered[1].wait()
                 advanced = await host.http.get(path)
                 advanced.raise_for_status()
-                assert advanced.json()["summary"]["code_run_count"] == 2
+                assert advanced.json()["summary"]["code_run_count"] == (
+                    1 if native_execution() else 2
+                )
                 inference.release[1].set()
                 execution_state = await wait_for_context_state(
                     host_server_state(host.app),
@@ -210,9 +215,20 @@ async def test_inference_route_survives_a_restart_and_refuses_a_deleted_owner(
                 recovered.raise_for_status()
                 assert recovered.json()["summary"] == final.json()["summary"]
             async with open_lane_host(tmp_path) as restarted:
-                # The returned workspace is reclaimed when the Host starts; the
-                # reclaim commits to the stores, so the positions are read only
-                # after it has settled.
+                # The Step path reclaims a returned workspace when the Host
+                # starts. Native workspaces stay open until a person archives
+                # them, so settle that same lifecycle boundary explicitly.
+                if native_execution():
+                    detail = await restarted.http.get(
+                        f"/ui-api/v1/contexts/{run.context_id}"
+                    )
+                    detail.raise_for_status()
+                    archived = await restarted.http.post(
+                        f"/api/v1/workspaces/{run.context_id}:archive?wait_for_archived=true",
+                        json={"expected_revision": detail.json()["revision"]},
+                        headers={"Idempotency-Key": "archive-incremental-context"},
+                    )
+                    assert archived.status_code == 200, archived.text
                 await wait_for_context_state(
                     host_server_state(restarted.app),
                     context_id=str(run.context_id),
