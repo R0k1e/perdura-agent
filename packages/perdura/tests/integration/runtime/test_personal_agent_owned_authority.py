@@ -17,6 +17,7 @@ from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     code_tool_turn,
     configure_local_provider,
+    execute_python_turn,
     scripted_inference,
 )
 from perdura.abi.plugin.permission import (
@@ -148,14 +149,15 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
         async with open_lane_host(root) as host:
             personal_id = await personal_context_id(host)
             inference.enqueue_response(
-                code_tool_turn(
+                execute_python_turn(
                     "Read an ordinary host file and open a child.", read + child_call
                 )
             )
             inference.enqueue_response("The file was read and the Agent is open.")
             inference.enqueue_for(child_turns, "Ready to read the report.")
             inference.enqueue_for(
-                child_turns, code_tool_turn("Read the same ordinary host file.", read)
+                child_turns,
+                execute_python_turn("Read the same ordinary host file.", read),
             )
             inference.enqueue_for(child_turns, "The ordinary file was read.")
             if owner_position == "personal":
