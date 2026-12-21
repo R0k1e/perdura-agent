@@ -83,7 +83,16 @@ async def test_common_variable_names_are_free_and_the_renamed_surfaces_work(
         "refused_observations": lane_inference.refused_observations,
     }
     assert all(code_run.outcome is CodeRunOutcome.SUCCEEDED for code_run in settled), [
-        (code_run.outcome, code_run.traceback) for code_run in settled
+        {
+            "code_runs": [
+                (code_run.outcome, code_run.traceback) for code_run in settled
+            ],
+            "turns": [
+                (turn.turn, turn.finish_reason, turn.code_run_id)
+                for turn in run.state.code_runs.turns
+            ],
+            "refused_observations": lane_inference.refused_observations,
+        }
     ]
     report = json_object(run.output, context="agent names run output")
     assert report == {
