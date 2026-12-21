@@ -9,13 +9,16 @@ tree; nothing of it is written to the process's terminal.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_runtime_config
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
+    is_setup_provider_test_request,
     reserve_local_port,
 )
 from perdura.abi.plugin.provider import ProviderErrorCategory, ProviderErrorCode
@@ -107,3 +110,62 @@ async def test_a_refused_connection_reads_as_unreachable_without_an_http_status(
     assert failure.upstream is None
     assert failure.cause_type == ConnectionRefusedError.__name__
     assert failure.request_url == f"http://127.0.0.1:{port}/v1/chat/completions"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("native", [False, True], ids=["step", "native"])
+async def test_connection_probes_offer_the_captured_host_runtime_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1" if native else "0")
+    with QueuedInferenceServer(("provider ready", "saved default ready")) as peer:
+        async with open_lane_host(tmp_path / "instance") as host:
+            # The running Host owns one selection. Changes in its caller's
+            # environment after startup must not change the probe's contract.
+            monkeypatch.setenv(
+                "PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "0" if native else "1"
+            )
+            entry = {
+                "model_id": "probe-model",
+                "model_name": _ORG_MODEL_NAME,
+                "protocol": "openai",
+                "api_base": f"http://127.0.0.1:{peer.port}/v1",
+                "api_key": "local-test-key",  # pragma: allowlist secret
+                "stream": False,
+            }
+            tested = await host.http.post(
+                "/ui-api/v1/setup/provider/test",
+                json={"model_entry": entry},
+                headers=headers("probe-unsaved", "probe-unsaved"),
+            )
+            assert tested.status_code == 200, tested.text
+            assert tested.json()["ok"] is True
+            assert tested.json()["output"] == "provider ready"
+
+            saved = await host.http.post(
+                "/ui-api/v1/setup/config",
+                json={"models": {"default_model_id": "probe-model", "models": [entry]}},
+                headers=headers("probe-save", "probe-save"),
+            )
+            assert saved.status_code == 200, saved.text
+            completed = await host.http.post(
+                "/ui-api/v1/setup/complete",
+                headers=headers("probe-complete", "probe-complete"),
+            )
+            assert completed.status_code == 200, completed.text
+            assert completed.json()["completed"] is True
+
+        assert peer.request_count == 2
+        for payload in peer.received_payloads:
+            assert is_setup_provider_test_request(payload)
+            assert isinstance(payload, dict)
+            (tool,) = payload["tools"]
+            function = tool["function"]
+            assert function["name"] == ("code" if native else "execute_python")
+            assert function["parameters"]["required"] == ["code"]
+            if native:
+                assert "title" in function["parameters"]["properties"]
+                assert payload.get("tool_choice") in (None, "auto")
+            else:
+                assert payload["tool_choice"] == "required"
+                assert payload["parallel_tool_calls"] is False

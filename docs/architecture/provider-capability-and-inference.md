@@ -632,7 +632,10 @@ requires an approved decision and implementation; it is not current behavior.
 Setup resolves one declared provider capability and validates its credential
 mode. A connection test uses the normal model configuration, credential
 resolution, provider registry, adapter transport, retry policy and output
-processing; it does not call the capability's debug endpoint. Missing
+processing; it does not call the capability's debug endpoint. While the
+legacy and native execution paths coexist, setup offers the same model tool
+and tool-choice policy as the selected runtime. A successful provider
+completion suffices; the probe leaves its answer as data. Missing
 credentials or unsupported media return typed failures. Setup testing mints its
 own deadline for its probe, while runtime inference receives the deadline of
 its own operation from the caller: the inference operation deadline, or that of

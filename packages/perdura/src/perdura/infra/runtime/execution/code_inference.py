@@ -18,7 +18,6 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
 from perdura.app.code_run_submission import (
-    CODE_TOOL_NAME,
     CodeSubmissionReader,
     CodeSubmissionReceipt,
     CodeSubmissionWriter,
@@ -32,6 +31,7 @@ from perdura.app.code_run_submission import (
     require_finished_answer,
     submit_model_code,
 )
+from perdura.app.code_tool_contract import code_tool_request_kwargs
 from perdura.app.code_tool_loop import (
     CodeRunStateAccess,
     answer_messages,
@@ -70,58 +70,6 @@ from returns.result import Failure, Result, Success
 
 CODE_TOOL_MAX_TURNS = 64
 _REFUSED_FOR_SIZE = "the model provider refused the request for its size"
-
-
-def _code_tool() -> dict[str, object]:
-    """The code tool: run Python like a shell command, inside a wait window."""
-
-    return {
-        "type": "function",
-        "name": CODE_TOOL_NAME,
-        "description": (
-            "Run Python in this Agent's resident interpreter. CodeRuns run "
-            "concurrently and share one global namespace; top-level await "
-            "works and the last expression is the result. The call waits up "
-            "to `wait` seconds (default 30) for the result; a CodeRun still "
-            "running then continues in the background, uninterrupted, and "
-            "its result arrives later as a new input."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "string",
-                    "description": "The complete executable Python body.",
-                },
-                "title": {
-                    "type": "string",
-                    "description": "A short name for this CodeRun.",
-                },
-                "wait": {
-                    "type": "number",
-                    "description": "Seconds to wait for the result inline (0-600).",
-                },
-                "background": {
-                    "type": "boolean",
-                    "description": "Return at once and run in the background.",
-                },
-                "notify": {
-                    "type": "string",
-                    "enum": ["always", "on_failure", "never"],
-                    "description": "When a background result becomes a new input.",
-                },
-                "progress_reminder": {
-                    "type": "number",
-                    "description": (
-                        "Seconds until the first still-running reminder; each "
-                        "next one doubles. 0 turns reminders off."
-                    ),
-                },
-            },
-            "required": ["code"],
-            "additionalProperties": False,
-        },
-    }
 
 
 def _sent_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
@@ -205,7 +153,7 @@ class RegistryCodeInference:
         sent_chars = _sent_chars(snapshot.provider_messages)
         if budget_chars is not None and sent_chars > budget_chars:
             budget_chars = None
-        code_tool = _code_tool()
+        code_options = code_tool_request_kwargs()
         service = None
         tools_open = True
         turn = 0
@@ -254,7 +202,7 @@ class RegistryCodeInference:
                         maintenance=maintenance,
                         model_id=model_id,
                         messages=messages,
-                        tools=[code_tool] if offered else (),
+                        tools=code_options["tools"] if offered else (),
                         secret_values=self.secret_values(),
                         requested_at=requested_at,
                         deadline=admission_deadline(),
@@ -269,7 +217,7 @@ class RegistryCodeInference:
                             snapshot,
                             context_id=self.context_id,
                             model_id=model_id,
-                            tool_options={"tools": [code_tool]} if offered else {},
+                            tool_options={**code_options} if offered else {},
                         ),
                         context_id=self.context_id,
                         run_id=None

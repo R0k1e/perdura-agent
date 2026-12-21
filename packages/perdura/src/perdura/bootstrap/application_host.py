@@ -280,6 +280,9 @@ from perdura.infra.runtime.execution.network_routes import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
 )
+from perdura.infra.runtime.execution.runtime_mode import (
+    experimental_code_runtime_enabled,
+)
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     SubscriptionShellLaunchFactory,
 )
@@ -1618,6 +1621,7 @@ async def _open_instance_runtime_capabilities(
     context_runtime_cache: CacheArea,
 ) -> AsyncIterator[_LiveInstanceRuntimeCapabilities]:
     approval_grants = HostApprovalGrants()
+    code_runtime = experimental_code_runtime_enabled()
     (
         settings,
         setup_plugin_configs,
@@ -1642,6 +1646,7 @@ async def _open_instance_runtime_capabilities(
         security=security,
         task_environment_registry=task_environment_registry,
         context_configurations=lambda: context.configurations,
+        native_code_runtime=code_runtime,
         restart_host=partial(
             (
                 ShutdownClock() if shutdown_clock is None else shutdown_clock
@@ -1699,8 +1704,6 @@ async def _open_instance_runtime_capabilities(
             admission=context.admission,
             settings=settings,
         )
-        # The CodeRun runtime; the Step runtime otherwise.
-        code_runtime = os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
         inbound_workspaces = InboundWorkspaces(
             coordinator=context.admission,
             contexts=context.actors,
@@ -1815,8 +1818,7 @@ async def _open_instance_runtime_capabilities(
                             continuation_planner(
                                 context_id=context_id
                             ).idle_maintenance_fits,
-                            native=os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME")
-                            == "1",
+                            native=code_runtime,
                         )
                     )
 
