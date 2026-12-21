@@ -52,11 +52,11 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.execution.live_step_context import (
     LiveStepKernelContextFactory,
-    MemoryRuntimeResolver,
     PackageMcpServerResolver,
     RunOwnedOperationBuilder,
     RuntimeConfigResolver,
 )
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
     no_run_session_network_routes,

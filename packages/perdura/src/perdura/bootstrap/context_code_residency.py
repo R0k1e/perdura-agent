@@ -126,7 +126,6 @@ from perdura.infra.runtime.context_submission_files import (
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
-from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
@@ -162,6 +161,7 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
