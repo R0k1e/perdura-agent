@@ -568,6 +568,15 @@ class ContextDelegations:
             through=receiver.log_position,
         )
         if terminal is None:
+            if item.phase.is_terminal and (
+                record.outcome is None
+                or record.outcome.phase is not item.phase
+                or item.terminal_message_id
+                not in {None, record.outcome.terminal_message_id}
+            ):
+                raise ValueError(
+                    "Current delegated WorkItem has no committed owner terminal"
+                )
             return
         # Each source settlement advances its ledger and schedules the next
         # reconciliation. Reopened items cannot skip an earlier terminal.

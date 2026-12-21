@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -10,22 +11,27 @@ import anyio
 import pytest
 from helpers.conversation_runs import (
     permitted_personal_context,
+    permitted_workspace_context,
     personal_context_id,
     post_directed_message,
 )
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.first_version_store import remove_work_terminal_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     code_tool_turn,
+    configure_local_provider,
     return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.app.context_delegation import ContextDelegations
 from perdura.bootstrap.context_code_residency import ContextCodeEffects
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
@@ -228,3 +234,106 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
             assert latest_result["attachments"] == [
                 f"result:{ref.version_id}" for ref in second_publication.refs
             ]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed native program delegates real Work to a known Workspace and commits its result; the fixture removes an index row in its test-owned store.",
+)
+async def test_delegation_refuses_a_missing_committed_owner_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    observing = ContextVar("observe_damaged_work_terminal", default=False)
+    reconcile = ContextDelegations.reconcile_held
+
+    async def held_reconcile(self: ContextDelegations, state: ContextState) -> None:
+        # Let the real Work terminal commit before the first delegation
+        # reconciliation. Only our explicit dispatcher call observes the damage.
+        if observing.get():
+            await reconcile(self, state)
+
+    monkeypatch.setattr(ContextDelegations, "reconcile_held", held_reconcile)
+    with DelegatedWorkInference(
+        *(["Ready."] * 6),
+        tasks={"damaged-terminal": "await item.complete(result='committed')\n'done'"},
+    ) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            workspace = ContextId(await permitted_workspace_context(host))
+            personal = ContextId(await personal_context_id(host))
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            inference.answer_when(
+                "delegate-before-damage",
+                code_tool_turn(
+                    "Delegate durable work.",
+                    f"delegated = await me.get({str(workspace)!r}).delegate('damaged-' + 'terminal')\n"
+                    "delegated.work_item_id",
+                ),
+            )
+            await post_directed_message(host, str(personal), "delegate-before-damage")
+            completed = await wait_for_context_state(
+                server,
+                context_id=str(workspace),
+                predicate=lambda state: any(
+                    item.phase.is_terminal for item in state.work.items
+                ),
+                what="the actual delegated WorkItem terminal to commit",
+            )
+            (item,) = completed.work.items
+            assert item.phase is WorkPhase.COMPLETED
+            assert item.terminal_message_id is not None
+            assert item.returned is not None and item.returned.value == "committed"
+            delegator = await runtime.current(personal)
+            (record,) = delegator.delegations
+            assert record.work_item_id == item.work_item_id
+            assert record.outcome is None
+
+            database = context_store_path(tmp_path, workspace)
+            with closing(sqlite3.connect(database)) as connection, connection:
+                facts = connection.execute(
+                    "SELECT message_id, data_json FROM message_log WHERE message_id = ?",
+                    (item.terminal_message_id,),
+                ).fetchall()
+                assert len(facts) == 1
+                deleted = connection.execute(
+                    "DELETE FROM work_terminal WHERE terminal_message_id = ?",
+                    (item.terminal_message_id,),
+                )
+                assert deleted.rowcount == 1
+
+            token = observing.set(True)
+            try:
+                with pytest.raises(
+                    ValueError,
+                    match="Current delegated WorkItem has no committed owner terminal",
+                ):
+                    await runtime.conversations.dispatch_pending_context_conversation(
+                        personal
+                    )
+            finally:
+                observing.reset(token)
+
+            assert (
+                await runtime.current(personal)
+            ).delegations == delegator.delegations
+            assert (await runtime.current(workspace)).work.require(
+                item.work_item_id
+            ) == item
+            with closing(sqlite3.connect(database)) as connection:
+                assert (
+                    connection.execute(
+                        "SELECT position FROM work_terminal WHERE terminal_message_id = ?",
+                        (item.terminal_message_id,),
+                    ).fetchone()
+                    is None
+                )
+                assert (
+                    connection.execute(
+                        "SELECT message_id, data_json FROM message_log WHERE message_id = ?",
+                        (item.terminal_message_id,),
+                    ).fetchall()
+                    == facts
+                )
