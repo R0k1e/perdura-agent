@@ -46,15 +46,22 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 _ABSENT_ENDPOINT = "endpoint-nobody-registered"
 _FOREIGN_ENDPOINT = "endpoint-owned-by-another-context"
 _REGISTERED_ENDPOINT = "endpoint-the-instance-registered"
 
 
-def _subscribe_program():
-    return code_tool_turn(
-        "Subscribing to three webhook endpoints.",
-        f"""async def subscribe(endpoint_id):
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the three fixture endpoint identifiers are inserted into a fixed subscription probe and report.",
+)
+def _subscription_source() -> str:
+    return f"""async def subscribe(endpoint_id):
     try:
         subscription = await events.subscribe(
             source=events.source.webhook(endpoint_id),
@@ -86,8 +93,13 @@ subscribe_report = {{
         for row in webhook_rows
     ],
 }}
-"""
-        + written_report_return("subscribe_report"),
+""" + written_report_return("subscribe_report")
+
+
+def _subscribe_program():
+    return code_tool_turn(
+        "Subscribing to three webhook endpoints.",
+        _subscription_source(),
     )
 
 

@@ -115,9 +115,12 @@ def _hmac_header(body: bytes, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
-def _register_program(*, extra: str = "") -> object:
-    return code_tool_turn(
-        "Registering a webhook endpoint.",
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The registration program and its fixed replay extension call fixture webhook operations and write a report.",
+)
+def _registration_source(extra: str) -> str:
+    return (
         """try:
     endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
 except OperationFailure as failure:
@@ -139,14 +142,16 @@ else:
     }
 """
         + extra
-        + written_report_return(),
+        + written_report_return()
     )
 
 
-def _register_and_subscribe_program() -> object:
-    return code_tool_turn(
-        "Registering a webhook endpoint and subscribing to it.",
-        """endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed program registers and subscribes to a fixture webhook and writes its report.",
+)
+def _registration_subscription_source() -> str:
+    return """endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
 subscription = await events.subscribe(
     source=events.source.webhook(endpoint["endpoint_id"]),
 )
@@ -156,15 +161,15 @@ report = {
     "listed": listed,
     "subscription_id": subscription.subscription_id,
 }
-"""
-        + written_report_return(),
-    )
+""" + written_report_return()
 
 
-def _register_subscribe_and_park_program() -> object:
-    return code_tool_turn(
-        "Registering a webhook endpoint for later deliveries.",
-        """try:
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed program probes a plaintext-secret refusal, registers a fixture webhook and writes the subscription report.",
+)
+def _registration_park_source() -> str:
+    return """try:
     await events.webhook.register("plain", secret="visible-secret")  # pragma: allowlist secret
 except OperationFailure as failure:
     plaintext_failure = str(failure.error.code)
@@ -181,8 +186,85 @@ report = {
     "listed": listed,
     "subscription_id": subscription.subscription_id,
 }
-"""
-        + written_report_return(),
+""" + written_report_return()
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed retry program calls the fixture webhook register operation and writes its refusal report.",
+)
+def _registration_retry_source() -> str:
+    return """try:
+    await events.webhook.register("orders", endpoint_id="orders-proposal")
+except OperationFailure as failure:
+    report = {"code": str(failure.error.code), "details": failure.error.details}
+else:
+    report = {"replayed": True}
+""" + written_report_return()
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed removal program tries the existing webhook credential lifetime and writes the report.",
+)
+def _removal_source() -> str:
+    return """if report["registered"]:
+    await events.webhook.remove(proposed_id)
+    try:
+        await events.webhook.register("orders", endpoint_id=proposed_id)
+    except OperationFailure as failure:
+        report["spent_type"] = failure.error.details.get("exception_type")
+    else:
+        report["spent_type"] = None
+    report["after_removal"] = await events.webhook.list()
+""" + written_report_return()
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only a fixture-owned webhook identifier is inserted into the fixed cross-Context list, subscribe and remove refusal probe.",
+)
+def _foreign_probe_source(endpoint_id: str) -> str:
+    return f"""
+async def refused(call):
+    try:
+        await call()
+        return {{"code": None}}
+    except OperationFailure as failure:
+        return {{
+            "code": str(failure.error.code),
+            "details": failure.error.details,
+        }}
+
+report = {{
+    "listed": await events.webhook.list(),
+    "subscribe": await refused(lambda: events.subscribe(
+        source=events.source.webhook({endpoint_id!r}),
+    )),
+    "unknown": await refused(lambda: events.webhook.remove("wh-nobody")),
+    "foreign": await refused(lambda: events.webhook.remove({endpoint_id!r})),
+}}
+""" + written_report_return()
+
+
+def _register_program(*, extra: str = "") -> object:
+    return code_tool_turn(
+        "Registering a webhook endpoint.",
+        _registration_source(extra),
+    )
+
+
+def _register_and_subscribe_program() -> object:
+    return code_tool_turn(
+        "Registering a webhook endpoint and subscribing to it.",
+        _registration_subscription_source(),
+    )
+
+
+def _register_subscribe_and_park_program() -> object:
+    return code_tool_turn(
+        "Registering a webhook endpoint for later deliveries.",
+        _registration_park_source(),
     )
 
 
@@ -493,14 +575,7 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
     )
     retry = code_tool_turn(
         "Retry the same proposal after its current authority changed.",
-        """try:
-    await events.webhook.register("orders", endpoint_id="orders-proposal")
-except OperationFailure as failure:
-    report = {"code": str(failure.error.code), "details": failure.error.details}
-else:
-    report = {"replayed": True}
-"""
-        + written_report_return(),
+        _registration_retry_source(),
     )
     store_root = tmp_path / "instance"
     async with _open_host(store_root, monkeypatch, (initial, "Registered.", retry)) as (
@@ -666,17 +741,7 @@ if report["registered"]:
     )
     remove_program = code_tool_turn(
         "Remove the webhook with its exact generated credential authority.",
-        """if report["registered"]:
-    await events.webhook.remove(proposed_id)
-    try:
-        await events.webhook.register("orders", endpoint_id=proposed_id)
-    except OperationFailure as failure:
-        report["spent_type"] = failure.error.details.get("exception_type")
-    else:
-        report["spent_type"] = None
-    report["after_removal"] = await events.webhook.list()
-"""
-        + written_report_return(),
+        _removal_source(),
     )
     store_root = tmp_path / "instance"
     async with _open_host(store_root, monkeypatch, (program, remove_program)) as (
@@ -1008,10 +1073,6 @@ async def test_register_uses_enabled_network_without_an_endpoint_rule(
         assert len(generated) == 1
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Only a fixture-owned webhook identifier is inserted into the fixed cross-Context list, subscribe and remove refusal probe.",
-)
 @pytest.mark.anyio
 async def test_another_context_cannot_list_subscribe_or_remove_an_owned_endpoint(
     tmp_path: Path,
@@ -1044,27 +1105,7 @@ async def test_another_context_cannot_list_subscribe_or_remove_an_owned_endpoint
         inference.enqueue_response(
             code_tool_turn(
                 "Listing, subscribing and removing from another Context.",
-                f"""
-async def refused(call):
-    try:
-        await call()
-        return {{"code": None}}
-    except OperationFailure as failure:
-        return {{
-            "code": str(failure.error.code),
-            "details": failure.error.details,
-        }}
-
-report = {{
-    "listed": await events.webhook.list(),
-    "subscribe": await refused(lambda: events.subscribe(
-        source=events.source.webhook({endpoint_id!r}),
-    )),
-    "unknown": await refused(lambda: events.webhook.remove("wh-nobody")),
-    "foreign": await refused(lambda: events.webhook.remove({endpoint_id!r})),
-}}
-"""
-                + written_report_return(),
+                _foreign_probe_source(endpoint_id),
             )
         )
         other = await execute_agent_program(
