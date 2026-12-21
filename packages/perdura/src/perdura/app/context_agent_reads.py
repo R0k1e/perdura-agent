@@ -18,6 +18,10 @@ from perdura.app.context_execution_port import (
     ContextExecutionAccess,
     ContextExecutionMessages,
 )
+from perdura.app.context_history_records import (
+    code_run_history_item,
+    read_code_run_submission,
+)
 from perdura.app.context_search import ContextHistorySearch
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_definitions import (
@@ -32,6 +36,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     CommandId,
@@ -155,7 +160,9 @@ class ContextAgentReads:
             await self._access.validate_call(
                 caller, ContextHostOperation.SEARCH, arguments
             )
-            return await ContextHistorySearch(_SearchReads(self._access)).search(
+            return await ContextHistorySearch(
+                _SearchReads(self._access, self._messages)
+            ).search(
                 caller=caller,
                 context_id=context_id,
                 query=query,
@@ -240,6 +247,7 @@ def _step_history_item(step: StepProjection) -> JsonObject:
     execution = step.execution
     terminal = step.terminal
     return {
+        "code_run_id": step.step_id,
         "step_id": step.step_id,
         "step": int(step.seq),
         "code": None if execution is None else execution.canonical_code,
@@ -373,27 +381,14 @@ async def context_execution_history(
         if cutoff is not None and settled[0] >= cutoff:
             continue
         submission_id = derive_message_id(CommandId(str(claim.code_run_id)), 0)
-        submitted = await messages.get_message(context_id, submission_id)
-        source = None if submitted is None else submitted[2].data
-        if (
-            not isinstance(source, CodeRunSubmitted)
-            or source.context_id != context_id
-            or source.code_run_id != claim.code_run_id
-        ):
-            raise LookupError("Execution history is missing its exact CodeRun source")
+        source = await read_code_run_submission(
+            messages, context_id, claim.code_run_id, submission_id
+        )
         rows.append(
             (
                 settled[0],
                 terminal_id,
-                {
-                    "code_run_id": claim.code_run_id,
-                    "source_message_id": submission_id,
-                    "terminal_message_id": terminal_id,
-                    "code": source.canonical_code,
-                    "result": outcome.value_excerpt,
-                    "error": outcome.detail or None,
-                    "status": outcome.outcome.value,
-                },
+                code_run_history_item(source, outcome, submission_id, terminal_id),
             )
         )
         code_count += 1
@@ -407,10 +402,18 @@ async def context_execution_history(
 
 
 class _SearchReads:
-    def __init__(self, access: ContextExecutionAccess) -> None:
+    def __init__(
+        self, access: ContextExecutionAccess, messages: ContextExecutionMessages
+    ) -> None:
         self._access = access
+        self._messages = messages
 
     async def search_snapshot(
         self, caller: ContextCaller, context_id: ContextId
     ) -> ContextState:
         return await self._access.target(caller, context_id, FileAccess.READ_ONLY)
+
+    async def get_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PositionedMessage | None:
+        return await self._messages.get_message(context_id, message_id)

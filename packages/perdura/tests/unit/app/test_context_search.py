@@ -211,6 +211,9 @@ class _History:
             raise ContextAccessDenied("No resource grant for requested Context")
         return self.state
 
+    async def get_message(self, context_id: ContextId, message_id: MessageId) -> None:
+        raise AssertionError("Retained Step search does not need native submissions")
+
 
 def _calling_state(
     state: ContextState, reading_index: int, operation: ContextHostOperation

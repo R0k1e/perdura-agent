@@ -56,14 +56,14 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
                 "assert 'native-observation-marker' in str(observations[0]['observation'])\n"
                 "mail = await agent.search('native-message-marker', plane='mailbox', limit=1)\n"
                 "assert len(mail) == 1, mail\n"
-                "refs = await me.history(refs=[mail[0]['message_id'], hits[1]['code_run_id'], hits[0]['step_id']])\n"
+                "refs = await me.history(refs=[mail[0]['message_id'], hits[1]['code_run_id'], hits[0]['code_run_id']])\n"
                 "assert refs['items'][0]['message']['content']['text'] == 'native-message-marker'\n"
                 "assert refs['items'][1]['code'] == hits[1]['code']\n"
-                "assert refs['items'][2]['step_id'] == hits[0]['step_id']\n"
+                "assert refs['items'][2]['code_run_id'] == hits[0]['code_run_id']\n"
                 "page = await me.history(limit=1)\n"
                 "assert page['items'][0]['code_run_id'] == hits[1]['code_run_id']\n"
                 "older = await me.history(limit=1, before=page['next_before'])\n"
-                "assert older['items'][0]['step_id'] == hits[0]['step_id']\n"
+                "assert older['items'][0]['code_run_id'] == hits[0]['code_run_id']\n"
                 "mail[0]['message_id']",
             ),
             "The records are readable.",
