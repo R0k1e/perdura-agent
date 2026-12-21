@@ -1824,7 +1824,8 @@ async def test_managed_code_reuses_one_live_python_process(
                 args=encoded_python_value({"offset": 1})
             ),
         )
-        initialized, reused = await asyncio.gather(initializing, reusing)
+        initialized = await initializing
+        reused = await reusing
         assert initialized.exit is CodeRunExit.SUCCEEDED
         assert materialize_python_value(initialized.value) == 2
         assert reused.exit is CodeRunExit.SUCCEEDED
