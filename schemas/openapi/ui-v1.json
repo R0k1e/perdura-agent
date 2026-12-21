@@ -19981,6 +19981,34 @@
         "title": "OwnerScopeKind",
         "type": "string"
       },
+      "PageAction": {
+        "additionalProperties": false,
+        "description": "The address a browser page goes to, as the person sees it on a card.\n\nAllow once on it covers that page's traffic to ``host`` until the page\ngoes to another host or closes. Going to another host asks again.",
+        "properties": {
+          "host": {
+            "minLength": 1,
+            "title": "Host",
+            "type": "string"
+          },
+          "kind": {
+            "const": "page",
+            "default": "page",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "host"
+        ],
+        "title": "PageAction",
+        "type": "object"
+      },
       "PermissionConfiguration": {
         "additionalProperties": false,
         "description": "The one Context-owned collection of operator and approved object rules.",
@@ -20016,6 +20044,7 @@
                   "mapping": {
                     "command": "#/components/schemas/CommandAction",
                     "file": "#/components/schemas/FileAction",
+                    "page": "#/components/schemas/PageAction",
                     "subscription": "#/components/schemas/SubscriptionAction",
                     "web_request": "#/components/schemas/WebRequestAction"
                   },
@@ -20030,6 +20059,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SubscriptionAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PageAction"
                   },
                   {
                     "$ref": "#/components/schemas/FileAction"

@@ -461,6 +461,8 @@ def test_step_read_capture_commits_to_the_same_context_operation_authority() -> 
     assert operation.phase is OperationPhase.SETTLED
     assert operation.outcome is OperationOutcome.SUCCEEDED
     assert settled.step(StepId("step")).terminal is not None
+    assert operation.request.arguments["content_hash"] == "recorded-content-hash"
+    assert settled.grounded_write_versions == ()
 
 
 def test_carrying_pending_input_does_not_advance_control_revision() -> None:

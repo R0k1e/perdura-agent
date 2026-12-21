@@ -731,3 +731,52 @@ def test_same_opaque_run_id_in_another_context_cannot_supply_grounding() -> None
         context_id=_CONTEXT,
         operations=operations,
     ) == (GroundedWriteGrant(path=path, sha256="a" * 64),)
+
+
+@pytest.mark.parametrize("invalid_digest", ("legacy-hash", "z" * 64))
+def test_an_opaque_observation_is_not_a_grounded_byte_version(
+    invalid_digest: str,
+) -> None:
+    operations = _record_show(
+        NativeOperationState(),
+        step_id=StepId("legacy-show"),
+        context_id=_CONTEXT,
+        run_id=RunId("task"),
+        path="/task/old.txt",
+        sha256=invalid_digest,
+    )
+    operations = _record_show(
+        operations,
+        step_id=StepId("valid-show"),
+        context_id=_CONTEXT,
+        run_id=RunId("task"),
+        path="/task/new.txt",
+        sha256="a" * 64,
+    )
+    assert grounded_write_grants(context_id=_CONTEXT, operations=operations) == (
+        GroundedWriteGrant(path="/task/new.txt", sha256="a" * 64),
+    )
+    assert len(operations.operations) == 2
+
+
+def test_an_opaque_memory_digest_does_not_discard_valid_index_evidence() -> None:
+    operations = _record_memory_write(
+        NativeOperationState(),
+        step_id=StepId("memory-write"),
+        context_id=_CONTEXT,
+        run_id=RunId("task"),
+        path="/task/memory/notes.md",
+        sha256="legacy-hash",
+        extra={
+            "index_file": "/task/memory/index.md",
+            "index_sha256": "b" * 64,
+            "index_files": [
+                {"path": "/task/memory/old/index.md", "sha256": "invalid"},
+                {"path": "/task/memory/new/index.md", "sha256": "c" * 64},
+            ],
+        },
+    )
+    assert grounded_write_grants(context_id=_CONTEXT, operations=operations) == (
+        GroundedWriteGrant(path="/task/memory/index.md", sha256="b" * 64),
+        GroundedWriteGrant(path="/task/memory/new/index.md", sha256="c" * 64),
+    )

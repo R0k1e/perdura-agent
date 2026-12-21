@@ -472,9 +472,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
                 ),
                 "settled": (
                     *queue.settled,
-                    fact.model_copy(
-                        update={"source_reads": None, "captured_files": None}
-                    ),
+                    fact.current_projection(),
                 ),
             }
         )
