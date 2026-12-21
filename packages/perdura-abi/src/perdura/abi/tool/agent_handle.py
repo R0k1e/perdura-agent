@@ -311,7 +311,6 @@ class AgentHandle(BaseHandle):
                 ContextHostOperation.CLOSE,
                 'async def close() -> {"context_id": str, "lifecycle": str, "revision": int}',
                 "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
-                availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "reopen",

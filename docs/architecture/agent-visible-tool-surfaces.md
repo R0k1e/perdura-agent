@@ -1102,9 +1102,10 @@ person's metadata change, with Personal as a title source, and the revised
 instructions reach the workspace as an Inbox input; delete() deletes a closed
 workspace once the person approves a card naming it as an exact
 workspace-deletion object, and a denied card leaves it intact. Workspace Agents
-and their children have none of these management operations, nor
-workspace.open/list. `cancel()` addresses a strict descendant and is refused on
-the caller's own Context; an Agent ends its work by settling its WorkItems.
+and their children lack Personal's workspace rename, revise, delete and
+workspace.open/list operations. They may close or reopen a strict descendant
+under the same lifecycle authority. `cancel()` addresses a strict descendant
+and is refused on the caller's own Context; an Agent ends its work by settling its WorkItems.
 Delegation cannot widen access: what a delegator reads of the work is the
 WorkItem's result and its published files.
 Controls need no revision and act on current work when the target Actor
