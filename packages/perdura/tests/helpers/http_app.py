@@ -31,6 +31,7 @@ from perdura.bootstrap.http_server import open_host_server_state
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
     DashboardCodeRunPage,
+    DashboardCodeRunPromptView,
 )
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.security.api_token import InstanceApiToken
@@ -54,10 +55,16 @@ from perdura.sdk._generated.models import (
 )
 from returns.result import Success
 
+from helpers.execution_path import native_execution
 from helpers.host_state import host_server_state
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.permissions_preview import state_harness_permissions
-from helpers.recorded_step import RecordedStep, RecordedStepPrompt, step_decision_prompt
+from helpers.recorded_step import (
+    RecordedStep,
+    RecordedStepPrompt,
+    native_code_run_prompt,
+    step_decision_prompt,
+)
 
 test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
     contextvars.ContextVar("test_operator_http", default=None)
@@ -334,8 +341,25 @@ async def read_test_context_step_detail(
 async def read_test_context_step_context(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
 ) -> RecordedStepPrompt:
-    """The prompt one Step's decision was given, from the committed state."""
+    """The prompt one Step's decision, or one CodeRun's inference, was given.
 
+    A Step's is assembled from the committed state; a CodeRun's is the
+    Provider messages the Dashboard serves for it.
+    """
+
+    if native_execution():
+        detail = await read_test_context_step_detail(store_root, context_id, step_id)
+        content = await _read_test_dashboard_response(
+            store_root,
+            path=(
+                f"/ui-api/v1/contexts/{_context_text(context_id)}"
+                f"/code-runs/{step_id}/prompt"
+            ),
+        )
+        return native_code_run_prompt(
+            RecordedStep(code_run=detail.code_run),
+            DashboardCodeRunPromptView.model_validate_json(content),
+        )
     state = await read_test_context_state(
         store_root, ContextId(_context_text(context_id))
     )

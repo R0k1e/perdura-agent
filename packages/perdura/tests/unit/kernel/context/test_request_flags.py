@@ -222,13 +222,38 @@ def _state(
             ),
             "events": EventState.model_construct(
                 subscriptions=tuple(
-                    EventSubscriptionRecord.model_construct(
-                        subscription=EventSubscription.model_construct(
-                            subscription_id=SubscriptionId(f"{identity}-timer"),
-                            registered_by_run_id=RunId(identity),
-                        )
+                    sorted(
+                        (
+                            *(
+                                EventSubscriptionRecord.model_construct(
+                                    subscription=EventSubscription.model_construct(
+                                        subscription_id=SubscriptionId(
+                                            f"{identity}-timer"
+                                        ),
+                                        registered_by_run_id=RunId(identity),
+                                        request_flags=None,
+                                    )
+                                )
+                                for identity in _SANDBOXES
+                            ),
+                            # Code registered these; they name no Run, only flags.
+                            *(
+                                EventSubscriptionRecord.model_construct(
+                                    subscription=EventSubscription.model_construct(
+                                        subscription_id=SubscriptionId(
+                                            f"{identity}-{kind}"
+                                        ),
+                                        registered_by_run_id=None,
+                                        request_flags=RequestFlags(sandbox=sandbox),
+                                    )
+                                )
+                                for identity, sandbox in _SANDBOXES.items()
+                                for kind in ("watch", "hook")
+                            ),
+                        ),
+                        # Events are looked up by a sorted search.
+                        key=lambda record: record.subscription.subscription_id,
                     )
-                    for identity in _SANDBOXES
                 )
             ),
             "operations": OperationState.model_construct(
@@ -399,6 +424,32 @@ _FACTS = {
                 "schedule_id": "schedule",
                 "fired_at": 1,
                 "fire_ordinal": 1,
+            },
+        },
+    ),
+    "file": (
+        EVENT_FIRED,
+        lambda run: {
+            "subscription_id": f"{run}-watch",
+            "source": {
+                "kind": "file",
+                "path": "inbox/one.txt",
+                "change": "created",
+                "occurred_at": 1,
+            },
+        },
+    ),
+    "webhook": (
+        EVENT_FIRED,
+        lambda run: {
+            "subscription_id": f"{run}-hook",
+            "source": {
+                "kind": "webhook",
+                "endpoint_id": "orders",
+                "event_name": "order.created",
+                "headers": [],
+                "payload": {"order": "42"},
+                "occurred_at": 1,
             },
         },
     ),

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "main-keep-plugin-configuration"
+
+[change.source]
+kind = "human_direction"
+summary = "An upgrade that changes a builtin Plugin loses the saved configuration of every builtin whose content changed, and a Host with an enabled messaging account then does not start. Found while preparing the v7 upgrade and reproduced on main through a real Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-20
+statement = "Authorized opening the fix batch for main."
+
+[change.contract]
+version = 1
+approved_base = "c15c378ad3188c81ca80c2bd80cbc67a228013bc" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An upgrade that changes builtin Plugins keeps their configuration, accounts and secrets, and the Host starts."
+acceptance = ["A real Host with an enabled messaging account and configured builtins is reopened after every builtin changed: configuration is unchanged and the account receives messages.", "A saved configuration that a new release refuses is kept, shown as needing configuration with its reason, and does not stop the Host or leave a Context without an answer."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "One messaging account that cannot connect does not stop the Host, its Context or other accounts."
+acceptance = ["With an unreachable service or a revoked credential the Host starts, the account is shown as failed with its cause, and a message from another channel is answered.", "A failed connection is retried with a delay and never in a tight loop."]
+
+[change.contract.autonomy]
+allowed = ["Apply the equivalent fixes of the v7 member to main and adapt them to its code"]
+requires_confirmation = ["Changing a persisted format or a public contract beyond added fields"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce each failure on main with a test, then apply or rewrite the fix in the module that owns it."

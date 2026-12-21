@@ -347,9 +347,6 @@ class UnusedWebhookPorts:
     async def submit_instance(self, command):
         raise AssertionError(f"unexpected instance command: {command.name}")
 
-    async def admit_held(self, public_base_url, *, reason):
-        raise AssertionError(f"unexpected network admission: {public_base_url}")
-
 
 def unused_file_sources(context, root: Path):
     class TimerSources:
@@ -377,7 +374,6 @@ def unused_webhooks(context):
         instance_state=instance_state,
         plugin_agent=ports,
         secrets=ports,
-        network=ports,
         public_base_url="https://example.test",
         endpoint_limit=4,
         deliveries_per_minute=30,
@@ -512,11 +508,9 @@ class WebhookPorts:
     )
     commands: list[Command] = field(default_factory=list)
     values: dict[str, str] = field(default_factory=dict)
-    network_checks: list[str] = field(default_factory=list)
     bound: tuple[PreparedSecretBinding, ...] = ()
     finalized: tuple[PreparedSecretBinding, ...] = ()
     removed: list[str] = field(default_factory=list)
-    revoked: bool = False
     owner: ContextId = field(default_factory=lambda: ContextId("fixture-webhook-owner"))
     bindings: dict[str, SecretBindingMetadata] = field(default_factory=dict)
 
@@ -595,11 +589,6 @@ class WebhookPorts:
             message_ids=(command.data.message_id,),
         )
 
-    async def admit_held(self, public_base_url, *, reason):
-        if self.revoked:
-            raise PermissionError("Network authority was revoked during preflight")
-        self.network_checks.append(public_base_url)
-
 
 def webhook_family(context, ports):
     ports.owner = context.context_id
@@ -608,7 +597,6 @@ def webhook_family(context, ports):
         instance_state=ports.snapshot,
         plugin_agent=ports,
         secrets=ports,
-        network=ports,
         public_base_url="https://example.test",
         endpoint_limit=2,
         deliveries_per_minute=23,
@@ -666,7 +654,7 @@ async def test_webhook_preflight_and_commit_use_real_instance_command_and_contex
 
 
 @pytest.mark.anyio
-async def test_webhook_commit_rechecks_network_and_exact_supplied_reference():
+async def test_webhook_commit_rechecks_the_exact_supplied_reference():
     context = fixture()
     ports = WebhookPorts(values={"admitted": "strong-test-credential"})
     webhooks = webhook_family(context, ports)
@@ -676,11 +664,6 @@ async def test_webhook_commit_rechecks_network_and_exact_supplied_reference():
         execution,
         webhook_context_write(context),
     )
-    ports.revoked = True
-    with pytest.raises(PermissionError):
-        await prepared.invoke(execution)
-    assert ports.commands == []
-    ports.revoked = False
     ports.bindings["admitted"] = ports.binding_metadata("admitted").model_copy(
         update={"binding_identity": SecretBindingId("replacement-webhook-binding")}
     )
@@ -1030,7 +1013,6 @@ async def test_webhook_registration_refusals_commit_nothing():
         instance_state=ports.snapshot,
         plugin_agent=ports,
         secrets=ports,
-        network=ports,
         public_base_url="",
         endpoint_limit=2,
         deliveries_per_minute=23,

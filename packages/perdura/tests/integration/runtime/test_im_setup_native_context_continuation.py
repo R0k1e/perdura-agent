@@ -1003,16 +1003,14 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
     adapter_type = builtin_plugin_module("weixin", "adapter").WeixinAdapter
     original_connect = adapter_type.connect
 
-    async def observe_activation(supervisor, profile, *, owner, operation_id):
+    async def observe_activation(supervisor, profile, **arguments):
         nonlocal activation_count, activation_finished
         activation_count += 1
         if activation_count == 1:
             activation_started.set()
         else:
             replay_started.set()
-        await original_activate(
-            supervisor, profile, owner=owner, operation_id=operation_id
-        )
+        await original_activate(supervisor, profile, **arguments)
         activation_finished += 1
         if activation_finished == 2:
             activations_finished.set()
