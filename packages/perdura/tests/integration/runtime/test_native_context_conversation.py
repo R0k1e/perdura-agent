@@ -13,6 +13,17 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_context_command_definitions as context_command_definitions,
+)
 from helpers.instance_state import build_empty_instance_state
 from helpers.long_context_reads import call_context
 from helpers.plugin_message_package import stored_message_declarations
@@ -99,14 +110,11 @@ from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.definitions import (
     ADMIT_CONVERSATION_RUN,
     ADMIT_RUN,
-    context_command_definitions,
     select_context_resources,
 )
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
@@ -120,8 +128,6 @@ from perdura.kernel.resource.definitions import (
     resource_command_definitions,
 )
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope
-from perdura.kernel.run.commands import StartRun, StartStep
-from perdura.kernel.run.definitions import START_RUN, START_STEP
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

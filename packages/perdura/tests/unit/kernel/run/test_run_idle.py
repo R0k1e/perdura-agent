@@ -4,6 +4,15 @@ import pytest
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_context_command_definitions as context_command_definitions,
+)
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -31,10 +40,7 @@ from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import (
-    context_command_definitions,
-    context_message_definitions,
-)
+from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.presentation_catalog import (
     install_context_message_presentations,
@@ -52,10 +58,6 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.execution.opening_brief import (
-    opening_brief_message_ids,
-)
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import (
     InterruptedInboxDisposition,
     StepExecutionEvidence,
@@ -77,8 +79,6 @@ from perdura.kernel.run.commands import (
     RunContinue,
     RunReturn,
     RunWait,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.inbox_lane import (

@@ -8,11 +8,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.commands import StartRun, StartStep
-from perdura.kernel.run.definitions import START_RUN, START_STEP
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -29,7 +25,15 @@ from perdura.primitive.identities import (
 
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import fixture_delivery_policy
-from helpers.native_external_runs import native_external_runs
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import historical_external_runs
 
 
 @asynccontextmanager
@@ -39,7 +43,7 @@ async def native_active_run(
     delivery_policies=fixture_delivery_policy,
     builtin_plugins: tuple[str, ...] = (),
 ):
-    async with native_external_runs(
+    async with historical_external_runs(
         root, delivery_policies=delivery_policies, builtin_plugins=builtin_plugins
     ) as opened:
         context_id, run_id, step_id = await admit_active_run(opened)

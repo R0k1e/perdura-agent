@@ -5,8 +5,14 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import read_responsible
+from helpers.historical_step_commands import (
+    START_RUN,
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
+)
 from helpers.native_active_run import native_active_run
-from helpers.native_external_runs import native_external_runs
+from helpers.native_external_runs import historical_external_runs
 from helpers.python_values import python_value_ref
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_phase import RunPhase
@@ -29,13 +35,11 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunReturn, StartRun
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT, START_RUN
+from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunReturn
+from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
@@ -65,7 +69,7 @@ async def test_close_gracefully_cancels_each_nonterminal_own_run_once(
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test.close"),
     )
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
 
         async def admit(identity: str) -> None:
             current = await opened.contexts.snapshot(owner)

@@ -2,8 +2,13 @@
 
 from pathlib import Path
 
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
+)
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -32,9 +37,6 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.run.commands import StartRun
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.runtime_projection import (
     run_rebind_authority,

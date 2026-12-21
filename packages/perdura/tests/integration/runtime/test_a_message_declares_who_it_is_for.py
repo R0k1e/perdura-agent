@@ -7,12 +7,18 @@ from pathlib import Path
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
+from helpers.historical_step_commands import (
+    START_RUN,
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
+)
 from helpers.native_active_run import (
     admit_active_run,
     create_native_context,
     native_active_run,
 )
-from helpers.native_external_runs import native_external_runs
+from helpers.native_external_runs import historical_external_runs
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -45,18 +51,12 @@ from perdura.kernel.execution.code_history_compaction import (
     CodeHistorySourceRange,
     CompactablePrefixMode,
 )
-from perdura.kernel.execution.opening_brief import (
-    RUN_OPENING_BRIEF,
-    opening_brief_message_ids,
-)
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
+from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.commands import StartRun
-from perdura.kernel.run.definitions import START_RUN
 from perdura.kernel.run.inbox_lane import classify_inbox_lane
 from perdura.kernel.run.messages import RUN_STARTED
 from perdura.kernel.run.special_requests import (
@@ -266,7 +266,7 @@ async def test_a_run_compression_fact_reaches_only_its_run_and_carries_its_lane(
 ) -> None:
     """A native compression request is Run-local, quiet, and uses its lane."""
 
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         context_id, run_id = await _context_between_steps(opened)
         definitions: EffectiveMessageDefinitionRegistry = context_message_registry()
         actor_before = _delivery_ids(opened.contexts.resident_state(context_id), run_id)

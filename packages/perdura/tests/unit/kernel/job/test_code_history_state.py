@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_definitions import context_commands, context_message_registry
+from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
     RUN_ID,
@@ -11,6 +12,7 @@ from helpers.declared_waker_fixtures import (
     project_context_batch,
     state_with_active_step,
 )
+from helpers.historical_step_commands import StartStep
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from hypothesis import given, settings
@@ -59,7 +61,7 @@ from perdura.kernel.execution.observation_render import (
     trunc_repr,
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, StartStep
+from perdura.kernel.run.commands import RecordStepExit, RunContinue
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

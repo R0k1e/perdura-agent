@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -28,15 +34,11 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceLineageEntry,
     NamespaceManifestChecksum,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunContinue,
     RunFail,
     RunTransition,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.generation_recovery import namespace_lineage

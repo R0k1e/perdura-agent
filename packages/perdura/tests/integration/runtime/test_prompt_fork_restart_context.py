@@ -14,8 +14,20 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.long_context_history import long_context
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.native_external_runs import (
+    NativeExternalRuns,
+    historical_external_runs,
+    native_external_runs,
+)
 from helpers.recorded_step import step_decision_prompt
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.driver_spec import LlmDriverSpec
@@ -99,8 +111,6 @@ from perdura.kernel.execution.namespace_generation import (
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_transport import decode_generation
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
@@ -110,8 +120,8 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, StartRun, StartStep
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_RUN, START_STEP
+from perdura.kernel.run.commands import RecordStepExit, RunContinue
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -269,7 +279,7 @@ def _window(observation_window: int = 10) -> AgentPromptWindowPolicy:
 async def _running(
     root: Path,
 ) -> AsyncIterator[tuple[NativeExternalRuns, ContextId, RunId]]:
-    async with native_external_runs(root) as opened:
+    async with historical_external_runs(root) as opened:
         response = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "native-prompt"},

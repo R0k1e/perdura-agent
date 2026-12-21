@@ -7,6 +7,17 @@ from pathlib import Path
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_context_command_definitions as context_command_definitions,
+)
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
@@ -45,7 +56,6 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.definitions import (
     ADMIT_RUN,
-    context_command_definitions,
     context_message_definitions,
     select_context_resources,
 )
@@ -67,8 +77,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
@@ -81,19 +89,8 @@ from perdura.kernel.messaging.presentation_registry import (
 )
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunReturn,
-    RunWait,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-)
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

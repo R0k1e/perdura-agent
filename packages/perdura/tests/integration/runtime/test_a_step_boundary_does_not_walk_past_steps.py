@@ -7,9 +7,13 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.historical_step_commands import START_STEP, StartStep
 from helpers.mock_provider import execute_python_completion
 from helpers.native_active_run import admit_active_run
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.native_external_runs import (
+    NativeExternalRuns,
+    historical_external_runs,
+)
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.file_read_capture import (
@@ -74,8 +78,8 @@ from perdura.kernel.execution.usage import (
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, StartStep
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_STEP
+from perdura.kernel.run.commands import RecordStepExit, RunContinue
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -328,7 +332,7 @@ async def _one_step(
 
 @asynccontextmanager
 async def _history(root: Path, *, steps: int, capture: bool = False):
-    async with native_external_runs(root) as opened:
+    async with historical_external_runs(root) as opened:
         context_id, run_id, _step = await admit_active_run(opened, key="acting")
         bystander_context, bystander_run, _bystander_step = await admit_active_run(
             opened, key="bystander"

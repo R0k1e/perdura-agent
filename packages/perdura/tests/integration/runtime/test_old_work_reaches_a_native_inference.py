@@ -22,6 +22,15 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
 )
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    historical_step_writes,
+    opening_brief_message_ids,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -109,8 +118,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -124,14 +131,8 @@ from perdura.kernel.messaging.actor_current_state import digest_partition_rows
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunReturn,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_RUN, START_STEP
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -250,46 +251,51 @@ async def _historical_run(
     store: Path, monkeypatch: pytest.MonkeyPatch, *, context_id: str | None = None
 ) -> AsyncIterator[tuple[LaneHost, ContextHostRuntime, ContextId, RunId, StepId]]:
     """Commit the old Run and active Step into the actual Host's Context store."""
-    async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
-        inference.hold_first_response()
-        async with open_lane_host(store) as host:
-            if context_id is None:
-                context_id = await permitted_personal_context(host)
-            await post_directed_message(host, context_id, "Add up the ledger.")
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not inference.received_payloads:
-                    await anyio.sleep(0.01)
-            runtime = host_server_state(host.app).services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
-            owner = ContextId(context_id)
-            queued = await runtime.snapshot(owner)
-            run = queued.runs[-1]
-            assert run.phase is RunPhase.QUEUED
-            run_id = run.invocation.run_id
-            command_id = CommandId(f"{run_id}:historical-start")
-            await runtime.commands.submit(
-                owner,
-                Command(
-                    command_id=command_id,
-                    name=START_RUN,
-                    data=StartRun(
-                        context_id=owner,
-                        run_id=run_id,
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=runtime.command_time(),
-                        source=_SOURCE,
-                        opening_facts=RunOpeningFacts(),
-                        opening_brief_message_ids=opening_brief_message_ids(command_id),
+    with historical_step_writes():
+        async with scripted_inference(
+            store, monkeypatch, ("Never read.",)
+        ) as inference:
+            inference.hold_first_response()
+            async with open_lane_host(store) as host:
+                if context_id is None:
+                    context_id = await permitted_personal_context(host)
+                await post_directed_message(host, context_id, "Add up the ledger.")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not inference.received_payloads:
+                        await anyio.sleep(0.01)
+                runtime = host_server_state(host.app).services.runtime
+                assert isinstance(runtime, ContextHostRuntime)
+                owner = ContextId(context_id)
+                queued = await runtime.snapshot(owner)
+                run = queued.runs[-1]
+                assert run.phase is RunPhase.QUEUED
+                run_id = run.invocation.run_id
+                command_id = CommandId(f"{run_id}:historical-start")
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=command_id,
+                        name=START_RUN,
+                        data=StartRun(
+                            context_id=owner,
+                            run_id=run_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=runtime.command_time(),
+                            source=_SOURCE,
+                            opening_facts=RunOpeningFacts(),
+                            opening_brief_message_ids=opening_brief_message_ids(
+                                command_id
+                            ),
+                        ),
                     ),
-                ),
-                deadline=actor_test_deadline(),
-            )
-            step_id = await _next_recorded_step(runtime, owner, run_id)
-            seeded = await runtime.snapshot(owner)
-            active = seeded.active_step(run.invocation.run_id)
-            assert active is not None and active.step_id == step_id
-            yield host, runtime, owner, run.invocation.run_id, step_id
-        inference.release_first_response()
+                    deadline=actor_test_deadline(),
+                )
+                step_id = await _next_recorded_step(runtime, owner, run_id)
+                seeded = await runtime.snapshot(owner)
+                active = seeded.active_step(run.invocation.run_id)
+                assert active is not None and active.step_id == step_id
+                yield host, runtime, owner, run.invocation.run_id, step_id
+            inference.release_first_response()
 
 
 async def _next_recorded_step(

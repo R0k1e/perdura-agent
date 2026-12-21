@@ -12,6 +12,15 @@ import anyio
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    historical_context_command_definitions,
+    opening_brief_message_ids,
+)
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
@@ -152,10 +161,6 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.execution.opening_brief import (
-    opening_brief_message_ids,
-)
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -183,15 +188,8 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
-    StartRun,
-    StartStep,
 )
-from perdura.kernel.run.definitions import (
-    CANCEL_RUN,
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-)
+from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -241,6 +239,9 @@ class Publications:
 
 
 class Artifacts:
+    def __init__(self, *, historical: bool = False) -> None:
+        self.historical = historical
+
     async def build(self) -> ContextActorArtifacts:
         registry = MessageDefinitionRegistry()
         for definition in context_message_definitions():
@@ -248,7 +249,12 @@ class Artifacts:
         registry.close()
         definitions, installer = compose_effective_message_definition_registry(registry)
         commands = CommandDefinitionRegistry()
-        for definition in context_command_definitions(
+        command_definitions = (
+            historical_context_command_definitions
+            if self.historical
+            else context_command_definitions
+        )
+        for definition in command_definitions(
             # Steps these cases record are identical filler; the no-progress
             # limit is not what they are about.
             StepExecutionConfig(
@@ -278,7 +284,9 @@ _SOURCE = RuntimeMessageSource(
 
 
 @asynccontextmanager
-async def _context(tmp_path: Path) -> AsyncIterator[ContextSupervisor]:
+async def _context(
+    tmp_path: Path, *, historical: bool = False
+) -> AsyncIterator[ContextSupervisor]:
     directory = admit_context_intent(
         ContextDirectory(),
         ContextProvisioningIntent(
@@ -299,7 +307,7 @@ async def _context(tmp_path: Path) -> AsyncIterator[ContextSupervisor]:
         activity=LogAdvanceHub(location="Execution test activity"),
         instance_root=tmp_path,
         directory=lambda: directory,
-        artifacts=Artifacts(),
+        artifacts=Artifacts(historical=historical),
         clock=lambda: OccurredAt(time()),
         mailbox_capacity=8,
         command_timeout_seconds=2,
@@ -633,7 +641,7 @@ async def _wait_for_run_phase(
 async def test_startup_recovers_interrupted_step_without_executing_history(
     tmp_path: Path,
 ) -> None:
-    async with _context(tmp_path) as contexts:
+    async with _context(tmp_path, historical=True) as contexts:
         await _admit(contexts)
         command_id = CommandId("start-before-crash")
         await contexts.submit(
@@ -752,7 +760,7 @@ def _write_generation(
 async def test_current_state_prunes_real_generations_after_coalesced_step_history(
     tmp_path: Path, phase: RunPhase, keep: int
 ) -> None:
-    async with _context(tmp_path) as contexts:
+    async with _context(tmp_path, historical=True) as contexts:
         await _admit(contexts)
         start_id = CommandId("generation-run-start")
         await contexts.submit(

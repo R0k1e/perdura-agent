@@ -17,6 +17,12 @@ from helpers.builtin_plugins import (
 )
 from helpers.config_service import build_test_config_service, build_test_secret_backend
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    decide_start_run,
+    opening_brief_message_ids,
+)
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
@@ -126,8 +132,6 @@ from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
     DashboardSkillAssembly,
 )
 from perdura.kernel.execution.models import AttemptOrdinal
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.skill import ExecutionSkillPin
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
 from perdura.kernel.instance.context_provisioning import ContextDirectory
@@ -140,10 +144,10 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
-from perdura.kernel.run.commands import CancelRun, StartRun
+from perdura.kernel.run.commands import CancelRun
 from perdura.kernel.run.decision_support import RunDecisionServices
 from perdura.kernel.run.inbox_lane import pending_lane_from
-from perdura.kernel.run.lifecycle_decisions import decide_cancel_run, decide_start_run
+from perdura.kernel.run.lifecycle_decisions import decide_cancel_run
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.reducer import reduce_run_message

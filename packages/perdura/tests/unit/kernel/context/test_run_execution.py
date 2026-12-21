@@ -6,8 +6,14 @@ from hashlib import sha256
 
 import pytest
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from hypothesis import given
@@ -73,8 +79,6 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_generation import NamespaceManifestChecksum
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.sandbox_errors import (
     SandboxComputeCeilingExceeded,
     SandboxCrashError,
@@ -102,8 +106,6 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.context_budget_unrelievable import (
     RUN_CONTEXT_BUDGET_UNRELIEVABLE,

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.native_active_run import admit_active_run
-from helpers.native_external_runs import native_external_runs
+from helpers.native_external_runs import historical_external_runs
 from helpers.native_permission_approval import resolve_native_approval
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, EscalationKind
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision
@@ -51,7 +51,7 @@ async def test_the_canonical_writer_preserves_the_host_home_boundary(
             ),
             level=PermissionLevel.READ,
         )
-        async with native_external_runs(tmp_path / "instance") as opened:
+        async with historical_external_runs(tmp_path / "instance") as opened:
             context_id, run_id, step_id = await admit_active_run(opened)
             before = await opened.contexts.snapshot(context_id)
             kwargs = dict(

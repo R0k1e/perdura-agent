@@ -8,7 +8,8 @@ process are not replacements.
 
 from __future__ import annotations
 
-from helpers.context_definitions import context_commands, context_message_registry
+from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
     RUN_ID,
@@ -18,6 +19,7 @@ from helpers.declared_waker_fixtures import (
     recorded_step_batch,
     state_with_active_step,
 )
+from helpers.historical_step_commands import StartStep
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
@@ -66,7 +68,6 @@ from perdura.kernel.operation.records import (
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
-from perdura.kernel.run.commands import StartStep
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

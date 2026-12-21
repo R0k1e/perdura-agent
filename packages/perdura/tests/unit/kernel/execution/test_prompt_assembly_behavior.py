@@ -3,8 +3,14 @@ from __future__ import annotations
 import json
 
 import pytest
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.long_context_history import long_context
 from helpers.python_values import python_value_ref
 from helpers.recorded_prompt_histories import capture_definition
@@ -136,8 +142,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
@@ -159,13 +163,7 @@ from perdura.kernel.messaging.presentation_registry import (
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunReturn,
-    StartRun,
-    StartStep,
-)
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (

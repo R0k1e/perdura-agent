@@ -12,7 +12,7 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.native_active_run import native_active_run, start_native_run
-from helpers.native_external_runs import native_external_runs
+from helpers.native_external_runs import historical_external_runs
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -412,7 +412,7 @@ async def test_context_secret_backend_wait_is_cancelled_at_settle(
     """Actual guard component; the full sandbox settlement case remains separate."""
     settle_seconds = SyscallCeiling.SETTLE.seconds
     assert settle_seconds is not None
-    async with native_external_runs(
+    async with historical_external_runs(
         tmp_path, builtin_plugins=("tool-context",)
     ) as opened:
         response = await opened.client.post(

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers.native_active_run import admit_active_run
-from helpers.native_external_runs import native_external_runs
+from helpers.native_external_runs import historical_external_runs, native_external_runs
 from helpers.native_permission_approval import resolve_native_approval
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision
@@ -118,7 +118,7 @@ def _domain_rule_facts(state, request_ids):
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ("file", "network"))
 async def test_an_in_sandbox_approval_stores_no_rule(tmp_path: Path, kind: str) -> None:
-    async with native_external_runs(tmp_path / "instance") as first:
+    async with historical_external_runs(tmp_path / "instance") as first:
         context_id, run_id, step_id = await admit_active_run(first)
         permissions = (_permission(kind, first, tmp_path),)
         key = f"granted-{kind}"
@@ -187,7 +187,7 @@ async def test_a_domain_object_approval_stores_one_rule_on_the_requesting_contex
         if decision is ApprovalDecision.APPROVE
         else PermissionRuleLifetime.CONTINUING
     )
-    async with native_external_runs(tmp_path / "instance") as first:
+    async with historical_external_runs(tmp_path / "instance") as first:
         context_id, run_id, step_id = await admit_active_run(first)
         permissions = (_permission("context", first, tmp_path),)
         key = f"granted-domain-{decision.value}"
@@ -221,7 +221,7 @@ async def test_a_domain_object_approval_stores_one_rule_on_the_requesting_contex
 async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path / "instance") as first:
+    async with historical_external_runs(tmp_path / "instance") as first:
         context_id, run_id, step_id = await admit_active_run(first)
         permissions = tuple(
             _permission(kind, first, tmp_path)

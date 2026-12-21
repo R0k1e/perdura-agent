@@ -38,7 +38,8 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import context_commands, historical_context_commands
+from helpers.historical_step_commands import StartRun, StartStep
 from helpers.long_context_history import long_context
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 
@@ -102,7 +103,12 @@ class FamilyContext:
         return CommandId(f"{self.operation_id}:{discriminator}")
 
     async def submit(self, command: Command):
-        definitions = context_commands(
+        command_definitions = (
+            historical_context_commands
+            if isinstance(command.data, (StartRun, StartStep))
+            else context_commands
+        )
+        definitions = command_definitions(
             StepExecutionConfig(runtime_operation_timeout_seconds=30)
         )
         definition = next(item for item in definitions if item.name == command.name)
