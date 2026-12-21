@@ -379,7 +379,10 @@ class FileUseCases:
     ) -> tuple[ContextState, ContextFilesystemProjection]:
         # Roots follow current declarations and Runs; history is not read.
         state = await self._runtime.current(call_context, context_id)
-        if run_id is not None:
+        if (
+            run_id is not None
+            and state.code_runs.inference_for_public_id(run_id) is None
+        ):
             state.run(run_id)
         configuration = await self._runtime.configuration_for(state, run_id)
         workspace_owner = (

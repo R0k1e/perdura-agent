@@ -16,6 +16,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneSectionKindValue,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -88,7 +89,7 @@ def _originated(snapshot: ContextState, message_id: str) -> RunId | None:
             or any(str(item) == message_id for item in admission.additional_input_ids)
             or (origin is not None and str(origin.message_id) == message_id)
         ):
-            return admission.origin.run_id
+            return inference_public_id(admission.origin)
     for run in snapshot.runs:
         invocation = snapshot.original_invocation(run)
         origin = invocation.communication_origin

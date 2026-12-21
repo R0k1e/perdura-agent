@@ -25,13 +25,17 @@ from perdura.infra.diagnostics.inference_usage import (
     ContextHistoryPort,
     build_usage_view,
 )
-from perdura.infra.diagnostics.observability_query import ObservabilityReadPort
+from perdura.infra.diagnostics.observability_query import (
+    ObservabilityReadPort,
+    diagnostic_records_for_executions,
+)
 from perdura.infra.diagnostics.runtime_stats import build_runtime_stats_view
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, RunId
 
@@ -148,6 +152,17 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         context_id: ContextId | None,
         run_id: RunId | None,
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
+        if context_id is not None and run_id is not None:
+            state = await self.snapshot(context_id)
+            admission = state.code_runs.inference_for_public_id(run_id)
+            if admission is not None:
+                return (
+                    await self.run_diagnostics(
+                        context_id=context_id,
+                        run_ids=(run_id,),
+                        native_inferences=(admission.origin,),
+                    )
+                ).get(run_id, ())
         return await to_thread.run_sync(
             partial(
                 self.runtime_diagnostic_store.list_records,
@@ -161,12 +176,15 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         *,
         context_id: ContextId,
         run_ids: tuple[RunId, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
     ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
         return await to_thread.run_sync(
             partial(
-                self.runtime_diagnostic_store.list_run_records,
+                diagnostic_records_for_executions,
+                self.runtime_diagnostic_store,
                 context_id,
                 run_ids,
+                native_inferences,
             )
         )
 

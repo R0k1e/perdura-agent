@@ -217,7 +217,11 @@ def inference_displays(
         own = _input_text(
             state, state.inbox_id(admission.origin.input_message_id), origin
         )
-        recorded = state.recorded_name(admission.origin.run_id)
+        recorded = (
+            None
+            if admission.origin.run_id is None
+            else state.recorded_name(admission.origin.run_id)
+        )
         follows = (
             own is None and origin is None and state.record.layer is AgentRole.PERSONAL
         )

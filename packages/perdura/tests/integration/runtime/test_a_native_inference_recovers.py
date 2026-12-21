@@ -359,7 +359,7 @@ async def test_a_request_stopped_during_its_retries_is_recorded_once(
                 and snapshot.code_runs.active_inference() is None,
                 what="the stopped request to be answered",
             )
-            turns = await _turns(host, context, str(queued.origin.run_id))
+            turns = await _turns(host, context, str(queued.origin.operation_id))
         assert _phases(state) == [InferencePhase.SUCCEEDED]
         (terminal,) = state.code_runs.admissions
         assert terminal.model_copy(update={"lifecycle": queued.lifecycle}) == queued
@@ -489,7 +489,9 @@ async def test_a_host_killed_during_a_correction_goes_on_from_it(
                 what="the corrected inference to end",
             )
             (admission,) = state.code_runs.admissions
-            turns = await _turns(host, cut.context_id, str(admission.origin.run_id))
+            turns = await _turns(
+                host, cut.context_id, str(admission.origin.operation_id)
+            )
         # The turns it took are replayed to the model as they were.
         assert messages(inference.received_payloads[0])[3:] == cut.sent[3:]
         assert len(cut.sent) == 7

@@ -50,6 +50,7 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     OccurredAt,
+    OperationId,
     RunId,
     WorkItemId,
 )
@@ -186,11 +187,13 @@ class StateReading:
         *,
         now: OccurredAt | None = None,
         current_run: RunId | None = None,
+        current_inference: OperationId | None = None,
         workspaces: tuple[WorkspaceReading, ...] = (),
     ) -> None:
         self.state = state
         self.now = now
         self.current_run = current_run
+        self.current_inference = current_inference
         self.workspaces = workspaces
 
 
@@ -508,7 +511,7 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         (
             admission.lifecycle.settled_at
             for admission in reversed(state.code_runs.admissions)
-            if admission.origin.run_id != reading.current_run
+            if admission.origin.operation_id != reading.current_inference
             and not admission.maintenance
             and admission.lifecycle is not None
             and admission.lifecycle.settled_at is not None

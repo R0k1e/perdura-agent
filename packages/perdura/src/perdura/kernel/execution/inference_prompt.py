@@ -399,6 +399,7 @@ def render_inference_prompt(
         state,
         now=now,
         current_run=execution.admission.origin.run_id,
+        current_inference=execution.admission.origin.operation_id,
         workspaces=workspaces,
     )
     current_state = overridden(

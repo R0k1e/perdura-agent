@@ -150,15 +150,8 @@ class LocalContextMemoryAccess:
                     raise ContextAccessDenied(
                         "Memory caller does not match its CodeRun claim"
                     )
-                submission = state.code_runs.submission(claim.code_run_id)
-                record = state.code_runs.record(claim.code_run_id)
-                origin = None if submission is None else submission.inference_origin
-                expected = (
-                    state.code_runs.inference_admission(origin.operation_id)
-                    if origin is not None
-                    else None
-                    if record is None or record.run_id is None
-                    else state.code_runs.admission_for_legacy_run(record.run_id)
+                expected = state.code_runs.admitted_inference_for_code_run(
+                    claim.code_run_id
                 )
                 if (None if expected is None else expected.origin) != (
                     None if run.inference is None else run.inference.origin

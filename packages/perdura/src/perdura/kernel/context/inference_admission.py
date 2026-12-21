@@ -17,6 +17,8 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.conversation import InferenceInvocation
+from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
@@ -31,7 +33,10 @@ from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMI
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.maintenance_round import (
+    idle_maintenance_inference_id,
+    is_idle_maintenance,
+)
 from perdura.kernel.run.models import RunFacts, RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import explicit_run_security, run_flags
 from perdura.primitive.identities import (
@@ -65,7 +70,7 @@ class InferenceAdmitted(BaseModel):
 def native_admission_fact(
     state: ContextState,
     *,
-    invocation: RunInvocation,
+    invocation: InferenceInvocation,
     configuration: ResolvedContext,
     model_id: str | None,
     endpoint_id: EndpointId,
@@ -76,19 +81,32 @@ def native_admission_fact(
     source: MessageSource,
 ) -> Message:
     """Freeze a direct native request without creating a Run execution."""
-    original = invocation
+    wake = invocation.wake_message_id
+    maintenance = (
+        wake is not None
+        and invocation.communication_origin is None
+        and invocation.operation_id
+        == idle_maintenance_inference_id(state.record.context_id, wake)
+    )
+    if invocation.maintenance != maintenance:
+        raise ContextCommandRefused(
+            "Maintenance requires its exact committed wake identity"
+        )
+    original: InferenceInvocation | RunInvocation = invocation
     if invocation.recovery_of is not None:
         original = state.original_invocation(state.run(invocation.recovery_of))
     previous = None
     if (
-        invocation.input_message_id == state.record.control_message_id
+        invocation.communication_origin is None
+        and invocation.input_message_id == state.record.control_message_id
         and state.record.control_action
         in {ContextControlAction.RESUME, ContextControlAction.RETRY}
-        and state.record.control_execution_id is not None
-    ):
-        previous = state.code_runs.admission_for_legacy_run(
-            state.record.control_execution_id
+        and (
+            state.record.control_execution_id is not None
+            or state.record.control_inference_id is not None
         )
+    ):
+        previous = controlled_inference(state)
         expected = (
             InferencePhase.PAUSED
             if state.record.control_action is ContextControlAction.RESUME
@@ -100,7 +118,12 @@ def native_admission_fact(
                     "Inference continuation requires its exact terminal predecessor"
                 )
         else:
-            retained = state.run(state.record.control_execution_id)
+            retained_id = state.record.control_execution_id
+            if retained_id is None:
+                raise ContextCommandRefused(
+                    "Inference continuation requires its retained predecessor"
+                )
+            retained = state.run(retained_id)
             if retained.phase.value != expected.value:
                 raise ContextCommandRefused(
                     "Retained execution continuation requires its exact terminal predecessor"
@@ -148,13 +171,13 @@ def native_admission_fact(
             admission=InferenceAdmission(
                 context_id=state.record.context_id,
                 origin=ContextInferenceOrigin(
-                    run_id=invocation.run_id,
                     operation_id=invocation.operation_id,
                     input_message_id=input_id,
                 ),
                 admission_message_id=message_id,
                 admitted_at=occurred_at,
-                request_message_id=invocation.input_message_id,
+                request_message_id=invocation.wake_message_id
+                or invocation.input_message_id,
                 continued_from=None
                 if previous is None
                 else previous.origin.operation_id,
@@ -168,7 +191,7 @@ def native_admission_fact(
                 permission_goal_epoch=state.record.permission_goal_epoch,
                 goal_revision=state.code_runs.goal_revision.value,
                 responsible_endpoint_id=endpoint_id,
-                maintenance=is_idle_maintenance(invocation),
+                maintenance=invocation.maintenance,
                 execution_skills=skills,
             ),
             configuration=configuration,
@@ -361,9 +384,9 @@ def project_inference_admission(
     configuration: ResolvedContext | None = None,
 ) -> ContextState:
     code = state.code_runs
-    if (
-        code.inference_admission(admission.origin.operation_id) is not None
-        or code.admission_for_legacy_run(admission.origin.run_id) is not None
+    if code.inference_admission(admission.origin.operation_id) is not None or (
+        admission.origin.run_id is not None
+        and code.admission_for_legacy_run(admission.origin.run_id) is not None
     ):
         raise ValueError("Inference admission identity is already committed")
     if configuration is not None and not isinstance(
@@ -374,7 +397,11 @@ def project_inference_admission(
                 "Inference configuration content differs from its admission"
             )
         state = state.with_inference_configuration(configuration)
-    position = state.run_position(admission.origin.run_id)
+    position = (
+        None
+        if admission.origin.run_id is None
+        else state.run_position(admission.origin.run_id)
+    )
     if position is None and admission.legacy_proof_message_id is None:
         if configuration is None or isinstance(configuration, UnreadRunConfiguration):
             raise ValueError(

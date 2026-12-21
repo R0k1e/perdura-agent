@@ -142,6 +142,8 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     InferenceContextFull,
     InferencePhase,
+    code_run_public_execution_id,
+    inference_public_id,
 )
 from perdura.kernel.context.conversation_projection import awaited_message_id
 from perdura.kernel.context.events.models import EventFired
@@ -211,7 +213,7 @@ def _message_run(message: Message) -> RunId | None:
 
     payload = message.data
     if isinstance(payload, InferenceAdmitted):
-        return payload.admission.origin.run_id
+        return inference_public_id(payload.admission.origin)
     if isinstance(payload, (RunStarted, StepExitRecorded)):
         return payload.run_id
     if isinstance(payload, RunChanged):
@@ -219,9 +221,9 @@ def _message_run(message: Message) -> RunId | None:
     if isinstance(payload, StepStarted):
         return payload.step.run_id
     if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
-        return payload.inference_origin.run_id
+        return inference_public_id(payload.inference_origin)
     if isinstance(payload, (InferenceRequestRecorded, InferenceContextFull)):
-        return payload.inference_origin.run_id
+        return inference_public_id(payload.inference_origin)
     return None
 
 
@@ -524,7 +526,7 @@ def _message_origin(
         record = state.code_runs.record(CodeRunId(message.code_run_id))
         return ChannelMessageOriginView(
             context_id=state.record.context_id,
-            run_id=None if record is None else record.run_id,
+            run_id=None if record is None else code_run_public_execution_id(record),
             code_run_id=message.code_run_id,
         )
     if message.origin is None:
@@ -547,7 +549,7 @@ def _reading_inference(
     for delivery in deliveries:
         if delivery.phase is not RunInboxDeliveryPhase.CONSUMED:
             continue
-        admission = state.code_runs.admission_for_legacy_run(delivery.run_id)
+        admission = state.code_runs.inference_for_public_id(delivery.run_id)
         if admission is not None and admission.lifecycle is not None:
             origin = admission.communication_origin
             input_id = (
@@ -559,7 +561,7 @@ def _reading_inference(
                 admission.lifecycle.phase is InferencePhase.SUCCEEDED
                 and input_id == delivery.message_id
             ):
-                return admission.origin.run_id
+                return inference_public_id(admission.origin)
             continue
         run = state.run(delivery.run_id)
         invocation = run.invocation
@@ -617,7 +619,7 @@ def channel_message_view(
             None,
         )
         admission = (
-            state.code_runs.admission_for_legacy_run(content.run_id)
+            state.code_runs.inference_for_public_id(content.run_id)
             if content.run_id is not None
             and content.context_id == state.record.context_id
             else None
@@ -649,7 +651,7 @@ def channel_message_view(
     claimed_by = None if received is None else received.claimed_by
     deliveries = []
     for delivery in recorded:
-        admission = state.code_runs.admission_for_legacy_run(delivery.run_id)
+        admission = state.code_runs.inference_for_public_id(delivery.run_id)
         run_failed = (
             admission.lifecycle.phase is InferencePhase.FAILED
             if admission is not None and admission.lifecycle is not None
@@ -680,15 +682,16 @@ def channel_message_view(
             admission is not None
             and admission.lifecycle is not None
             and all(
-                delivery.run_id != admission.origin.run_id for delivery in deliveries
+                delivery.run_id != inference_public_id(admission.origin)
+                for delivery in deliveries
             )
         ):
             deliveries.append(
                 ChannelRunInboxDeliveryView(
                     context_id=state.record.context_id,
-                    run_id=admission.origin.run_id,
+                    run_id=inference_public_id(admission.origin),
                     phase=RunInboxDeliveryPhase.CONSUMED,
-                    read_by_run_id=admission.origin.run_id,
+                    read_by_run_id=inference_public_id(admission.origin),
                     run_failed=admission.lifecycle.phase is InferencePhase.FAILED,
                 )
             )

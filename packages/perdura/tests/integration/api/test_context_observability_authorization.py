@@ -74,7 +74,7 @@ class _Reads:
     async def diagnostics(self, *, context_id, run_id):
         raise AssertionError("This query does not read diagnostics")
 
-    async def run_diagnostics(self, *, context_id, run_ids):
+    async def run_diagnostics(self, *, context_id, run_ids, native_inferences=()):
         raise AssertionError("This query does not read Run diagnostics")
 
 

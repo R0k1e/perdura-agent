@@ -36,7 +36,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig, get_tracer
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.infra.telemetry.startup import try_active
 from perdura.kernel.execution.profile_config import RetryConfig
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 from perdura.primitive.text_redaction import redact_exact_text
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -101,6 +101,7 @@ class RetryWrappedLLMService:
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        inference_id: OperationId | None = None,
     ) -> InferenceResult:
         startup = try_active()
         if startup is not None:
@@ -137,6 +138,7 @@ class RetryWrappedLLMService:
                 context_id=context_id,
                 run_id=run_id,
                 step_id=step_id,
+                inference_id=inference_id,
             )
             if not is_successful(result):
                 # One choke point for every _complete_with_retries exit path
@@ -177,6 +179,7 @@ class RetryWrappedLLMService:
                     context_id=context_id,
                     run_id=run_id,
                     step_id=step_id,
+                    inference_id=inference_id,
                     provider_category=error.category.value,
                     provider_code=error.code.value,
                     cause_type=_str_context_value(
@@ -200,6 +203,7 @@ class RetryWrappedLLMService:
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        inference_id: OperationId | None = None,
     ) -> InferenceResult:
         # The count lives on the span, not on the service: one service instance
         # serves concurrent inferences, so per-request state must not be shared.
@@ -321,6 +325,7 @@ class RetryWrappedLLMService:
                     context_id=context_id,
                     run_id=run_id,
                     step_id=step_id,
+                    inference_id=inference_id,
                 )
                 return Failure(exhausted_error)
             # From here the failed call is an earlier attempt of this request.
@@ -363,6 +368,7 @@ class RetryWrappedLLMService:
                 context_id=context_id,
                 run_id=run_id,
                 step_id=step_id,
+                inference_id=inference_id,
             )
             request_span.add_event(
                 "llm.backoff",
@@ -472,6 +478,7 @@ class RetryWrappedLLMService:
         context_id: ContextId | None,
         run_id: RunId | None,
         step_id: StepId | None,
+        inference_id: OperationId | None,
         provider_category: str | None = None,
         provider_code: str | None = None,
         cause_type: str | None = None,
@@ -491,6 +498,7 @@ class RetryWrappedLLMService:
                 context_id=context_id,
                 run_id=run_id,
                 step_id=step_id,
+                operation_id=inference_id,
                 provider_category=provider_category,
                 provider_code=provider_code,
                 cause_type=cause_type,

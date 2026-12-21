@@ -1,5 +1,7 @@
 """Serialized Context scheduling controls."""
 
+from __future__ import annotations
+
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
@@ -17,7 +19,10 @@ from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     InferenceTerminated,
 )
-from perdura.kernel.context.inference_reading import historical_runs
+from perdura.kernel.context.inference_reading import (
+    controlled_inference,
+    historical_runs,
+)
 from perdura.kernel.context.run_attention import (
     inference_needing_attention,
     latest_inference,
@@ -40,10 +45,11 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTROL_CONTEXT = CommandName("context.control")
 CONTEXT_CONTROLLED = parse_message_name("context.controlled")
@@ -64,7 +70,18 @@ class ContextControlled(BaseModel):
     context_id: ContextId
     expected_revision: int = Field(ge=0)
     action: ContextControlAction
-    execution_id: RunId | None
+    execution_id: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _one_execution(self) -> ContextControlled:
+        if self.execution_id is not None and self.inference_id is not None:
+            raise ValueError("Context control names one execution identity")
+        return self
 
 
 def _state(state: BaseModel) -> ContextState:
@@ -110,10 +127,14 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             raise ContextCommandRefused("The Context is already working")
         failed = inference_needing_attention(context)
         if failed is not None and not context.record.paused and current is None:
-            return (_controlled(request, context, failed.origin.run_id),)
+            return (
+                _controlled(request, context, inference_id=failed.origin.operation_id),
+            )
         return (_controlled(request, context, _retried_execution(context, current)),)
     if active is not None:
-        controlled = _controlled(request, context, active.origin.run_id)
+        controlled = _controlled(
+            request, context, inference_id=active.origin.operation_id
+        )
         if request.action in {ContextControlAction.PAUSE, ContextControlAction.CANCEL}:
             phase = (
                 InferencePhase.PAUSED
@@ -143,16 +164,16 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             )
         return (controlled,)
     if request.action is ContextControlAction.RESUME and current is None:
+        admission = controlled_inference(context)
+        if admission is not None and admission.lifecycle is not None:
+            inference_id = (
+                admission.origin.operation_id
+                if admission.lifecycle.phase is InferencePhase.PAUSED
+                else None
+            )
+            return (_controlled(request, context, inference_id=inference_id),)
         previous_id = context.record.control_execution_id
         if previous_id is not None:
-            admission = context.code_runs.admission_for_legacy_run(previous_id)
-            if admission is not None and admission.lifecycle is not None:
-                execution_id = (
-                    previous_id
-                    if admission.lifecycle.phase is InferencePhase.PAUSED
-                    else None
-                )
-                return (_controlled(request, context, execution_id),)
             previous = context.run(previous_id)
             if previous.phase is RunPhase.PAUSED:
                 current = previous
@@ -193,7 +214,11 @@ def _retried_execution(context: ContextState, current: RunRecord | None) -> RunI
 
 
 def _controlled(
-    request: ControlContext, context: ContextState, execution_id: RunId | None
+    request: ControlContext,
+    context: ContextState,
+    execution_id: RunId | None = None,
+    *,
+    inference_id: OperationId | None = None,
 ) -> Message:
     return Message(
         meta=MessageMeta(
@@ -207,6 +232,7 @@ def _controlled(
             expected_revision=context.record.control_revision,
             action=request.action,
             execution_id=execution_id,
+            inference_id=inference_id,
         ),
     )
 
@@ -227,6 +253,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                 update={
                     "control_action": fact.action,
                     "control_execution_id": fact.execution_id,
+                    "control_inference_id": fact.inference_id,
                     "control_message_id": message.meta.id,
                     "control_occurred_at": message.meta.at,
                     "control_revision": context.record.control_revision + 1,

@@ -127,6 +127,7 @@ from perdura.kernel.resource.models import ResourceRecord, ResourceScope, Resour
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
+    OperationId,
     PluginName,
     RunId,
 )
@@ -502,6 +503,9 @@ def compose_context_execution_services(
     approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
     inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
+    native_inference_diagnostic: Callable[
+        [ContextId, OperationId], RuntimeDiagnosticRecord | None
+    ],
 ) -> tuple[
     ContextProvisioningService,
     ContextUseCases,
@@ -547,6 +551,7 @@ def compose_context_execution_services(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
             inference_diagnostic=inference_diagnostic,
+            native_inference_diagnostic=native_inference_diagnostic,
             read_run=contexts.read_run,
             read_inference_configuration=contexts.read_inference_configuration,
         ),

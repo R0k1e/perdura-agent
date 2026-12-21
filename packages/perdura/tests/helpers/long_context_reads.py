@@ -20,6 +20,7 @@ from perdura.app.application_boundary import (
 )
 from perdura.contracts.dashboard.contexts import DashboardContextApplicationView
 from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import PositionedMessage
@@ -179,7 +180,11 @@ class LongContextObservabilityReads:
         )
 
     async def run_diagnostics(
-        self, *, context_id: ContextId, run_ids: tuple[RunId, ...]
+        self,
+        *,
+        context_id: ContextId,
+        run_ids: tuple[RunId, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
     ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
         self.diagnostic_reads += 1
         return {

@@ -25,7 +25,7 @@ from perdura.kernel.run.generation_recovery import (
     retained_generation_references,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import RunId, SubscriptionId
+from perdura.primitive.identities import OperationId, RunId, SubscriptionId
 
 # ``never`` refuses what ``on-request`` may ask for.
 _APPROVAL_ORDER = (ApprovalPolicy.NEVER, ApprovalPolicy.ON_REQUEST)
@@ -130,10 +130,18 @@ def work_flags(
     state: ContextState,
     run_id: RunId | None,
     subscription_id: SubscriptionId | None,
+    *,
+    inference_id: OperationId | None = None,
 ) -> RequestFlags:
     """The flags of the request code works for: its submitter's, or those its
     subscription recorded; the Instance's when it names neither."""
 
+    if inference_id is not None:
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is not None:
+            return admission.request_flags
+        if run_id is None:
+            raise ValueError("CodeRun's originating Inference is absent")
     if run_id is None and subscription_id is not None:
         recorded = subscription_flags(state, subscription_id)
         if recorded is not None:
@@ -149,9 +157,14 @@ def work_flags(
 def submitting_request(
     state: ContextState, submission: CodeRunSubmission
 ) -> RunId | None:
-    """The Run whose request submitted code works for."""
+    """The retained Run whose flags may need their historical configuration."""
 
     origin = submission.inference_origin
+    if (
+        origin is not None
+        and state.code_runs.inference_admission(origin.operation_id) is not None
+    ):
+        return None
     return requesting_run(
         state, None if origin is None else origin.run_id, submission.subscription_id
     )
@@ -167,7 +180,10 @@ def code_run_security(
         return record.limit.flags
     origin = submission.inference_origin
     return work_flags(
-        state, None if origin is None else origin.run_id, submission.subscription_id
+        state,
+        None if origin is None else origin.run_id,
+        submission.subscription_id,
+        inference_id=None if origin is None else origin.operation_id,
     )
 
 
@@ -186,13 +202,20 @@ def code_call_security(state: ContextState, operation: OperationRecord) -> Reque
     record = _calling_record(state, _code_origin(operation))
     if record.limit is not None:
         return record.limit.flags
-    return work_flags(state, record.run_id, record.subscription_id)
+    admission = state.code_runs.admitted_inference_for_code_run(record.code_run_id)
+    return (
+        admission.request_flags
+        if admission is not None
+        else work_flags(state, record.run_id, record.subscription_id)
+    )
 
 
 def calling_request(state: ContextState, operation: OperationRecord) -> RunId | None:
     """The Run whose request a call of code works for, also after it ended."""
 
     record = _calling_record(state, _code_origin(operation))
+    if state.code_runs.admitted_inference_for_code_run(record.code_run_id) is not None:
+        return None
     return requesting_run(state, record.run_id, record.subscription_id)
 
 

@@ -169,7 +169,7 @@ def run_outcome(state: ContextState) -> RunOutcome:
     admission = (
         None
         if latest is None
-        else state.code_runs.admission_for_legacy_run(latest.run_id)
+        else state.code_runs.inference_for_public_id(latest.run_id)
     )
     historical = next(
         (

@@ -53,6 +53,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceLifecycle,
     InferencePhase,
+    inference_public_id,
 )
 from perdura.kernel.context.conversation_projection import OWN_INPUTS
 from perdura.kernel.context.definitions import context_message_definitions
@@ -301,7 +302,6 @@ def _native_state(
         InferenceAdmission(
             context_id=state.record.context_id,
             origin=ContextInferenceOrigin(
-                run_id=run.invocation.run_id,
                 operation_id=run.invocation.operation_id,
                 input_message_id=MessageId(f"{run.invocation.run_id}-input"),
             ),
@@ -324,7 +324,22 @@ def _native_state(
     return state.model_copy(
         update={
             "runs": (),
-            "code_runs": state.code_runs.model_copy(update={"admissions": admissions}),
+            "code_runs": state.code_runs.model_copy(
+                update={
+                    "admissions": admissions,
+                    "records": tuple(
+                        item.model_copy(
+                            update={
+                                "inference_id": None
+                                if item.run_id is None
+                                else OperationId(str(item.run_id)),
+                                "run_id": None,
+                            }
+                        )
+                        for item in state.code_runs.records
+                    ),
+                }
+            ),
         }
     )
 
@@ -820,6 +835,35 @@ def test_unnamed_native_input_keeps_the_latest_and_unfinished_request_flags() ->
     assert _carried(state, "unknown") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
 
 
+def test_native_code_result_and_control_use_the_actual_inference_id() -> None:
+    state = _native_state()
+    name, payload = _FACTS["code-result"]
+    expected = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    settled = _with_fact(state, name, payload("narrow"))
+    assert _carried(settled, "input") == expected
+    assert (
+        configurations_read_for_flags(settled, MessageId("input"), recovery_of=None)
+        == ()
+    )
+    controlled = state.model_copy(
+        update={
+            "record": state.record.model_copy(
+                update={
+                    "control_message_id": MessageId("retry-input"),
+                    "control_inference_id": OperationId("narrow"),
+                }
+            )
+        }
+    )
+    assert _carried(controlled, "retry-input") == expected
+    assert (
+        configurations_read_for_flags(
+            controlled, MessageId("retry-input"), recovery_of=None
+        )
+        == ()
+    )
+
+
 def test_native_terminal_from_an_old_goal_does_not_carry_its_flags() -> None:
     state = _native_state(goal_epoch=1)
     assert _carried(state, "narrow-ended") == RequestFlags()
@@ -945,3 +989,49 @@ def test_actor_revalidation_carries_active_inference_index(
     )
     assert advanced.active_inference() == queued
     assert rebuilds == 0
+
+
+def test_retained_alias_and_direct_inference_identity_keep_exact_authority() -> None:
+    state = _native_state()
+    narrow, wide = state.code_runs.admissions
+    legacy_id = RunId("distinct-retained-run")
+    retained = narrow.model_copy(
+        update={
+            "origin": narrow.origin.model_copy(update={"run_id": legacy_id}),
+            "legacy_proof_message_id": MessageId("old-provider-request"),
+        }
+    )
+    restored = CodeRunState.model_validate(
+        state.code_runs.model_copy(update={"admissions": (retained, wide)}).model_dump()
+    )
+    assert restored.inference_admission(narrow.origin.operation_id) == retained
+    assert restored.admission_for_legacy_run(legacy_id) == retained
+    assert restored.inference_for_public_id(legacy_id) == retained
+    assert inference_public_id(retained.origin) == legacy_id
+    assert (
+        restored.admission_for_legacy_run(RunId(str(wide.origin.operation_id))) is None
+    )
+    assert (
+        restored.inference_for_public_id(RunId(str(wide.origin.operation_id))) == wide
+    )
+    assert wide.origin.run_id is None
+
+    state = state.model_copy(update={"code_runs": restored})
+    assert _carried(state, None, recovery_of=str(legacy_id)) == RequestFlags(
+        sandbox=SandboxMode.READ_ONLY
+    )
+    assert configurations_read_for_flags(state, None, recovery_of=legacy_id) == ()
+
+    # An old alias can coincide with another native Inference's actual id.
+    # The read boundary must refuse that address while direct authority remains exact.
+    collision = retained.model_copy(
+        update={
+            "origin": retained.origin.model_copy(
+                update={"run_id": RunId(str(wide.origin.operation_id))}
+            )
+        }
+    )
+    ambiguous = restored.model_copy(update={"admissions": (collision, wide)})
+    with pytest.raises(ValueError, match="ambiguously"):
+        ambiguous.inference_for_public_id(RunId(str(wide.origin.operation_id)))
+    assert ambiguous.inference_admission(wide.origin.operation_id) == wide

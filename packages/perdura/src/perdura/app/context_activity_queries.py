@@ -68,10 +68,13 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
+    CodeRunId,
     CodeRunSettlement,
     CodeRunStillRunning,
     InferenceAdmission,
     InferenceContextFull,
+    code_run_public_execution_id,
+    inference_public_id,
 )
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -694,10 +697,12 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
             if (step := state.find_step(step_id)) is not None:
                 related.setdefault(step.run_id, {})[item.work_item_id] = None
     for record in state.code_runs.records:
-        if record.run_id is not None and record.claim_id is not None:
+        if (
+            run_id := code_run_public_execution_id(record)
+        ) is not None and record.claim_id is not None:
             for operation in state.operations.of_code_run(record.claim_id):
                 if (identity := operation_work_item_id(operation)) is not None:
-                    related.setdefault(record.run_id, {})[identity] = None
+                    related.setdefault(run_id, {})[identity] = None
     for run_id, identities in related.items():
         work[run_id] = [items[identity] for identity in identities if identity in items]
     versions: dict[RunId, list[PublishedResult]] = {}
@@ -711,7 +716,7 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
                 for run, display in run_displays(state)
             },
             **{
-                admission.origin.run_id: display.name
+                inference_public_id(admission.origin): display.name
                 for admission, display in inference_displays(state)
             },
         },
@@ -755,7 +760,7 @@ class _ScopedFacts:
     def run_wake_message_id(self, run_id: RunId) -> MessageId | None:
         # The frozen state can predate the Run a later Step belongs to; such a
         # Step has no wake to fold with yet.
-        admission = self.state.code_runs.admission_for_legacy_run(run_id)
+        admission = self.state.code_runs.inference_for_public_id(run_id)
         if admission is not None:
             return admission.origin.input_message_id
         try:
@@ -784,10 +789,12 @@ class _ScopedFacts:
             None,
         )
 
-    def waits_for_code(self, run_id: RunId, recorded_at: OccurredAt) -> bool:
+    def waits_for_code(
+        self, inference_id: OperationId, recorded_at: OccurredAt
+    ) -> bool:
         return any(
             record.settled_at is None or record.settled_at > recorded_at
-            for record in self.state.code_runs.records_of(run_id)
+            for record in self.state.code_runs.records_for_inference(inference_id)
         )
 
     def event_source(
@@ -814,7 +821,7 @@ class _ScopedFacts:
             admission = (
                 None
                 if run_id is None
-                else self.state.code_runs.admission_for_legacy_run(run_id)
+                else self.state.code_runs.inference_for_public_id(run_id)
             )
             phase = (
                 RunPhase(admission.lifecycle.phase.value)
@@ -875,16 +882,16 @@ class _ScopedFacts:
     ) -> DashboardWorkActivityTrigger:
         """What first asked for an Inference, through the CodeRuns that woke it."""
 
-        seen: set[RunId] = set()
+        seen: set[tuple[bool, str]] = set()
         while True:
-            run_id = (
-                origin.origin.run_id
+            identity = (
+                (True, str(origin.origin.operation_id))
                 if isinstance(origin, InferenceAdmission)
-                else origin.run_id
+                else (False, str(origin.run_id))
             )
-            if run_id in seen:
+            if identity in seen:
                 break
-            seen.add(run_id)
+            seen.add(identity)
             if origin.communication_origin is not None:
                 return DashboardWorkActivityTrigger.MESSAGE
             wake_id = (
@@ -901,7 +908,15 @@ class _ScopedFacts:
             if isinstance(payload, EventFired):
                 return _EVENT_TRIGGERS[payload.source.kind]
             if isinstance(payload, InferenceContextFull):
-                origin = self._original_invocation(payload.inference_origin.run_id)
+                direct = self.state.code_runs.inference_admission(
+                    payload.inference_origin.operation_id
+                )
+                if direct is not None:
+                    origin = direct
+                elif payload.inference_origin.run_id is not None:
+                    origin = self._original_invocation(payload.inference_origin.run_id)
+                else:
+                    break
                 continue
             if not isinstance(payload, CodeRunSettlement | CodeRunStillRunning):
                 break
@@ -921,13 +936,19 @@ class _ScopedFacts:
                     if source is None
                     else _EVENT_TRIGGERS[source[0]]
                 )
-            if fact.run_id is None:
+            direct = self.state.code_runs.admitted_inference_for_code_run(
+                CodeRunId(str(fact.code_run_id))
+            )
+            if direct is not None:
+                origin = direct
+            elif fact.run_id is not None:
+                origin = self._original_invocation(fact.run_id)
+            else:
                 break
-            origin = self._original_invocation(fact.run_id)
         return DashboardWorkActivityTrigger.WORK_ITEM
 
     def _original_invocation(self, run_id: RunId) -> RunInvocation | InferenceAdmission:
-        admission = self.state.code_runs.admission_for_legacy_run(run_id)
+        admission = self.state.code_runs.inference_for_public_id(run_id)
         if admission is not None and admission.lifecycle is not None:
             return admission
         path = []

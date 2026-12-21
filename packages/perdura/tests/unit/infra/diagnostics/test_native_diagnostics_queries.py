@@ -20,6 +20,7 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId,
@@ -112,7 +113,11 @@ class _Reads(LongContextObservabilityReads):
         return ()
 
     async def run_diagnostics(
-        self, *, context_id: ContextId, run_ids: tuple[RunId, ...]
+        self,
+        *,
+        context_id: ContextId,
+        run_ids: tuple[RunId, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
     ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
         self.calls.append(("run_diagnostics", (context_id, run_ids)))
         return {}

@@ -36,6 +36,12 @@ from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.code_run_views import stated_operations
 from perdura.contracts.dashboard.code_runs import DashboardOperationView
+from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    inference_public_id,
+    inference_turn_public_id,
+)
 from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
     inference_read_facts,
@@ -101,6 +107,7 @@ class ObservabilityReadPort(Protocol):
         *,
         context_id: ContextId,
         run_ids: tuple[RunId, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
     ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]: ...
 
 
@@ -141,9 +148,19 @@ class ObservabilityQueryProvider:
         state = await self._reads.snapshot(context_id)
         if not any(run.run_id == run_id for run in inference_read_facts(state)):
             raise ValueError(f"Inference {run_id} is not in Context {context_id}")
-        diagnostics = await self._reads.diagnostics(
-            context_id=context_id, run_id=run_id
-        )
+        admission = state.code_runs.inference_for_public_id(run_id)
+        if admission is None:
+            diagnostics = await self._reads.diagnostics(
+                context_id=context_id, run_id=run_id
+            )
+        else:
+            diagnostics = (
+                await self._reads.run_diagnostics(
+                    context_id=context_id,
+                    run_ids=(run_id,),
+                    native_inferences=(admission.origin,),
+                )
+            ).get(run_id, ())
         return await to_thread.run_sync(
             partial(_inference_view, state, run_id, diagnostics)
         )
@@ -157,14 +174,64 @@ class ObservabilityQueryProvider:
         state = await self._reads.snapshot(context_id)
         storage = await self._reads.context_storage(context_id)
         run_ids = tuple(run.run_id for run in inference_read_facts(state))
+        native_inferences = tuple(
+            admission.origin
+            for admission in state.code_runs.admissions
+            if admission.lifecycle is not None
+        )
         diagnostics = (
-            await self._reads.run_diagnostics(context_id=context_id, run_ids=run_ids)
+            await self._reads.run_diagnostics(
+                context_id=context_id,
+                run_ids=run_ids,
+                native_inferences=native_inferences,
+            )
             if run_ids
             else {}
         )
         return await to_thread.run_sync(
             partial(_context_view, state, diagnostics, storage)
         )
+
+
+def diagnostic_records_for_executions(
+    store: SQLiteRuntimeDiagnosticStore,
+    context_id: ContextId,
+    run_ids: tuple[RunId, ...],
+    native_inferences: tuple[ContextInferenceOrigin, ...],
+) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
+    """Use exact native Operation IDs and only recorded historical Run aliases."""
+    native = {inference_public_id(origin): origin for origin in native_inferences}
+    old_ids = tuple(
+        run_id
+        for run_id in run_ids
+        if run_id not in native or native[run_id].run_id is not None
+    )
+    historical = store.list_run_records(context_id, old_ids) if old_ids else {}
+    if not native:
+        return historical
+    operations = store.list_operation_records(
+        context_id, tuple(origin.operation_id for origin in native.values())
+    )
+    merged: dict[RunId, tuple[RuntimeDiagnosticRecord, ...]] = {}
+    for run_id in run_ids:
+        records = historical.get(run_id, ())
+        if run_id in native:
+            distinct = {
+                record.diagnostic_id: record
+                for record in (
+                    *records,
+                    *operations.get(native[run_id].operation_id, ()),
+                )
+            }
+            records = tuple(
+                sorted(
+                    distinct.values(),
+                    key=lambda record: (record.occurred_at, record.diagnostic_id),
+                    reverse=True,
+                )[:500]
+            )
+        merged[run_id] = records
+    return merged
 
 
 def _inference_view(
@@ -286,7 +353,7 @@ def _model_calls(
         state.code_runs.turns if run_id is None else state.code_runs.turns_of(run_id)
     )
     for turn in turns:
-        calls[turn.run_id].append(
+        calls[inference_turn_public_id(turn)].append(
             total_usage(tuple(usage for usage in turn.usages if usage is not None))
         )
     return {identity: tuple(usages) for identity, usages in calls.items()}

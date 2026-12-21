@@ -12,6 +12,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_admission import (
     InferenceAdmitted,
     TerminateInference,
@@ -229,9 +230,8 @@ def test_close_cannot_finalize_an_active_native_inference() -> None:
     endpoint = initial.record.responsible_endpoint_id
     assert endpoint is not None
     request = _request(RequestContextClose)
-    invocation = RunInvocation(
+    invocation = InferenceInvocation(
         context_id=OWNER,
-        run_id=RunId("pending"),
         operation_id=OperationId("pending-inference"),
         wake_message_id=initial.record.opened_message_id,
     )

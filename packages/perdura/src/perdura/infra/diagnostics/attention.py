@@ -43,13 +43,16 @@ from perdura.app.code_run_views import code_run_error, stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
+from perdura.kernel.context.code_run_state import (
+    inference_public_id,
+)
 from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
     inference_read_facts,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.display_name import inference_displays, run_displays
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 _UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
 
@@ -192,7 +195,7 @@ def _context_occurrences(
         str(run.invocation.run_id): display.name for run, display in run_displays(state)
     }
     run_names.update(
-        (str(admission.origin.run_id), display.name)
+        (str(inference_public_id(admission.origin)), display.name)
         for admission, display in inference_displays(state)
     )
     facts = code_run_facts(state)
@@ -206,6 +209,10 @@ def _context_occurrences(
             context_id=context_id,
             run_names=run_names,
             run_phases={run.run_id: run.phase for run in inference_read_facts(state)},
+            native_executions={
+                admission.origin.operation_id: inference_public_id(admission.origin)
+                for admission, _ in inference_displays(state)
+            },
             numbers={str(fact.code_run_id): fact.number for fact in facts},
         )
     )
@@ -475,13 +482,16 @@ def _inference_occurrences(
 
 
 def _diagnostic_outstanding(
-    record: RuntimeDiagnosticRecord, *, run_phases: dict[RunId, RunPhase]
+    record: RuntimeDiagnosticRecord,
+    *,
+    run_id: RunId | None,
+    run_phases: dict[RunId, RunPhase],
 ) -> bool:
     if record.severity is not RuntimeDiagnosticSeverity.ERROR:
         return True
-    if record.run_id is None:
+    if run_id is None:
         return True
-    return run_phases.get(record.run_id) is not RunPhase.SUCCEEDED
+    return run_phases.get(run_id) is not RunPhase.SUCCEEDED
 
 
 def _diagnostic_occurrences(
@@ -490,6 +500,7 @@ def _diagnostic_occurrences(
     context_id: ContextId,
     run_names: dict[str, str],
     run_phases: dict[RunId, RunPhase],
+    native_executions: dict[OperationId, RunId],
     numbers: dict[str, int],
 ) -> list[_Occurrence]:
     return [
@@ -497,8 +508,8 @@ def _diagnostic_occurrences(
             kind=AttentionKind.DIAGNOSTIC,
             severity=record.severity,
             context_id=context_id,
-            run_id=record.run_id,
-            run_name=run_names.get(str(record.run_id)),
+            run_id=run_id,
+            run_name=run_names.get(str(run_id)),
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
@@ -509,7 +520,12 @@ def _diagnostic_occurrences(
         )
         for record in diagnostics
         if record.context_id == context_id
-        and _diagnostic_outstanding(record, run_phases=run_phases)
+        for run_id in (
+            record.run_id
+            if record.run_id is not None or record.operation_id is None
+            else native_executions.get(record.operation_id),
+        )
+        if _diagnostic_outstanding(record, run_id=run_id, run_phases=run_phases)
     ]
 
 

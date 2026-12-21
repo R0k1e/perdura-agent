@@ -378,7 +378,10 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         if fact.context_id != state.record.context_id or (
             state.code_runs.inference_admission(fact.inference_origin.operation_id)
             is None
-            and state.run_position(fact.inference_origin.run_id) is None
+            and (
+                fact.inference_origin.run_id is None
+                or state.run_position(fact.inference_origin.run_id) is None
+            )
         ):
             raise ContextCommandRefused("A model request requires its own execution")
         return queue
@@ -401,7 +404,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
                 origin is None
                 or not _maintenance_inference(state, origin)
                 or staged is None
-                or staged.run_id != origin.run_id
+                or not staged.matches(origin.run_id, inference_id=origin.operation_id)
                 or fact.conversation_reply_to is not None
             ):
                 raise ContextCommandRefused(
@@ -594,7 +597,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                 )
             }
         )
-        position = state.run_position(run.origin.run_id)
+        position = (
+            None if run.origin.run_id is None else state.run_position(run.origin.run_id)
+        )
         # Only existing historical Run records have a legacy projection to
         # advance. Newly admitted native Inferences never create one.
         historical = None if position is None else state.runs[position]
@@ -657,6 +662,11 @@ def _answers_read_with(
 ) -> tuple[MessageId, ...]:
     """The answers an inference read with the settlement of the code they were for."""
 
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None:
+        return admission.additional_input_ids
+    if origin.run_id is None:
+        return ()
     return tuple(
         answer
         for answer in settled_answers(state, origin.input_message_id)
@@ -685,6 +695,11 @@ def _with_records(
                         submitted_at=message.meta.at,
                         origin=data.origin,
                         title=data.title,
+                        inference_id=origin.operation_id
+                        if origin is not None
+                        and state.code_runs.inference_admission(origin.operation_id)
+                        is not None
+                        else None,
                         run_id=None if origin is None else origin.run_id,
                         turn_message_id=message.meta.id if recorded_turn else None,
                         subscription_id=data.subscription_id,
@@ -823,7 +838,7 @@ def _served_work(
                 *_answered_work(state, origin),
                 *(
                     identity
-                    for record in queue.records_of(origin.run_id)
+                    for record in queue.records_for_inference(origin.operation_id)
                     for identity in record.work_item_ids
                 ),
             )
@@ -973,20 +988,20 @@ def _namespace_view(
 
 def _inference_model(state: ContextState, origin: ContextInferenceOrigin) -> str | None:
     admission = state.code_runs.inference_admission(origin.operation_id)
-    return (
-        state.run(origin.run_id).effective_model_id
-        if admission is None
-        else admission.model_id
-    )
+    if admission is not None:
+        return admission.model_id
+    if origin.run_id is None:
+        raise ContextCommandRefused("Model request requires its admitted Inference")
+    return state.run(origin.run_id).effective_model_id
 
 
 def _maintenance_inference(state: ContextState, origin: ContextInferenceOrigin) -> bool:
     admission = state.code_runs.inference_admission(origin.operation_id)
-    return (
-        is_idle_maintenance(state.run(origin.run_id).invocation)
-        if admission is None
-        else admission.maintenance
-    )
+    if admission is not None:
+        return admission.maintenance
+    if origin.run_id is None:
+        raise ContextCommandRefused("Maintenance requires its admitted Inference")
+    return is_idle_maintenance(state.run(origin.run_id).invocation)
 
 
 def _inference_still_awaits(
@@ -1007,7 +1022,7 @@ def _inference_still_awaits(
             and state.record.lifecycle is ContextLifecycle.OPEN
             and not state.record.paused
         )
-    if state.run_position(origin.run_id) is None:
+    if origin.run_id is None or state.run_position(origin.run_id) is None:
         return False
     run = state.run(origin.run_id)
     return (
@@ -1034,6 +1049,10 @@ def _require_open_inference(
                 "Inference result requires its exact queued admission and input"
             )
         return admission
+    if origin.run_id is None:
+        raise ContextCommandRefused(
+            "Inference result requires its exact admitted identity"
+        )
     run = state.run(origin.run_id)
     invocation = run.invocation
     expected_input = state.original_invocation(run).input_message_id
@@ -1481,17 +1500,22 @@ def _context_edit(
             (),
         )
     origin = None if submission is None else submission.inference_origin
-    maintenance_run = (
-        origin.run_id
-        if submission is not None and submission.maintenance and origin is not None
-        else None
-    )
+    maintenance_run = None
+    maintenance_inference = None
+    if submission is not None and submission.maintenance and origin is not None:
+        staged = state.context_sections.head.maintenance
+        if staged is not None and staged.matches(
+            origin.run_id, inference_id=origin.operation_id
+        ):
+            maintenance_run = staged.run_id
+            maintenance_inference = staged.inference_id
     sources = _edit_sources(state, edit, fact.claim)
     _, notes = apply_context_edit(
         state,
         edit,
         author=str(fact.claim.claim_id),
         maintenance_run=maintenance_run,
+        maintenance_inference=maintenance_inference,
         now=data.occurred_at,
         links=sources,
     )
@@ -1502,6 +1526,7 @@ def _context_edit(
                 ContextEdited(
                     claim_id=fact.claim.claim_id,
                     maintenance_run=maintenance_run,
+                    maintenance_inference=maintenance_inference,
                     edit=edit,
                     sources=sources,
                 ),
@@ -1540,7 +1565,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = _judged_request(state, data)
     elif isinstance(data, EndFullInference):
         name = INFERENCE_CONTEXT_FULL
-        turns = state.code_runs.turns_of(data.inference_origin.run_id)
+        turns = state.code_runs.turns_for_inference(data.inference_origin.operation_id)
         if not turns:
             raise ContextCommandRefused("A full inference has made a model request")
         fact = InferenceContextFull(

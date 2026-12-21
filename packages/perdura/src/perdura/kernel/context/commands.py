@@ -6,7 +6,10 @@ from perdura.abi.notice.message import MessageSource
 from perdura.kernel.communication.history_import_commands import ImportChannelHistory
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.conversation import (
+    InferenceInvocation,
+    RunCommunicationOrigin,
+)
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.messaging.command_refusal import CommandRefusal
@@ -54,6 +57,31 @@ class AdmitConversationRun(BaseModel):
     invocation: RunInvocation
     configuration: ResolvedContext
     system_recovery_ceiling: int = Field(ge=0)
+    instruction: PostCommunicationMessage | None = None
+    imported_history: ImportChannelHistory | None = None
+    additional_inputs: tuple[PostCommunicationMessage, ...] = ()
+    initial_skills: tuple[InitialRunSkill, ...] = ()
+    responsible: ContextEndpointDescriptor
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: MessageSource
+
+
+class AdmitInference(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    invocation: InferenceInvocation
+    lineage: ContextLineage
+    configuration: ResolvedContext
+    responsible: ContextEndpointDescriptor
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: MessageSource
+
+
+class AdmitConversationInference(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    invocation: InferenceInvocation
+    configuration: ResolvedContext
     instruction: PostCommunicationMessage | None = None
     imported_history: ImportChannelHistory | None = None
     additional_inputs: tuple[PostCommunicationMessage, ...] = ()

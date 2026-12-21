@@ -27,7 +27,12 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
-from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.code_run_state import (
+    InferencePhase,
+    code_run_public_execution_id,
+    inference_public_id,
+    inference_turn_public_id,
+)
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
@@ -97,7 +102,7 @@ async def _is_opening_work(
     ):
         native = None
     if native is not None:
-        first_id = native.origin.run_id
+        first_id = inference_public_id(native.origin)
         wake_id = native.origin.input_message_id
         communication = native.communication_origin
         recovery = None
@@ -111,7 +116,7 @@ async def _is_opening_work(
     if item.created_by_run_id is None:
         created_by = next(
             (
-                record.run_id
+                code_run_public_execution_id(record)
                 for record in state.code_runs.records
                 if item.work_item_id in served_work_item_ids(state, record)
             ),
@@ -133,18 +138,18 @@ async def _is_opening_work(
         candidate for candidate in state.runs if candidate.invocation.run_id != first_id
     )
     native_later = {
-        candidate.origin.run_id
+        inference_public_id(candidate.origin)
         for candidate in state.code_runs.admissions
-        if candidate.origin.run_id != first_id
+        if inference_public_id(candidate.origin) != first_id
     }
     if not later and not native_later:
         return True
     served = {
-        record.run_id
+        code_run_public_execution_id(record)
         for record in state.code_runs.records
         if item.work_item_id in served_work_item_ids(state, record)
     } | {
-        turn.run_id
+        inference_turn_public_id(turn)
         for turn in state.code_runs.turns
         if item.work_item_id in turn.work_item_ids
     }
@@ -195,9 +200,7 @@ def receipt_outcome(
             else DashboardReceiptOutcome.NOT_FINISHED
         )
     run_id = item.created_by_run_id if latest is None else latest.run_id
-    native = (
-        None if run_id is None else state.code_runs.admission_for_legacy_run(run_id)
-    )
+    native = None if run_id is None else state.code_runs.inference_for_public_id(run_id)
     if native is not None and native.lifecycle is not None:
         return (
             DashboardReceiptOutcome.RUNNING
@@ -213,7 +216,7 @@ def receipt_outcome(
 
 
 def _wake_id(state: ContextState, run_id: RunId) -> MessageId | None:
-    native = state.code_runs.admission_for_legacy_run(run_id)
+    native = state.code_runs.inference_for_public_id(run_id)
     if native is not None:
         return native.origin.input_message_id
     return state.run(run_id).invocation.wake_message_id

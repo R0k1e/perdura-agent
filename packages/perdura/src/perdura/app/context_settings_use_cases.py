@@ -475,9 +475,16 @@ class ContextSettingsUseCases:
                     state, run_id
                 )
                 lineage = await self._runtime.lineage_for_held(state)
+                admission = (
+                    None
+                    if run_id is None
+                    else state.code_runs.inference_for_public_id(run_id)
+                )
                 goal_epoch = (
                     state.record.permission_goal_epoch
                     if run_id is None
+                    else admission.permission_goal_epoch
+                    if admission is not None
                     else state.run(run_id).permission_goal_epoch
                 )
                 read_only = run_id is not None or any(

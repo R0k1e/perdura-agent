@@ -8,6 +8,8 @@ the resulting admission; the Dashboard, trajectory export and raw history
 read the request on demand. The message log keeps long texts once by content.
 """
 
+from __future__ import annotations
+
 from enum import StrEnum
 from hashlib import sha256
 from typing import Annotated
@@ -39,7 +41,7 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from perdura.primitive.json import canonical_json
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 RECORD_INFERENCE_PROMPT = CommandName("inference.record_prompt")
 INFERENCE_PROMPT_RECORDED = parse_message_name("inference.prompt_recorded")
@@ -61,7 +63,7 @@ class InferencePromptRecorded(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     purpose: InferencePromptPurpose
     # The inference whose turn sent it; a naming request belongs to none.
     inference_id: OperationId | None = None
@@ -72,6 +74,14 @@ class InferencePromptRecorded(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     messages: Annotated[JsonValue, ExternalProtocolData(protocol="provider.messages")]
     tools: Annotated[JsonValue, ExternalProtocolData(protocol="provider.tools")]
+
+    @model_validator(mode="after")
+    def _request_identity(self) -> InferencePromptRecorded:
+        if self.run_id is None and self.inference_id is None:
+            raise ValueError(
+                "A recorded provider request requires its execution identity"
+            )
+        return self
 
 
 class RecordInferencePrompt(BaseModel):
@@ -100,6 +110,12 @@ def _reduce(state: ContextState, message: Message) -> ContextState:
         or message.data.inference_id is None
     ):
         return state
+    if state.code_runs.inference_admission(message.data.inference_id) is not None:
+        return state
+    if message.data.run_id is None:
+        raise ValueError(
+            "A native model request requires its recorded Inference admission"
+        )
     return retained_inference_admission(
         state,
         run_id=message.data.run_id,

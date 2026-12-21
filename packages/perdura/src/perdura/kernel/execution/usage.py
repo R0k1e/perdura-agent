@@ -732,17 +732,32 @@ def run_compute_ms(state: ContextState, run_id: RunId) -> int | None:
     CodeRuns that ran side by side each count in full. None means nothing of
     the Task measured anything, which differs from measuring zero.
     """
+    admission = state.code_runs.inference_for_public_id(run_id)
+    if admission is None:
+        turns = state.code_runs.turns_of(run_id)
+        records = state.code_runs.records_of(run_id)
+        historical_run_id = run_id
+    else:
+        turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
+        records = state.code_runs.records_for_inference(admission.origin.operation_id)
+        historical_run_id = admission.origin.run_id
     native = (
-        *(turn_duration_ms(turn) for turn in state.code_runs.turns_of(run_id)),
+        *(turn_duration_ms(turn) for turn in turns),
         *(
             round((record.settled_at - record.started_at) * 1000)
-            for record in state.code_runs.records_of(run_id)
+            for record in records
             if record.started_at is not None and record.settled_at is not None
         ),
     )
+    historical_steps = (
+        ()
+        if historical_run_id is None
+        or (admission is not None and state.run_position(historical_run_id) is None)
+        else state.steps_of(historical_run_id)
+    )
     measured = tuple(duration for duration in native if duration is not None) + tuple(
         duration
-        for step in state.steps_of(run_id)
+        for step in historical_steps
         for duration in (
             step_inference_ms(state, step.step_id),
             step_execution_ms(step),

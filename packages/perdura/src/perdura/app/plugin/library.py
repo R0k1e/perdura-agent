@@ -89,6 +89,10 @@ from perdura.contracts.dashboard.plugins import (
     PluginRunReference,
     PluginSkillReference,
 )
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    inference_public_id,
+)
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.inference_reading import active_execution_configurations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -1103,7 +1107,7 @@ async def _binding_references(
                     context_id=state.record.context_id,
                 )
             )
-        for execution_id, configuration in active_execution_configurations(state):
+        for execution, configuration in active_execution_configurations(state):
             if any(
                 plugin.name == name
                 and plugin.binding is not None
@@ -1114,7 +1118,9 @@ async def _binding_references(
                 run_references.append(
                     PluginRunReference(
                         context_id=state.record.context_id,
-                        run_id=execution_id,
+                        run_id=inference_public_id(execution.origin)
+                        if isinstance(execution, InferenceAdmission)
+                        else execution.invocation.run_id,
                     )
                 )
     return tuple(references), tuple(run_references)

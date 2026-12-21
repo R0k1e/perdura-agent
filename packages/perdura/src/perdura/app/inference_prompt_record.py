@@ -45,7 +45,7 @@ _SOURCE = RuntimeMessageSource(
 def inference_prompt_message_id(
     *,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: RunId | None = None,
     inference_id: OperationId | None,
     turn: int,
     requested_at: OccurredAt,
@@ -89,7 +89,7 @@ async def record_inference_prompt(
     writer: CodeSubmissionWriter,
     *,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: RunId | None = None,
     inference_id: OperationId | None = None,
     turn: int = 0,
     maintenance: bool = False,

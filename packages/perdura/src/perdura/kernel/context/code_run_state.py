@@ -113,9 +113,17 @@ def event_code_command_id(fired_message_id: MessageId) -> CommandId:
 class ContextInferenceOrigin(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: RunId
+    # The actual old Run identity is present only on retained records.
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     operation_id: OperationId
     input_message_id: MessageId
+
+
+def inference_public_id(origin: ContextInferenceOrigin) -> RunId:
+    """Project the existing execution address contract at its read boundary."""
+    return (
+        origin.run_id if origin.run_id is not None else RunId(str(origin.operation_id))
+    )
 
 
 class InferencePhase(StrEnum):
@@ -587,7 +595,11 @@ class CodeRunRecord(BaseModel):
         default=None, min_length=1, max_length=CODE_RUN_TITLE_CHARS
     )
     # The Inference that submitted it, and the turn that did.
-    run_id: RunId | None = None
+    inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Retained execution evidence can still name its actual old Run.
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     turn_message_id: MessageId | None = None
     subscription_id: SubscriptionId | None = None
     claim_id: MessageId | None = None
@@ -607,6 +619,13 @@ class CodeRunRecord(BaseModel):
     )
 
 
+def code_run_public_execution_id(record: CodeRunRecord) -> RunId | None:
+    """Project an actual retained Run or current Inference address for old views."""
+    if record.run_id is not None:
+        return record.run_id
+    return None if record.inference_id is None else RunId(str(record.inference_id))
+
+
 class InferenceTurnRecord(BaseModel):
     """One model call of an Inference: what it cost and what it submitted."""
 
@@ -614,7 +633,7 @@ class InferenceTurnRecord(BaseModel):
 
     seq: int = Field(ge=0)
     message_id: MessageId
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     inference_id: OperationId
     turn: int = Field(ge=0)
     requested_at: OccurredAt | None = None
@@ -640,6 +659,11 @@ class InferenceTurnRecord(BaseModel):
         """The measured usage of the call that completed the turn."""
 
         return self.usages[-1]
+
+
+def inference_turn_public_id(turn: InferenceTurnRecord) -> RunId:
+    """Project one recorded turn to the retained execution address contract."""
+    return turn.run_id if turn.run_id is not None else RunId(str(turn.inference_id))
 
 
 def completion_usages(completion: ModelCompletion) -> tuple[UsageMetrics | None, ...]:
@@ -719,11 +743,57 @@ class CodeRunState(BaseModel):
         ).get(inference_id)
 
     def admission_for_legacy_run(self, run_id: RunId) -> InferenceAdmission | None:
-        """Resolve the historical alias while Run lifecycle conversion completes."""
+        """Resolve only the actual recorded historical Run identity."""
 
         return _RUN_ADMISSIONS.of(
-            self, lambda: {item.origin.run_id: item for item in self.admissions}
+            self,
+            lambda: {
+                item.origin.run_id: item
+                for item in self.admissions
+                if item.origin.run_id is not None
+            },
         ).get(run_id)
+
+    def inference_for_public_id(self, run_id: RunId) -> InferenceAdmission | None:
+        """Resolve the current execution-address contract at its read boundary."""
+        native = self.inference_admission(OperationId(str(run_id)))
+        retained = self.admission_for_legacy_run(run_id)
+        if native is not None and retained is not None and native != retained:
+            raise ValueError("Execution address ambiguously names two Inferences")
+        return native if native is not None else retained
+
+    def admitted_inference_for_code_run(
+        self, code_run_id: CodeRunId
+    ) -> InferenceAdmission | None:
+        """Find the actual Inference authority of this code, if it has one."""
+        submission = self.submission(code_run_id)
+        if submission is not None and submission.inference_origin is not None:
+            origin = submission.inference_origin
+            direct = self.inference_admission(origin.operation_id)
+            if direct is not None:
+                return direct
+            if origin.run_id is None:
+                raise ValueError("CodeRun requires its recorded Inference admission")
+            return self.admission_for_legacy_run(origin.run_id)
+        record = self.record(code_run_id)
+        if record is None:
+            return None
+        if record.inference_id is not None:
+            direct = self.inference_admission(record.inference_id)
+            if direct is None:
+                raise ValueError("CodeRun requires its recorded Inference admission")
+            return direct
+        if record.turn_message_id is not None:
+            turn = self.turn(record.turn_message_id)
+            if turn is not None:
+                actual = self.inference_admission(turn.inference_id)
+                if actual is not None:
+                    return actual
+        return (
+            None
+            if record.run_id is None
+            else self.admission_for_legacy_run(record.run_id)
+        )
 
     def _build_active_inference_index(self) -> tuple[InferenceAdmission, ...]:
         active = tuple(
@@ -906,25 +976,49 @@ class CodeRunState(BaseModel):
         running = {claim.code_run_id for claim in self.running}
         return tuple(item for item in self.pending if item.code_run_id not in running)
 
-    def turns_of(self, run_id: RunId) -> tuple[InferenceTurnRecord, ...]:
-        """The turns of one Inference, in the order it took them."""
+    def turns_for_inference(
+        self, inference_id: OperationId
+    ) -> tuple[InferenceTurnRecord, ...]:
+        """Read model turns by the actual Inference identity."""
+        return _INFERENCE_TURNS.of(self, self._turns_by_inference).get(inference_id, ())
 
+    def records_for_inference(
+        self, inference_id: OperationId
+    ) -> tuple[CodeRunRecord, ...]:
+        """Read the code submitted by the exact Inference."""
+        return self._records_of_turns(self.turns_for_inference(inference_id))
+
+    def turns_of(self, run_id: RunId) -> tuple[InferenceTurnRecord, ...]:
+        """Read the current external execution address or actual old Run."""
+        admission = self.inference_for_public_id(run_id)
+        if admission is not None:
+            return self.turns_for_inference(admission.origin.operation_id)
         return _RUN_TURNS.of(self, self._turns_by_run).get(run_id, ())
 
     def records_of(self, run_id: RunId) -> tuple[CodeRunRecord, ...]:
-        """The CodeRuns one Inference submitted, in submission order."""
+        return self._records_of_turns(self.turns_of(run_id))
 
+    def _records_of_turns(
+        self, turns: tuple[InferenceTurnRecord, ...]
+    ) -> tuple[CodeRunRecord, ...]:
         return tuple(
             record
-            for turn in self.turns_of(run_id)
+            for turn in turns
             if turn.code_run_id is not None
             and (record := self.record(turn.code_run_id)) is not None
         )
 
+    def _turns_by_inference(self) -> dict[OperationId, tuple[InferenceTurnRecord, ...]]:
+        grouped: dict[OperationId, list[InferenceTurnRecord]] = {}
+        for turn in self.turns:
+            grouped.setdefault(turn.inference_id, []).append(turn)
+        return {identity: tuple(turns) for identity, turns in grouped.items()}
+
     def _turns_by_run(self) -> dict[RunId, tuple[InferenceTurnRecord, ...]]:
         grouped: dict[RunId, list[InferenceTurnRecord]] = {}
         for turn in self.turns:
-            grouped.setdefault(turn.run_id, []).append(turn)
+            if turn.run_id is not None:
+                grouped.setdefault(turn.run_id, []).append(turn)
         return {run_id: tuple(turns) for run_id, turns in grouped.items()}
 
 
@@ -937,6 +1031,9 @@ _SETTLEMENTS: DerivedIndex[CodeRunState, dict[CodeRunId, CodeRunSettlement]] = (
 _TURNS: DerivedIndex[CodeRunState, dict[MessageId, InferenceTurnRecord]] = (
     DerivedIndex()
 )
+_INFERENCE_TURNS: DerivedIndex[
+    CodeRunState, dict[OperationId, tuple[InferenceTurnRecord, ...]]
+] = DerivedIndex()
 _RUN_TURNS: DerivedIndex[CodeRunState, dict[RunId, tuple[InferenceTurnRecord, ...]]] = (
     DerivedIndex()
 )

@@ -457,12 +457,17 @@ class ContextRuntimeQueries:
                 await self._lineage(current), defaults=self._default_settings()
             )
         else:
+            admission = current.code_runs.inference_for_public_id(run_id)
+            if admission is not None:
+                return await self.inference_configuration(
+                    current, admission.origin.operation_id
+                )
             run = next(
                 (item for item in current.runs if item.invocation.run_id == run_id),
                 None,
             )
             if run is None:
-                raise LookupError("Run does not belong to the requested Context")
+                raise LookupError("Execution does not belong to the requested Context")
             configuration = await self.run_configuration(run)
         return configuration
 
@@ -474,10 +479,10 @@ class ContextRuntimeQueries:
 
         return self._in_effect(await self.run_with_configuration(run))
 
-    async def inference_execution(
+    async def inference_configuration(
         self, state: ContextState, inference_id: OperationId
-    ) -> InferenceExecution:
-        """Read the frozen authority of one committed native Inference."""
+    ) -> ResolvedContext:
+        """Read a native Inference's exact recorded configuration without acquiring resources."""
         admission = state.code_runs.inference_admission(inference_id)
         if admission is None:
             raise LookupError("Inference does not belong to this Context")
@@ -493,6 +498,16 @@ class ContextRuntimeQueries:
             )
         if configuration_digest(configuration) != admission.configuration_ref.sha256:
             raise StoredRunConfigurationInvalid(admission.configuration_ref.sha256)
+        return configuration
+
+    async def inference_execution(
+        self, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        """Read the frozen authority of one committed native Inference."""
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        configuration = await self.inference_configuration(state, inference_id)
         await self._materializer.ensure(configuration)
         return InferenceExecution(admission=admission, configuration=configuration)
 

@@ -26,6 +26,9 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_lifecycle_use_cases import require_workspace_target
+from perdura.kernel.context.code_run_state import (
+    inference_public_id,
+)
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
@@ -320,7 +323,11 @@ class ContextDeletionUseCases:
                 run.invocation.run_id
                 for run in historical_runs(state)
                 if run.phase not in SETTLED_RUN_PHASES
-            ) + (() if active_inference is None else (active_inference.origin.run_id,))
+            ) + (
+                ()
+                if active_inference is None
+                else (inference_public_id(active_inference.origin),)
+            )
             for reference in state.references:
                 if reference.source_context_id not in members:
                     continue

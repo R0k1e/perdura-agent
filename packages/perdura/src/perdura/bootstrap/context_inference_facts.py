@@ -78,7 +78,7 @@ from perdura.kernel.run.runtime_projection import (
     instance_flags,
     submitted_now_security,
 )
-from perdura.primitive.identities import MessageId, OccurredAt, PluginName
+from perdura.primitive.identities import MessageId, OccurredAt, PluginName, RunId
 
 # What a Provider reads as an image. Another file is named with its path, and
 # code opens it.
@@ -293,7 +293,7 @@ class ContextInferenceFacts:
             context_shared_root=filesystem.shared_root,
             run_workdir_root=filesystem.workdir,
             context_id=state.record.context_id,
-            run_id=inference.admission.origin.run_id,
+            run_id=RunId(str(inference.admission.origin.operation_id)),
             continued_by=lambda path: f"open({path!r}).read()",
         )
         return AgentDataPlane(

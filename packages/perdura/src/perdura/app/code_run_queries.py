@@ -72,7 +72,9 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
+    InferenceAdmission,
     InferenceTurnRecord,
+    inference_turn_public_id,
 )
 from perdura.kernel.context.inference_prompt_record import (
     INFERENCE_PROMPT_RECORDED,
@@ -281,7 +283,7 @@ class CodeRunQueries:
         async def read() -> DashboardInferenceRequestPage:
             _require_limit(limit)
             state = await self._port.snapshot(call, context_id)
-            admission = state.code_runs.admission_for_legacy_run(run_id)
+            admission = state.code_runs.inference_for_public_id(run_id)
             if admission is not None and admission.lifecycle is not None:
                 admitted_at = admission.admitted_at
                 settled_at = admission.lifecycle.settled_at
@@ -292,7 +294,7 @@ class CodeRunQueries:
             key = None
             if before is not None:
                 position, _, message = await self._request(
-                    call, context_id, run_id, before
+                    call, context_id, run_id, before, admission
                 )
                 key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
             elif settled_at is not None:
@@ -315,7 +317,7 @@ class CodeRunQueries:
                 refs.extend(
                     request_ref(item)
                     for item in page
-                    if recorded_prompt(item).run_id == run_id
+                    if _request_owned_by(recorded_prompt(item), run_id, admission)
                 )
                 if len(page) < _REQUEST_SCAN:
                     break
@@ -338,9 +340,10 @@ class CodeRunQueries:
         request_id: MessageId,
     ) -> Result[DashboardInferenceRequestView, BoundaryError]:
         async def read() -> DashboardInferenceRequestView:
-            await self._port.snapshot(call, context_id)
+            state = await self._port.snapshot(call, context_id)
+            admission = state.code_runs.inference_for_public_id(run_id)
             return request_view(
-                await self._request(call, context_id, run_id, request_id)
+                await self._request(call, context_id, run_id, request_id, admission)
             )
 
         return await boundary_result(read)
@@ -351,6 +354,7 @@ class CodeRunQueries:
         context_id: ContextId,
         run_id: RunId,
         request_id: MessageId,
+        admission: InferenceAdmission | None,
     ) -> PositionedMessage:
         found = (await self._port.messages(call, context_id, (request_id,))).get(
             request_id
@@ -358,7 +362,7 @@ class CodeRunQueries:
         if (
             found is None
             or not isinstance(found[2].data, InferencePromptRecorded)
-            or found[2].data.run_id != run_id
+            or not _request_owned_by(found[2].data, run_id, admission)
         ):
             raise LookupError("This Inference recorded no such request")
         return found
@@ -386,8 +390,12 @@ class CodeRunQueries:
         async def read() -> DashboardInferenceTurnPage:
             _require_limit(limit)
             state = await self._port.snapshot(call, context_id)
-            recorded = state.code_runs.turns_of(run_id)
-            admission = state.code_runs.admission_for_legacy_run(run_id)
+            admission = state.code_runs.inference_for_public_id(run_id)
+            recorded = (
+                state.code_runs.turns_of(run_id)
+                if admission is None
+                else state.code_runs.turns_for_inference(admission.origin.operation_id)
+            )
             if (admission is None or admission.lifecycle is None) and state.run(
                 run_id
             ).step_ids:
@@ -495,6 +503,18 @@ def _detail(
     )
 
 
+def _request_owned_by(
+    fact: InferencePromptRecorded, run_id: RunId, admission: InferenceAdmission | None
+) -> bool:
+    if admission is None:
+        return fact.run_id == run_id
+    if fact.inference_id is not None:
+        return fact.inference_id == admission.origin.operation_id
+    return (
+        admission.origin.run_id is not None and fact.run_id == admission.origin.run_id
+    )
+
+
 def _turn_view(
     state: ContextState, turn: InferenceTurnRecord
 ) -> DashboardInferenceTurnView:
@@ -510,7 +530,7 @@ def _turn_view(
         if turn.code_run_id is None
         else DashboardCodeRunRef(
             context_id=state.record.context_id,
-            run_id=turn.run_id,
+            run_id=inference_turn_public_id(turn),
             code_run_id=DashboardCodeRunId(str(turn.code_run_id)),
         ),
     )

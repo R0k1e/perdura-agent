@@ -20,6 +20,7 @@ from perdura.abi.observability import (
 )
 from perdura.abi.plugin.provider import UsageMetrics
 from perdura.abi.temporal import render_iso_timestamp
+from perdura.kernel.context.code_run_state import inference_turn_public_id
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
     ModelPriceLookup,
@@ -313,9 +314,12 @@ async def _load_inference_observations(
                     includes_subscription=subscription,
                 )
             )
-        for turn in state.code_runs.turns:
-            if run_id is not None and turn.run_id != run_id:
-                continue
+        turns = (
+            state.code_runs.turns
+            if run_id is None
+            else state.code_runs.turns_of(run_id)
+        )
+        for turn in turns:
             spend_usages = turn_spend_usages(turn, resolve_price)
             requests.extend(spend_usages)
             subscription = turn.model_id in subscriptions
@@ -324,7 +328,7 @@ async def _load_inference_observations(
                 _observation(
                     turn.usage or UsageMetrics(),
                     context_id=selected_context_id,
-                    run_id=turn.run_id,
+                    run_id=inference_turn_public_id(turn),
                     completed_at=turn.completed_at,
                     identity=("", "")
                     if turn.model_id is None

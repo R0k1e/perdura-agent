@@ -71,6 +71,7 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SchemaVersion,
     WorkItemId,
@@ -277,8 +278,19 @@ class WorkIdleReminded(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    after_run_id: RunId
+    after_run_id: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    after_inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     open_work_item_ids: tuple[WorkItemId, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_execution(self) -> WorkIdleReminded:
+        if (self.after_run_id is None) == (self.after_inference_id is None):
+            raise ValueError("Idle reminder requires one execution identity")
+        return self
 
 
 class RemindIdleWork(BaseModel):
@@ -509,13 +521,21 @@ def _decide_idle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if context.code_runs.admissions:
         admission = context.code_runs.admissions[-1]
         valid = (
-            admission.origin.run_id == reminder.after_run_id
+            (
+                reminder.after_inference_id == admission.origin.operation_id
+                if reminder.after_inference_id is not None
+                else reminder.after_run_id is not None
+                and admission.origin.run_id == reminder.after_run_id
+            )
             and admission.lifecycle is not None
             and admission.lifecycle.phase is not InferencePhase.QUEUED
         )
     else:
         valid = bool(
-            context.runs and context.runs[-1].invocation.run_id == reminder.after_run_id
+            reminder.after_inference_id is None
+            and reminder.after_run_id is not None
+            and context.runs
+            and context.runs[-1].invocation.run_id == reminder.after_run_id
         )
     if (
         reminder.context_id != context.record.context_id

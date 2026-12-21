@@ -16,7 +16,7 @@ from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.persistence.message_log import PERSISTENCE_FORMAT_REVISION
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.primitive.identities import ContextId, MessageId, OperationId
+from perdura.primitive.identities import ContextId, MessageId, OperationId, RunId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -85,6 +85,15 @@ async def test_a_retained_native_inference_recovers_its_authority(
             )
             (admission,) = state.code_runs.admissions
             assert admission.origin.operation_id == inference_id
+            assert admission.origin.run_id == RunId(identity["run_id"])
+            assert (
+                state.code_runs.admission_for_legacy_run(RunId(identity["run_id"]))
+                == admission
+            )
+            assert tuple(
+                turn.message_id
+                for turn in state.code_runs.turns_for_inference(inference_id)
+            ) == tuple(MessageId(item) for item in identity["turn_message_ids"])
             assert admission.origin.input_message_id == MessageId(
                 identity["question_message_id"]
             )

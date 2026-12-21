@@ -1498,6 +1498,7 @@ async def _open_context_services(
                 # The invalidation the person's settings writes call.
                 backend_changed=context_channels.invalidate_backend,
                 inference_diagnostic=runtime_diagnostic_sink.latest_inference_record,
+                native_inference_diagnostic=runtime_diagnostic_sink.latest_native_inference_record,
             )
         )
         runtime_diagnostic_sink.listen(

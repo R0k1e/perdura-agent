@@ -26,8 +26,9 @@ from perdura.infra.runtime.inference.output_processor import (
     OutputDecision,
     OutputProcessor,
 )
+from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
@@ -99,6 +100,7 @@ class SingleCallInferenceService:
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        inference_id: OperationId | None = None,
     ) -> InferenceResult:
         # `retry.py` and every ILLMService implementation already take extra
         # provider fields as one explicit `request_kwargs` dict; this took a
@@ -141,7 +143,20 @@ class SingleCallInferenceService:
         # request; the provider billed them, so they ride on its outcome.
         earlier_attempts: tuple[ProviderAttempt, ...] = ()
         for attempt in range(2):
-            if has_identity:
+            if inference_id is not None:
+                if not isinstance(self._llm_service, RetryWrappedLLMService):
+                    raise ValueError("Native Inference requires the Host retry service")
+                result = await self._llm_service.complete(
+                    request.messages,
+                    deadline=deadline,
+                    stream_idle_timeout_seconds=effective_stream_idle_timeout_seconds,
+                    model_name=request.model_name,
+                    temperature=request.temperature,
+                    request_kwargs=request_kwargs,
+                    context_id=context_id,
+                    inference_id=inference_id,
+                )
+            elif has_identity:
                 result = await self._llm_service.complete(
                     request.messages,
                     deadline=deadline,

@@ -112,6 +112,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     ResourceId,
     RunId,
     RuntimeComponentId,
@@ -191,7 +192,9 @@ class ExactFacts:
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
         raise AssertionError("No Inference returns in these facts")
 
-    def waits_for_code(self, run_id: RunId, recorded_at: OccurredAt) -> bool:
+    def waits_for_code(
+        self, inference_id: OperationId, recorded_at: OccurredAt
+    ) -> bool:
         return False
 
     def event_source(

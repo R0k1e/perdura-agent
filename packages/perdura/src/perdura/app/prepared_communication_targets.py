@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
 from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
@@ -267,11 +268,68 @@ def requester_approval_source(
 
     context_id = state.record.context_id
     communication = state.communication
-    if isinstance(asker, ContextInferenceOrigin):
-        run_id, input_id = asker.run_id, asker.input_message_id
+    admission = (
+        state.code_runs.inference_admission(asker.operation_id)
+        if isinstance(asker, ContextInferenceOrigin)
+        else None
+    )
+    if admission is not None:
+        if admission.origin != asker:
+            return None
+        origin = admission.communication_origin
+        if origin is None or origin.source_context_id != context_id:
+            return None
+        answering = admission.responsible_endpoint_id
+        message = message_by_id(communication, origin.message_id)
+        channel_id = origin.channel_id
+        predecessors = {str(admission.origin.operation_id)}
+        previous = admission.continued_from
+        while previous is not None:
+            prior = state.code_runs.inference_admission(previous)
+            if (
+                prior is None
+                or str(previous) in predecessors
+                or prior.origin.input_message_id != admission.origin.input_message_id
+                or prior.communication_origin != origin
+            ):
+                return None
+            predecessors.add(str(previous))
+            previous = prior.continued_from
+        inputs = tuple(
+            item
+            for item in state.conversation_inputs
+            if item.claimed_by is not None
+            and item.claimed_by.kind is InputClaimKind.INFERENCE
+            and item.claimed_by.consumer_id in predecessors
+        )
+        if (
+            not inputs
+            and admission.legacy_proof_message_id is not None
+            and admission.origin.run_id is not None
+        ):
+            inputs = tuple(
+                item
+                for item in state.conversation_inputs
+                if item.assigned_run_id == admission.origin.run_id
+            )
+        elif not any(
+            item.source_message_id == origin.message_id
+            and item.source_context_id == context_id
+            and item.channel_id == channel_id
+            for item in inputs
+        ):
+            return None
+    elif isinstance(asker, ContextInferenceOrigin):
+        run_id = asker.run_id
+        if run_id is None or state.run_position(run_id) is None:
+            return None
+        # A retained execution may predate explicit Inference admission.
         answering = context_endpoint_id(context_id)
-        message = message_by_id(communication, input_id)
+        message = message_by_id(communication, asker.input_message_id)
         channel_id = None if message is None else message.channel_id
+        inputs = tuple(
+            item for item in state.conversation_inputs if item.assigned_run_id == run_id
+        )
     else:
         run_id = asker
         run = state.run(run_id)
@@ -281,6 +339,9 @@ def requester_approval_source(
         answering = run.responsible_endpoint_id
         message = message_by_id(communication, origin.message_id)
         channel_id = origin.channel_id
+        inputs = tuple(
+            item for item in state.conversation_inputs if item.assigned_run_id == run_id
+        )
     if (
         message is None
         or message.channel_id != channel_id
@@ -289,11 +350,9 @@ def requester_approval_source(
     ):
         return None
     channel_id = message.channel_id
-    if {
-        (item.source_context_id, item.channel_id)
-        for item in state.conversation_inputs
-        if item.assigned_run_id == run_id
-    } - {(context_id, channel_id)}:
+    if {(item.source_context_id, item.channel_id) for item in inputs} - {
+        (context_id, channel_id)
+    }:
         return None
     channel = channel_by_id(communication, channel_id)
     if channel is None or not channel.is_open:

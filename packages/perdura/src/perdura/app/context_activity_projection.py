@@ -84,7 +84,11 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
 )
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    inference_public_id,
+)
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -123,6 +127,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     ResourceId,
     RunId,
     WorkItemId,
@@ -164,7 +169,9 @@ class ActivityFactReads(Protocol):
         self, run_id: RunId, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]: ...
 
-    def waits_for_code(self, run_id: RunId, recorded_at: OccurredAt) -> bool: ...
+    def waits_for_code(
+        self, inference_id: OperationId, recorded_at: OccurredAt
+    ) -> bool: ...
 
     def run_wake_message_id(self, run_id: RunId) -> MessageId | None: ...
 
@@ -331,9 +338,9 @@ async def _project_inference_ended(
     origin = payload.inference_origin
     # An Inference that left code running is not done: the one its CodeRun
     # wakes carries the answer.
-    if origin is None or facts.waits_for_code(origin.run_id, message.meta.at):
+    if origin is None or facts.waits_for_code(origin.operation_id, message.meta.at):
         return None
-    return await _returned(positioned, context_id, origin.run_id, facts)
+    return await _returned(positioned, context_id, inference_public_id(origin), facts)
 
 
 async def _returned(

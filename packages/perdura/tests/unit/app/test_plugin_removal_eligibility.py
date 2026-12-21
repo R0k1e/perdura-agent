@@ -25,6 +25,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginRemovalRefusalKind,
 )
 from perdura.kernel.context.code_run_state import InferenceLifecycle, InferencePhase
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_admission import (
     inference_admission_message_definition,
     native_admission_fact,
@@ -452,9 +453,8 @@ async def test_active_native_inference_retains_its_unbound_exact_package() -> No
     )
     endpoint = initial.record.responsible_endpoint_id
     assert endpoint is not None
-    invocation = RunInvocation(
+    invocation = InferenceInvocation(
         context_id=owner,
-        run_id=RunId("active-native"),
         operation_id=OperationId("active-native"),
         wake_message_id=initial.record.opened_message_id,
     )
@@ -508,7 +508,7 @@ async def test_active_native_inference_retains_its_unbound_exact_package() -> No
     assert blocked.kind is PluginRemovalRefusalKind.BOUND
     assert blocked.references == ()
     assert tuple((item.context_id, item.run_id) for item in blocked.runs) == (
-        (owner, active.origin.run_id),
+        (owner, RunId(str(active.origin.operation_id))),
     )
     assert runtime.submitted == []
 
