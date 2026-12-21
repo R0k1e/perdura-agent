@@ -38,6 +38,11 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _PARK = (execute_python_turn("Park for plugin disablement.", PARK_PROGRAM),)
@@ -162,6 +167,10 @@ async def test_a_plugin_others_depend_on_is_disabled_after_its_dependents(
             )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed script attempts only denied core-plugin toggles and makes no process or package changes.",
+)
 async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
