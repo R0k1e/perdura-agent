@@ -341,6 +341,7 @@ def start_code_run(
         raise RuntimeError(f"CodeRun is already running: {token!r}")
     args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
     host.install(ns, loop, context)
+    ctx.extend_grounded_write_grants(context.grounded_write_grants)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(

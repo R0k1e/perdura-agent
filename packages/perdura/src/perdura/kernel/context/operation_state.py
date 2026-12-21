@@ -21,6 +21,10 @@ from perdura.kernel.context.app_shell import (
     binding_for_app_origin,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.grounded_write_gate import (
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
+)
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
@@ -59,6 +63,15 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
         ):
             raise ValueError("CodeRun Handle does not match its live source operation")
     operations = reduce_syscall_message(context.operations, message)
+    grounded_versions = context.grounded_write_versions
+    if isinstance(data, SyscallSucceeded):
+        observed = operation_grounded_write_versions(
+            operations.require(data.operation_id)
+        )
+        if observed:
+            grounded_versions = merge_grounded_write_versions(
+                grounded_versions, observed
+            )
     history_blobs = context.history_blobs
     if (
         isinstance(message.data, SyscallSucceeded)
@@ -84,6 +97,7 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     return context.model_copy(
         update={
             "operations": operations,
+            "grounded_write_versions": grounded_versions,
             "history_blobs": history_blobs,
             "step_prompts": step_prompts,
             "prompt_definitions": prompt_definitions,

@@ -1,5 +1,8 @@
 """Native Python writes compare the file's bytes with the Context's observations."""
 
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -7,11 +10,17 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
 )
+from helpers.first_version_store import remove_grounded_write_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.persistence.context.layout import (
+    context_store_path,
+    context_workspace_root,
+)
+from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
+from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.primitive.identities import ContextId
 
@@ -135,15 +144,26 @@ async def test_native_python_refuses_an_unread_existing_file_without_mutating_it
             _assert_succeeded(checked)
 
 
+def _as_revision_four(database: Path) -> None:
+    """Revision four held the same Operations but no derived version partition."""
+    with closing(sqlite3.connect(database)) as connection, connection:
+        remove_grounded_write_projection(connection)
+        connection.execute("PRAGMA user_version = 4")
+    assert read_store_generation(database) == 4
+
+
+@pytest.mark.parametrize("upgrade_from_v4", [False, True], ids=["restart", "upgrade"])
 async def test_native_python_keeps_known_byte_versions_across_host_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upgrade_from_v4: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn("Read the file and edit the version read.", _READ_WRITE_BINARY),
         "Edited.",
-        code_tool_turn("Edit the older known version.", _WRITE_KNOWN),
+        code_tool_turn("Edit the last version we wrote.", _WRITE_KNOWN),
         "Updated.",
+        code_tool_turn("Edit the older known version.", _WRITE_KNOWN),
+        "Older edited.",
         code_tool_turn("Attempt an unobserved overwrite.", _DENY_UNKNOWN),
         "Checked unknown bytes.",
     )
@@ -155,15 +175,36 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
             existing.write_bytes(bytes([255, 0, 254]))
             _assert_succeeded(await _run_code(host, owner, "Edit", "Edited.", 1))
             assert existing.read_bytes() == b"observed"
-        # An earlier known version remains known. Replace the resident process
-        # and restore those exact bytes without letting the Agent read them.
-        existing.write_bytes(bytes([255, 0, 254]))
+        database = context_store_path(tmp_path, ContextId(owner))
+        if upgrade_from_v4:
+            _as_revision_four(database)
         async with open_lane_host(tmp_path) as host:
+            assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
+            restored = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=owner,
+                predicate=lambda state: len(state.code_runs.settled) == 1,
+                what="the committed CodeRun to survive store admission",
+            )
+            versions = {
+                (version.path, version.sha256)
+                for version in restored.grounded_write_versions
+            }
+            assert {
+                (str(existing.resolve()), sha256(content).hexdigest())
+                for content in (bytes([255, 0, 254]), b"observed")
+            } <= versions
             _assert_succeeded(await _run_code(host, owner, "Update", "Updated.", 2))
+            assert existing.read_bytes() == b"updated"
+            # Restore an earlier known binary version without reading it first.
+            existing.write_bytes(bytes([255, 0, 254]))
+            _assert_succeeded(
+                await _run_code(host, owner, "Edit older", "Older edited.", 3)
+            )
             assert existing.read_bytes() == b"updated"
             existing.write_bytes(b"new external content")
             checked = await _run_code(
-                host, owner, "Check unknown", "Checked unknown bytes.", 3
+                host, owner, "Check unknown", "Checked unknown bytes.", 4
             )
             assert existing.read_bytes() == b"new external content"
             _assert_succeeded(checked)

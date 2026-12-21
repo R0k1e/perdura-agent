@@ -283,6 +283,7 @@ class CodeRunContextBinding(BaseModel):
     settings: StepSettingsBinding = StepSettingsBinding()
     dashboard_channel_id: ChannelId
     parent: StepParentBinding | None = None
+    grounded_write_grants: tuple[GroundedWriteGrant, ...] = ()
 
 
 class StepRuntimePreparation(BaseModel):

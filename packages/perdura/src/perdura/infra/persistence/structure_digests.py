@@ -197,6 +197,9 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ActorStatePartition.CONTEXT_HISTORY_BLOB: PersistedStructure(
         digest="84c4eedaa164334bd57917b0e28f7dfe9c696407df8e5986eacb3de44d84feb2"
     ),
+    ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION: PersistedStructure(
+        digest="bed7a842b8963d369b022297627ced4d17f3e5a346fb63427ef6b6b475eefc8a"  # pragma: allowlist secret
+    ),
     ActorStatePartition.CONTEXT_OPERATION: PersistedStructure(
         digest="ee55112890dcc02f714bcb891894dad04a3d6c835aaf661f592e3e6413c67a0d"
     ),

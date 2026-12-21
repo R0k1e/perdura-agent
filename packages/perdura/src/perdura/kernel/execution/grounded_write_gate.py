@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from perdura.abi.execution.file_write_capture import (
     GroundedWriteGrant,
 )
@@ -26,8 +28,26 @@ _DEFAULT_GROUNDING_CAPTURE_THRESHOLD_BYTES = (
 )
 
 
+class GroundedWriteVersion(GroundedWriteGrant):
+    """A known byte version and the bound required to reuse its observation."""
+
+    byte_size: int | None = None
+
+
+def _over_threshold(byte_size: object, threshold_bytes: int | None) -> bool:
+    return (
+        threshold_bytes is not None
+        and isinstance(byte_size, int)
+        and byte_size > threshold_bytes
+    )
+
+
+def _recorded_size(value: object) -> int | None:
+    return value if isinstance(value, int) else None
+
+
 def _show_content_hash(
-    operation: OperationRecord, *, threshold_bytes: int
+    operation: OperationRecord, *, threshold_bytes: int | None
 ) -> str | None:
     """Read an observed show digest within the existing capture bound."""
 
@@ -42,7 +62,7 @@ def _show_content_hash(
     if not isinstance(sha256, str):
         return None
     content_bytes = value.get("content_bytes")
-    if isinstance(content_bytes, int) and content_bytes > threshold_bytes:
+    if _over_threshold(content_bytes, threshold_bytes):
         return None
     return sha256
 
@@ -60,7 +80,9 @@ def _observed_path(operation: OperationRecord) -> str | None:
     return recorded_file_path(operation.request)
 
 
-def _observed_digest(operation: OperationRecord, *, threshold_bytes: int) -> str | None:
+def _observed_digest(
+    operation: OperationRecord, *, threshold_bytes: int | None
+) -> str | None:
     if operation.outcome is not OperationOutcome.SUCCEEDED:
         return None
     arguments = operation.request.arguments
@@ -70,7 +92,7 @@ def _observed_digest(operation: OperationRecord, *, threshold_bytes: int) -> str
         if (
             isinstance(digest, str)
             and isinstance(size, int)
-            and size <= threshold_bytes
+            and not _over_threshold(size, threshold_bytes)
         ):
             return digest
         return None
@@ -88,8 +110,8 @@ def _written_digest(operation: OperationRecord) -> str | None:
 
 
 def _memory_write_seeds(
-    operation: OperationRecord, *, threshold_bytes: int
-) -> tuple[GroundedWriteGrant, ...]:
+    operation: OperationRecord, *, threshold_bytes: int | None
+) -> tuple[GroundedWriteVersion, ...]:
     """The Context create grants a successful Host ``memory.write_entry`` seeds.
 
     ``wiki.write`` mutates the document and its directory index on the Host, so
@@ -105,7 +127,7 @@ def _memory_write_seeds(
     value = operation.succeeded_result.value
     if not isinstance(value, dict):
         return ()
-    grants: list[GroundedWriteGrant] = []
+    grants: list[GroundedWriteVersion] = []
     document_file = value.get("document_file")
     sha256 = value.get("sha256")
     content_bytes = value.get("content_bytes")
@@ -114,9 +136,15 @@ def _memory_write_seeds(
         and document_file.strip()
         and isinstance(sha256, str)
         and sha256
-        and not (isinstance(content_bytes, int) and content_bytes > threshold_bytes)
+        and not _over_threshold(content_bytes, threshold_bytes)
     ):
-        grants.append(GroundedWriteGrant(path=document_file, sha256=sha256))
+        grants.append(
+            GroundedWriteVersion(
+                path=document_file,
+                sha256=sha256,
+                byte_size=_recorded_size(content_bytes),
+            )
+        )
     granted_paths: set[str] = {grant.path for grant in grants}
     index_file = value.get("index_file")
     index_sha256 = value.get("index_sha256")
@@ -126,14 +154,17 @@ def _memory_write_seeds(
         and index_file.strip()
         and isinstance(index_sha256, str)
         and index_sha256
-        and not (
-            isinstance(index_content_bytes, int)
-            and index_content_bytes > threshold_bytes
-        )
+        and not _over_threshold(index_content_bytes, threshold_bytes)
     ):
         resolved = index_file
         if resolved not in granted_paths:
-            grants.append(GroundedWriteGrant(path=resolved, sha256=index_sha256))
+            grants.append(
+                GroundedWriteVersion(
+                    path=resolved,
+                    sha256=index_sha256,
+                    byte_size=_recorded_size(index_content_bytes),
+                )
+            )
             granted_paths.add(resolved)
     extra_indexes = value.get("index_files")
     if isinstance(extra_indexes, list):
@@ -150,14 +181,87 @@ def _memory_write_seeds(
                 and extra_sha
             ):
                 continue
-            if isinstance(extra_bytes, int) and extra_bytes > threshold_bytes:
+            if _over_threshold(extra_bytes, threshold_bytes):
                 continue
             resolved = extra_path
             if resolved in granted_paths:
                 continue
-            grants.append(GroundedWriteGrant(path=resolved, sha256=extra_sha))
+            grants.append(
+                GroundedWriteVersion(
+                    path=resolved,
+                    sha256=extra_sha,
+                    byte_size=_recorded_size(extra_bytes),
+                )
+            )
             granted_paths.add(resolved)
     return tuple(grants)
+
+
+def operation_grounded_write_versions(
+    operation: OperationRecord, *, threshold_bytes: int | None = None
+) -> tuple[GroundedWriteVersion, ...]:
+    """Project the byte versions one committed successful Operation established."""
+
+    memory_seeds = _memory_write_seeds(operation, threshold_bytes=threshold_bytes)
+    if memory_seeds:
+        return memory_seeds
+    path = _observed_path(operation)
+    if path is None:
+        return ()
+    direction = file_operation_direction(str(operation.request.name))
+    byte_size = None
+    if direction is FileOperationDirection.READ:
+        digest = _observed_digest(operation, threshold_bytes=threshold_bytes)
+        if digest is None:
+            return ()
+        if str(operation.request.name) == "file.read":
+            arguments = operation.request.arguments
+            if isinstance(arguments, dict):
+                byte_size = _recorded_size(arguments.get("byte_size"))
+        else:
+            value = operation.succeeded_result.value
+            if isinstance(value, dict):
+                byte_size = _recorded_size(value.get("content_bytes"))
+    elif direction is FileOperationDirection.WRITE:
+        digest = _written_digest(operation)
+    else:
+        return ()
+    return (
+        (GroundedWriteVersion(path=path, sha256=digest, byte_size=byte_size),)
+        if digest
+        else ()
+    )
+
+
+def merge_grounded_write_versions(
+    existing: tuple[GroundedWriteVersion, ...],
+    observed: Iterable[GroundedWriteVersion],
+) -> tuple[GroundedWriteVersion, ...]:
+    """Retain every known version at the smallest bound that established it."""
+
+    known = {(grant.path, grant.sha256): grant for grant in existing}
+    changed = False
+    for grant in observed:
+        key = (grant.path, grant.sha256)
+        previous = known.get(key)
+        if previous is not None and (
+            previous.byte_size is None
+            or (grant.byte_size is not None and previous.byte_size <= grant.byte_size)
+        ):
+            continue
+        known[key] = grant
+        changed = True
+    return tuple(known.values()) if changed else existing
+
+
+def grants_for_known_versions(
+    versions: Iterable[GroundedWriteVersion], *, threshold_bytes: int
+) -> tuple[GroundedWriteGrant, ...]:
+    return tuple(
+        GroundedWriteGrant(path=grant.path, sha256=grant.sha256)
+        for grant in sorted(versions, key=lambda grant: (grant.path, grant.sha256))
+        if not _over_threshold(grant.byte_size, threshold_bytes)
+    )
 
 
 def grounded_write_grants(
@@ -168,37 +272,24 @@ def grounded_write_grants(
 ) -> tuple[GroundedWriteGrant, ...]:
     """Project every known byte version for the next Context Step."""
 
-    known_hash_by_path: dict[str, set[str]] = {}
-    for operation in operations.of_context(context_id):
-        if operation.context_id != context_id:
-            continue
-        memory_seeds = _memory_write_seeds(operation, threshold_bytes=threshold_bytes)
-        if memory_seeds:
-            for memory_seed in memory_seeds:
-                known_hash_by_path.setdefault(memory_seed.path, set()).add(
-                    memory_seed.sha256
-                )
-            continue
-        raw_path = _observed_path(operation)
-        if raw_path is None:
-            continue
-        resolved_path = raw_path
-        direction = file_operation_direction(str(operation.request.name))
-        digest = (
-            _observed_digest(operation, threshold_bytes=threshold_bytes)
-            if direction is FileOperationDirection.READ
-            else _written_digest(operation)
-            if direction is FileOperationDirection.WRITE
-            else None
-        )
-        if digest:
-            known_hash_by_path.setdefault(resolved_path, set()).add(digest)
-    grants = [
-        GroundedWriteGrant(path=path, sha256=digest)
-        for path in sorted(known_hash_by_path)
-        for digest in sorted(known_hash_by_path[path])
-    ]
-    return tuple(grants)
+    versions = merge_grounded_write_versions(
+        (),
+        (
+            grant
+            for operation in operations.of_context(context_id)
+            if operation.context_id == context_id
+            for grant in operation_grounded_write_versions(
+                operation, threshold_bytes=threshold_bytes
+            )
+        ),
+    )
+    return grants_for_known_versions(versions, threshold_bytes=threshold_bytes)
 
 
-__all__ = ["grounded_write_grants"]
+__all__ = [
+    "GroundedWriteVersion",
+    "grants_for_known_versions",
+    "grounded_write_grants",
+    "merge_grounded_write_versions",
+    "operation_grounded_write_versions",
+]

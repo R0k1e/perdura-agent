@@ -1714,11 +1714,12 @@ class ContextCodeRuntimeFactory:
 
             async def context_binding() -> CodeRunContextBinding:
                 return code_run_context_binding(
-                    await runtime.contexts.snapshot(owner),
+                    await runtime.contexts.current(owner),
                     workspace=filesystem.workdir,
                     agentdir=filesystem.shared_root,
                     userdir=filesystem.user_root,
                     user_timezone=user_timezone,
+                    threshold_bytes=runtime.security.write_capture_threshold_bytes,
                 )
 
             async def started_as_now(state: ContextState) -> bool:
