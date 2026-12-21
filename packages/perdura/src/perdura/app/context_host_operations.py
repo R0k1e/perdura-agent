@@ -1,6 +1,6 @@
 """The single native Context syscall application dispatcher."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Protocol, assert_never
 
@@ -214,7 +214,9 @@ class ContextHostOperations:
         deliveries: ContextAgentDeliveries,
         workspaces: ContextAgentWorkspaces,
         instance: PersonalInstanceAdministration,
-        execution_secrets: Callable[[ContextState, RunId], SecretResolverPort]
+        execution_secrets: Callable[
+            [ContextState, RunId | None], Awaitable[SecretResolverPort]
+        ]
         | None = None,
     ) -> None:
         self._deliveries = deliveries
@@ -307,8 +309,6 @@ class ContextHostOperations:
                 ),
             )
         if isinstance(request, ContextRegisterMcpServerRequest):
-            if caller.run_id is None:
-                raise PermissionError("Code cannot register an MCP server")
             server = agent_registered_mcp_server(
                 request.name,
                 request.url,
@@ -320,7 +320,7 @@ class ContextHostOperations:
             resolver = (
                 None
                 if self._execution_secrets is None
-                else self._execution_secrets(source, caller.run_id)
+                else await self._execution_secrets(source, caller.run_id)
             )
             endpoint = prepare_mcp_http_endpoint(
                 server.url,
