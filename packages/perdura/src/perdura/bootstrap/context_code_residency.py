@@ -44,6 +44,7 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
 )
@@ -196,9 +197,9 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.conversation_projection import claimed_answer
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.operation_source import (
     calling_code,
     calls_left_by_code,
@@ -421,13 +422,14 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
                 ),
             },
         )
-    if any(
-        str(row.subscription_id) == object_id
-        for row in active_agent_subscriptions(state)
+    subscription = state.events.get(SubscriptionId(object_id))
+    if (
+        subscription is not None
+        and subscription.subscription.owner_context_id == state.record.context_id
     ):
         return ResolvedObject(
             handle_type="EventSubscriptionHandle",
-            fields={"subscription_id": object_id},
+            fields=subscription_handle_row(subscription),
         )
     return None
 
