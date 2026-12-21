@@ -3,7 +3,6 @@
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock
 
 import pytest
 from helpers.builtin_plugins import (
@@ -17,7 +16,6 @@ from helpers.sandbox_launch_environment import absent_task_dotenv
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.python_value import HandleIdentityField, HandleResultRef
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.sandbox import SandboxProfile
@@ -49,17 +47,11 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.context_secrets import ConfiguredContextSecretResolvers
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.persistence.context.layout import context_filesystem_roots
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
-from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
-from perdura.infra.runtime.execution.agent_projection_binding import (
-    AgentProjectionResolverFactory,
-)
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -68,7 +60,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.filesystem import build_context_filesystem_projection
 from perdura.kernel.context.models import ContextDeclarations, ContextDefinitionPin
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -80,9 +71,6 @@ from perdura.kernel.execution.python_value import (
     PythonValueProducerKind,
     PythonValueSlot,
     ReturnedHandleTransfer,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
 )
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
@@ -261,32 +249,10 @@ async def test_selected_shell_registry_projects_delivered_handle_results(
             assert any(
                 h.handle_type == "ShellInvocationHandle" for h in snapshot.handle_specs
             )
-            factory = AgentProjectionResolverFactory(
-                process_boundary=SHARED_LOOPBACK_BOUNDARY,
-                core_guides=lambda context_id: MessageGuideContributionRegistry(),
-                configurations=configurations,
-                capabilities=MagicMock(spec=RunBoundCapabilities),
-                memory=MagicMock(spec=MemoryRuntimes),
-                step_compute_seconds=60,
+            projected = handle_result_bindings(
+                state, ready_step, snapshot, selected.handle_classes
             )
-            resolver = factory(run=run)
-            filesystem = build_context_filesystem_projection(
-                user_namespace=FilesystemNamespace.TASK,
-                user_owner_context_id=step.context_id,
-                context_id=step.context_id,
-                run_id=step.run_id,
-                roots=context_filesystem_roots(Path(root), step.context_id),
-                user_root=(
-                    context_filesystem_roots(Path(root), step.context_id)
-                ).workspace,
-            )
-            projected = resolver.context(
-                state=state,
-                step=ready_step,
-                filesystem=filesystem,
-                settings=ExecutionSettings(),
-            )
-            assert projected.handle_results[0].delivered is not None
+            assert projected[0].delivered is not None
             other_record = record.model_copy(
                 update={
                     "context_id": ContextId("other-context"),
