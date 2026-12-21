@@ -496,6 +496,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
     state = state.model_copy(
         update={"events": state.events.register(historical, MessageId("old-default"))}
     )
+    retained = state.events.require(historical.subscription_id)
     instructions = workdir / "AGENTS.md"
     instructions.write_text("Original instructions.\n")
     runtime = _Runtime(root, state)
@@ -533,7 +534,7 @@ async def test_a_retained_default_instruction_watch_stays_retired(
         assert _fires(runtime.submitted) == [
             (str(explicit.subscription_id), "AGENTS.md", FileChangeKind.MODIFIED)
         ]
-        assert runtime.state.events.subscriptions[0].subscription == historical
+        assert runtime.state.events.require(historical.subscription_id) == retained
         await bindings.close()
 
 
