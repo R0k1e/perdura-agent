@@ -449,6 +449,12 @@ class CodeRunSettlement(BaseModel):
             raise ValueError("An interrupted CodeRun cannot commit a namespace")
         return self
 
+    def current_projection(self) -> CodeRunSettlement:
+        """Keep settlement evidence after file facts have moved to Operations."""
+        if self.source_reads is None and self.captured_files is None:
+            return self
+        return self.model_copy(update={"source_reads": None, "captured_files": None})
+
 
 class InferenceNote(BaseModel):
     """The text one inference ended with: the model's own, sent to nobody."""
