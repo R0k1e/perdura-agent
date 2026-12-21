@@ -36,6 +36,7 @@ from perdura.abi.plugin.shell_runtime import (
     ShellCommandOutlivedItsEnd,
     ShellReleaseFence,
     ShellRunningAs,
+    ShellSessionEndedItself,
 )
 from perdura.abi.tool.results import (
     ShellExecutionInterval,
@@ -84,6 +85,9 @@ _SHELL_INIT = (
 # argument. The gate moves to 96 before 98 and 99 are taken, because the number
 # the process broker gave it can be any of them.
 _FORK_GATE_INIT = '[ "$1" = 96 ] || eval "exec 96<&$1 $1<&-"\nshift\n'
+
+# Builtins that run the caller's own code in the bash that runs them.
+_RUNS_SESSION_CODE = frozenset({"source", ".", "eval"})
 
 # What a framing line says after the invocation's own token.
 _STARTED_AS_PROCESS_GROUP = " start job"
@@ -708,8 +712,13 @@ class PersistentShell:
         # With no stdin_text, the command gets an explicit empty stdin: this
         # bash reads its invocations from its own stdin, and a command that
         # read that stream would take the end request meant for its reader.
+        # That pipe is not the caller's, so a session's `pipefail` does not judge
+        # it: a command may well end before it has read all of its stdin.
         feed_stdin = (
-            None if stdin_text is None else f"printf '%s\\n' {shlex.quote(stdin_text)}"
+            None
+            if stdin_text is None
+            else "{ set +o pipefail; } 2>/dev/null; "
+            f"printf '%s\\n' {shlex.quote(stdin_text)}"
         )
         command_line = (
             f"{env_prefixed} < /dev/null"
@@ -732,10 +741,10 @@ class PersistentShell:
         )
         stop_job = (
             f'printf "\\n{sentinel}{_STOPPING}%s\\n" "$__perdura_j" >&98; '
-            "IFS= read -r __perdura_ack"
+            "IFS= read -r __perdura_ack || :"
             if sys.platform == "darwin"
             else (
-                "kill -TERM -- -$__perdura_j; "
+                "kill -TERM -- -$__perdura_j || :; "
                 f"if kill -0 -- -$__perdura_j; then command sleep {_TERM_GRACE_SECONDS}; fi"
             )
         )
@@ -758,6 +767,22 @@ class PersistentShell:
             open_gate = f"printf '%s\\n' '{go}' >&96\n"
         else:
             gated_command, open_gate = command_line, ""
+        # The session's options are the caller's, `set -e` among them, so no step
+        # of this wrapper may fail unchecked. A failing builtin is only reported,
+        # as an external command is. What runs the caller's own code in this bash
+        # (a function, `source`, `eval`) is left unchecked, because bash ignores
+        # `set -e` throughout a command whose status is checked; such code then
+        # ends this bash where it fails, as it ends any script.
+        run_in_session = f"{command_line} 2>&97\n__exit_code__=$?\n"
+        if _RUNS_SESSION_CODE.isdisjoint(command[:3]):
+            run_in_session = (
+                f'case "$-:$(type -t -- {shlex.quote(command[0])})" in\n'
+                f"*:function)\n{run_in_session};;\n"
+                "*e*:*)\n"
+                f"__exit_code__=0; {command_line} 2>&97 || __exit_code__=$?\n;;\n"
+                f"*)\n{run_in_session};;\n"
+                "esac\n"
+            )
         # The whole invocation is one group command, so bash has read all of
         # it before it runs any of it and its stdin holds nothing of it while
         # the command runs. The reader then waits on that stdin for one line,
@@ -790,27 +815,26 @@ class PersistentShell:
             "__perdura_j=$!\n"
             f"{open_gate}"
             "__perdura_e=\n"
-            f"trap '__perdura_e=1; {stop_job}; kill -KILL -- -$__perdura_j' USR1\n"
+            f"trap '__perdura_e=1; {stop_job}; kill -KILL -- -$__perdura_j || :' USR1\n"
             "( IFS= read -r __perdura_l <&9 && kill -USR1 $$ ) "
             "9<&0 96>&- 97>&- 98>&- 99>&- >/dev/null 2>&1 &\n"
             "__perdura_h=$!\n"
             "set +m\n"
             # SIGTERM or SIGHUP on this bash (a Host shutdown) must not orphan
             # the groups it started in process groups of their own.
-            "trap 'kill -KILL -- -$__perdura_j -$__perdura_h; "
+            "trap 'kill -KILL -- -$__perdura_j -$__perdura_h || :; "
             "builtin exit 143' TERM HUP\n"
-            "wait $__perdura_j; __exit_code__=$?\n"
-            'if [ -n "$__perdura_e" ]; then wait $__perdura_j; fi\n'
+            "__exit_code__=0; wait $__perdura_j || __exit_code__=$?\n"
+            'if [ -n "$__perdura_e" ]; then wait $__perdura_j || :; fi\n'
             "trap - TERM HUP\n"
-            "kill -KILL -- -$__perdura_h; wait $__perdura_h\n"
+            "kill -KILL -- -$__perdura_h || :; wait $__perdura_h || :\n"
             "trap ':' USR1\n"
             f'if [ -n "$__perdura_e" ]; then __exit_code__={_ENDED_ON_REQUEST}; fi\n'
             f"{end_lines}"
             "else\n"
             f"printf '\\n{sentinel}{_STARTED_IN_SESSION_SHELL}\\n' >&98; "
             f"printf '\\n{sentinel}{_STARTED}\\n' >&99\n"
-            f"{command_line} 2>&97\n"
-            "__exit_code__=$?\n"
+            f"{run_in_session}"
             f"{end_lines}"
             "fi\n"
             "} 97>&2 2>/dev/null\n"
@@ -855,6 +879,9 @@ class PersistentShell:
                             f"returncode={returncode!r}"
                         )
                     )
+                elif (ended := await self._ended_by_its_own_command()) is not None:
+                    logger.info(f"[sandbox.shell] {ended}")
+                    await self._fail_after_failure(ended)
                 else:
                     logger.error(
                         "[sandbox.shell] bash process died unexpectedly; "
@@ -865,6 +892,24 @@ class PersistentShell:
                             f"bash process died unexpectedly; returncode={returncode!r}"
                         )
                     )
+
+    async def _ended_by_its_own_command(self) -> ShellSessionEndedItself | None:
+        """Why bash is gone, when it exited while it ran a command itself."""
+
+        pending, managed = self._current, self._managed
+        if (
+            managed is None
+            or pending is None
+            or pending.running_as is not ShellRunningAs.SESSION_SHELL
+        ):
+            return None
+        try:
+            status = await managed.wait(_REAP_SECONDS)
+        except TimeoutError:
+            return None
+        if status is None or status < 0:
+            return None
+        return ShellSessionEndedItself(status)
 
     def _consume_line(
         self, stream: ShellStream, raw_line: bytes, arrived: float

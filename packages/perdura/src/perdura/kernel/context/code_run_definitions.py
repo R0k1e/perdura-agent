@@ -584,7 +584,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             "settled_at": message.meta.at,
         }
     )
-    inbox = consume_message_deliveries(state.inbox, origin.input_message_id)
+    inbox = consume_message_deliveries(
+        state.inbox, state.inbox_id(origin.input_message_id)
+    )
     for answer in _answers_read_with(state, origin):
         inbox = consume_message_deliveries(inbox, answer)
     return state.with_execution(settled).model_copy(update={"inbox": inbox})
@@ -977,7 +979,7 @@ def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin)
         or expected_input != origin.input_message_id
         or (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(origin.input_message_id)
+            and not state.inbox.has_frame(state.inbox_id(origin.input_message_id))
             and not state.is_opening_input(origin.input_message_id)
         )
     ):

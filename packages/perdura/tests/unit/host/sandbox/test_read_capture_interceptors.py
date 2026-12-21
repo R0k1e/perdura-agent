@@ -207,6 +207,32 @@ def test_sandboxed_os_open_ledgers_a_read(
     assert entry["byte_size"] == len(b"raw content")
 
 
+def test_a_directory_opens_for_its_descriptor_and_ledgers_no_read(
+    tmp_path: Path, agent_ctx: SandboxProcessContext
+) -> None:
+    """Opening a directory reads no content, so there is nothing to record."""
+    (tmp_path / "notes.txt").write_text("already here", encoding="utf-8")
+
+    agent_ctx.in_agent_exec = True
+    descriptor = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert os.path.samestat(os.fstat(descriptor), os.stat(tmp_path))
+        assert os.listdir(descriptor) == ["notes.txt"]
+    finally:
+        os.close(descriptor)
+
+    assert agent_ctx.resolved_step_file_reads() == []
+
+
+def test_a_directory_outside_the_permitted_roots_is_refused(
+    tmp_path: Path, agent_ctx: SandboxProcessContext
+) -> None:
+    agent_ctx.in_agent_exec = True
+
+    with pytest.raises(PermissionError):
+        os.open(tmp_path.parent, os.O_RDONLY)
+
+
 def test_sandboxed_os_open_write_flags_ledger_no_read(
     tmp_path: Path, agent_ctx: SandboxProcessContext
 ) -> None:

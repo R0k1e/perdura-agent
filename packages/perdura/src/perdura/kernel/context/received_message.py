@@ -102,6 +102,15 @@ def _state(state: BaseModel) -> ContextState:
     )
 
 
+def input_frame(state: ContextState, input_message_id: MessageId) -> RunInboxFrame:
+    """What the input of a Run says: a received message as its sender wrote it."""
+
+    frame = state.inbox.frame(state.inbox_id(input_message_id))
+    if frame.meta.name != CONTEXT_MESSAGE_RECEIVED:
+        return frame
+    return ContextMessageReceived.model_validate(frame.payload).source_frame
+
+
 def _request(data: BaseModel) -> ReceiveContextMessage:
     return require_closed_frozen_model_instance(
         data, model_type=ReceiveContextMessage, location="received_message.request"

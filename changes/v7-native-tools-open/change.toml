@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-native-tools-open"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member opens the tools to native code."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "6492aee25f652464a95a971cc502138f1e0cb263" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native code can use every tool that the shared executor runs, except a short stated list of those still missing a part."
+acceptance = ["Each opened tool succeeds once in a real Host and asks for approval once when a permission is missing.", "The prompt catalog, me.tools and man name exactly the callable tools, and an absent tool states that it is absent."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An Agent answers a message that another Agent sends it on its own initiative."
+acceptance = ["A message from a child to its parent, without a request to reply to, reaches one native inference of the parent."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An approval is valid for the Workspace or for one call, with no scope between them."
+acceptance = ["Allow once on an account or Channel card admits one call and stores no rule."]
+
+[change.contract.autonomy]
+allowed = ["Replace the list of allowed tools by a list of absent ones and delete what depended on the former"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Fix the two message and approval defects with tests that fail first, then open the tools group by group."
