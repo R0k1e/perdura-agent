@@ -36,7 +36,7 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MailboxSnapshotMissingError(KeyError):
@@ -283,6 +283,9 @@ class CodeRunContextBinding(BaseModel):
     settings: StepSettingsBinding = StepSettingsBinding()
     dashboard_channel_id: ChannelId
     parent: StepParentBinding | None = None
+    # The Handle names, and the configured MCP servers behind them, that this
+    # CodeRun connects before its code runs. Only the Context's first has any.
+    connect_mcp: dict[str, str] = Field(default_factory=dict)
 
 
 class StepRuntimePreparation(BaseModel):

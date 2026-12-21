@@ -375,6 +375,18 @@ class PluginKernelOpRunScope(Protocol):
     async def release_run(self, context_id: ContextId, run_id: RunId) -> None: ...
 
 
+@runtime_checkable
+class PluginKernelOpProcessScope(Protocol):
+    """Optional release of what the resident process of an Agent's code held.
+
+    Code runs without a Run in one process per Context, and its CodeRuns share
+    what one of them opened. A provider that keeps such work for code declares
+    this, and the Host calls it once when that process ends.
+    """
+
+    async def release_process(self, context_id: ContextId) -> None: ...
+
+
 __all__ = [
     "ContextReleaseIntent",
     "EffectPreparation",
@@ -385,6 +397,7 @@ __all__ = [
     "PermissionTargetEvidence",
     "PluginKernelOpCallable",
     "PluginKernelOpContextScope",
+    "PluginKernelOpProcessScope",
     "PluginKernelOpRegistrar",
     "PluginKernelOpRunScope",
     "PluginKernelOpRuntimeOwner",

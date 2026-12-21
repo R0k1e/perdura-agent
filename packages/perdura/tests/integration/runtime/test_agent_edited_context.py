@@ -564,7 +564,11 @@ async def test_an_over_budget_context_completes_maintenance(
         )
     ) as inference:
         await write_scripted_models(
-            tmp_path, inference.port, (ScriptedModel(context_window=_SMALL_WINDOW),)
+            # Leave room for the native tool catalog and the short follow-up,
+            # but not for the full pasted log.
+            tmp_path,
+            inference.port,
+            (ScriptedModel(context_window=12_000),),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -585,7 +589,20 @@ async def test_an_over_budget_context_completes_maintenance(
             maintenance = payloads[1]
             assert "This inference is Maintenance" in _volatile(maintenance)
             assert "context budget" in _volatile(maintenance)
-            assert "omitted" not in _volatile(payloads[-1])
+            observed = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context)
+            )
+            assert "omitted" not in _volatile(payloads[-1]), (
+                [
+                    tuple(len(part) for part in _messages(payload))
+                    for payload in payloads
+                ],
+                [
+                    (entry.id, entry.kind, len(entry.text))
+                    for entry in observed.context_sections.tail
+                ],
+            )
+            assert "Short question" in _volatile(payloads[-1])
             assert "The user pasted a log." in _messages(payloads[-1])[1]
 
 

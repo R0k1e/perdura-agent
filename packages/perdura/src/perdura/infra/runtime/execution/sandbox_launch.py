@@ -56,9 +56,11 @@ from perdura.infra.runtime.sandbox.temp_root import (
     allocate_sandbox_socket_path,
 )
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.primitive.durable_io import make_directories
@@ -88,6 +90,22 @@ class RunSandboxProfileResolver(Protocol):
         environment_root: Path,
         media_inputs_root: Path,
     ) -> SandboxProfile: ...
+
+    def compile_for_owner(
+        self,
+        *,
+        policy: CurrentFilePolicy,
+        configuration: ResolvedContext,
+        projection: ContextFilesystemProjection,
+        runtime_root: Path,
+        environment_root: Path,
+        media_inputs_root: Path,
+        constructor_private_tmp: bool,
+        runtime_ipc_root: Path | None,
+        isolation_released: bool,
+        publication_only: bool,
+        constructs_process_home: bool,
+    ) -> CompiledRunSandboxProfile: ...
 
 
 class SandboxLaunchConfigFactory(Protocol):

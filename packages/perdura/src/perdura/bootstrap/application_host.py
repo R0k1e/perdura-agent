@@ -1744,7 +1744,7 @@ async def _open_instance_runtime_capabilities(
                         and (not profile.retired)
                         and supports_restored_im_adapter(registry, profile.platform)
                     ):
-                        await im_runtime.connect(profile)
+                        await im_runtime.restore(profile)
                 coordinated_im_operations = CoordinatedIMOperationPort(
                     setup=setup, transport=im_runtime, gateway_specs=registry
                 )
@@ -1887,6 +1887,7 @@ async def _open_instance_runtime_capabilities(
                     config=config,
                     execution_deadline=execution_deadline,
                     execution=execution,
+                    code_runtime=code_runtime,
                     plugin_library_runtime=context.runtime,
                     schedule=schedule,
                     delivery=delivery,

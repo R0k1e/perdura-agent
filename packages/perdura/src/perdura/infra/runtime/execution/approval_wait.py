@@ -166,9 +166,9 @@ async def finish_posted_approvals(
                     covered = (
                         answered_for_the_goal(state, message_id)
                         if response is None
-                        else ()
+                        else None
                     )
-                    if covered:
+                    if covered is not None:
                         answered[message_id] = (ApprovalDecision.APPROVE, None, covered)
                         pending.discard(message_id)
                         continue

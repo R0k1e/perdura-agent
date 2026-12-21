@@ -235,6 +235,13 @@ class CallbackCodeRuns:
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return {}
 
+    async def is_current(self, state: ContextState) -> bool:
+        del state
+        return True
+
+    async def close_sessions(self) -> None:
+        return None
+
 
 def build_native_execution_supervisor(
     contexts: ExecutionContexts,
