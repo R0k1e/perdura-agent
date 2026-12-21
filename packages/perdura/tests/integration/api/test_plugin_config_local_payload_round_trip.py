@@ -11,8 +11,9 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.json_narrowing import as_dict
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object, observed_once
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.bootstrap import application_host
@@ -36,12 +37,7 @@ pytestmark = [
 ]
 
 _VERSION = "1.0.0"
-# The Context parks rather than returns: a returned workspace that nothing
-# uses is reclaimed, and configuration edits need it open.
-_OPEN_CONTEXT = execute_python_turn(
-    "Open a Context for native Plugin configuration.",
-    "await suspend()",
-)
+_OPEN_CONTEXT = "Ready for native Plugin configuration."
 
 
 def _canonical(payload: object) -> str:
@@ -226,6 +222,7 @@ def _write_generic_package(root: Path) -> Path:
 async def _editors_observation(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> JsonObject:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     source = _write_generic_package(root)
 
     @contextmanager
@@ -259,13 +256,18 @@ async def _editors_observation(
                 )
                 assert isinstance(result, Success), result
                 context_id = ContextId(result.unwrap().context_id)
-                await wait_for_context_state(
+                opened = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: bool(state.runs)
-                    and state.runs[-1].phase is RunPhase.WAITING,
-                    what="the configured Context to park",
+                    and state.runs[-1].phase
+                    in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+                    what="the configured Context to finish its first inference",
                 )
+                assert opened.runs[-1].phase is RunPhase.SUCCEEDED, opened.runs[
+                    -1
+                ].error
+                assert opened.record.lifecycle is ContextLifecycle.OPEN
                 contexts.append(context_id)
             editors, witness = contexts
 

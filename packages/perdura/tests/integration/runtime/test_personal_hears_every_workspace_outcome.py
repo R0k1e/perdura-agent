@@ -1,144 +1,132 @@
-"""Personal hears each result a workspace it opened delivers.
-
-A workspace that delivers a result and keeps waiting has no outcome of its
-own, and its delivered result wakes Personal with a notice naming it.
-"""
+"""Personal hears a delivered delegated result from a workspace that remains open."""
 
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.conversation_runs import (
-    personal_context_id,
-    post_directed_message,
-)
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, configure_local_provider
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.result_delivered import (
-    CONTEXT_RESULT_DELIVERED,
-    ContextResultDelivered,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
+from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.identities import ContextId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
-_INSTRUCTIONS = "Build the tiny tracker app."
-
-_HAND_OFF = execute_python_turn(
+_HAND_OFF = code_tool_turn(
     "Hand the app to a workspace.",
-    f"ws = await workspace.open({_INSTRUCTIONS!r})\nreturn",
+    'ws = await workspace.open("Build the tiny tracker app.")\n'
+    "child = await ws.delegate('build-' + 'tracker')",
 )
-_WORKSPACE_RETURNS = execute_python_turn("The app is built.", "return")
-_PERSONAL_READS = execute_python_turn("The workspace returned; read it.", "return")
-_ENDED = (RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.WAITING)
-
-
-async def _workspace_id(host: LaneHost, personal_id: str) -> str:
-    """The one workspace Personal opened, once it exists."""
-
-    state = host_server_state(host.app)
-
-    def opened() -> list[str]:
-        return [
-            str(entry.intent.context_id)
-            for entry in state.services.runtime.state.contexts.entries
-            if entry.intent.parent_context_id == ContextId(personal_id)
-        ]
-
-    await wait_for_context_state(
-        state,
-        context_id=personal_id,
-        predicate=lambda current: bool(opened()),
-        what="Personal opening a workspace",
-    )
-    (workspace_id,) = opened()
-    return workspace_id
-
-
-def _outcome_readiness(state: ContextState) -> list[tuple[str, bool, bool]]:
-    """Each workspace.open readiness: its status, whether it woke a Run, read."""
-
-    rows = []
-    for frame in state.inbox.frames_named(HANDLE_READY):
-        ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
-        if ready.operation != "workspace.open":
-            continue
-        deliveries = state.inbox.deliveries_of_message(frame.message_id)
-        rows.append(
-            (
-                ready.status.value,
-                any(
-                    run.invocation.wake_message_id == frame.message_id
-                    for run in state.runs
-                ),
-                any(
-                    item.phase is RunInboxDeliveryPhase.CONSUMED for item in deliveries
-                ),
-            )
-        )
-    return rows
-
-
-_DELIVERS_AND_WAITS = execute_python_turn(
-    "Deliver the app and wait for the person.",
-    """from pathlib import Path
-app = await work.create(
-    "Build the tracker app",
-    refs=[me.context],
-    done_when="The app file is ready.",
-)
-await app.start()
+_DELIVER = """from pathlib import Path
 path = Path(me.workspace) / "tracker.html"
 path.write_text("<h1>Tracker</h1>")
-await app.complete(title="Tracker app", files=[path])
-await suspend()""",
-)
-_PERSONAL_READS_NOTICE = execute_python_turn(
-    "The workspace delivered the app; its notice names the file.", "return"
-)
+await item.complete(result="Tracker app", files=[path])
+print("Tracker child completed its code")"""
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed child program waits for a repr-quoted test release path.",
+)
 async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = tmp_path / "instance"
-    turns = (_HAND_OFF, _DELIVERS_AND_WAITS, _PERSONAL_READS_NOTICE)
-    async with scripted_inference(root, monkeypatch, turns) as inference:
-        async with open_lane_host(root) as host:
-            state = host_server_state(host.app)
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    release = tmp_path / "release"
+    waits = f"""import asyncio
+from pathlib import Path
+while not Path({str(release)!r}).exists():
+    await asyncio.sleep(0.05)
+"""
+    with DelegatedWorkInference(
+        _HAND_OFF,
+        "The app is delegated.",
+        "I read the delivered result.",
+        tasks={"build-tracker": waits + _DELIVER},
+    ) as inference:
+        inference.answer_when(
+            "Tracker child completed its code", "The tracker is ready."
+        )
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
             personal_id = await personal_context_id(host)
-            await post_directed_message(host, personal_id, "Build me a tracker app.")
-            workspace_id = await _workspace_id(host, personal_id)
-            personal = await wait_for_context_state(
-                state,
+            request_id = await post_directed_message(
+                host, personal_id, "Build me a tracker app."
+            )
+            opened = await wait_for_context_state(
+                server,
                 context_id=personal_id,
-                predicate=lambda current: inference.unserved_turns == 0
-                and len(current.runs) == 2
-                and current.runs[-1].phase in _ENDED,
-                what="Personal woken by the workspace's delivered result",
+                predicate=lambda state: bool(state.runs)
+                and state.runs[-1].phase
+                in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+                what="Personal's initial inference to finish before the delegated result arrives",
+            )
+            assert opened.runs[-1].phase is RunPhase.SUCCEEDED
+            (opening_code,) = opened.code_runs.settled
+            assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
+                opening_code.traceback
+            )
+            assert any(
+                note.text == "The app is delegated." for note in opened.code_runs.notes
+            )
+            release.touch()
+            personal = await wait_for_context_state(
+                server,
+                context_id=personal_id,
+                predicate=lambda state: any(
+                    note.text == "I read the delivered result."
+                    for note in state.code_runs.notes
+                )
+                and bool(state.delegations and state.delegations[0].outcome),
+                what="Personal's inference that reads the delivered result",
+            )
+            (workspace_id,) = (
+                str(entry.intent.context_id)
+                for entry in server.services.runtime.state.contexts.entries
+                if entry.intent.parent_context_id == ContextId(personal_id)
             )
             workspace = await wait_for_context_state(
-                state,
+                server,
                 context_id=workspace_id,
-                predicate=lambda current: current.runs[-1].phase is RunPhase.WAITING,
-                what="the workspace waiting after its delivery",
+                predicate=lambda state: bool(state.results.versions)
+                and not state.code_runs.pending
+                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                what="the workspace to have delivered the file and gone idle",
             )
-
-    assert run_outcome(workspace).status is RunOutcomeStatus.PENDING
-    (notice,) = personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
-    delivered = ContextResultDelivered.model_validate(notice.payload)
-    assert str(delivered.context_id) == workspace_id
-    assert [item.name for item in delivered.files] == ["tracker.html"]
-    assert personal.runs[-1].invocation.wake_message_id == notice.message_id
-    assert any(
-        item.phase is RunInboxDeliveryPhase.CONSUMED
-        for item in personal.inbox.deliveries_of_message(notice.message_id)
-    )
-    assert personal.runs[-1].phase is RunPhase.SUCCEEDED
-    assert _outcome_readiness(personal) == []
+            assert workspace.record.lifecycle is ContextLifecycle.OPEN
+            assert [version.ref.name for version in workspace.results.versions] == [
+                "tracker.html"
+            ]
+            (notice,) = personal.inbox.frames_named(DELEGATION_SETTLED)
+            delivered = DelegationSettled.model_validate(notice.payload)
+            assert str(delivered.receiver_context_id) == workspace_id
+            assert any(
+                item.phase is RunInboxDeliveryPhase.CONSUMED
+                for item in personal.inbox.deliveries_of_message(notice.message_id)
+            )
+            assert personal.runs[-1].invocation.wake_message_id == notice.message_id
+            assert personal.runs[-1].phase is RunPhase.SUCCEEDED
+            assert len(personal.runs) == 2
+            assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
+            (receipt,) = (
+                message
+                for message in personal.communication.messages
+                if str(message.reply_to) == request_id and message.code_run_id is None
+            )
+            assert isinstance(receipt.content, TextMessageContent)
+            assert receipt.content.text == "Tracker app"
+            assert [item.name for item in receipt.attachments] == ["tracker.html"]

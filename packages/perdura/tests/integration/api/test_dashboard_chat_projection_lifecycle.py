@@ -7,14 +7,14 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_store_completion
+from helpers.context_completion import run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     configure_local_provider,
-    execute_python_turn,
 )
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
@@ -24,7 +24,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextId,
     IdempotencyKey,
 )
 from pydantic import BaseModel, ConfigDict
@@ -37,20 +36,12 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.anyio
 
-_PREPARE_REVIEW = execute_python_turn(
-    "Wait so Chat can observe a later message.",
-    """await suspend()""",
-)
+_PREPARE_REVIEW = "Wait so Chat can observe a later message."
+_PARK_AFTER_MESSAGE = "Acknowledge the new Chat message."
+_FINISH = code_tool_turn("Finish after the recorded wait.", '"Completed"')
 
-_PARK_AFTER_MESSAGE = execute_python_turn(
-    "Acknowledge the new Chat message.",
-    """await suspend()""",
-)
-
-# How long the model call that answers the Chat message is held open. Its execution
-# has an active Step for that whole decision, so the browser can observe its
-# canonical running phase before it stops waiting; a Step does not wait, so the window
-# is the model's, not the Step's.
+# Hold both model calls long enough for the browser to observe each active
+# Inference before the code or plain text response concludes it.
 _WORKING_WINDOW_SECONDS = 2.0
 
 
@@ -58,14 +49,17 @@ class _SlowAnswerInferenceServer(QueuedInferenceServer):
     """Hold the model call that answers the Chat message open for a while."""
 
     def __init__(
-        self, responses: tuple[ScriptedTurn, ...], *, hold_response: ScriptedTurn
+        self,
+        responses: tuple[ScriptedTurn, ...],
+        *,
+        hold_responses: tuple[ScriptedTurn, ...],
     ) -> None:
         super().__init__(responses)
-        self._hold_response = hold_response
+        self._hold_responses = hold_responses
 
     def _select_response(self) -> ScriptedTurn:
         response = super()._select_response()
-        if response is self._hold_response:
+        if any(response is held for held in self._hold_responses):
             time.sleep(_WORKING_WINDOW_SECONDS)
         return response
 
@@ -118,17 +112,17 @@ async def test_context_chat_clears_working_across_executions_without_reload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The exact receiver retains chat through execution, wait and settlement."""
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with _SlowAnswerInferenceServer(
         (
             "Setup verification succeeded.",
             _PREPARE_REVIEW,
             _PARK_AFTER_MESSAGE,
-            execute_python_turn(
-                "Finish after the recorded wait.", 'return "Completed"'
-            ),
+            _FINISH,
+            "Completed.",
         ),
-        hold_response=_PARK_AFTER_MESSAGE,
+        hold_responses=(_PARK_AFTER_MESSAGE, _FINISH),
     ) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         app = create_test_http_app(store_root)
@@ -190,7 +184,10 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                         state,
                         context_id=str(started.context_id),
                         predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.WAITING,
+                        and any(
+                            note.text == _PREPARE_REVIEW
+                            for note in snapshot.code_runs.notes
+                        ),
                         what="the initial Context execution waiting for Chat input",
                     )
                     initial_execution_id = str(parked.runs[-1].invocation.run_id)
@@ -200,13 +197,6 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                     context_id=str(started.context_id),
                     run_id=initial_execution_id,
                 )
-                async with Client.connect(base_url, token=http_app_token(app)) as sdk:
-                    completion = await wait_for_store_completion(
-                        store_root, ContextId(started.context_id)
-                    )
-                    assert isinstance(completion, Success), completion
-                    assert completion.unwrap().status.value == "returned"
-                    assert completion.unwrap().output == "Completed"
                 finished = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
@@ -215,20 +205,23 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                     what="three independent Chat executions with a returned Context goal",
                 )
                 assert tuple(run.phase for run in finished.runs) == (
-                    RunPhase.WAITING,
-                    RunPhase.WAITING,
+                    RunPhase.SUCCEEDED,
+                    RunPhase.SUCCEEDED,
                     RunPhase.SUCCEEDED,
                 )
                 assert len({run.invocation.run_id for run in finished.runs}) == 3
+                completion = run_outcome(finished)
+                assert completion.status.value == "returned"
+                assert completion.output == "Completed"
 
     assert inference.exhausted_requests == 0
     assert observation.chat_open
     assert observation.no_reload
-    assert observation.phases == (
-        RunPhase.RUNNING,
-        RunPhase.WAITING,
-        RunPhase.SUCCEEDED,
-    )
+    assert len(observation.phases) == 4
+    assert observation.phases[0] in {RunPhase.QUEUED, RunPhase.RUNNING}
+    assert observation.phases[1] is RunPhase.SUCCEEDED
+    assert observation.phases[2] in {RunPhase.QUEUED, RunPhase.RUNNING}
+    assert observation.phases[3] is RunPhase.SUCCEEDED
     assert observation.body_url_preserved
     assert observation.exact_inference_open
     assert observation.draft_retained
