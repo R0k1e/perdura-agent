@@ -11,7 +11,6 @@ from perdura.abi.execution.context import (
     FilesystemSourcePort,
     FilesystemTargetPort,
     StepKernelCtx,
-    originating_run,
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.host_egress import http_destination
@@ -44,7 +43,7 @@ class AcquisitionOwner(BaseModel):
 
     instance_id: InstanceId
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operation_id: OperationId
 
     @classmethod
@@ -52,7 +51,7 @@ class AcquisitionOwner(BaseModel):
         return cls(
             instance_id=ctx.instance_id,
             context_id=ctx.context_id,
-            run_id=originating_run(ctx),
+            run_id=ctx.run_id,
             operation_id=ctx.operation_id,
         )
 

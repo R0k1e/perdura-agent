@@ -22,8 +22,10 @@ from helpers.queued_inference import (
 )
 from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
-from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.permission import McpServerPermissionObject
+from perdura.abi.plugin.permission import (
+    NetworkEndpointPermissionObject,
+    NetworkNamespace,
+)
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
@@ -205,11 +207,11 @@ async def test_a_download_runs_on_after_its_code_is_cancelled(
 async def test_a_download_runs_on_after_its_process_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ledger = McpServerPermissionObject(
+    elsewhere = NetworkEndpointPermissionObject(
         instance_id=LOCAL_INSTANCE_ID,
-        owner=IMProfileOwner.instance(),
-        name="ledger",
-        endpoint_identity="ledger-endpoint",
+        namespace=NetworkNamespace.TASK,
+        host="unrelated.example",
+        port=443,
     )
     with StreamingOrigin() as origin:
         async with _conversation(tmp_path, monkeypatch) as conversation:
@@ -219,12 +221,12 @@ async def test_a_download_runs_on_after_its_process_is_replaced(
             )
             started = await conversation.settled(1)
             assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
-            # Taking an unrelated permission away closes the idle process.
+            # Blocking an unrelated endpoint closes the idle process.
             await set_rules(
                 conversation.host,
                 conversation.context_id,
-                {ledger: "none"},
-                key="block-the-ledger",
+                {elsewhere: "none"},
+                key="block-elsewhere",
             )
             await conversation.ask("look-again", "import os\nos.getpid() == first_pid")
             replaced = await conversation.settled(2)

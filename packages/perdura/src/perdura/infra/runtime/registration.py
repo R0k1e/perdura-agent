@@ -15,6 +15,7 @@ from perdura.abi.plugin.host_ports import (
     EffectPreparation,
     KernelOperationRegistration,
     PluginKernelOpContextScope,
+    PluginKernelOpProcessScope,
     PluginKernelOpRegistrar,
     PluginKernelOpRunScope,
     PluginKernelOpRuntimeOwner,
@@ -294,6 +295,13 @@ class RuntimeDriverRegistry:
             for registrar in self._registrars()
             if isinstance(registrar, PluginKernelOpContextScope)
         )
+
+    async def release_process(self, context_id: ContextId) -> None:
+        """Release what the resident process of the Context's code held."""
+
+        for registrar in self._registrars():
+            if isinstance(registrar, PluginKernelOpProcessScope):
+                await registrar.release_process(context_id)
 
     def _run_scoped_registrars(self) -> tuple[PluginKernelOpRunScope, ...]:
         return tuple(

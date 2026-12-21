@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 6dfcc9928043731b2404e0c10c238e2806ab4c452e1e8b40a2d93cbaeac40418
+# Public OpenAPI SHA256: cad1db8daf67257481d901bcea00e4ad334ef67d9326b90b223cfc41379988e2
 from __future__ import annotations
 
 import re

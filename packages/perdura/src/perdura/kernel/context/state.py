@@ -189,6 +189,24 @@ class ContextState(BaseModel):
     def run_position(self, run_id: RunId) -> int | None:
         return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
 
+    def inbox_id(self, input_message_id: MessageId) -> MessageId:
+        """The Inbox key of the input a Run answers.
+
+        A message from another Agent's store keeps the id it has there as the
+        input; its frame and deliveries have the id it was received under.
+        """
+
+        if self.inbox.has_frame(input_message_id):
+            return input_message_id
+        return next(
+            (
+                item.message_id
+                for item in reversed(self.conversation_inputs)
+                if item.source_message_id == input_message_id
+            ),
+            input_message_id,
+        )
+
     def is_opening_input(self, message_id: MessageId) -> bool:
         """Whether this message opened the Context: its first Run's input.
 

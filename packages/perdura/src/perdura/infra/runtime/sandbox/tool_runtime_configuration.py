@@ -228,7 +228,7 @@ async def open_one_shot_shell_process(
     workdir: Path,
     shared_dir: Path | None,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: RunId | None,
     process_boundary: ResolvedProcessBoundary,
     sandbox_profile: SandboxProfile,
     filesystem_plan: ExecutionFilesystemPlan,
@@ -244,6 +244,8 @@ async def open_one_shot_shell_process(
     http_egress: bool = False,
 ) -> ManagedOneShotShellProcess:
     """Start one exact command in the Task boundary, without a live bash session."""
+    if run_id is None:
+        raise PermissionError("This operation requires an originating Run")
     runtime_identity = _shell_resource_owner(context_id, run_id)
     await run_sync(launch_directory.require_current)
     if sandbox_profile != filesystem_plan.profile:
@@ -348,7 +350,7 @@ async def open_external_shell_process(
     workdir: Path,
     cwd: Path,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: RunId | None,
     process_boundary: ResolvedProcessBoundary,
     sandbox_profile: SandboxProfile,
     filesystem_plan: ExecutionFilesystemPlan,

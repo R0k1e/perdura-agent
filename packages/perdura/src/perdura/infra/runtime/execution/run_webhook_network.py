@@ -36,10 +36,10 @@ class RunWebhookNetworkAdmission:
     async def admit_held(self, public_base_url: str, *, reason: str) -> None:
         self.coordinator.require_held()
         invocation = self.activation.run.invocation
-        if (self.caller.context_id, self.caller.run_id) != (
-            invocation.context_id,
-            invocation.run_id,
-        ):
+        if self.caller.run_id is None or (
+            self.caller.context_id,
+            self.caller.run_id,
+        ) != (invocation.context_id, invocation.run_id):
             raise PermissionError("Webhook admission belongs to another Run")
         state = await self.access.snapshot(self.caller)
         run = state.run(self.caller.run_id)

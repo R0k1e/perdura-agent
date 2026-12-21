@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-show"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member lets native code show files and images to the model."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "9b79fd4aa7b9f6c79d7231459f529944fc1365c5" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "What native code shows reaches the model once, as the content shown, when its code ends or within its wait."
+acceptance = ["An image shown by code is in the next request of the model as an image, also after a Host restart, and is not sent twice."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "show is a tool of native code like the others."
+acceptance = ["The catalog, me.tools and man name show, and the list of absent tools no longer does."]
+
+[change.contract.autonomy]
+allowed = ["Collect shown files per CodeRun and deliver them with its result"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each gap through a real Host first, then fix it in the module that owns it and remove its line from the list of absent tools."
