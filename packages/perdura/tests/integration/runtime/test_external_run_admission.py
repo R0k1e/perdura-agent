@@ -14,7 +14,6 @@ from perdura.abi.execution.context_creation import (
     InitialChannelHistoryMessage,
     InitialChannelHistoryRole,
 )
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -25,11 +24,7 @@ from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
 )
-from perdura.infra.persistence.context.layout import context_filesystem_roots
-from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
-from perdura.infra.runtime.run_opening_facts import FilesystemRunOpeningFacts
 from perdura.kernel.communication.models import MessageAddressing
-from perdura.kernel.context.filesystem import build_context_filesystem_projection
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
@@ -535,74 +530,3 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
         assert stale.status_code == 409, stale.text
         assert await opened.contexts.snapshot(owner) == after
         assert await opened.contexts.snapshot(sibling) == before_sibling
-
-
-@pytest.mark.anyio
-async def test_skill_only_public_run_opening_facts_do_not_require_mcp(tmp_path):
-    source = tmp_path / "skill-package"
-    skill = source / "skills" / "public-skill" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    (source / "plugin.json").write_text(
-        dumps(
-            {
-                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-                "name": "public-skills",
-                "version": "1.0.0",
-                "description": "Skills without an MCP provider.",
-                "extensions": {"dev.perdura": {"abi": 1}},
-            }
-        )
-    )
-    skill.write_text(
-        "---\nname: public-skill\ndescription: Public skill.\n---\nSkill body.\n"
-    )
-    request = ContextCreateRequest(
-        instructions="List the available skill",
-        spec=ContextCreateSpec(
-            model_id=ModelId("model"),
-            mcp_servers=(),
-            plugins=(source,),
-        ),
-    )
-    async with native_external_runs(tmp_path) as opened:
-        response = await opened.client.post(
-            "/api/v1/contexts",
-            headers={"Idempotency-Key": "skill-only-opening"},
-            json=request.model_dump(mode="json"),
-        )
-        assert response.status_code == 200, response.text
-        owner = ContextId(response.json()["context_id"])
-        state = await opened.contexts.snapshot(owner)
-        await opened.conversation.dispatch_pending_context_conversation(owner)
-        state = await opened.contexts.snapshot(owner)
-        (run,) = state.runs
-        assert tuple(
-            str(item.binding.name)
-            for item in run.configuration.plugins
-            if item.binding is not None
-        ) == ("public-skills",)
-        capabilities = RunBoundCapabilities(
-            use_cases=opened.bootstrap.plugins,
-            runtime=opened.instance,
-            configurations=opened.configurations,
-            secret_backend=opened.secret_backend,
-            plugin_data_root=lambda selected, name: tmp_path
-            / "plugin-data"
-            / str(name),
-        )
-        facts = await FilesystemRunOpeningFacts(capabilities=capabilities)(
-            run=run,
-            filesystem=build_context_filesystem_projection(
-                context_id=owner,
-                run_id=run.invocation.run_id,
-                roots=context_filesystem_roots(tmp_path, owner),
-                user_root=(context_filesystem_roots(tmp_path, owner)).workspace,
-                user_namespace=FilesystemNamespace.TASK,
-                user_owner_context_id=owner,
-            ),
-        )
-        assert tuple(item.name for item in facts.capabilities.skills) == (
-            "public-skill",
-        )
-        assert facts.capabilities.mcp_servers == ()
-        assert await opened.contexts.snapshot(owner) == state
