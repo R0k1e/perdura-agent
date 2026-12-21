@@ -60,9 +60,17 @@ def _first_version(
     if name in _SETTLED_SYSCALLS:
         return {**payload, "spawn_notice": None}
     if name == "event.subscription_registered":
+        # A registration from a Step had no CodeRun goal binding.
         subscription = payload["subscription"]
         assert isinstance(subscription, dict)
-        return {**payload, "subscription": _with_action(subscription, actions)}
+        return {
+            **{
+                key: value
+                for key, value in payload.items()
+                if key != "code_goal_revision"
+            },
+            "subscription": _with_action(subscription, actions),
+        }
     if name == "event.fired":
         source = payload["source"]
         assert isinstance(source, dict)
@@ -82,7 +90,11 @@ def _first_record(
         subscription = record["subscription"]
         assert isinstance(subscription, dict)
         return {
-            **{key: value for key, value in record.items() if key != "hold"},
+            **{
+                key: value
+                for key, value in record.items()
+                if key not in {"hold", "code_goal_revision"}
+            },
             "subscription": _with_action(subscription, actions),
             "pending_spawn_fire_id": None,
             "pending_spawn_fired_at": None,
