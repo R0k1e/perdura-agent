@@ -169,6 +169,8 @@ class PreparedCrossContextChannelSend(BaseModel):
     target_context_id: ContextId
     targets: tuple[DirectDeliveryTarget, ...]
     members: tuple[EndpointId, ...]
+    requirements: tuple[PermissionRequirement, ...]
+    ownership: tuple[PermissionRequirement, ...]
 
 
 @dataclass(frozen=True)

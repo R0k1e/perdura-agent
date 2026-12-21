@@ -200,6 +200,7 @@ from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.prepared_communication_targets import (
     RequesterApprovalTargets,
     StepChannelTargetAuthority,
+    channel_owner_context,
     channel_target_requirements,
     context_secret_revisions,
 )
@@ -272,6 +273,7 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
+    caller_endpoint,
     calling_code,
     operation_source,
     validate_live_operation_permission_origin,
@@ -304,6 +306,11 @@ from perdura.kernel.operation.records import (
     project_operation_result,
 )
 from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.runtime_projection import (
+    code_call_security,
+    flags_for_a_child,
+    instance_flags,
+)
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
@@ -993,20 +1000,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if operation is not ChannelOperation.SEND:
                 return None, None
             self._require_recorded_user_reply(state, arguments)
-            if self.origin_run_id is None:
-                # Code speaks only on the Channels its own Context is a member of.
-                return None, None
             intent = ChannelSendIntent.model_validate(arguments)
-            owners = {
-                item.source_context_id
-                for item in state.conversation_inputs
-                if item.channel_id == intent.channel_id
-                and item.source_context_id != self.context_id
-            }
-            if len(owners) > 1:
-                raise ValueError("A referenced Channel requires one canonical owner")
+            if not state.communication.is_member(
+                intent.channel_id, caller_endpoint(state, self.caller)
+            ):
+                raise ContextAccessDenied(
+                    "Context sender is not a member of its Channel"
+                )
             # A reply on a Channel another Context owns is a message to it.
-            owner = next(iter(owners)) if owners else None
+            owner = channel_owner_context(state, intent.channel_id)
+            if owner == self.context_id:
+                return None, None
             return owner, owner
 
         async def prepare_held(
@@ -1045,6 +1049,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                         target_context_id=owner,
                         targets=targets,
                         members=members,
+                        requirements=requirements,
+                        ownership=ownership,
                     ),
                     _execute=self._execute_cross_context_channel_send,
                     requirements=requirements,
@@ -1058,9 +1064,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             cross_context,
         ) = await deliver_to_workspace(
             self.coordinator.hold,
-            None
-            if self.origin_run_id is None
-            else self.services.context_messages.workspace_sender(self.caller),
+            self.services.context_messages.workspace_sender(self.caller),
             admit,
             prepare_held,
         )
@@ -1099,12 +1103,35 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         async def send_held(
             _admitted: None, _restored: ContextState | None
         ) -> JsonObject | None:
+            state = await self._validate_source()
+            await self._require_permissions_held(
+                prepared.requirements,
+                reason="Execute the exact prepared Channel effect",
+                ownership=prepared.ownership,
+            )
+            await self._communication().require_delivery_accounts(ctx, prepared.targets)
+            if self.sources is not None:
+                await self.sources.confirm_held()
+            native_request_flags = None
+            if self.origin_run_id is None:
+                configurations = self.services.configurations
+                if configurations is None:
+                    raise RuntimeError(
+                        "CodeRun Channel send requires its current configuration"
+                    )
+                policy = await configurations.runtime_file_policy(state)
+                native_request_flags = flags_for_a_child(
+                    code_call_security(state, self._source(state)),
+                    instance=instance_flags(policy),
+                )
             return await self.services.context_messages.send_channel(
                 self.caller,
                 prepared.intent,
                 expected_owner=prepared.target_context_id,
                 delivery_targets=prepared.targets,
                 expected_members=prepared.members,
+                source_files=self.services.submission_files,
+                native_request_flags=native_request_flags,
             )
 
         result = await deliver_to_workspace(
