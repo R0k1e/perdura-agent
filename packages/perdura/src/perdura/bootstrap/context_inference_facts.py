@@ -66,7 +66,13 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt_instruction_entries import (
+    instruction_changes_body,
+    render_instruction_entries,
+    skill_instruction_entry,
+)
 from perdura.kernel.execution.inference_prompt import InferenceFacts
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.run.runtime_projection import (
     instance_flags,
@@ -240,6 +246,26 @@ class ContextInferenceFacts:
             ),
         )
 
+    def skill_update(
+        self,
+        inference: InferenceExecution,
+        previous: tuple[ExecutionSkillPin, ...],
+        current: tuple[ExecutionSkillPin, ...],
+    ) -> str:
+        """Render the exact changes from a committed CodeRun's Skill pins."""
+
+        def body(pins: tuple[ExecutionSkillPin, ...]) -> str:
+            return render_instruction_entries(
+                tuple(
+                    skill_instruction_entry(name=item.name, content=item.content)
+                    for item in self.runtime.capabilities.skills_for_configuration(
+                        configuration=inference.configuration, pins=pins
+                    )
+                )
+            )
+
+        return instruction_changes_body(body(previous), body(current))
+
     async def _plane(
         self,
         state: ContextState,
@@ -295,7 +321,7 @@ class ContextInferenceFacts:
             ),
             skills=self.runtime.capabilities.skills_for_configuration(
                 configuration=inference.configuration,
-                pins=inference.admission.execution_skills,
+                pins=inference.admission.effective_skills,
                 tool_docs=tool_docs,
             ),
             timezone_policy=TimezonePolicy(

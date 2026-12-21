@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -48,6 +49,7 @@ from perdura.kernel.execution.inference_prompt import (
     render_inference_prompt,
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunRecord
@@ -179,6 +181,13 @@ class GatherInferenceFacts(Protocol):
         now: OccurredAt,
     ) -> InferenceFacts: ...
 
+    def skill_update(
+        self,
+        inference: InferenceExecution,
+        previous: tuple[ExecutionSkillPin, ...],
+        current: tuple[ExecutionSkillPin, ...],
+    ) -> str: ...
+
 
 # Characters per token when a request's size is judged before it is sent.
 _CHARS_PER_TOKEN = 3
@@ -256,6 +265,7 @@ class ContextCodeInferenceExecutor:
             secret_values=self.secret_values,
             retry=configured.retry,
             state_access=self.state_access,
+            skill_update=partial(self.facts.skill_update, execution),
         )
         maintenance = admission.maintenance
         continued = continued_inference(state, origin.input_message_id)
@@ -289,9 +299,13 @@ class ContextCodeInferenceExecutor:
             else ()
         )
         now = self.clock()
+        initial = InferenceExecution(
+            admission.model_copy(update={"current_execution_skills": None}),
+            configuration,
+        )
         rendered = render_inference_prompt(
             state,
-            execution,
+            initial,
             origin,
             conversation_anchor=anchor,
             maintenance=maintenance,
@@ -301,7 +315,7 @@ class ContextCodeInferenceExecutor:
             changed_sources=await self.changed_sources(state) if maintenance else (),
             facts=await self.facts(
                 state,
-                execution,
+                initial,
                 # A continued inference still works on the input it began with.
                 origin.input_message_id
                 if continued is None
@@ -342,6 +356,7 @@ class ContextCodeInferenceExecutor:
             budget_chars=_budget_chars(configured, model_id),
             progress_limit=self.execution.max_steps_without_progress,
             continues=continued is not None,
+            skill_pins=admission.execution_skills,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

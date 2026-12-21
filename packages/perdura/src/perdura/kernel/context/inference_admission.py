@@ -1,5 +1,6 @@
 """The native Inference request authority admitted with its input."""
 
+from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
@@ -7,6 +8,8 @@ from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettlement,
     ContextInferenceOrigin,
     InferenceAdmission,
     InferenceLifecycle,
@@ -76,8 +79,67 @@ def native_admission_fact(
     original = invocation
     if invocation.recovery_of is not None:
         original = state.original_invocation(state.run(invocation.recovery_of))
-    if original.input_message_id is None or invocation.input_message_id is None:
+    previous = None
+    if (
+        invocation.input_message_id == state.record.control_message_id
+        and state.record.control_action
+        in {ContextControlAction.RESUME, ContextControlAction.RETRY}
+        and state.record.control_execution_id is not None
+    ):
+        previous = state.code_runs.admission_for_legacy_run(
+            state.record.control_execution_id
+        )
+        expected = (
+            InferencePhase.PAUSED
+            if state.record.control_action is ContextControlAction.RESUME
+            else InferencePhase.FAILED
+        )
+        if previous is not None:
+            if previous.lifecycle is None or previous.lifecycle.phase is not expected:
+                raise ContextCommandRefused(
+                    "Inference continuation requires its exact terminal predecessor"
+                )
+        else:
+            retained = state.run(state.record.control_execution_id)
+            if retained.phase.value != expected.value:
+                raise ContextCommandRefused(
+                    "Retained execution continuation requires its exact terminal predecessor"
+                )
+            original = state.original_invocation(retained)
+    input_id = (
+        original.input_message_id
+        if previous is None
+        else previous.origin.input_message_id
+    )
+    communication = (
+        original.communication_origin
+        if previous is None
+        else previous.communication_origin
+    )
+    if input_id is None or invocation.input_message_id is None:
         raise ContextCommandRefused("Inference admission requires its actual input")
+    answers = (
+        CodeRunSettlement.model_validate(
+            state.inbox.frame(input_id).payload
+        ).unread_answers
+        if state.inbox.has_frame(input_id)
+        and state.inbox.frame(input_id).meta.name == CODE_RUN_SETTLED
+        else ()
+    )
+
+    additional_input_ids = tuple(
+        dict.fromkeys(
+            (
+                *additional_input_ids,
+                *(
+                    answer
+                    for answer in answers
+                    if (entry := state.conversation_input(answer)) is not None
+                    and entry.unowned
+                ),
+            )
+        )
+    )
     return Message(
         meta=MessageMeta(
             id=message_id, name=INFERENCE_ADMITTED, at=occurred_at, source=source
@@ -88,13 +150,16 @@ def native_admission_fact(
                 origin=ContextInferenceOrigin(
                     run_id=invocation.run_id,
                     operation_id=invocation.operation_id,
-                    input_message_id=original.input_message_id,
+                    input_message_id=input_id,
                 ),
                 admission_message_id=message_id,
                 admitted_at=occurred_at,
                 request_message_id=invocation.input_message_id,
+                continued_from=None
+                if previous is None
+                else previous.origin.operation_id,
                 additional_input_ids=additional_input_ids,
-                communication_origin=original.communication_origin,
+                communication_origin=communication,
                 model_id=model_id,
                 configuration_ref=configuration_ref(configuration),
                 request_flags=explicit_run_security(configuration),
@@ -280,6 +345,8 @@ def _reduce(state: ContextState, message: Message) -> ContextState:
         admission.context_id != state.record.context_id
         or admission.admission_message_id != message.meta.id
         or admission.admitted_at != message.meta.at
+        or admission.lifecycle is not None
+        or admission.current_execution_skills is not None
     ):
         raise ValueError("Inference admission belongs to its exact Context and Message")
     return project_inference_admission(
@@ -330,7 +397,33 @@ def project_inference_admission(
             for entry in state.conversation_inputs
             if entry.message_id in input_ids
         )
-        if any(entry.claimed for entry in selected) or any(
+        predecessors: set[str] = set()
+        continued_from = admission.continued_from
+        while continued_from is not None:
+            prior = code.inference_admission(continued_from)
+            if (
+                prior is None
+                or prior.lifecycle is None
+                or prior.lifecycle.phase
+                not in {InferencePhase.PAUSED, InferencePhase.FAILED}
+                or prior.origin.input_message_id != admission.origin.input_message_id
+                or str(continued_from) in predecessors
+            ):
+                raise ContextCommandRefused(
+                    "Inference continuation must preserve its terminal input"
+                )
+            predecessors.add(str(continued_from))
+            continued_from = prior.continued_from
+        if any(
+            entry.claimed
+            and not (
+                entry.message_id == input_id
+                and entry.claimed_by is not None
+                and entry.claimed_by.kind is InputClaimKind.INFERENCE
+                and entry.claimed_by.consumer_id in predecessors
+            )
+            for entry in selected
+        ) or any(
             state.conversation_input(extra) is None
             for extra in admission.additional_input_ids
         ):
@@ -346,7 +439,7 @@ def project_inference_admission(
                 update={
                     "conversation_inputs": tuple(
                         entry.model_copy(update={"claimed_by": claim})
-                        if entry.message_id in input_ids
+                        if entry.message_id in input_ids and not entry.claimed
                         else entry
                         for entry in state.conversation_inputs
                     )

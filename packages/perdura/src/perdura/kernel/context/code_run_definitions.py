@@ -1313,8 +1313,16 @@ def _settlement_fact(
         # An answer to a call's approval was for that call alone.
         and operation.authorization is None
     }
+    admission = (
+        state.code_runs.inference_admission(submission.inference_origin.operation_id)
+        if submission is not None and submission.inference_origin is not None
+        else None
+    )
     fact = data.settlement.model_copy(
         update={
+            "inference_skill_pins": None
+            if admission is None
+            else admission.current_execution_skills,
             "conversation_reply_to": anchor,
             "claimed_message_id": None
             if submission is None

@@ -165,6 +165,9 @@ class InferenceAdmission(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     request_message_id: MessageId
+    continued_from: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     additional_input_ids: tuple[MessageId, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
@@ -187,6 +190,19 @@ class InferenceAdmission(BaseModel):
     lifecycle: InferenceLifecycle | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Skill changes are derived from exact committed facts, not a mutation
+    # of the initial pins in the admission. Empty means they were removed.
+    current_execution_skills: tuple[ExecutionSkillPin, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def effective_skills(self) -> tuple[ExecutionSkillPin, ...]:
+        return (
+            self.execution_skills
+            if self.current_execution_skills is None
+            else self.current_execution_skills
+        )
 
 
 @dataclass(frozen=True)
@@ -450,6 +466,9 @@ class CodeRunSettlement(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim: CodeRunClaim
+    inference_skill_pins: tuple[ExecutionSkillPin, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     outcome: CodeRunOutcome
     detail: str = ""
     result: PythonValueRef | HandleResultRef | None = None
@@ -732,6 +751,26 @@ class CodeRunState(BaseModel):
                     if item.origin.operation_id == inference_id
                     else item
                     for item in self.admissions
+                )
+            }
+        )
+
+    def with_inference_skills(
+        self, inference_id: OperationId, pins: tuple[ExecutionSkillPin, ...]
+    ) -> CodeRunState:
+        if (
+            not self.admissions
+            or self.admissions[-1].origin.operation_id != inference_id
+        ):
+            raise ValueError(
+                "Skill mutation requires the latest exact Inference admission"
+            )
+        current = self.admissions[-1]
+        return self.model_copy(
+            update={
+                "admissions": (
+                    *self.admissions[:-1],
+                    current.model_copy(update={"current_execution_skills": pins}),
                 )
             }
         )

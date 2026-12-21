@@ -190,6 +190,8 @@ from perdura.kernel.context.skill.commands import (
     RUN_SKILL_ACTIVATED,
     ActivateRunSkill,
     SkillAvailability,
+    inference_skill_command_definitions,
+    inference_skill_message_definitions,
     skill_command_definitions,
     skill_message_definitions,
 )
@@ -358,7 +360,7 @@ def _authorize_run(data: BaseModel, state: BaseModel) -> bool:
 
 def _continued_skills(context: ContextState) -> tuple[InitialRunSkill, ...]:
     if context.code_runs.admissions:
-        pins = context.code_runs.admissions[-1].execution_skills
+        pins = context.code_runs.admissions[-1].effective_skills
     elif context.runs:
         pins = context.runs[-1].execution_skills
     else:
@@ -1107,6 +1109,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),
         *skill_message_definitions(),
+        *inference_skill_message_definitions(),
         *communication_message_definitions(
             reduce_context_communication, scope=MessageScope.CONTEXT
         ),
@@ -1216,6 +1219,7 @@ def context_command_definitions(
         ),
         *plugin_command_definitions(),
         *skill_commands,
+        *inference_skill_command_definitions(skill_is_effective=skill_is_effective),
         CommandDefinition(
             name=OPEN_CONTEXT,
             actor_scope=ActorScope.CONTEXT,

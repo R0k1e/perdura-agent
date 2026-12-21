@@ -573,6 +573,7 @@ class ContextRunLoop:
         self._code_ended = anyio.Event()
         self._code_residency_broken = False
         self._dispatching: MessageId | None = None
+        self._inference_dispatch: tuple[OperationId, anyio.CancelScope] | None = None
         self._refused_command: CommandId | None = None
         self._consecutive_refusals = 0
         self._stopping = False
@@ -1271,27 +1272,38 @@ class ContextRunLoop:
     ) -> None:
         admission = execution.admission
         try:
-            await execute(await self._with_carried_steps(state), execution)
-            current = await self._contexts.current(self.context_id)
-            active = current.code_runs.active_inference()
-            if (
-                active is not None
-                and active.origin.operation_id == admission.origin.operation_id
-            ):
-                raise ValueError(
-                    "Inference returned without settling its admitted execution"
-                )
-        except ProviderRequestStopped:
-            # The Host stop leaves the same immutable admission queued. The
-            # next Host resumes the already recorded model/tool loop.
-            logger.info(
-                "[context-execution] host stop left a queued inference context_id={} inference_id={}",
-                self.context_id,
-                admission.origin.operation_id,
-            )
-        except Exception as error:
-            await self._fail_inference(admission, error)
+            with anyio.CancelScope() as scope:
+                self._inference_dispatch = (admission.origin.operation_id, scope)
+                current = await self._contexts.current(self.context_id)
+                active = current.code_runs.active_inference()
+                if (
+                    active is None
+                    or active.origin.operation_id != admission.origin.operation_id
+                ):
+                    return
+                try:
+                    await execute(await self._with_carried_steps(state), execution)
+                    current = await self._contexts.current(self.context_id)
+                    active = current.code_runs.active_inference()
+                    if (
+                        active is not None
+                        and active.origin.operation_id == admission.origin.operation_id
+                    ):
+                        raise ValueError(
+                            "Inference returned without settling its admitted execution"
+                        )
+                except ProviderRequestStopped:
+                    # A Host stop leaves the same admission queued. User controls
+                    # have an actual terminal fact and cancel only this dispatch.
+                    logger.info(
+                        "[context-execution] host stop left a queued inference context_id={} inference_id={}",
+                        self.context_id,
+                        admission.origin.operation_id,
+                    )
+                except Exception as error:
+                    await self._fail_inference(admission, error)
         finally:
+            self._inference_dispatch = None
             self._dispatching = None
             self._wake()
 
@@ -1655,6 +1667,24 @@ class ContextRunLoop:
                 await self._cancel_now(run)
 
     async def _reconcile(self, state: ContextState) -> float | None:
+        active = state.code_runs.active_inference()
+        if self._inference_dispatch is not None:
+            dispatched, scope = self._inference_dispatch
+            if active is None or active.origin.operation_id != dispatched:
+                scope.cancel()
+        if (
+            active is not None
+            and active.goal_revision != state.code_runs.goal_revision.value
+        ):
+            # Retained metadata changes before atomic native control can leave a
+            # queued admission tied to the previous goal.
+            await self._terminate_inference(
+                active,
+                InferencePhase.CANCELLED,
+                anchor=active.admission_message_id,
+                occurred_at=self._clock(),
+            )
+            return None
         if await self._request_controlled(state):
             return None
         # A publishing executor may have written its generation before committing

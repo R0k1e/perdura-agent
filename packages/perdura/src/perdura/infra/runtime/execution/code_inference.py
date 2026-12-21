@@ -57,6 +57,7 @@ from perdura.kernel.execution.agent_provider_message import (
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.profile_config import RetryConfig
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
     ContextId,
@@ -178,6 +179,10 @@ class RegistryCodeInference:
     # the inference.
     state_access: CodeRunStateAccess | None = None
     max_turns: int = CODE_TOOL_MAX_TURNS
+    skill_update: (
+        Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
+        | None
+    ) = None
 
     async def complete(
         self,
@@ -194,6 +199,7 @@ class RegistryCodeInference:
         budget_chars: int | None = None,
         progress_limit: int = 5,
         continues: bool = False,
+        skill_pins: tuple[ExecutionSkillPin, ...] = (),
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         looping = self.state_access is not None
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
@@ -409,6 +415,12 @@ class RegistryCodeInference:
                     self.state_access, self.context_id, settlement
                 )
             )
+            skill_update = ""
+            if settlement is not None and settlement.inference_skill_pins is not None:
+                pins = settlement.inference_skill_pins
+                if pins != skill_pins and self.skill_update is not None:
+                    skill_update = self.skill_update(skill_pins, pins)
+                skill_pins = pins
             told = answer_messages(
                 completion,
                 render_code_tool_result(
@@ -417,6 +429,7 @@ class RegistryCodeInference:
                     collisions,
                     calls_not_run(completion),
                     shown,
+                    skill_update,
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)

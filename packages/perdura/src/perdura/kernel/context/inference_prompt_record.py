@@ -20,6 +20,8 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_admission import retained_inference_admission
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
@@ -116,6 +118,24 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         data, RecordInferencePrompt
     ):
         raise TypeError("Recording a request requires its Context")
+    request = data.request
+    if (
+        request.purpose is not InferencePromptPurpose.NAMING
+        and request.inference_id is not None
+    ):
+        admission = state.code_runs.inference_admission(request.inference_id)
+        if (
+            admission is None
+            or admission.lifecycle is None
+            or admission.lifecycle.phase is not InferencePhase.QUEUED
+            or admission.origin.run_id != request.run_id
+            or admission.model_id != request.model_id
+            or admission.maintenance
+            != (request.purpose is InferencePromptPurpose.MAINTENANCE)
+        ):
+            raise ContextCommandRefused(
+                "Model request must name the exact active Inference and admitted model"
+            )
     message = Message(
         meta=MessageMeta(
             id=data.message_id,

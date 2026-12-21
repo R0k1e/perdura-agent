@@ -131,8 +131,12 @@ class LocalContextMemoryAccess:
                     actual is None
                     or actual.context_id != context_id
                     or actual.permission_goal_epoch != run.permission_goal_epoch
-                    or actual.model_copy(update={"lifecycle": None})
-                    != run.inference.model_copy(update={"lifecycle": None})
+                    or actual.model_copy(
+                        update={"lifecycle": None, "current_execution_skills": None}
+                    )
+                    != run.inference.model_copy(
+                        update={"lifecycle": None, "current_execution_skills": None}
+                    )
                     or configuration_digest(run.configuration)
                     != actual.configuration_ref.sha256
                 ):

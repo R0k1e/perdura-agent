@@ -227,7 +227,9 @@ def _retained_admissions(
             admission.model_copy(
                 update={
                     "lifecycle": lifecycle,
-                    "execution_skills": current.execution_skills,
+                    "current_execution_skills": current.execution_skills
+                    if current.execution_skills != admission.execution_skills
+                    else None,
                     "interaction_mode": _interaction_mode(
                         connection, current.configuration_ref.sha256
                     ),

@@ -130,7 +130,8 @@ def context_input_wakes(
             state.operations if readiness_operations is None else readiness_operations
         )
         if restates_a_settlement(ready, frame.meta.caused_by, operations) and (
-            not state.runs or state.runs[-1].phase in _ENDED_EXECUTION_PHASES
+            state.code_runs.active_inference() is None
+            and (not state.runs or state.runs[-1].phase in _ENDED_EXECUTION_PHASES)
         ):
             return False
     if not definitions.has_presentation(name):
@@ -146,7 +147,10 @@ def context_input_wakes(
             message.data.origin is None
             or (
                 addressed_run_id is not None
-                and not state.run(addressed_run_id).step_ids
+                and (
+                    state.run_position(addressed_run_id) is None
+                    or not state.run(addressed_run_id).step_ids
+                )
             )
         )
     ):

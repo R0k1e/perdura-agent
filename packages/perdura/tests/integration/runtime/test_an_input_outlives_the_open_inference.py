@@ -18,9 +18,9 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -32,8 +32,10 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 
 
 def _idle(state: ContextState) -> bool:
-    return bool(state.runs) and all(
-        run.phase in SETTLED_RUN_PHASES for run in state.runs
+    return bool(state.code_runs.admissions) and all(
+        admission.lifecycle is not None
+        and admission.lifecycle.phase is not InferencePhase.QUEUED
+        for admission in state.code_runs.admissions
     )
 
 
@@ -115,12 +117,16 @@ async def test_a_delegated_result_is_answered_when_it_arrives_during_an_inferenc
 
             def result_answers(state: ContextState) -> int:
                 return sum(
-                    run.phase in SETTLED_RUN_PHASES
-                    and run.invocation.wake_message_id is not None
-                    and state.inbox.has_frame(run.invocation.wake_message_id)
-                    and state.inbox.frame(run.invocation.wake_message_id).meta.name
+                    admission.lifecycle is not None
+                    and admission.lifecycle.phase is not InferencePhase.QUEUED
+                    and state.inbox.has_frame(
+                        state.inbox_id(admission.request_message_id)
+                    )
+                    and state.inbox.frame(
+                        state.inbox_id(admission.request_message_id)
+                    ).meta.name
                     == DELEGATION_SETTLED
-                    for run in state.runs
+                    for admission in state.code_runs.admissions
                 )
 
             ended = await wait_for_context_state(

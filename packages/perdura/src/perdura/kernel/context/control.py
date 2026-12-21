@@ -12,6 +12,11 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_TERMINATED,
+    TERMINATE_INFERENCE,
+    InferenceTerminated,
+)
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.run_attention import (
     inference_needing_attention,
@@ -22,6 +27,10 @@ from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
+)
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_message_id,
 )
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import run_finally_failed
@@ -104,7 +113,35 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             return (_controlled(request, context, failed.origin.run_id),)
         return (_controlled(request, context, _retried_execution(context, current)),)
     if active is not None:
-        return (_controlled(request, context, active.origin.run_id),)
+        controlled = _controlled(request, context, active.origin.run_id)
+        if request.action in {ContextControlAction.PAUSE, ContextControlAction.CANCEL}:
+            phase = (
+                InferencePhase.PAUSED
+                if request.action is ContextControlAction.PAUSE
+                else InferencePhase.CANCELLED
+            )
+            # A later control must not supersede this terminal decision before
+            # the execution supervisor sees it.
+            command_id = derive_downstream_command_id(
+                request.message_id, TERMINATE_INFERENCE
+            )
+            return (
+                controlled,
+                Message(
+                    meta=MessageMeta(
+                        id=derive_message_id(command_id, 0),
+                        name=INFERENCE_TERMINATED,
+                        source=request.source,
+                        at=request.occurred_at,
+                    ),
+                    data=InferenceTerminated(
+                        context_id=context.record.context_id,
+                        inference_id=active.origin.operation_id,
+                        phase=phase,
+                    ),
+                ),
+            )
+        return (controlled,)
     if request.action is ContextControlAction.RESUME and current is None:
         previous_id = context.record.control_execution_id
         if previous_id is not None:
@@ -213,7 +250,7 @@ def context_control_commands() -> tuple[CommandDefinition, ...]:
             fingerprint_projector=default_fingerprint_projector(ControlContext),
             authorizer=_authorize,
             decision=_decide,
-            emitted_message_names=(CONTEXT_CONTROLLED,),
+            emitted_message_names=(CONTEXT_CONTROLLED, INFERENCE_TERMINATED),
         ),
     )
 

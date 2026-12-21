@@ -140,13 +140,15 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunSettlement,
-    InferenceAdmission,
     InferenceContextFull,
     InferencePhase,
 )
 from perdura.kernel.context.conversation_projection import awaited_message_id
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.inference_admission import InferenceTerminated
+from perdura.kernel.context.inference_admission import (
+    InferenceAdmitted,
+    InferenceTerminated,
+)
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
 from perdura.kernel.context.routing import InputRouted
@@ -208,8 +210,8 @@ def _message_run(message: Message) -> RunId | None:
     """The Inference this Message started, settled or moved."""
 
     payload = message.data
-    if isinstance(payload, InferenceAdmission):
-        return payload.origin.run_id
+    if isinstance(payload, InferenceAdmitted):
+        return payload.admission.origin.run_id
     if isinstance(payload, (RunStarted, StepExitRecorded)):
         return payload.run_id
     if isinstance(payload, RunChanged):
@@ -304,15 +306,17 @@ def _channel_delivery_updates(
             for delivery in state.inbox.deliveries_of_run(failed_run)
         )
     payload = message.data
-    if isinstance(payload, InferenceAdmission):
-        affected.add(payload.origin.input_message_id)
+    if isinstance(payload, InferenceAdmitted):
+        admission = payload.admission
+        affected.add(admission.origin.input_message_id)
         affected.update(
             _source_messages(
-                state, (payload.origin.input_message_id, *payload.additional_input_ids)
+                state,
+                (admission.origin.input_message_id, *admission.additional_input_ids),
             )
         )
-        if payload.communication_origin is not None:
-            affected.add(payload.communication_origin.message_id)
+        if admission.communication_origin is not None:
+            affected.add(admission.communication_origin.message_id)
     if isinstance(payload, InferenceTerminated):
         admission = state.code_runs.inference_admission(payload.inference_id)
         if admission is not None:
