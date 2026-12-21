@@ -94,11 +94,16 @@ def require_available_to_code(
 
     if name in absent_operations(registry):
         raise ContextAccessDenied(f"{name} is not available to code")
-    availability = registry.resolve_syscall_availability(name)
-    if availability is None:
+    availabilities = registry.syscall_availabilities(name)
+    if not availabilities:
         # Internal to ``me`` and Handles; its typed preparation decides.
         return
-    if not availability.allows(configuration.layer, caller=caller, arguments=arguments):
+    # Any callable that offers the operation to this Agent admits it; the
+    # Plugin that performs it checks its own callables again.
+    if not any(
+        availability.allows(configuration.layer, caller=caller, arguments=arguments)
+        for availability in availabilities
+    ):
         raise ContextAccessDenied(f"{name} is not available to this Agent and target")
 
 
