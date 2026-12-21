@@ -357,7 +357,12 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         ]
                         submission = before.code_runs.submission(record.code_run_id)
                         assert submission is not None
-                        assert submission.conversation_reply_to == incoming.message_id
+                        assert submission.inference_origin is not None
+                        assert (
+                            submission.inference_origin.input_message_id
+                            == incoming.message_id
+                        )
+                        assert submission.conversation_reply_to is None
                     assert source.read_text() == "unapproved external bytes"
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await transport.click(value)
