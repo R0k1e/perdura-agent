@@ -391,7 +391,9 @@ def _chat_output_limit_reply(
     )
 
 
-def _output_limit_event_stream(turn: OutputLimitTurn, *, request_count: int) -> bytes:
+def _output_limit_event_stream(
+    turn: OutputLimitTurn, *, request_count: int, tool: str
+) -> bytes:
     """SSE for one incomplete Responses reply, including a cut-off call."""
 
     item = None
@@ -400,7 +402,7 @@ def _output_limit_event_stream(turn: OutputLimitTurn, *, request_count: int) -> 
             "type": "function_call",
             "id": f"fc-{request_count}",
             "call_id": f"call-{request_count}",
-            "name": "execute_python",
+            "name": tool,
             "arguments": turn.arguments,
         }
     response: dict[str, object] = {
@@ -657,6 +659,12 @@ def _is_naming_request(payload: object) -> bool:
     inference check."""
 
     if _requested_python_tool(payload) or not isinstance(payload, dict):
+        return False
+    if "You are Perdura, the Agent responsible for this Context." in json.dumps(
+        payload
+    ):
+        # A native inference still has its execution prompt when no code tool
+        # remains, including after a continuation's Maintenance.
         return False
     messages = payload.get("messages")
     if isinstance(messages, list) and any(
@@ -920,7 +928,10 @@ class QueuedInferenceServer:
                 if isinstance(content, OutputLimitTurn):
                     if self.path.rstrip("/").endswith("/responses"):
                         body = _output_limit_event_stream(
-                            content, request_count=outer.request_count
+                            content,
+                            request_count=outer.request_count,
+                            tool=_requested_python_tool(request_payload)
+                            or "execute_python",
                         )
                         content_type = "text/event-stream"
                     else:
