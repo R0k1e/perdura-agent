@@ -11,7 +11,10 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.scripted_feishu_transport import ScriptedFeishuTransport
+from helpers.scripted_feishu_transport import (
+    CreateMessageResponse,
+    ScriptedFeishuTransport,
+)
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -29,6 +32,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
 
 _FROM_CODE = "Written by code"
+_REJECTION = "The chat refuses this message"
 
 
 @local_launch_effect(
@@ -73,15 +77,30 @@ def _questions(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
     )
 
 
+class _RejectingTransport(ScriptedFeishuTransport):
+    def create_message(self, request):
+        response = super().create_message(request)
+        if _FROM_CODE in str(request.request_body.content):
+            return CreateMessageResponse({"code": 230013, "msg": _REJECTION})
+        return response
+
+
 @pytest.mark.parametrize(
-    ("account", "counterpart", "expected"),
+    ("account", "counterpart", "expected", "provider_refuses"),
     [
-        ("none", "none", ("refused", "refused", "refused")),
-        ("read_write", "none", ("refused", "refused", "refused")),
-        ("read_write", "read", ("done", "refused", "refused")),
-        ("read_write", "read_write", ("done", "done", None)),
+        ("none", "none", ("refused", "refused", "refused"), False),
+        ("read_write", "none", ("refused", "refused", "refused"), False),
+        ("read_write", "read", ("done", "refused", "refused"), False),
+        ("read_write", "read_write", ("done", "done", None), False),
+        ("read_write", "read_write", ("done", "done", None), True),
     ],
-    ids=["account-withdrawn", "peer-withdrawn", "peer-read-only", "allowed"],
+    ids=[
+        "account-withdrawn",
+        "peer-withdrawn",
+        "peer-read-only",
+        "allowed",
+        "provider-refused",
+    ],
 )
 async def test_code_uses_a_chat_only_with_its_account_and_peer(
     tmp_path: Path,
@@ -89,9 +108,14 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
     account: str,
     counterpart: str,
     expected: tuple[str | None, ...],
+    provider_refuses: bool,
 ) -> None:
     store = tmp_path / "instance"
-    transport = ScriptedFeishuTransport(monkeypatch)
+    transport = (
+        _RejectingTransport(monkeypatch)
+        if provider_refuses
+        else ScriptedFeishuTransport(monkeypatch)
+    )
     async with scripted_inference(
         store, monkeypatch, chat_activation_turns(transport.chat_id)
     ) as inference:
@@ -104,7 +128,7 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
         monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         replies = ["Noted.", "The chat was tried."]
         if expected[1] == "done":
-            replies.append("The delivery was accepted.")
+            replies.append("The delivery outcome is known.")
         inference.load(replies)
         inference.answer_when(
             "use-the-chat",
@@ -170,7 +194,7 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                             len(transport.messages) > delivered
                             and bool(delivery_inputs(inference.received_payloads))
                         ),
-                        what="the chat to receive the message and the Agent to read its outcome",
+                        what="the provider to attempt the message and the Agent to read its outcome",
                     )
                     (posted,) = [
                         message
@@ -179,11 +203,21 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                         and message.content.text == _FROM_CODE
                     ]
                     (notice,) = delivery_inputs(inference.received_payloads)
-                    assert notice["body"] == {
-                        "message_id": str(posted.message_id),
-                        "subject": None,
-                        "refused_recipients": [],
-                    }
+                    if provider_refuses:
+                        assert notice["kind"] == "communication.delivery_abandoned"
+                        body = notice["body"]
+                        assert isinstance(body, dict)
+                        assert body["message_id"] == str(posted.message_id)
+                        assert body["subject"] is None
+                        assert _REJECTION in body["error_detail"]
+                        assert body["outcome_note"] is None
+                    else:
+                        assert notice["kind"] == "communication.delivery_succeeded"
+                        assert notice["body"] == {
+                            "message_id": str(posted.message_id),
+                            "subject": None,
+                            "refused_recipients": [],
+                        }
                 texts = [str(content) for _, content in transport.messages[delivered:]]
                 assert sum(_FROM_CODE in text for text in texts) == (
                     1 if expected[1] == "done" else 0
