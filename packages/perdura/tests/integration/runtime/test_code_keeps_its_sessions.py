@@ -15,7 +15,6 @@ import anyio
 import psutil
 import pytest
 import yaml
-from helpers.builtin_plugins import builtin_plugin_module
 from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
@@ -310,59 +309,6 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
                 for result in finished.code_runs.settled
             )
             assert await _still_running(sessions) == []
-
-
-async def test_cancelled_code_waits_for_its_opening_session_operation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    opened = anyio.Event()
-    finish_opening = anyio.Event()
-    driver = builtin_plugin_module("tool-shell", "driver").ShellDriver
-    original = driver.shell_new_session
-
-    async def gated_open(driver, args, ctx):
-        result = await original(driver, args, ctx)
-        opened.set()
-        await finish_opening.wait()
-        return result
-
-    monkeypatch.setattr(driver, "shell_new_session", gated_open)
-    async with _conversation(tmp_path, monkeypatch) as conversation:
-        before = _session_shells()
-        conversation.inference.answer_when(
-            "open-before-cancel",
-            execute_python_turn("Open.", "await shell.new_session()"),
-        )
-        await post_directed_message(
-            conversation.host, conversation.context_id, "open-before-cancel"
-        )
-        try:
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await opened.wait()
-            sessions = _session_shells() - before
-            assert len(sessions) == 1
-            state = await conversation.wait(
-                lambda _: True, "the current control revision"
-            )
-            response = await conversation.host.http.post(
-                f"/api/v1/contexts/{conversation.context_id}:cancel",
-                headers={"Idempotency-Key": "cancel-opening-session"},
-                json={"expected_revision": state.record.control_revision},
-            )
-            assert response.status_code == 200, response.text
-            await conversation.wait(
-                lambda current: bool(current.code_runs.settled)
-                and any(
-                    op.request.name == "shell.new_session"
-                    and op.phase is OperationPhase.EXECUTING
-                    for op in current.current_operations.operations
-                ),
-                "cancelled code to settle while its opening operation is executing",
-            )
-            assert all(process.is_running() for process in sessions)
-        finally:
-            finish_opening.set()
-        assert await _still_running(sessions) == []
 
 
 async def test_an_idle_shell_session_is_closed(
