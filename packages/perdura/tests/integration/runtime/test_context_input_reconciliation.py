@@ -17,7 +17,7 @@ from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.plugin.events import SubscriptionId
+from perdura.abi.plugin.events import EventSourceKind, SubscriptionId
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.context_execution import (
@@ -25,10 +25,10 @@ from perdura.infra.runtime.context_execution import (
     ExecutionConfigurations,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.invocation_boundary import InvocationTriggerKind
-from perdura.kernel.run.invocation_boundary import invocation_trigger
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, RunId
 
@@ -307,10 +307,13 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             requests = inference.received_payloads
             assert "signal.txt" in str(requests[-1])
             assert str(fire_id) in str(requests[-1])
-            trigger = invocation_trigger(settled, settled.runs[-1])
-            assert trigger.kind is InvocationTriggerKind.EVENT
-            assert trigger.message_id == fire_id
-            assert trigger.subscription_id == subscription["event_id"]
+            frame = settled.inbox.frame(fire_id)
+            assert frame.message_id == fire_id
+            assert frame.meta.name == EVENT_FIRED
+            wake = EventFired.model_validate(frame.payload)
+            assert wake.subscription_id == subscription["event_id"]
+            assert wake.source.kind is EventSourceKind.FILE
+            assert wake.action is None
             assert inference.request_count == 3
 
 
