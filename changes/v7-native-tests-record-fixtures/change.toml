@@ -12,7 +12,7 @@ recorded_at = 2026-12-18
 statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -20,11 +20,16 @@ id = "REQ-001"
 outcome = "Context Actor and SQLite tests can submit operations owned by a committed CodeRun without creating a Step."
 acceptance = ["The tests for shared result bytes, operation index transitions, and changed record writes preserve their observable evidence with native operation ownership; tests of reading legacy records continue to exercise those records."]
 
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Tests of Context-only command admission and active inference delivery create only the records they require."
+acceptance = ["The timer transaction crash tests retain the atomic schedule and event evidence without starting execution; the Work change line tests retain their delivery and wake evidence with admitted inferences and no Steps."]
+
 [change.contract.autonomy]
 allowed = ["Change test fixtures and tests that use them; preserve legacy read and recovery evidence"]
 requires_confirmation = ["Changing a user-visible product behavior", "Changing a decision listed in the runtime plan"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001"]
+requirements = ["REQ-001", "REQ-002"]
 action = "Use real Context commands to submit and claim a CodeRun. Exercise the existing storage and operation assertions through that owner."
