@@ -793,7 +793,7 @@ def delivered(reference_id):
     directory = sha256(reference_id.encode()).hexdigest()
     return sorted(path.read_text(encoding="utf-8") for path in files if path.parent.name == directory)
 
-return {{"pinned": delivered({pinned_id!r}), "live": delivered({live_id!r})}}
+{{"pinned": delivered({pinned_id!r}), "live": delivered({live_id!r})}}
 """
             inference.load((code_tool_turn("Read the list.", code), "Read."))
             first_read = _value(await _run_code(host, reader, "Read the references"))
