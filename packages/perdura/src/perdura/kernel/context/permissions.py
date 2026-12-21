@@ -76,17 +76,14 @@ class _ContextGrants:
     spent: set[str] = field(default_factory=set)
     # Allow once grants a Step took, read by every later call of that Step.
     taken: dict[str, list[AlwaysAllowEntry]] = field(default_factory=dict)
-    # Allow once grants a subscription's registration took, read by every
-    # observation and action of that subscription while the epoch lasts.
-    subscriptions: dict[str, list[AlwaysAllowEntry]] = field(default_factory=dict)
 
 
 class HostApprovalGrants:
     """Approvals one Host holds in memory, never the process.
 
     An Allow once grant waits for the one call that takes it, and then holds
-    for that call's Step, or for the subscription the call registers until
-    the subscription ends or the authorization epoch advances. A workspace
+    for that call's Step. A file watch the call registers records what it
+    took for itself. A workspace
     answer given on this Host is held here too, so calls read it before they
     read the Context's snapshot again; the Context records it durably. A
     newer epoch retires the prior epoch's grants. A late answer or read of an
@@ -154,41 +151,6 @@ class HostApprovalGrants:
             return []
         return current.taken.setdefault(holder, [])
 
-    def held_by_subscription(
-        self, context_id: str, goal_epoch: int, subscription_id: str
-    ) -> list[AlwaysAllowEntry]:
-        """The Allow once grants a subscription's registration took."""
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return []
-        return current.subscriptions.setdefault(subscription_id, [])
-
-    def hold_for_subscription(
-        self,
-        context_id: str,
-        goal_epoch: int,
-        subscription_id: str,
-        entries: tuple[AlwaysAllowEntry, ...],
-    ) -> None:
-        """Hold an Allow once answered on a card that subscription raised."""
-        held = self.held_by_subscription(context_id, goal_epoch, subscription_id)
-        held.extend(entry for entry in entries if entry not in held)
-
-    def subscription_entries(
-        self, context_id: str, goal_epoch: int, subscription_id: str
-    ) -> tuple[AlwaysAllowEntry, ...]:
-        """What one subscription's observation or action may use: the
-        workspace answers held here and the Allow once grants its registration
-        took."""
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return ()
-        return tuple(
-            dict.fromkeys(
-                (*current.workspace, *current.subscriptions.get(subscription_id, ()))
-            )
-        )
-
     def unspent_once(
         self, context_id: str, goal_epoch: int
     ) -> tuple[tuple[str, tuple[AlwaysAllowEntry, ...]], ...]:
@@ -204,19 +166,15 @@ def record_answer_grants(
     message_id: str,
     once: bool,
     entries: tuple[AlwaysAllowEntry, ...],
-    subscription: str | None = None,
 ) -> None:
     """Hold one answered card's sandbox grants on this Host.
 
-    Allow once waits for the one call that takes it; on a card a
-    subscription raised, that subscription holds it for its later firings in
-    this epoch. A workspace or always answer is held for the current epoch;
-    the Context records a workspace answer durably as well.
+    Allow once waits for the one call that takes it. A workspace or always
+    answer is held for the current epoch; the Context records a workspace
+    answer durably as well.
     """
 
-    if once and subscription is not None:
-        grants.hold_for_subscription(context_id, goal_epoch, subscription, entries)
-    elif once:
+    if once:
         grants.grant_once(context_id, goal_epoch, message_id, entries)
     else:
         grants.grant(context_id, goal_epoch, entries)
@@ -232,7 +190,7 @@ class _ApprovalScope:
     # Allow once grants this call, or its Step, took; every later check of
     # it reads them, and no other call or Step does.
     taken: list[AlwaysAllowEntry]
-    # The same grants, held for the subscription this call registers.
+    # The same grants, for the file watch this call registers to record.
     held: list[AlwaysAllowEntry] | None = None
 
     def take(self, entries: tuple[AlwaysAllowEntry, ...]) -> None:
@@ -380,6 +338,13 @@ def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
     return _allow_once.get()
 
 
+def registration_allow_once() -> tuple[AlwaysAllowEntry, ...]:
+    """The Allow once grants the calling registration took for its watch."""
+
+    scope = _approval_scope.get()
+    return () if scope is None or scope.held is None else tuple(scope.held)
+
+
 def _take_allow_once(item: AlwaysAllowEntry) -> bool:
     """Spend one unspent Allow once that covers this item for this call."""
     scope = _approval_scope.get()
@@ -404,8 +369,7 @@ def bind_approval_grants(
     *,
     workspace: tuple[AlwaysAllowEntry, ...] = (),
     step: str | None = None,
-    subscription: str | None = None,
-    reads_subscription: str | None = None,
+    registers_subscription: bool = False,
 ) -> Iterator[None]:
     """Project this Context's workspace grants and this Host's Allow once
     answers into one call.
@@ -415,21 +379,13 @@ def bind_approval_grants(
     An Allow once a call takes is read by every later check of that call.
     When the call names its Step, the Step's later calls read it too: one
     Python action such as a file write reaches the Host as several calls.
-    When the call registers a subscription, the subscription holds it for
-    its observations and actions until it ends or the epoch does. A call one
-    subscription makes, such as a scheduled command's firing, reads what
-    that subscription holds and holds nothing it takes. No other Step and
-    no other binding reads it.
+    When the call registers a subscription, a file watch records what this
+    one call took, and its card names that coverage. No other Step and no
+    other binding reads it.
     """
     grants.entries_for(context_id, goal_epoch)
     taken = [] if step is None else grants.taken_by(context_id, goal_epoch, step)
-    held = (
-        list(grants.held_by_subscription(context_id, goal_epoch, reads_subscription))
-        if subscription is None and reads_subscription is not None
-        else None
-        if subscription is None
-        else grants.held_by_subscription(context_id, goal_epoch, subscription)
-    )
+    held: list[AlwaysAllowEntry] | None = [] if registers_subscription else None
     token = _allow_once.set(())
     scope_token = _approval_scope.set(
         _ApprovalScope(grants, context_id, goal_epoch, workspace, taken, held)

@@ -21,12 +21,6 @@ from perdura.kernel.context.resolution import ResolvedContext
 # A Tool, or a module with everything below it.
 _ABSENT = {
     "suspend": "Code simply ends; a new message starts the next inference.",
-    "show": "Code cannot show a file or an image yet; print what you need to read.",
-    **dict.fromkeys(
-        ("events.source.file", "events.source.webhook", "events.webhook"),
-        "Code cannot subscribe to files or webhooks yet; "
-        "timers, messages and WorkItems are available.",
-    ),
     **dict.fromkeys(
         (
             "comms.email",
@@ -46,7 +40,7 @@ _RECEIVERS = ("ChannelHandle", "CommunicationMessageHandle", "AgentHandle")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _ABSENT_NAMES = re.compile(
     "|".join(
-        rf"\b{re.escape(name)}" + (r"\(" if name in {"show", "suspend"} else r"\b")
+        rf"\b{re.escape(name)}" + (r"\(" if name == "suspend" else r"\b")
         for name in (*_ABSENT, *_ABSENT_BINDINGS)
     )
 )

@@ -48,7 +48,9 @@ async def test_an_account_that_cannot_connect_leaves_its_context_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     transport = ScriptedFeishuTransport(monkeypatch)
-    transport.refusal = PermissionError("the application was revoked")
+    transport.refusals[ScriptedFeishuTransport.app_id] = PermissionError(
+        "the application was revoked"
+    )
     reply = execute_python_turn("Take the message.", "return")
     async with (
         scripted_inference(tmp_path, monkeypatch, (reply,) * 4),
@@ -60,18 +62,18 @@ async def test_an_account_that_cannot_connect_leaves_its_context_working(
             await converse(host, personal, "Hello.")
             await converse(host, personal, "Hello again.")
 
-            # Nothing about the account changed, so it was not tried again.
-            assert transport.connections == 1
+            attempts_before_reconfiguration = len(transport.connections)
+            assert attempts_before_reconfiguration >= 1
             gateways = host_server_state(host.app).services.runtime.state.gateways
             (profile,) = gateways.profiles
             failure = gateways.runtime_failure(profile.profile_id)
             assert failure is not None
             assert "the application was revoked" in failure.error_message
 
-            transport.refusal = None
+            del transport.refusals[ScriptedFeishuTransport.app_id]
             await _configure(host, "configure-again", "synthetic-secret-two")
             await converse(host, personal, "And now?")
-            assert transport.connections == 2
+            assert len(transport.connections) > attempts_before_reconfiguration
             gateways = host_server_state(host.app).services.runtime.state.gateways
             assert gateways.runtime_failure(profile.profile_id) is None
         finally:

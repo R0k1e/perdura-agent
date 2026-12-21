@@ -1166,6 +1166,28 @@ def resolve_syscall_availability(
     Public names supplied by callers do not participate. Multiple wrappers
     for one native operation must declare the same effective condition.
     """
+    candidates = syscall_availabilities(
+        self, syscall_name, provider_owner=provider_owner
+    )
+    if not candidates:
+        return None
+    condition = candidates[0]
+    if any(candidate != condition for candidate in candidates[1:]):
+        raise ValueError(
+            "Registered callables disagree on native operation availability; "
+            f"operation={syscall_name!r}"
+        )
+    return condition
+
+
+def syscall_availabilities(
+    self: PluginRegistry, syscall_name: str, *, provider_owner: str | None = None
+) -> tuple[RegisteredCallableAvailability, ...]:
+    """The condition of each registered callable that performs one operation.
+
+    A Plugin's Handle may perform another Plugin's operation, as a browser
+    screenshot shows its file: each callable keeps its own condition.
+    """
     candidates: list[RegisteredCallableAvailability] = []
     for spec in self.iter_tool_specs():
         if provider_owner is not None and spec.owner != provider_owner:
@@ -1198,15 +1220,7 @@ def resolve_syscall_availability(
                     _NativeContextTarget.RECEIVER,
                 )
             )
-    if not candidates:
-        return None
-    condition = candidates[0]
-    if any(candidate != condition for candidate in candidates[1:]):
-        raise ValueError(
-            "Registered callables disagree on native operation availability; "
-            f"operation={syscall_name!r}"
-        )
-    return condition
+    return tuple(candidates)
 
 
 def resolve_native_handle_spec(

@@ -140,6 +140,10 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price" not in "".join(_last(inference))
+            state = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context)
+            )
+            assert not state.events.subscriptions
 
 
 async def test_an_active_skill_is_in_the_request(
@@ -202,7 +206,7 @@ found = [name for name in names["tools"] if resolved(name)]
 _EVERY_ACCOUNT = """\
 documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
 said = {}
-for name in ("suspend",):
+for name in ("suspend", "comms.email"):
     first, *rest = name.split(".")
     try:
         target = globals()[first]
@@ -268,6 +272,9 @@ async def test_the_catalog_names_exactly_what_code_can_call(
             assert set(found) <= set(documented)
             assert "suspend" not in documented
             assert said["suspend"].startswith("suspend is not available to code.")
+            assert said["comms.email"].startswith(
+                "comms.email is not available to code."
+            )
 
 
 async def test_a_changing_clock_leaves_the_cached_context_unchanged(
