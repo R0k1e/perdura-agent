@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-shared-call-protocols"
+
+[change.source]
+kind = "human_direction"
+summary = "Prepare the v7 Step executor retirement by assigning native and Step call protocols to their filesystem and memory implementation owners."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime convergence and Step retirement plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native and Step calls import shared filesystem-view and memory-runtime protocols from the modules that own their behavior."
+acceptance = ["Existing filesystem and memory calls retain their observable permissions and results on both paths after the protocol move."]
+
+[change.contract.autonomy]
+allowed = ["Move pure filesystem-view and memory-runtime resolver protocols and update their import sites."]
+requires_confirmation = ["Changing execution, permissions, memory admission or filesystem authority behavior."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move the protocols to their existing implementation owners without introducing new contracts, then check existing call and permission tests."
