@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-inference-identity"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime retirement by using the actual Inference OperationId as native execution identity, including admission and CodeRun/turn provenance, and preserve established Run-format history and current external read contracts through explicit historical and public projection boundaries."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 code refactor and removal of retired Run execution identities, with retained historical record compatibility and delivery to the temporary test branch."
+
+[change.contract]
+version = 1
+approved_base = "0099b50e25356f0cc6ef1015cb592231d0ef381c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "New native Inference admission, model requests, CodeRun provenance, lifecycle control and work continuation use the actual Inference OperationId without writing a redundant Run identity."
+acceptance = ["Native admission and CodeRun/turn/prompt facts carry the exact Inference identity and no newly assigned Run alias. The native scheduler, claims, request flags, control, Maintenance and configuration authority read it directly.", "Original old Run/Step and native pre-retirement record fields remain exactly readable through their known historical aliases and actual retained OperationId evidence; current state uses explicit decode and lookup without rewriting raw history or inventing identities.", "The existing externally named execution read fields project the exact native Inference identity or retained historical alias at their boundary; no public Dashboard schema change is introduced in this member.", "Verify actual native provider reply and restart, input ownership and retry, CodeRun/turn identity and request flags, Maintenance, package and memory authority, and historical record/upgrade read and absence of a new raw Run alias."]
+
+[change.contract.autonomy]
+allowed = ["Replace native execution identity and source readers using the established Inference OperationId and preserved historical fields", "Update native tests, persisted optional fields and declarations under the approved retirement; keep migration generation aligned with the integrated storage chain", "Use explicit read projections for the current externally named fields until the Dashboard member adopts native naming"]
+requires_confirmation = ["Rewriting original retained facts or changing public Dashboard schema within this member", "Reopening a decision outside the approved v7 retirement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move new native admission, model request, CodeRun/turn, control and request-source ownership to the actual Inference identity; update live authority and read projections together, preserve historical alias decoding, and verify native and retained evidence."
