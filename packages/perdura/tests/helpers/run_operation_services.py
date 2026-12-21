@@ -100,11 +100,6 @@ class IsolatedConfig:
         raise AssertionError("This operation cannot read provider options")
 
 
-class IsolatedNetwork:
-    async def admit_held(self, public_base_url: str, *, reason: str) -> None:
-        raise AssertionError("This operation cannot admit a Network destination")
-
-
 class IsolatedContextMessages:
     def __init__(self, state: ContextState) -> None:
         self.state = state
@@ -241,7 +236,6 @@ def isolated_run_services(
         instance_state=lambda: instance,
         settings=SettingsUseCases(backend, IsolatedConfig()),
         context_messages=IsolatedContextMessages(state),
-        webhook_network=IsolatedNetwork(),
         public_base_url="",
         endpoint_limit=8,
         deliveries_per_minute=60,

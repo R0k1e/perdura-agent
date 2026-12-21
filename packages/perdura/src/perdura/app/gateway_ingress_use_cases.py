@@ -141,7 +141,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    SubscriptionId,
 )
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -1048,7 +1047,6 @@ class CommunicationIngressService:
                 int,
                 tuple[AlwaysAllowEntry, ...],
                 bool,
-                SubscriptionId | None,
             ]
             | None
         ) = None
@@ -1116,7 +1114,6 @@ class CommunicationIngressService:
                     request.goal_epoch,
                     sandbox_entries,
                     response.decision is ApprovalDecision.APPROVE,
-                    request_message.content.subscription_id,
                 )
             always_entries = (
                 sandbox_entries if response.decision is ApprovalDecision.ALWAYS else ()
@@ -1258,7 +1255,7 @@ class CommunicationIngressService:
                 request_reference=_request_reference(envelope),
             ) from error
         if answered_grants is not None and reply_to is not None:
-            grants, epoch, entries, once, subscription = answered_grants
+            grants, epoch, entries, once = answered_grants
             record_answer_grants(
                 grants,
                 str(context_id),
@@ -1266,7 +1263,6 @@ class CommunicationIngressService:
                 message_id=str(reply_to),
                 once=once,
                 entries=entries,
-                subscription=None if subscription is None else str(subscription),
             )
         if always_entries and self._remember_always is not None:
             await self._remember_always(

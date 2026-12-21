@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.app.im_activation_completion import has_im_activation_delivery
+from perdura.app.im_setup_restart import SetupAccountExists, lost_setup_evidence
 from perdura.app.syscall_reconciliation import (
     LostOutcomeSettlement,
     SyscallReconciliationEvidence,
@@ -23,6 +24,9 @@ class RecordedOperationRecovery:
     runtime: SyscallReconciliationRuntime
     lost_outcome: LostOutcomeSettlement = field(default=settle_lost_outcome_as_unknown)
     owns_live_operation: Callable[[OperationId], bool] = lambda _: False
+    setup_account_exists: SetupAccountExists = lambda _context, _platform, _name: (
+        False
+    )
 
     async def catch_up(self, context_id: ContextId) -> None:
         # Every unsettled Operation is current state, and so are the records
@@ -50,11 +54,19 @@ class RecordedOperationRecovery:
                 has_im_activation_delivery(state, operation)
             ):
                 continue
+            evidence = (
+                lost_setup_evidence(
+                    context_id, operation, account_exists=self.setup_account_exists
+                )
+                if operation.phase is OperationPhase.EXECUTING
+                else None
+            )
             await use_cases.reconcile(
                 self.runtime,
                 context_id=context_id,
                 operation_id=operation_id,
-                evidence=SyscallReconciliationEvidence(
+                evidence=evidence
+                or SyscallReconciliationEvidence(
                     kind=SyscallReconciliationEvidenceKind.INSUFFICIENT,
                 ),
             )
