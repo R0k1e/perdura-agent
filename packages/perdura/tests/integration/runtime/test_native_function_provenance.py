@@ -32,11 +32,11 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     script = (
-        code_tool_turn("Define the function.", _DEFINE),
+        code_tool_turn("Define the function.", _DEFINE, title="Define total"),
         "Defined.",
         code_tool_turn("Read the original function.", _inspect("before.json")),
         "Read.",
-        code_tool_turn("Correct the function.", _REDEFINE),
+        code_tool_turn("Correct the function.", _REDEFINE, title="Correct total"),
         "Corrected.",
         code_tool_turn("Read the corrected function.", _inspect("after.json")),
         "Read again.",
@@ -64,6 +64,8 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
             assert original["value"] == 2
             assert _DEFINE in original["page"]
             assert str(definition.code_run_id) in original["page"]
+            assert definition.title is not None
+            assert definition.title in original["page"]
             await converse(host, context, "Correct the function")
             corrected = await runtime.snapshot(owner)
             redefinition = corrected.code_runs.records[-1]
@@ -82,6 +84,9 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
             assert _REDEFINE in updated["page"]
             assert str(definition.code_run_id) in updated["page"]
             assert str(redefinition.code_run_id) in updated["page"]
+            assert redefinition.title is not None
+            assert definition.title in updated["page"]
+            assert redefinition.title in updated["page"]
             assert "return len(items)" not in updated["page"]
             assert any(
                 "return sum(items)" in str(payload)

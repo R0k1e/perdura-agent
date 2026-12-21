@@ -184,17 +184,17 @@ class InfoTool(Tool):
         provenance = function_provenance(public_path)
         if provenance is None:
             return rendered
+        arguments = {"step_id": str(provenance.last_modified_step_id)}
+        if provenance.last_modified_step_id != provenance.created_step_id:
+            arguments["created_step_id"] = str(provenance.created_step_id)
         source = await self._ctx.sys_call(
             RunOperation.CANONICAL_CODE.value,
-            {"step_id": str(provenance.last_modified_step_id)},
+            arguments,
         )
         modified = self._source_label(provenance.last_modified_step_id, source)
         created = modified
         if provenance.last_modified_step_id != provenance.created_step_id:
-            original = await self._ctx.sys_call(
-                RunOperation.CANONICAL_CODE.value,
-                {"step_id": str(provenance.created_step_id)},
-            )
+            original = source.get("defined_at") if isinstance(source, Mapping) else None
             created = self._source_label(provenance.created_step_id, original)
         lines = [str(rendered), "", f"Defined at {created}."]
         if provenance.last_modified_step_id != provenance.created_step_id:
@@ -212,5 +212,7 @@ class InfoTool(Tool):
     @staticmethod
     def _source_label(identity: str, source: object) -> str:
         if isinstance(source, Mapping) and isinstance(source.get("code_run_id"), str):
-            return f"CodeRun {source['code_run_id']}"
+            label = f"CodeRun {source['code_run_id']}"
+            title = source.get("title")
+            return label if not isinstance(title, str) else f"{label} ({title})"
         return f"Step {identity}"

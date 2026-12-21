@@ -455,6 +455,7 @@ class _PreparedCanonicalCode(BaseModel):
     owner_context_id: ContextId
     owner_run_id: RunId
     step_id: StepId
+    created_step_id: StepId | None = None
 
 
 class _PreparedNativeCanonicalCode(BaseModel):
@@ -465,6 +466,7 @@ class _PreparedNativeCanonicalCode(BaseModel):
     code_run_id: CodeRunId
     claim_id: MessageId
     submitted_message_id: MessageId
+    created_step_id: StepId | None = None
 
 
 class _PreparedOperationResult(BaseModel):
@@ -789,9 +791,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self, state: ContextState, arguments: JsonObject
     ) -> _PreparedCanonicalCode | _PreparedNativeCanonicalCode:
         self.coordinator.require_held()
+        # Namespace observation retains this field for historical Step IDs
+        # and the claim identity of a native CodeRun alike.
         identity = arguments.get("step_id")
         if not isinstance(identity, str) or not identity.strip():
             raise ValueError("run.canonical_code requires a Step identity")
+        created = arguments.get("created_step_id")
+        if created is not None and (
+            not isinstance(created, str) or not created.strip()
+        ):
+            raise ValueError("run.canonical_code requires a valid defining identity")
+        created_step_id = None if created is None else StepId(created.strip())
         read = self._context_read_requirement()
         await self._require_permissions_held(
             (read,), ownership=(read,), reason="Read the actual Context code metadata"
@@ -807,6 +817,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 code_run_id=record.code_run_id,
                 claim_id=claim_id,
                 submitted_message_id=record.submitted_message_id,
+                created_step_id=created_step_id,
             )
         step_id = StepId(identity.strip())
         # A carried function may name an earlier Run in this Context's lineage.
@@ -820,7 +831,20 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             owner_context_id=step.context_id,
             owner_run_id=step.run_id,
             step_id=step.step_id,
+            created_step_id=created_step_id,
         )
+
+    def _canonical_source_reference(
+        self, state: ContextState, identity: StepId
+    ) -> JsonObject:
+        """The defining execution's retained identity without reading its source."""
+        record = state.code_runs.record_for_claim(MessageId(str(identity)))
+        if record is not None:
+            return {"code_run_id": str(record.code_run_id), "title": record.title}
+        step = state.find_step(identity)
+        if step is None or step.context_id != self.context_id or step.execution is None:
+            raise ContextAccessDenied("Defining source belongs to a different Context")
+        return {"step_id": str(identity)}
 
     async def _read_canonical_code(
         self, prepared: _PreparedCanonicalCode | _PreparedNativeCanonicalCode
@@ -832,6 +856,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             read = self._context_read_requirement()
             await self._require_permissions_held(
                 (read,), ownership=(read,), reason="Read the prepared Context code"
+            )
+            if state.record.context_id != self.context_id:
+                raise ContextAccessDenied("Canonical source belongs to another Context")
+            defined_at: JsonObject = (
+                {}
+                if prepared.created_step_id is None
+                else {
+                    "defined_at": self._canonical_source_reference(
+                        state, prepared.created_step_id
+                    )
+                }
             )
             if isinstance(prepared, _PreparedNativeCanonicalCode):
                 record = state.code_runs.record(prepared.code_run_id)
@@ -859,7 +894,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     )
                 return {
                     "code_run_id": str(prepared.code_run_id),
+                    "title": record.title,
                     "canonical_code": payload.canonical_code,
+                    **defined_at,
                 }
             step = state.find_step(prepared.step_id)
             if (
@@ -873,6 +910,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             return {
                 "step_id": str(prepared.step_id),
                 "canonical_code": step.execution.canonical_code,
+                **defined_at,
             }
 
     async def _validate_prepared_read_source(
