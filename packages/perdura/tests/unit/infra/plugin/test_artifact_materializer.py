@@ -13,7 +13,7 @@ from perdura.abi.plugin.filesystem import (
 )
 from perdura.infra.persistence.context.layout import (
     context_filesystem_roots,
-    context_runtime_state_root,
+    context_store_root,
 )
 from perdura.infra.plugin.artifact_materializer import (
     PinnedPluginArtifactBinding,
@@ -265,7 +265,7 @@ def test_markers_stay_out_of_the_agent_directory_and_rematerializing_is_idempote
 ) -> None:
     context_id = ContextId("workspace-notes")
     roots = context_filesystem_roots(tmp_path, context_id)
-    marker_root = context_runtime_state_root(tmp_path, context_id)
+    marker_root = context_store_root(tmp_path, context_id) / "runtime-state"
     binding, package = _package()
 
     def provision() -> ArtifactCopyDisposition:

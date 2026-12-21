@@ -1368,9 +1368,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
         async def build_context(self, **kwargs: object) -> Never:
             raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
 
-        async def dispatch_unrecorded(self, **kwargs: object) -> Never:
-            raise AssertionError(f"Unexpected unrecorded request: {kwargs.keys()}")
-
     def unexpected_step(**kwargs: object) -> Never:
         raise AssertionError(f"Code submission opened a Step runtime: {kwargs.keys()}")
 

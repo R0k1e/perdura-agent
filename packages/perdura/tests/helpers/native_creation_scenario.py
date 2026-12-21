@@ -192,8 +192,12 @@ class NativeCreationScenario:
     async def projection(self):
         state = await self.opened.contexts.snapshot(self.context_id)
         async with self.coordinator.hold():
-            projection = await self.filesystems.projection_held(state.run(self.run_id))
-            self.filesystems.provision_run_directories_held(state.run(self.run_id))
+            run = state.run(self.run_id)
+            projection = await self.filesystems.projection_held(run)
+            self.filesystems.provision_context_directories_held(
+                await self.filesystems.frozen_projection(run),
+                run.configuration.workspace_id,
+            )
             return projection
 
     async def cancel(self, receipt):
@@ -220,8 +224,11 @@ async def acquired_publication_view(
 ):
     state = await contexts.snapshot(context_id)
     async with coordinator.hold():
-        projection = await filesystems.projection_held(state.run(run_id))
-        filesystems.provision_run_directories_held(state.run(run_id))
+        run = state.run(run_id)
+        projection = await filesystems.projection_held(run)
+        filesystems.provision_context_directories_held(
+            await filesystems.frozen_projection(run), run.configuration.workspace_id
+        )
     state = await contexts.snapshot(context_id)
     policy = await configurations.runtime_file_policy(state)
     run = state.run(run_id)

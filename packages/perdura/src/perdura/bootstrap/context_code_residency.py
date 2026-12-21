@@ -1313,13 +1313,6 @@ class ContextCodeEffects:
     async def build_context(self, **_operation: object) -> Never:
         raise PermissionError("CodeRun has no Step hook context")
 
-    async def dispatch_unrecorded(
-        self, request: SyscallRequest, **_operation: object
-    ) -> Never:
-        raise PermissionError(
-            f"CodeRun effects require a committed operation: {request.name}"
-        )
-
 
 class _ResidentCodeRuns:
     """The CodeRuns of one resident process, each committing at its settlement.
