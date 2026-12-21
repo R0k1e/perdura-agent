@@ -24,6 +24,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -34,6 +35,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 _REPORT = "report.json"
+_OPENING = r"{\"opening\": {\"message_id\""
+_CHILD_ACTIVATION = "Observe the child directories now."
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -54,12 +57,23 @@ async def _create(host: LaneHost, key: str, folder: Path) -> str:
     return created.json()["context_id"]
 
 
-async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, object]:
+async def _settled(
+    host: LaneHost,
+    context_id: str,
+    what: str,
+    *,
+    input_message_id: MessageId | None = None,
+) -> dict[str, object]:
     settled = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda snapshot: run_outcome(snapshot).status
-        is not RunOutcomeStatus.PENDING,
+        is not RunOutcomeStatus.PENDING
+        and (
+            input_message_id is None
+            or snapshot.original_invocation(snapshot.runs[-1]).input_message_id
+            == input_message_id
+        ),
         what=what,
     )
     if native_execution():
@@ -108,7 +122,7 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             'await wiki.write("shared.md", "insight", "Folder note", "folder-marker", description="Folder memory")\n'
             'child = await agents.create("Look at the folder")\n'
             + (
-                'activation = await child.send("Observe the child directories now.")\n'
+                f"activation = await child.send({_CHILD_ACTIVATION!r})\n"
                 if native_execution()
                 else ""
             )
@@ -135,7 +149,22 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
         ),
         execute_python_turn("Finish.", return_expression()),
     )
-    async with scripted_inference(store_root, monkeypatch, turns):
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (turns[1], turns[5]) if native_execution() else turns,
+    ) as inference:
+        if native_execution():
+            text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
+            inference.answer_when(
+                text_input + _CHILD_ACTIVATION + r"\"",
+                execute_python_turn(
+                    turns[2].summary, turns[2].code + return_expression()
+                ),
+            )
+            inference.answer_when(_OPENING, turns[0])
+            inference.answer_when(_OPENING, "Ready to observe the shared folder.")
+            inference.answer_when(_OPENING, turns[4])
         async with open_lane_host(store_root) as host:
             await permitted_personal_context(host)
             first_id = await _create(host, "folder-first", folder)
@@ -146,7 +175,17 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             assert first["listing"] == ["notes.txt", "src/app.py"]
             child_id = first["child_id"]
             assert isinstance(child_id, str)
-            child = await _settled(host, child_id, "the child in the folder workspace")
+            child_request_id = None
+            if native_execution():
+                request_id = first["child_request_id"]
+                assert isinstance(request_id, str)
+                child_request_id = MessageId(request_id)
+            child = await _settled(
+                host,
+                child_id,
+                "the child in the folder workspace",
+                input_message_id=child_request_id,
+            )
             assert child["workspace"] == resolved
             assert child["cwd"] == resolved
             assert not str(child["agentdir"]).startswith(resolved)
@@ -154,8 +193,7 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             child_entry = directory.entry(ContextId(child_id))
             assert child_entry.intent.parent_context_id == ContextId(first_id)
             if native_execution():
-                child_request_id = first["child_request_id"]
-                assert isinstance(child_request_id, str)
+                assert child_request_id is not None
                 child_state = await host.read(
                     read_test_context_state, ContextId(child_id)
                 )
@@ -166,22 +204,33 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                 invocation = child_state.original_invocation(
                     child_state.run(child_run_id)
                 )
-                assert invocation.input_message_id == MessageId(child_request_id)
-                incoming = child_state.conversation_input(MessageId(child_request_id))
+                assert invocation.input_message_id == child_request_id
+                incoming = child_state.conversation_input(child_request_id)
                 assert incoming is not None
                 assert incoming.source_context_id == ContextId(child_id)
-                assert incoming.source_message_id == MessageId(child_request_id)
+                assert incoming.source_message_id == child_request_id
                 parent_channel = parent_context_channel_id(
                     ContextId(child_id), ContextId(first_id)
                 )
                 assert incoming.channel_id == parent_channel
-                activation = child_state.communication.posted_message(
-                    MessageId(child_request_id)
-                )
+                activation = child_state.communication.posted_message(child_request_id)
                 assert activation.sender_endpoint_id == context_endpoint_id(
                     ContextId(first_id)
                 )
                 assert activation.channel_id == parent_channel
+                assert tuple(
+                    message.message_id
+                    for message in child_state.communication.messages
+                    if message.channel_id == parent_channel
+                ) == (child_request_id,)
+                assert child_state.work.items == ()
+                (opening,) = (
+                    run
+                    for run in child_state.runs
+                    if run.invocation.run_id != child_run_id
+                )
+                assert opening.phase is RunPhase.SUCCEEDED
+                assert child_state.code_runs.records_of(opening.invocation.run_id) == ()
             assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
             assert (folder / ".perdura" / "memory" / "shared.md").is_file()
             assert {path.name for path in folder.iterdir()} == {
