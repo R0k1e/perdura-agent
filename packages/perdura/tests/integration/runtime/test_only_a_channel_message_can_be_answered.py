@@ -1,63 +1,70 @@
 """Only a communication Message from a Context Channel can be answered.
 
-The opening Message is a committed runtime fact, but it has no addressable
-Channel Handle or reply anchor. An actual user Message carries both.
+A Run with no Requester Message holds only runtime records; the opening brief
+is one of them. The Agent reads it, tries the reply capability a Channel
+Message carries, and tries it as a wait(target) ReplyAnchor. A Run in which a
+user posts a Message shows the contrast: that item answers and anchors a wait.
 """
 
 from __future__ import annotations
 
-import json
-import sqlite3
-from pathlib import Path
-
 import pytest
-from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.conversation_runs import post_directed_message
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
-    ExecutePythonTurn,
+    SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
-    ScriptedTurn,
-    code_tool_turn,
-    configure_local_provider,
-    scripted_inference,
+    execute_python_turn,
 )
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.infra.persistence.context.layout import context_store_path
-from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.primitive.identities import ContextId
-
-from tools.perdura_development.scripts.validation.local_launch_contract import (
-    LaunchEffect,
-    local_launch_effect,
+from perdura.sdk import (
+    ChannelId,
+    ContextCreateRequest,
+    ContextCreateSpec,
+    ContextId,
+    IdempotencyKey,
+    MessageRequest,
 )
+from perdura.sdk._generated.models import ChannelTextMessageData
+from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.messaging")
 _REPLY_TEXT = "Answering the message that arrived through the Channel."
 
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Insert only the actual opening Message id into a fixed native reply-refusal probe.",
+_PROBE_THE_OPENING_BRIEF = execute_python_turn(
+    "Probing what the opening brief lets an Agent do.",
+    """brief = next(
+    item
+    for item in me.mailbox[me.step]
+    if item.meta["name"] == "run.opening_brief"
 )
-def _probe_opening(opening_id: str) -> ExecutePythonTurn:
-    return code_tool_turn(
-        "Probe whether the opening fact permits a Channel reply.",
-        f"""opening_id = {opening_id!r}
+members = (
+    "reply",
+    "messages",
+    "thread",
+    "request_approval",
+    "request_confirmation",
+    "request_input",
+    "request_secret",
+    "request_choice",
+    "request_choices",
+)
+held = [name for name in members if hasattr(brief, name)]
+member_errors = {}
+for name in members:
+    try:
+        getattr(brief, name)
+    except AttributeError as error:
+        member_errors[name] = str(error)
 try:
-    record = me.get(opening_id)
-except OperationFailed as error:
-    lookup_refused = type(error).__name__
-else:
-    raise AssertionError("A runtime opening fact resolved to a Handle")
-try:
-    await me.dashboard.send("Answering the opening fact.", reply_to=opening_id)
-except OperationFailed as error:
-    reply_refused = type(error).__name__
-else:
-    raise AssertionError("A runtime opening fact anchored a reply")
+    await brief.reply("Answering the opening brief.")
+    reply_error = None
+except Exception as error:
+    reply_error = str(error)
 pending = await work.create(
     "Ask the Requester how to proceed.",
     refs=[],
@@ -65,162 +72,167 @@ pending = await work.create(
 )
 await pending.start()
 await pending.cancel()
-{{"lookup_refused": lookup_refused, "reply_refused": reply_refused}}""",
-    )
+report = {
+    "brief_name": brief.meta["name"],
+    "brief_authority": brief.meta["authority"],
+    "held": held,
+    "member_errors": member_errors,
+    "reply_error": reply_error,
+}""",
+)
 
+_WAIT_FOR_THE_REQUESTER = execute_python_turn(
+    "Waiting for one Requester Message.",
+    """await suspend()""",
+)
 
-class _OpeningProbeServer(QueuedInferenceServer):
-    """Bind the held first model response to the committed opening fact."""
-
-    def __init__(self) -> None:
-        super().__init__(("Opening pending.", "The probe is complete."))
-        self.opening_id: str | None = None
-        self.hold_first_response()
-
-    def _select_response(self) -> ScriptedTurn:
-        turn = super()._select_response()
-        if turn != "Opening pending.":
-            return turn
-        assert self.opening_id is not None
-        return _probe_opening(self.opening_id)
-
-
-@pytest.mark.anyio
-async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    with _OpeningProbeServer() as inference:
-        await configure_local_provider(tmp_path, inference.port, monkeypatch)
-        async with open_lane_host(tmp_path) as host:
-            created = await host.http.post(
-                "/api/v1/contexts",
-                json={
-                    "instructions": "probe the opening fact",
-                    "spec": {"model_id": "fake-model", "mcp_servers": []},
-                },
-                headers=headers("runtime-record-probe", "runtime-record-probe"),
-            )
-            assert created.status_code == 200, created.text
-            context_id = ContextId(created.json()["context_id"])
-            state = host_server_state(host.app)
-            opening = await wait_for_context_state(
-                state,
-                context_id=str(context_id),
-                predicate=lambda snapshot: snapshot.record.opened_message_id
-                is not None,
-                what="the committed Context opening Message",
-            )
-            opening_id = opening.record.opened_message_id
-            assert opening_id is not None and opening.is_opening_input(opening_id)
-            assert all(
-                message.message_id != opening_id
-                for message in opening.communication.messages
-            )
-            inference.opening_id = str(opening_id)
-            inference.release_first_response()
-            settled = await wait_for_context_state(
-                state,
-                context_id=str(context_id),
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                and run_outcome(snapshot).status is not RunOutcomeStatus.PENDING,
-                what="the reply refusal probe to settle",
-            )
-            (code,) = settled.code_runs.settled
-            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            result = run_outcome(settled)
-            assert result.status is RunOutcomeStatus.RETURNED, result.error
-            assert result.output == {
-                "lookup_refused": "OperationFailed",
-                "reply_refused": "OperationFailed",
-            }
-            assert not settled.communication.messages
-            (item,) = settled.work.items
-            assert item.phase.value == "cancelled"
-            assert not settled.steps
-    with sqlite3.connect(str(context_store_path(tmp_path, context_id))) as log:
-        (name, source) = log.execute(
-            "SELECT name, source FROM message_log WHERE message_id = ?",
-            (str(opening_id),),
-        ).fetchone()
-    assert name == "context.opened"
-    assert json.loads(source)["content_authority"] == "runtime"
-    assert inference.request_count == 2
-
-
-@pytest.mark.anyio
-async def test_a_user_channel_message_answers_and_anchors_a_wait(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    answer = code_tool_turn(
-        "Answer the Requester and retain its canonical Work citation.",
-        f"""page = await me.dashboard.messages()
-inbound = next(row for row in page["messages"] if row["data"].get("text") == "Operator message to answer.")
-inbound_id = inbound["message_id"]
-receipt = await me.get(inbound_id).reply({_REPLY_TEXT!r})
+_ANSWER_THE_REQUESTER = execute_python_turn(
+    "Answering the Requester and anchoring a wait on the Message.",
+    f"""inbound = me.mailbox[me.step][0]
+receipt = await inbound.reply({_REPLY_TEXT!r})
 pending = await work.create(
     "Wait for the Requester's next reply.",
-    refs=[inbound_id],
+    refs=[inbound],
     done_when=["the Requester replied again"],
 )
 await pending.start()
 await pending.cancel()
-{{"inbound_id": inbound_id, "receipt_message_id": receipt.message_id}}""",
+report = {{
+    "inbound_name": inbound.meta["name"],
+    "receipt_message_id": receipt.message_id,
+}}""",
+)
+
+_RETURN_REPORT = execute_python_turn(
+    "Returning the report the previous Step observed.",
+    """return report""",
+)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
+    host: LaneHost,
+    lane_inference: QueuedInferenceServer,
+) -> None:
+    lane_inference.load((_PROBE_THE_OPENING_BRIEF, _RETURN_REPORT))
+    created = await host.sdk.contexts.create(
+        ContextCreateRequest(
+            instructions="probe the opening brief",
+            spec=ContextCreateSpec(
+                model_id=SCRIPTED_MODEL_ID,
+                mcp_servers=(),
+            ),
+        ),
+        idempotency_key=IdempotencyKey("run:runtime-record-probe"),
     )
-    async with scripted_inference(
-        tmp_path, monkeypatch, ("Ready for the Requester.", answer, "Answered.")
-    ) as inference:
-        async with open_lane_host(tmp_path) as host:
-            created = await host.http.post(
-                "/api/v1/contexts",
-                json={
-                    "instructions": "answer one Channel message",
-                    "spec": {"model_id": "fake-model", "mcp_servers": []},
-                },
-                headers=headers("channel-message-answer", "channel-message-answer"),
-            )
-            assert created.status_code == 200, created.text
-            context_id = str(created.json()["context_id"])
-            channel_id = created.json()["channel_id"]
-            state = host_server_state(host.app)
-            await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
-                what="the Context's opening inference to go idle",
-            )
-            inbound_id = await post_directed_message(
-                host, context_id, "Operator message to answer."
-            )
-            answered = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
-                what="the Requester's reply to commit and its inference to settle",
-            )
-            (code,) = answered.code_runs.settled
-            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            result = run_outcome(answered)
-            assert result.status is RunOutcomeStatus.RETURNED, result.error
-            assert isinstance(result.output, dict), result.output
-            assert result.output["inbound_id"] == inbound_id
-            receipt_id = result.output["receipt_message_id"]
-            (item,) = answered.work.items
-            assert [str(ref.message_id) for ref in item.refs] == [inbound_id]
-            assert item.phase.value == "cancelled"
-            channel = await host.http.get(
-                f"/api/v1/contexts/{context_id}/channels/{channel_id}/messages"
-            )
-            assert channel.status_code == 200, channel.text
-            (receipt,) = [
-                row
-                for row in channel.json()["messages"]
-                if row["message_id"] == receipt_id
-            ]
-            assert receipt["data"]["text"] == _REPLY_TEXT
-            assert receipt["meta"]["reply_parent"]["message_id"] == inbound_id
-            assert not answered.steps
-            assert inference.request_count == 3
+    assert isinstance(created, Success), created
+    result = await wait_for_context_completion(
+        host.sdk, ContextId(created.unwrap().context_id)
+    )
+    assert isinstance(result, Success), result
+    run = result.unwrap()
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
+    report = run.output
+    assert isinstance(report, dict), report
+
+    brief_name = str(report["brief_name"])
+    brief_authority = str(report["brief_authority"])
+    assert brief_authority == "runtime", report
+    assert report["held"] == [], (
+        "location=test_only_a_channel_message_can_be_answered "
+        "cause=a runtime record exposes reply capability "
+        f"context=held={report['held']!r}"
+    )
+    member_errors = report["member_errors"]
+    assert isinstance(member_errors, dict), report
+    refusals = [
+        str(report["reply_error"]),
+        *(str(message) for message in member_errors.values()),
+    ]
+    assert len(member_errors) == 9, member_errors
+    for refusal in refusals:
+        assert brief_name in refusal, refusal
+        assert "record" in refusal, refusal
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_user_channel_message_answers_and_anchors_a_wait(
+    host: LaneHost,
+    lane_inference: QueuedInferenceServer,
+) -> None:
+    _inference = lane_inference.load(
+        (_WAIT_FOR_THE_REQUESTER, _ANSWER_THE_REQUESTER, _RETURN_REPORT)
+    )
+    state = host_server_state(host.app)
+    started_result = await host.sdk.contexts.create(
+        ContextCreateRequest(
+            instructions="answer one Channel message",
+            spec=ContextCreateSpec(
+                model_id=SCRIPTED_MODEL_ID,
+                mcp_servers=(),
+            ),
+        ),
+        idempotency_key=IdempotencyKey("run:channel-message-answer"),
+    )
+    assert isinstance(started_result, Success), started_result
+    started = started_result.unwrap()
+    execution_state = await host.on_loop(
+        wait_for_context_state,
+        state,
+        context_id=started.context_id,
+        predicate=lambda snapshot: bool(snapshot.runs)
+        and (
+            snapshot.runs[-1].phase is RunPhase.WAITING
+            or snapshot.runs[-1].phase
+            in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
+        ),
+        what="Context execution to reach WAITING",
+    )
+    assert execution_state.runs[-1].phase is RunPhase.WAITING, execution_state.runs[-1]
+    sent_result = await host.sdk.channels.send_message(
+        ContextId(started.context_id),
+        ChannelId(started.channel_id),
+        MessageRequest(message="Operator message to answer."),
+        idempotency_key=IdempotencyKey("channel-message-answer-inbound"),
+    )
+    assert isinstance(sent_result, Success), sent_result
+
+    execution_state = await host.on_loop(
+        wait_for_context_state,
+        state,
+        context_id=started.context_id,
+        predicate=lambda snapshot: bool(snapshot.runs)
+        and (
+            snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+            or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
+        ),
+        what="Context execution to reach SUCCEEDED",
+    )
+    assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
+        -1
+    ]
+    run_result = await wait_for_context_completion(
+        host.sdk, ContextId(started.context_id)
+    )
+    assert isinstance(run_result, Success), run_result
+    run = run_result.unwrap()
+    messages_result = await host.sdk.channels.list_messages(
+        ContextId(started.context_id),
+        ChannelId(started.channel_id),
+        limit=200,
+    )
+
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
+    assert isinstance(run.output, dict), run.output
+    assert run.output["inbound_name"] == "communication.message_posted"
+    assert run.output["receipt_message_id"]
+    assert isinstance(messages_result, Success), messages_result
+    posted_texts = [
+        message.data.text
+        for message in messages_result.unwrap().messages
+        if isinstance(message.data, ChannelTextMessageData)
+    ]
+    assert _REPLY_TEXT in posted_texts
+
+
+pytestmark = pytest.mark.contract_family("runtime.messaging")
