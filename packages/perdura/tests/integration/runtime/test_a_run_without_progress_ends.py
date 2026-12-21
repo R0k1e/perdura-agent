@@ -38,9 +38,14 @@ from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.file_write_capture import FILE_WRITE_OP_OPEN_WRITE
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationRecord,
+)
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.tool.effect import ToolEffect
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.execution_identity import (
@@ -545,6 +550,41 @@ async def _native_workitem_progress(
     return recorded
 
 
+def _work_effect_operations(
+    recorded: RecordedRun, observed: tuple[CodeRunSettlement, ...]
+) -> tuple[OperationRecord, ...]:
+    """Local state reads report their values, with no outside effect call."""
+
+    observed_claims = {settlement.claim.claim_id for settlement in observed}
+    reported_claims = set()
+    effects = []
+    for operation in recorded.operations():
+        if not isinstance(operation.origin, CodeRunOperationOrigin):
+            continue
+        if operation.origin.claim_message_id in observed_claims:
+            assert operation.origin.claim_message_id not in reported_claims
+            reported_claims.add(operation.origin.claim_message_id)
+            assert operation.request.name == TOOL_OUTCOME_SYSCALL
+            assert operation.request.tool_name == "work.item.state"
+            assert operation.request.tool_effect is ToolEffect.OBSERVE
+            assert operation.outcome is OperationOutcome.SUCCEEDED
+        if operation.request.name != TOOL_OUTCOME_SYSCALL:
+            effects.append(operation)
+    assert reported_claims == observed_claims
+    assert len(effects) == 3
+    assert {str(operation.request.name) for operation in effects} == {
+        "work.create",
+        "work.start",
+        "work.complete",
+    }
+    assert all(
+        operation.request.tool_effect is ToolEffect.MUTATE
+        and operation.outcome is OperationOutcome.SUCCEEDED
+        for operation in effects
+    )
+    return tuple(effects)
+
+
 @pytest.mark.anyio
 async def test_repeated_native_terminal_work_observation_is_no_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -562,21 +602,10 @@ async def test_repeated_native_terminal_work_observation_is_no_progress(
         len({item.progress.observation_digest for item in observed if item.progress})
         == 1
     )
-    operations = [
-        operation
-        for operation in recorded.operations()
-        if isinstance(operation.origin, CodeRunOperationOrigin)
-    ]
-    assert {str(operation.request.name) for operation in operations} == {
-        "work.create",
-        "work.start",
-        "work.complete",
-    }
+    operations = _work_effect_operations(recorded, tuple(observed))
     assert all(
         isinstance(operation.origin, CodeRunOperationOrigin)
         and operation.origin.claim_message_id == created.claim.claim_id
-        and operation.request.tool_effect is ToolEffect.MUTATE
-        and operation.outcome is OperationOutcome.SUCCEEDED
         for operation in operations
     )
 
@@ -596,17 +625,7 @@ async def test_a_native_work_completion_resets_the_local_observation_streak(
     assert [item.value_excerpt for item in active] == ["'active'"] * 3
     assert [after.value_excerpt, repeated.value_excerpt] == ["'completed'"] * 2
     assert initial.progress_chain == completed.progress_chain
-    observed_claims = {item.claim.claim_id for item in (*active, after, repeated)}
-    operations = [
-        operation
-        for operation in recorded.operations()
-        if isinstance(operation.origin, CodeRunOperationOrigin)
-    ]
-    assert not any(
-        isinstance(operation.origin, CodeRunOperationOrigin)
-        and operation.origin.claim_message_id in observed_claims
-        for operation in operations
-    )
+    operations = _work_effect_operations(recorded, (*active, after, repeated))
     (completion,) = tuple(
         operation
         for operation in operations
