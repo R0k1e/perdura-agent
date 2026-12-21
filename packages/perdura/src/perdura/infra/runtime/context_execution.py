@@ -324,6 +324,10 @@ class ExecuteCodeRun(Protocol):
         """Close every shell, browser and MCP session the Context's code opened."""
         ...
 
+    async def reconcile_sessions(self) -> None:
+        """Release sessions no committed namespace references when safe."""
+        ...
+
 
 class CodeRunRuntimeFactory(Protocol):
     def __call__(
@@ -1503,6 +1507,7 @@ class ContextRunLoop:
                                 event_cursor = observed
                                 continue
                             if execute is not None and not self._code_running:
+                                await execute.reconcile_sessions()
                                 reclaim = self._code_capacity.idle(self.context_id)
                                 try:
                                     with anyio.move_on_after(idle_seconds) as idle:
@@ -1512,6 +1517,14 @@ class ContextRunLoop:
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
+                                    state = await self._contexts.current(
+                                        self.context_id
+                                    )
+                                    if any(
+                                        operation.phase is not OperationPhase.SETTLED
+                                        for operation in state.current_operations.operations
+                                    ):
+                                        continue
                                     if idle.cancelled_caught:
                                         await execute.close_sessions()
                                     await residency.aclose()

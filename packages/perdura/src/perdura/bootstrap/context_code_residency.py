@@ -1435,6 +1435,11 @@ class _ResidentCodeRuns:
     async def close_sessions(self) -> None:
         await self._close_sessions()
 
+    async def reconcile_sessions(self) -> None:
+        async with self._commit:
+            if self._running == 0:
+                await self._reconcile_committed_sessions()
+
 
 def _started_with(
     configuration: ResolvedContext, registry: PluginRegistry
@@ -1855,6 +1860,13 @@ class ContextCodeRuntimeFactory:
             ) -> None:
                 async with runtime.coordinator.hold():
                     state = await runtime.contexts.current(owner)
+                    # A cancelled sandbox wait does not cancel its Host syscall.
+                    # Any unsettled plugin operation could still acquire a session.
+                    if any(
+                        operation.phase is not OperationPhase.SETTLED
+                        for operation in state.current_operations.operations
+                    ):
+                        return
                     current = await runtime.configurations.configuration_for_held(state)
                     lineage = (
                         await runtime.configurations.runtime_file_policy(state)

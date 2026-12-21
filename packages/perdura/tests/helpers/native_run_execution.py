@@ -128,6 +128,9 @@ class CallbackCodeRuns:
     async def close_sessions(self) -> None:
         return None
 
+    async def reconcile_sessions(self) -> None:
+        return None
+
 
 def build_native_execution_supervisor(
     contexts: ExecutionContexts,
