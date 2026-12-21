@@ -26,6 +26,11 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 _ANSWER = "Not determinable from the conversation"
@@ -130,10 +135,13 @@ async def test_expressions_are_evaluated_once_and_only_the_last_value_is_recorde
         assert "discarded" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("source", ["text", "file"])
-async def test_a_value_and_its_printed_and_shown_output_reach_the_next_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
-) -> None:
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Compose only fixed show and print statements using repr-quoted fixture text and a validated source choice; no process or installer is launched.",
+)
+def _shown_program(source: str) -> str:
+    if source not in {"text", "file"}:
+        raise ValueError("Unknown fixture source")
     show = (
         f"await show({_SHOWN_TEXT!r})\n"
         if source == "text"
@@ -141,8 +149,17 @@ async def test_a_value_and_its_printed_and_shown_output_reach_the_next_request(
         f"Path('note.txt').write_text({_SHOWN_TEXT!r}, encoding='utf-8')\n"
         "await show(path='note.txt')\n"
     )
-    program = f"print({_PRINTED_TEXT!r})\n{show}{{'checked': True}}"
-    script = (code_tool_turn("Show and evaluate.", program), "I read it.")
+    return f"print({_PRINTED_TEXT!r})\n{show}{{'checked': True}}"
+
+
+@pytest.mark.parametrize("source", ["text", "file"])
+async def test_a_value_and_its_printed_and_shown_output_reach_the_next_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    script = (
+        code_tool_turn("Show and evaluate.", _shown_program(source)),
+        "I read it.",
+    )
     async with scripted_inference(tmp_path, monkeypatch, script) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
