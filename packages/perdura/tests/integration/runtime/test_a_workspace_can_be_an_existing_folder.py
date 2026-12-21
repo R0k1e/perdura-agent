@@ -1,6 +1,7 @@
 """A workspace on an existing Host folder works in it and never owns it."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,10 @@ from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
     execute_python_turn,
     return_expression,
     scripted_inference,
@@ -36,7 +41,41 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 _REPORT = "report.json"
 _CHILD_ACTIVATION = "Observe the child directories now."
-_CHILD_OPENING = r"\nLook at the folder\n\n[Work history]\n(empty)\n[Tail]\n(empty)"
+
+
+class _FolderInference(QueuedInferenceServer):
+    """Route concurrent child requests by Agent identity and current input."""
+
+    def __init__(
+        self, workspace_turns: Sequence[ScriptedTurn], child_turn: ScriptedTurn
+    ) -> None:
+        super().__init__(workspace_turns)
+        self.child_turn = child_turn
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        payload = request.payload
+        if isinstance(payload, dict):
+            messages = payload.get("messages")
+            if isinstance(messages, list) and len(messages) == 3:
+                stable = messages[1].get("content")
+                volatile = messages[2].get("content")
+                if (
+                    isinstance(stable, str)
+                    and stable.startswith("[Agent]\nContext ")
+                    and "role child." in stable.splitlines()[1]
+                    and isinstance(volatile, str)
+                    and "[Input]\n" in volatile
+                ):
+                    current = volatile.rsplit("[Input]\n", 1)[1]
+                    if current.startswith('{"opening":'):
+                        return "Ready to observe the shared folder."
+                    if current.startswith(('{"message_id":', '{"message":')) and (
+                        _CHILD_ACTIVATION in volatile
+                    ):
+                        return self.child_turn
+        return super()._answer_outside_the_script(request)
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -149,23 +188,16 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
         ),
         execute_python_turn("Finish.", return_expression()),
     )
-    async with scripted_inference(
-        store_root,
-        monkeypatch,
-        (turns[0], turns[1], turns[4], turns[5]) if native_execution() else turns,
-    ) as inference:
-        if native_execution():
-            text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
-            inference.answer_when(
-                text_input + _CHILD_ACTIVATION + r"\"",
-                execute_python_turn(
-                    turns[2].summary, turns[2].code + return_expression()
-                ),
-            )
-            # The two Workspaces ask serially; the child asks concurrently.
-            # Its distinct initial standing instructions and empty Tail name
-            # the opening, unlike a prior opening retained in a tool result.
-            inference.answer_when(_CHILD_OPENING, "Ready to observe the shared folder.")
+    server = (
+        _FolderInference(
+            (turns[0], turns[1], turns[4], turns[5]),
+            execute_python_turn(turns[2].summary, turns[2].code + return_expression()),
+        )
+        if native_execution()
+        else QueuedInferenceServer(turns)
+    )
+    with server:
+        await configure_local_provider(store_root, server.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             await permitted_personal_context(host)
             first_id = await _create(host, "folder-first", folder)
