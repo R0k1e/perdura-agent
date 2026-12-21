@@ -10,6 +10,7 @@ import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
+from helpers.native_active_run import admit_active_run
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from perdura.abi.notice.message import (
     Message,
@@ -24,11 +25,13 @@ from perdura.kernel.context.change import (
     WorkChangeLine,
     WorkChangeTransition,
 )
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
@@ -49,6 +52,7 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkPhase
+from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
@@ -100,12 +104,18 @@ class ContextWritePath:
 
 
 @asynccontextmanager
-async def _two_contexts(store_root: Path):
+async def _two_contexts(store_root: Path, *, native: bool = False):
     async with native_external_runs(store_root) as opened:
-        context_id, run_id = await admit_active_inference(opened)
-        bystander_context_id, bystander_run_id = await admit_active_inference(
-            opened, key="context-change-bystander"
-        )
+        if native:
+            context_id, run_id = await admit_active_inference(opened)
+            bystander_context_id, bystander_run_id = await admit_active_inference(
+                opened, key="context-change-bystander"
+            )
+        else:
+            context_id, run_id, _ = await admit_active_run(opened)
+            bystander_context_id, bystander_run_id, _ = await admit_active_run(
+                opened, key="context-change-bystander"
+            )
         yield ContextWritePath(
             opened=opened,
             context_id=context_id,
@@ -196,6 +206,54 @@ def _complete_work_item() -> tuple[Command, MessageId]:
 def _delivered_context_changed(state, message_id: MessageId) -> ContextChanged:
     frame = state.inbox.frame(message_id)
     return ContextChanged.model_validate(frame.payload)
+
+
+def _model_state(state: ContextState, run_id: RunId) -> str:
+    run = state.run(run_id)
+    input_message_id = run.invocation.input_message_id
+    assert input_message_id is not None
+    prompt = render_inference_prompt(
+        state,
+        run,
+        ContextInferenceOrigin(
+            run_id=run_id,
+            operation_id=run.invocation.operation_id,
+            input_message_id=input_message_id,
+        ),
+    ).snapshot
+    assert prompt.context_segments is not None
+    return prompt.context_segments.volatile
+
+
+@pytest.mark.anyio
+async def test_inference_reads_only_its_own_current_work_items(tmp_path: Path) -> None:
+    async with _two_contexts(tmp_path, native=True) as path:
+        actor_before = _wake_ids(path.state, path.run_id)
+        bystander_before = _wake_ids(path.bystander_state, path.bystander_run_id)
+        create, created_id = _create_work_item(path.context_id)
+        await path.commit(create)
+
+        assert _model_state(path.state, path.run_id).count(_GOAL) == 1
+        assert _GOAL not in _model_state(path.bystander_state, path.bystander_run_id)
+        assert _wake_ids(path.state, path.run_id) == actor_before
+        assert (
+            _wake_ids(path.bystander_state, path.bystander_run_id) == bystander_before
+        )
+        start, started_id = _start_work_item()
+        await path.commit(start)
+        assert _model_state(path.state, path.run_id).count(_GOAL) == 1
+        assert _GOAL not in _model_state(path.bystander_state, path.bystander_run_id)
+        complete, completed_id = _complete_work_item()
+        await path.commit(complete)
+        assert _GOAL not in _model_state(path.state, path.run_id)
+        assert _GOAL not in _model_state(path.bystander_state, path.bystander_run_id)
+
+        canonical = await path.read_by_name(CONTEXT_CHANGED)
+        for cause in (created_id, started_id, completed_id):
+            change = _change_for_cause(canonical, cause)
+            assert len(ContextChanged.model_validate(change.data).lines) == 1
+        assert not path.state.steps
+        assert not path.bystander_state.steps
 
 
 def _change_for_cause(committed: MessageLogPage, cause_id: MessageId) -> Message:

@@ -12,7 +12,7 @@ recorded_at = 2026-12-18
 statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
 
 [change.contract]
-version = 2
+version = 3
 approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -23,7 +23,7 @@ acceptance = ["The tests for shared result bytes, operation index transitions, a
 [[change.contract.requirements]]
 id = "REQ-002"
 outcome = "Tests of Context-only command admission and active inference delivery create only the records they require."
-acceptance = ["The timer transaction crash tests retain the atomic schedule and event evidence without starting execution; the Work change line tests retain their delivery and wake evidence with admitted inferences and no Steps."]
+acceptance = ["The timer transaction crash tests retain the atomic schedule and event evidence without starting execution; the legacy Work change line tests retain their inbox delivery and wake evidence, and a native inference sees its own open Work through current state without creating a Step or waking another Context."]
 
 [change.contract.autonomy]
 allowed = ["Change test fixtures and tests that use them; preserve legacy read and recovery evidence"]
