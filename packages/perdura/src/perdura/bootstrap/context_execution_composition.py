@@ -214,7 +214,6 @@ def compose_context_execution_supervisor(
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
         configurations=context_configurations,
-        runtime_factory=python_runtime,
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory.downloads,
         continue_code_calls=code_runtime_factory.continue_calls,
@@ -244,8 +243,6 @@ def compose_context_execution_supervisor(
                 deadline=execution_deadline,
             ),
         ),
-        step_admission=execution_authorities.step_admission,
-        filesystem=execution_authorities.filesystem,
         instance_root=config.instance_dir,
         clock=execution_clock,
         execution_config=bootstrap.runtime.step_execution,

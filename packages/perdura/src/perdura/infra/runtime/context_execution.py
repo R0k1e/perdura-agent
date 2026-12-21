@@ -54,7 +54,6 @@ from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
     ContextRuntimeUnavailableError,
 )
-from perdura.app.context_step_admission import StepAdmissionReplanRequired
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_store_root,
@@ -65,11 +64,9 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
-from perdura.infra.runtime.execution.run_step_report import run_step_exit_command
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.infra.runtime.run_residency_capacity import RunResidencyCapacity
 from perdura.infra.runtime.sandbox.code_run_protocol import read_code_run_positions
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
@@ -115,7 +112,6 @@ from perdura.kernel.context.events.registration import (
     cancelled_commands_program,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
     calls_left_by_code,
     outlived_its_code,
@@ -131,11 +127,6 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
-    RunActivation,
-    RunRebindAuthority,
-)
-from perdura.kernel.execution.execution_identity import (
-    derive_step_terminal_message_id,
 )
 from perdura.kernel.execution.models import (
     CancellationMode,
@@ -144,7 +135,6 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueGraph,
@@ -152,7 +142,6 @@ from perdura.kernel.execution.python_value import (
 from perdura.kernel.execution.sandbox_errors import (
     error_category,
 )
-from perdura.kernel.execution.step_cancellation import cancelled_step_report
 from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
 )
@@ -174,7 +163,6 @@ from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
-    StartStep,
 )
 from perdura.kernel.run.definitions import (
     CANCEL_RUN,
@@ -213,9 +201,6 @@ from perdura.kernel.run.runtime_projection import (
     instance_flags,
     limit_beside_running_code,
     narrower_sandbox,
-    run_activation,
-    run_rebind_authority,
-    same_runtime_binding,
     submitting_request,
     with_run_security,
 )
@@ -284,14 +269,7 @@ class ExecutionConfigurations(Protocol):
     async def run_with_configuration(self, run: RunRecord) -> RunRecord: ...
 
 
-class RunRuntimeFactory(Protocol):
-    def __call__(
-        self, *, activation: RunActivation, filesystem: ContextFilesystemProjection
-    ) -> AbstractAsyncContextManager[PythonRuntimeActor]: ...
-
-
-# How long a cancelled CodeRun may take to end in its process before the Host
-# abandons it and closes the process.
+# How long a cancelled CodeRun may take to end before its process is closed.
 _CODE_CANCEL_GRACE_SECONDS = 10.0
 
 
@@ -373,34 +351,8 @@ class ExecuteContextInference(Protocol):
     ) -> None: ...
 
 
-class RunFilesystemResolver(Protocol):
-    async def __call__(self, *, run: RunRecord) -> ContextFilesystemProjection: ...
-
-
 class RunCompletion(Protocol):
     async def __call__(self, run: RunRecord) -> None: ...
-
-
-class AdmitRunStep(Protocol):
-    async def __call__(
-        self,
-        command: Command,
-        *,
-        replan: Callable[[ContextState], StartStep] | None = None,
-    ) -> AppendReceipt: ...
-
-
-@dataclass
-class _ResidentRun:
-    authority: RunRebindAuthority
-    filesystem: ContextFilesystemProjection
-    ready: anyio.Event = field(default_factory=anyio.Event)
-    stop: anyio.Event = field(default_factory=anyio.Event)
-    done: anyio.Event = field(default_factory=anyio.Event)
-    actor: PythonRuntimeActor | None = None
-    scope: anyio.CancelScope | None = None
-    fault: Exception | None = None
-    cleanup_fault: Exception | None = None
 
 
 @dataclass
@@ -461,15 +413,11 @@ class ContextRunLoop:
         context_id: ContextId,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        runtime_factory: RunRuntimeFactory,
-        filesystem: RunFilesystemResolver,
         complete_run: RunCompletion,
-        step_admission: AdmitRunStep,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: StepExecutionConfig,
         residency_config: ResidencyConfig,
-        residency_capacity: RunResidencyCapacity,
         code_capacity: CodeResidencyPool,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
@@ -483,16 +431,12 @@ class ContextRunLoop:
         self.context_id = context_id
         self._contexts = contexts
         self._configurations = configurations
-        self._runtime_factory = runtime_factory
-        self._filesystem_resolver = filesystem
         self._complete_run = complete_run
-        self._step_admission = step_admission
         self._instance_root = instance_root
         self._generations = FilesystemNamespaceGenerationStore(instance_root)
         self._clock = clock
         self._execution = execution_config
         self._residency = residency_config
-        self._residency_capacity = residency_capacity
         self._code_capacity = code_capacity
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
@@ -501,10 +445,6 @@ class ContextRunLoop:
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
-        self._unsubscribe_capacity = self._residency_capacity.subscribe(self._wake)
-        self._resident: _ResidentRun | None = None
-        self._leases: set[RunId] = set()
-        self._resident_lock = anyio.Lock()
         self._code_value_lock = anyio.Lock()
         self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
@@ -519,7 +459,6 @@ class ContextRunLoop:
         self._abandon_reconcile = False
         self._reconcile_scope: anyio.CancelScope | None = None
         # Admission is not a Step. Stop cancels only this wait.
-        self._admission_scope: anyio.CancelScope | None = None
         self._done = anyio.Event()
         # Runs this loop has seen unsettled; a failure is logged once, when one
         # of them is first seen failed, and never for a run that was already.
@@ -534,32 +473,6 @@ class ContextRunLoop:
             self._wake_send.send_nowait(None)
         except anyio.WouldBlock:
             pass
-
-    def _residency_key(self, run_id: RunId) -> tuple[ContextId, RunId]:
-        return self.context_id, run_id
-
-    async def _reserve_residency(self, run_id: RunId) -> bool:
-        acquired = await self._residency_capacity.reserve(self._residency_key(run_id))
-        if acquired:
-            self._leases.add(run_id)
-        return acquired
-
-    async def _release_residency(self, run_id: RunId) -> None:
-        await self._residency_capacity.release(self._residency_key(run_id))
-        self._leases.discard(run_id)
-
-    async def _release_all_residencies(self) -> None:
-        for run_id in tuple(self._leases):
-            await self._release_residency(run_id)
-
-    async def _filesystem(self, run: RunRecord) -> ContextFilesystemProjection:
-        projection = await self._filesystem_resolver(run=run)
-        if (projection.context_id, projection.run_id) != (
-            self.context_id,
-            run.invocation.run_id,
-        ):
-            raise ValueError("Run filesystem belongs to another execution")
-        return projection
 
     async def _snapshot(self) -> ContextState:
         state = await self._contexts.snapshot(self.context_id)
@@ -583,14 +496,7 @@ class ContextRunLoop:
             return await self._snapshot()
         return state
 
-    async def _submit(
-        self,
-        command: Command,
-        *,
-        replan: Callable[[ContextState], StartStep] | None = None,
-    ) -> AppendReceipt:
-        if isinstance(command.data, StartStep):
-            return await self._step_admission(command, replan=replan)
+    async def _submit(self, command: Command) -> AppendReceipt:
         return await self._contexts.submit(
             self.context_id,
             command,
@@ -787,28 +693,10 @@ class ContextRunLoop:
             )
         await self._submit_retry(command)
 
-    async def _continue(
-        self,
-        run: RunRecord,
-        command: Command,
-        *,
-        replan: Callable[[ContextState], StartStep] | None = None,
-    ) -> None:
+    async def _continue(self, run: RunRecord, command: Command) -> None:
         submitted = command
-
-        def freeze(current: ContextState) -> StartStep:
-            nonlocal submitted
-            if replan is None:
-                raise ValueError("Step replanning requires its actual planner")
-            data = replan(current)
-            submitted = command.model_copy(update={"data": data})
-            return data
-
         try:
-            await self._submit(command, replan=None if replan is None else freeze)
-        except StepAdmissionReplanRequired:
-            self._wake()
-            return
+            await self._submit(command)
         except Exception as error:
             committed = await self._contexts.read_command_receipt(
                 self.context_id, submitted.command_id
@@ -837,26 +725,6 @@ class ContextRunLoop:
         self._refused_command = None
         self._consecutive_refusals = 0
 
-    async def _require_admission(self) -> bool:
-        """Return whether this loop may still admit work.
-
-        The wait is not a Step. Cancelling it on stop keeps a hook that never
-        returns from spending ``cancellation_escalation_seconds``, which bounds
-        only a Step that is already dispatching.
-        """
-
-        if self._stopping:
-            return False
-        with anyio.CancelScope() as admission:
-            self._admission_scope = admission
-            try:
-                if self._stopping:
-                    admission.cancel()
-                await self._configurations.require_context_access(self.context_id)
-            finally:
-                self._admission_scope = None
-        return not self._stopping
-
     async def _prepare_plugins(self, run: RunRecord) -> None:
         """Load the Plugins this Run is pinned to, or state why it cannot go on."""
 
@@ -866,128 +734,6 @@ class ContextRunLoop:
             raise RunPluginsUnavailable(
                 f"The Plugins of this Run could not be loaded: {error}"
             ) from error
-
-    async def _serve_resident(self, child: _ResidentRun) -> None:
-        activated = False
-        try:
-            with anyio.CancelScope() as scope:
-                child.scope = scope
-                state, file_policy = await self._configurations.runtime_file_authority(
-                    self.context_id
-                )
-                current = state.run(child.authority.run.invocation.run_id)
-                authority = run_rebind_authority(
-                    state, current, file_policy=file_policy
-                )
-                active = state.active_step(current.invocation.run_id)
-                if (
-                    active is None
-                    or active.attempt != child.authority.attempt
-                    or authority.attempt != child.authority.attempt
-                    or current.phase
-                    not in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
-                ):
-                    raise ValueError(
-                        "Runtime construction requires its actual committed active Step"
-                    )
-                child.authority = authority
-                activation = run_activation(
-                    state,
-                    authority,
-                    keep=self._residency.namespace_generation_keep,
-                    file_policy=file_policy,
-                )
-                async with self._runtime_factory(
-                    activation=activation, filesystem=child.filesystem
-                ) as actor:
-                    child.actor = actor
-                    activated = True
-                    child.ready.set()
-                    await child.stop.wait()
-        except Exception as error:
-            if activated:
-                child.cleanup_fault = error
-            else:
-                child.fault = error
-        finally:
-            child.actor = None
-            child.ready.set()
-            child.done.set()
-            self._wake()
-
-    async def _close_resident(self, *, hard: bool = False) -> None:
-        async with self._resident_lock:
-            run_id = (
-                None
-                if self._resident is None
-                else self._resident.authority.run.invocation.run_id
-            )
-            try:
-                await self._close_resident_held(hard=hard)
-            finally:
-                if run_id is not None:
-                    await self._release_residency(run_id)
-
-    async def _close_resident_held(self, *, hard: bool = False) -> None:
-        child = self._resident
-        if child is None:
-            return
-        if hard and child.scope is not None:
-            child.scope.cancel()
-        child.stop.set()
-        await child.done.wait()
-        if child.cleanup_fault is not None:
-            raise child.cleanup_fault
-        self._resident = None
-
-    async def _ensure_resident(
-        self,
-        run: RunRecord,
-        filesystem: ContextFilesystemProjection,
-    ) -> _ResidentRun:
-        async with self._resident_lock:
-            current, file_policy = await self._configurations.runtime_file_authority(
-                self.context_id
-            )
-            current_run = current.run(run.invocation.run_id)
-            authority = run_rebind_authority(
-                current, current_run, file_policy=file_policy
-            )
-            child = self._resident
-            if child is not None and (
-                not same_runtime_binding(child.authority, authority)
-                or child.filesystem != filesystem
-            ):
-                previous_run_id = child.authority.run.invocation.run_id
-                await self._close_resident_held()
-                await self._release_residency(previous_run_id)
-                child = None
-            if child is None:
-                group = self._group
-                if group is None:
-                    raise RuntimeError("Context Run loop has no lifetime")
-                child = _ResidentRun(authority=authority, filesystem=filesystem)
-                self._resident = child
-                group.start_soon(self._serve_resident, child)
-            return child
-
-    async def _cancel_before_execution(
-        self, state: ContextState, run: RunRecord
-    ) -> bool:
-        report = cancelled_step_report(run)
-        if report is None:
-            return False
-        step = state.active_step(run.invocation.run_id)
-        if step is not None:
-            await self._submit_retry(
-                run_step_exit_command(
-                    step, report, occurred_at=self._clock(), source=_SOURCE
-                ),
-                required_message_id=derive_step_terminal_message_id(
-                    step.started_message_id
-                ),
-            )
-        return True
 
     def _inference_origin(
         self, state: ContextState, run: RunRecord
@@ -1227,15 +973,6 @@ class ContextRunLoop:
                 self._values_unpruned = True
                 if run.phase is RunPhase.FAILED:
                     _log_run_failure(run)
-            if (
-                self._resident is not None
-                and self._resident.authority.run.invocation.run_id
-                == run.invocation.run_id
-            ):
-                await self._close_resident(
-                    hard=run.cancellation_mode is CancellationMode.HARD
-                )
-            await self._release_residency(run.invocation.run_id)
             await self._complete_run(run)
         # Completion may wait while the dispatched Step commits its terminal fact.
         state = await self._supervised_state()
@@ -2268,20 +2005,14 @@ class ContextRunLoop:
                         for run in latest.runs:
                             if run.phase is RunPhase.CANCELLING:
                                 await self._escalate_if_due(run)
-                await self._close_resident()
                 group.cancel_scope.cancel()
         finally:
             self._group = None
             try:
                 with anyio.CancelScope(shield=True):
-                    try:
-                        await self._close_resident(hard=True)
-                    finally:
-                        await self._release_all_residencies()
-                        await subscription.aclose()
-                        self._unsubscribe_capacity()
-                        await self._wake_send.aclose()
-                        await self._wake_receive.aclose()
+                    await subscription.aclose()
+                    await self._wake_send.aclose()
+                    await self._wake_receive.aclose()
             except BaseException as error:
                 self.resource_release.outcome = Failure(error)
                 raise
@@ -2304,8 +2035,6 @@ class ContextRunLoop:
                 self._group.cancel_scope.cancel()
         if not self._stopping:
             self._stopping = True
-            if self._admission_scope is not None:
-                self._admission_scope.cancel()
             if self._group is not None and not abandon_reconcile:
                 self._group.cancel_scope.deadline = (
                     anyio.current_time()
@@ -2342,10 +2071,7 @@ class ContextExecutionSupervisor:
         *,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        runtime_factory: RunRuntimeFactory,
-        filesystem: RunFilesystemResolver,
         complete_run: RunCompletion,
-        step_admission: AdmitRunStep,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: StepExecutionConfig,
@@ -2365,10 +2091,7 @@ class ContextExecutionSupervisor:
         self._diagnostics = diagnostics
         self._restart_policy = restart_policy
         self._configurations = configurations
-        self._runtime_factory = runtime_factory
-        self._filesystem_resolver = filesystem
         self._complete_run = complete_run
-        self._step_admission = step_admission
         self._instance_root = instance_root
         self._clock = clock
         self._execution = execution_config
@@ -2379,9 +2102,6 @@ class ContextExecutionSupervisor:
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
-        self._residency_capacity = RunResidencyCapacity(
-            residency_config.max_resident_tasks
-        )
         self._code_capacity = CodeResidencyPool(residency_config.max_resident_tasks)
         self._loops: dict[ContextId, ContextRunLoop] = {}
         self._faults: dict[ContextId, Exception] = {}
@@ -2448,15 +2168,11 @@ class ContextExecutionSupervisor:
             context_id=context_id,
             contexts=self._contexts,
             configurations=self._configurations,
-            runtime_factory=self._runtime_factory,
-            filesystem=self._filesystem_resolver,
             complete_run=self._complete_run,
-            step_admission=self._step_admission,
             instance_root=self._instance_root,
             clock=self._clock,
             execution_config=self._execution,
             residency_config=self._residency,
-            residency_capacity=self._residency_capacity,
             code_capacity=self._code_capacity,
             code_runtime_factory=self._code_runtime_factory,
             code_work=self._code_work,
