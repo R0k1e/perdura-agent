@@ -27,6 +27,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -77,13 +78,15 @@ async def _park(host: LaneHost, key: str) -> str:
     )
     assert isinstance(created, Success), created
     context_id = str(created.unwrap().context_id)
-    await wait_for_context_state(
+    idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda state: bool(state.runs)
         and state.runs[0].phase is RunPhase.SUCCEEDED,
         what="the first inference to end with its page open",
     )
+    (opened,) = idle.code_runs.settled
+    assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
     return context_id
 
 
