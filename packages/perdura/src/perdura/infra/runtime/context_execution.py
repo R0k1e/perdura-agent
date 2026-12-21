@@ -53,6 +53,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_step_admission import StepAdmissionReplanRequired
+from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_store_root,
@@ -1866,11 +1867,15 @@ class ContextRunLoop:
         await self._code_work.release_context(self.context_id)
         try:
             state = await self._contexts.current(self.context_id)
+            context_open = state.record.lifecycle is ContextLifecycle.OPEN
             for operation in state.current_operations.operations:
                 if (
                     isinstance(operation, NativeOperationRecord)
                     and isinstance(operation.origin, CodeRunOperationOrigin)
                     and operation.host_handle_source_operation_id is not None
+                    # A setup outlives this Host while its Context stays open;
+                    # the next start of the Context ends it.
+                    and not (context_open and is_code_setup_call(operation))
                 ):
                     decision = self._operation_recovery(
                         operation, occurred_at=self._clock()

@@ -1135,9 +1135,12 @@ class TaskExecutionNamespace(dict):
         # Plugin Handle whose class a restoring process has not imported, so
         # the copy names it by reference and the restore leaves it unset.
         binding = self._kernel_ns.get("me")
-        packages = getattr(binding, "packages", None)
-        if isinstance(packages, BaseHandle):
-            nested_handle_paths.setdefault(id(packages), []).append(("me", "packages"))
+        if isinstance(binding, StepRuntimeBinding) and isinstance(
+            binding.packages, BaseHandle
+        ):
+            nested_handle_paths.setdefault(id(binding.packages), []).append(
+                ("me", "packages")
+            )
         self._checkpoint_omissions = {}
         dumped = complete_value_graph(
             items,
