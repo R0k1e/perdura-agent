@@ -1671,7 +1671,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 subscription = contexts.subscribe(owner)
                 try:
                     await opened.conversation.reconcile_idle_maintenance(
-                        owner, OccurredAt(time.time() + 3600), lambda *_: True
+                        owner, OccurredAt(time.time() + 3600)
                     )
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while not (
