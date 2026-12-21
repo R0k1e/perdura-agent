@@ -252,8 +252,13 @@ async def test_a_cancel_remains_visible_after_resume(
                 and any(
                     getattr(message.content, "text", None) == "Started"
                     for message in state.communication.messages
+                )
+                and any(
+                    operation.request.name == "operation.result.read"
+                    and operation.phase is OperationPhase.EXECUTING
+                    for operation in state.operations.operations
                 ),
-                "the CodeRun to begin its wait",
+                "the CodeRun to enter its second admitted download wait",
             )
             (claim,) = running.code_runs.running
             owner = SdkContextId(conversation.context_id)
@@ -303,7 +308,7 @@ async def test_a_cancel_remains_visible_after_resume(
 
             stopped = await conversation.settled(1)
             assert stopped.claim == claim
-            assert stopped.outcome is CodeRunOutcome.CANCELLED
+            assert stopped.outcome is CodeRunOutcome.CANCELLED, stopped.traceback
             assert stopped.detail == "The operator cancelled this CodeRun"
             origin.release.set()
             await conversation.ask("compute-after-resume", "6 * 7")
