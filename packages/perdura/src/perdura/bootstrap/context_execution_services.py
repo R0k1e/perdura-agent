@@ -26,7 +26,6 @@ from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_reference_delivery import ContextReferenceDelivery
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.app.personal_instance_administration import (
     InstanceAdministrationRuntime,
     PersonalInstanceAdministration,
@@ -45,7 +44,6 @@ from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_reference_inputs import ContextReferenceInputs
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.context_run_filesystem import ContextRunFilesystem
 from perdura.infra.runtime.context_submission_files import (
     ContextSubmissionFileAccess,
     NativePublicationFileSource,
@@ -100,9 +98,7 @@ class ContextExecutionAuthorities:
     file_sources: FileWatchAuthority
     email_certificates: EmailCertificateAuthority
     filesystems: CurrentRunFilesystem
-    filesystem: ContextRunFilesystem
     references: ContextReferenceDelivery
-    step_admission: ContextStepAdmission
     workspace_deletion: WorkspaceDeletionSlot
 
 
@@ -282,15 +278,6 @@ def compose_context_execution_authorities(
             profile,
         ),
         filesystems=filesystems,
-        filesystem=ContextRunFilesystem(memory, filesystems, coordinator),
         references=references,
-        step_admission=ContextStepAdmission(
-            contexts=contexts,
-            commands=commands,
-            coordinator=coordinator,
-            configurations=configurations,
-            references=references,
-            deadline=deadline,
-        ),
         workspace_deletion=workspace_deletion,
     )

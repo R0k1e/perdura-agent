@@ -38,9 +38,6 @@ from perdura.infra.runtime.context_execution import (
     ContextExecutionSupervisor,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.agent_projection_binding import (
-    AgentProjectionResolverFactory,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
@@ -108,7 +105,6 @@ def compose_context_python_runtime(
     completion_capture: BindableLocalTraceCapture,
 ) -> tuple[
     ContextPythonRuntimeFactory,
-    AgentProjectionResolverFactory,
     Callable[[], OccurredAt],
     Callable[[], LocalDeadline],
     Callable[[], ExperimentConfig],
@@ -134,14 +130,6 @@ def compose_context_python_runtime(
             config.instance_dir, run.invocation.context_id
         )
         / sha256(str(name).encode()).hexdigest(),
-    )
-    projection = AgentProjectionResolverFactory(
-        configurations=context_configurations,
-        core_guides=lambda context_id: context_actors.artifacts_for(context_id).guides,
-        capabilities=capabilities,
-        memory=memory_runtimes,
-        step_compute_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
-        process_boundary=process_boundary,
     )
     python_runtime = ContextPythonRuntimeFactory(
         approval_grants=approval_grants,
@@ -188,7 +176,6 @@ def compose_context_python_runtime(
     )
     return (
         python_runtime,
-        projection,
         execution_clock,
         execution_deadline,
         inference_config,
@@ -200,7 +187,6 @@ def compose_context_execution_supervisor(
     context_actors: ContextSupervisor,
     context_configurations: ContextRuntimeQueries,
     python_runtime: ContextPythonRuntimeFactory,
-    projection: AgentProjectionResolverFactory,
     execution_authorities: ContextExecutionAuthorities,
     context_admission: ContextAdmissionCoordinator,
     execution_deadline: Callable[[], LocalDeadline],

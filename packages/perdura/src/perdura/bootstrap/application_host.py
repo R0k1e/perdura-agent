@@ -1759,7 +1759,6 @@ async def _open_instance_runtime_capabilities(
                 )
                 (
                     python_runtime,
-                    projection,
                     execution_clock,
                     execution_deadline,
                     inference_config,
@@ -1806,7 +1805,6 @@ async def _open_instance_runtime_capabilities(
                     context_actors=context.actors,
                     context_configurations=context.configurations,
                     python_runtime=python_runtime,
-                    projection=projection,
                     execution_authorities=context.execution_authorities,
                     context_admission=context.admission,
                     execution_deadline=execution_deadline,
