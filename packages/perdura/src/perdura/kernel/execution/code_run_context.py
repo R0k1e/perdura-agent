@@ -61,6 +61,7 @@ def code_run_context_binding(
     userdir: Path,
     user_timezone: str | None,
     threshold_bytes: int,
+    connect_mcp: dict[str, str] | None = None,
 ) -> CodeRunContextBinding:
     """The ``me`` binding of a Context's CodeRuns at this committed state."""
 
@@ -80,6 +81,7 @@ def code_run_context_binding(
         grounded_write_grants=grants_for_known_versions(
             state.grounded_write_versions, threshold_bytes=threshold_bytes
         ),
+        connect_mcp=connect_mcp or {},
     )
 
 

@@ -54,6 +54,7 @@ class PermissionActionKind(StrEnum):
     COMMAND = "command"
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
+    PAGE = "page"
     FILE = "file"
 
 
@@ -1293,6 +1294,26 @@ class OperationPhase(StrEnum):
     REQUEST_COMMITTED = "request_committed"
     EXECUTING = "executing"
     SETTLED = "settled"
+
+
+class PageAction(BaseModel):
+    """
+    The address a browser page goes to, as the person sees it on a card.
+
+    Allow once on it covers that page's traffic to ``host`` until the page
+    goes to another host or closes. Going to another host asks again.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    host: Annotated[str, Field(min_length=1, title="Host")]
+    kind: Annotated[Literal[PermissionActionKind.PAGE], Field(title="Kind")] = (
+        PermissionActionKind.PAGE
+    )
+    url: Annotated[str, Field(min_length=1, title="Url")]
 
 
 class PermissionLevel(StrEnum):
@@ -2895,7 +2916,12 @@ class PermissionRequest(BaseModel):
         frozen=True,
     )
     action: Annotated[
-        CommandAction | WebRequestAction | SubscriptionAction | FileAction | None,
+        CommandAction
+        | WebRequestAction
+        | SubscriptionAction
+        | PageAction
+        | FileAction
+        | None,
         Field(title="Action"),
     ] = None
     boundaries: Annotated[list[EscalationKind], Field(title="Boundaries")] = Field(
