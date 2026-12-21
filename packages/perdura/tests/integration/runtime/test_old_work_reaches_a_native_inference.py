@@ -59,6 +59,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.plugin.channel import OperationCommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest, InteractionIntent
 from perdura.abi.plugin.permission import (
@@ -608,6 +609,8 @@ async def _record_approval_wait(
     operation_id: OperationId,
 ) -> None:
     state = await runtime.snapshot(owner)
+    origin = state.operations.require(operation_id).origin
+    assert isinstance(origin, StepOperationOrigin)
     command_id = CommandId(f"{operation_id}:approval")
     await runtime.commands.submit(
         owner,
@@ -650,7 +653,13 @@ async def _record_approval_wait(
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=runtime.command_time(),
                     reply_to=None,
-                    origin=None,
+                    origin=OperationCommunicationOrigin(
+                        context_id=owner,
+                        run_id=run_id,
+                        step_id=origin.step_id,
+                        operation_id=operation_id,
+                        goal_epoch=state.record.permission_goal_epoch,
+                    ),
                 ),
             ),
         ),
