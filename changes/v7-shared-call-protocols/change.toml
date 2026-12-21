@@ -12,7 +12,7 @@ recorded_at = 2026-12-18
 statement = "Authorized implementing the v7 Runtime convergence and Step retirement plan in parallel members on the async Runtime test branch."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -20,11 +20,21 @@ id = "REQ-001"
 outcome = "Native and Step calls import shared filesystem-view and memory-runtime protocols from the modules that own their behavior."
 acceptance = ["Existing filesystem and memory calls retain their observable permissions and results on both paths after the protocol move."]
 
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Step and native runtime configuration resolution use the existing configuration binding contract."
+acceptance = ["The existing runtime configuration resolver continues to provide the same admitted configuration, and no duplicate resolver protocol is required."]
+
 [change.contract.autonomy]
-allowed = ["Move pure filesystem-view and memory-runtime resolver protocols and update their import sites."]
+allowed = ["Move pure filesystem-view and memory-runtime resolver protocols and update their import sites.", "Use the existing runtime configuration resolver protocol in call contexts."]
 requires_confirmation = ["Changing execution, permissions, memory admission or filesystem authority behavior."]
 
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001"]
 action = "Move the protocols to their existing implementation owners without introducing new contracts, then check existing call and permission tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Remove the duplicate configuration resolver protocol and update its imports without changing runtime configuration resolution."
