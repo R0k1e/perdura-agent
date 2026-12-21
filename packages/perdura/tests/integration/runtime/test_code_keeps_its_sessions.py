@@ -15,6 +15,7 @@ import anyio
 import psutil
 import pytest
 import yaml
+from helpers.builtin_plugins import builtin_plugin_module
 from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
@@ -45,7 +46,6 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.plugins.builtin.shell.driver import ShellDriver
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicWorkspaceArchiveRequest
@@ -317,7 +317,8 @@ async def test_cancelled_code_waits_for_its_opening_session_operation(
 ) -> None:
     opened = anyio.Event()
     finish_opening = anyio.Event()
-    original = ShellDriver.shell_new_session
+    driver = builtin_plugin_module("tool-shell", "driver").ShellDriver
+    original = driver.shell_new_session
 
     async def gated_open(driver, args, ctx):
         result = await original(driver, args, ctx)
@@ -325,7 +326,7 @@ async def test_cancelled_code_waits_for_its_opening_session_operation(
         await finish_opening.wait()
         return result
 
-    monkeypatch.setattr(ShellDriver, "shell_new_session", gated_open)
+    monkeypatch.setattr(driver, "shell_new_session", gated_open)
     async with _conversation(tmp_path, monkeypatch) as conversation:
         before = _session_shells()
         conversation.inference.answer_when(
