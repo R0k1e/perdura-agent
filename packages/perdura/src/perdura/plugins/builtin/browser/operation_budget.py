@@ -57,9 +57,11 @@ PAGE_CONDITION_POLLING_MS = 1000
 PAGE_CONDITION_MIN_POLLING_MS = 100
 """The shortest polling a page condition wait accepts, besides 'raf'."""
 
-_IN_STEP_TIMEOUT_SENTENCE = f"This call waits at most {IN_STEP_BOUND_MS} milliseconds."
+_IN_STEP_TIMEOUT_SENTENCE = (
+    f"In a Step, this call waits at most {IN_STEP_BOUND_MS} milliseconds."
+)
 _DURABLE_TIMEOUT_SENTENCE = (
-    "timeout is milliseconds, as in Playwright: omitted, the wait runs until it "
+    "For a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it "
     f"is met or {PLAYWRIGHT_DEFAULT_TIMEOUT_MS} ms pass, and timeout=0 has no "
     "limit. Whether or not the returned Handle is kept, the wait's outcome -- "
     "its result, or its timeout failure -- arrives in the Mailbox as that "
@@ -74,7 +76,12 @@ def timeout_sentence(*, durable: bool) -> str:
     outcome arrives. An in-Step call has no timeout parameter.
     """
 
-    return _DURABLE_TIMEOUT_SENTENCE if durable else _IN_STEP_TIMEOUT_SENTENCE
+    legacy = _DURABLE_TIMEOUT_SENTENCE if durable else _IN_STEP_TIMEOUT_SENTENCE
+    return (
+        f"{legacy} In native CodeRun execution, pass timeout= in Playwright "
+        "milliseconds to override the Context's operation_timeout (seconds). "
+        f"The default without either is {IN_STEP_BOUND_MS} ms."
+    )
 
 
 def member_ceiling(member: LocatorMember) -> SyscallCeiling:
