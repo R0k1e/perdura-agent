@@ -1,8 +1,8 @@
-"""`perdura run` workspaces are reclaimed by Perdura once the run returned.
+"""`perdura run` creates a workspace and its Agent settles execution.
 
 The run is a real `perdura` process against a temporary Host. It states the
-workspace it created and exits; the workspace's Agent ends with return, and
-Perdura then archives the workspace. Nobody closes anything by hand.
+workspace it created and exits. The legacy returned workspace is reclaimed;
+the native continuing workspace remains open after the Inference finishes.
 """
 
 from __future__ import annotations
@@ -13,12 +13,14 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -71,7 +73,7 @@ async def test_a_returned_run_exits_and_its_workspace_is_reclaimed(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (execute_python_turn("Answering.", 'return {"answer": 42}'),),
+        (execute_python_turn("Answering.", return_expression('{"answer": 42}')),),
     ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -89,13 +91,23 @@ async def test_a_returned_run_exits_and_its_workspace_is_reclaimed(
                     directory.entry(workspace_id).intent.parent_context_id
                     == directory.personal_context_id
                 )
-                closed = await wait_for_context_state(
-                    state,
-                    context_id=str(workspace_id),
-                    predicate=lambda current: current.record.lifecycle
-                    is ContextLifecycle.CLOSED,
-                    what="Perdura reclaimed the run's workspace",
-                )
-                outcome = run_outcome(closed)
+                if native_execution():
+                    settled = await wait_for_context_state(
+                        state,
+                        context_id=str(workspace_id),
+                        predicate=lambda current: run_outcome(current).status
+                        is RunOutcomeStatus.RETURNED,
+                        what="the workspace inference to finish",
+                    )
+                    assert settled.record.lifecycle is ContextLifecycle.OPEN
+                else:
+                    settled = await wait_for_context_state(
+                        state,
+                        context_id=str(workspace_id),
+                        predicate=lambda current: current.record.lifecycle
+                        is ContextLifecycle.CLOSED,
+                        what="Perdura reclaimed the run's workspace",
+                    )
+                outcome = run_outcome(settled)
                 assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
                 assert outcome.output == {"answer": 42}

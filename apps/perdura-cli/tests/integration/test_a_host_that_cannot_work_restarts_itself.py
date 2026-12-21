@@ -1,11 +1,11 @@
 """A supervised Host whose process broker dies starts again by itself.
 
-`perdura start` runs the Host as its child. A Run is spinning in a Step when
-the test kills that Host's process broker: the Host stops through its ordinary
-shutdown, `perdura start` starts a new Host, and the existing restart recovery
-settles the interrupted Step so the Run finishes on the new Host. Status then
-says the Host restarted itself and why, and a SIGTERM to `perdura start` stops
-it without another start.
+`perdura start` runs the Host as its child. Agent code is spinning when the
+test kills that Host's process broker. The Host stops through its ordinary
+shutdown and `perdura start` starts a new Host. Recovery settles the interrupted
+execution and the Run or native Inference finishes on the new Host. Status
+states the restart reason, and SIGTERM stops the supervisor without another
+start.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import httpx
 import psutil
 import pytest
 import yaml
+from helpers.execution_path import NATIVE_EXECUTION_ENVIRONMENT, native_execution
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     SCRIPTED_PROVIDER_API_KEY,
@@ -31,6 +32,7 @@ from helpers.queued_inference import (
     ScriptedModel,
     execute_python_turn,
     reserve_local_port,
+    return_expression,
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -76,7 +78,7 @@ _SPIN_TURN = execute_python_turn(
     "while True:\n"
     "    spins += 1\n",
 )
-_FINISH_TURN = execute_python_turn("Finishing the Run.", "return True\n")
+_FINISH_TURN = execute_python_turn("Finishing the Run.", return_expression("True"))
 
 
 def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, str]:
@@ -85,6 +87,7 @@ def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, s
         PERDURA_INSTANCE_DIR=str(instance_dir),
         TMPDIR=str(temporary),
         OPENAI_API_KEY=SCRIPTED_PROVIDER_API_KEY,
+        **({NATIVE_EXECUTION_ENVIRONMENT: "1"} if native_execution() else {}),
     )
 
 
@@ -158,7 +161,9 @@ async def _get(port: int, instance_dir: Path, path: str, **params: object) -> ob
 async def _only_context_id(port: int, instance_dir: Path) -> str:
     listed = await _get(port, instance_dir, "/api/v1/workspaces")
     assert isinstance(listed, dict)
-    (item,) = listed["items"]
+    items = listed["items"]
+    assert isinstance(items, list)
+    (item,) = items
     context_id = item["workspace_id"]
     assert isinstance(context_id, str)
     return context_id
@@ -300,6 +305,20 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
                 await wait_for_served_run_success(
                     f"http://127.0.0.1:{port}", instance_dir, context_id
                 )
+
+                if native_execution():
+                    evidence = await served_dashboard_get(
+                        f"http://127.0.0.1:{port}",
+                        instance_dir,
+                        f"/ui-api/v1/contexts/{context_id}/code-runs",
+                    )
+                    code_runs = evidence["items"]
+                    assert isinstance(code_runs, list)
+                    assert len(code_runs) >= 2
+                    assert {record["status"] for record in code_runs} == {
+                        "interrupted",
+                        "succeeded",
+                    }
 
                 os.kill(supervisor.pid, signal.SIGTERM)
                 with anyio.fail_after(HOST_STOP_DEADLINE_SECONDS):
