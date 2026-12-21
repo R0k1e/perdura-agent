@@ -489,6 +489,7 @@ async def end_full_inference(
     inference_origin: ContextInferenceOrigin,
     conversation_anchor: MessageId | None,
     reason: str,
+    progress_limited: bool,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
 ) -> None:
@@ -516,6 +517,7 @@ async def end_full_inference(
                 inference_origin=inference_origin,
                 conversation_reply_to=conversation_anchor,
                 reason=reason,
+                progress_limited=progress_limited,
             ),
         ),
         deadline=admission_deadline,

@@ -31,7 +31,7 @@ from perdura.app.code_run_submission import (
     require_finished_answer,
     submit_model_code,
 )
-from perdura.app.code_tool_contract import code_tool_request_kwargs
+from perdura.app.code_tool_contract import CODE_TOOL_NAME, code_tool_request_kwargs
 from perdura.app.code_tool_loop import (
     CodeRunStateAccess,
     answer_messages,
@@ -42,6 +42,10 @@ from perdura.app.code_tool_loop import (
     settled_code_run_shown,
 )
 from perdura.app.inference_prompt_record import record_inference_prompt
+from perdura.infra.runtime.execution.output_limit_code import (
+    output_limit_excerpt,
+    salvage_output_limit_code,
+)
 from perdura.infra.runtime.execution.step_decision_provider import (
     snapshot_request_kwargs,
     to_llm_message,
@@ -144,6 +148,7 @@ class RegistryCodeInference:
         budget_chars: int | None = None,
         progress_limit: int = 5,
         continues: bool = False,
+        progress_limited: bool = False,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         looping = self.state_access is not None
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
@@ -155,7 +160,7 @@ class RegistryCodeInference:
             budget_chars = None
         code_options = code_tool_request_kwargs()
         service = None
-        tools_open = True
+        tools_open = not progress_limited
         turn = 0
         while True:
             turn_key = turn if looping else None
@@ -188,6 +193,7 @@ class RegistryCodeInference:
                         conversation_anchor,
                         "the inference's results no longer fit",
                         admission_deadline(),
+                        progress_limited=not tools_open,
                     )
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
@@ -292,6 +298,7 @@ class RegistryCodeInference:
                                 conversation_anchor,
                                 _REFUSED_FOR_SIZE,
                                 admission_deadline(),
+                                progress_limited=not tools_open,
                             )
                         return Failure(outcome)
                     recorded = await read_model_inference(
@@ -313,13 +320,14 @@ class RegistryCodeInference:
                             conversation_anchor,
                             _REFUSED_FOR_SIZE,
                             admission_deadline(),
+                            progress_limited=not tools_open,
                         )
                 elif recorded.completion is not None:
                     if not offered:
                         raise _answer_after_close(limited=not tools_open)
                     tools_open = not request.progress_limited
                     told = answer_messages(
-                        recorded.completion,
+                        _rejected_answer(recorded.completion),
                         render_rejected_answer(
                             request.problem or "", closed=not tools_open
                         ),
@@ -389,9 +397,8 @@ class RegistryCodeInference:
         """Commit the answer's code, or the end of an inference that calls none."""
 
         calls = bool(completion.tool_calls) or completion.malformed_call is not None
-        if offered:
-            require_finished_answer(completion)
-        elif calls:
+        require_finished_answer(completion)
+        if not offered and calls:
             raise ModelAnswerRejected("The code tool is closed, so nothing ran.")
         if calls:
             return await submit_model_code(
@@ -465,6 +472,8 @@ class RegistryCodeInference:
         conversation_anchor: MessageId | None,
         reason: str,
         admission_deadline: LocalDeadline,
+        *,
+        progress_limited: bool,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         await end_full_inference(
             self.writer,
@@ -472,10 +481,27 @@ class RegistryCodeInference:
             inference_origin=origin,
             conversation_anchor=conversation_anchor,
             reason=reason,
+            progress_limited=progress_limited,
             occurred_at=self.clock(),
             admission_deadline=admission_deadline,
         )
         return Success(CodeInferenceCompletion(completion=None, receipt=None))
+
+
+def _rejected_answer(completion: ModelCompletion) -> ModelCompletion:
+    """Replay bounded evidence of a cut answer, with no incomplete tool call."""
+
+    if completion.finish_reason != "length":
+        return completion
+    excerpt = salvage_output_limit_code(completion, tool_name=CODE_TOOL_NAME)
+    return completion.model_copy(
+        update={
+            "content": excerpt or output_limit_excerpt(completion.content),
+            "tool_calls": (),
+            "malformed_call": None,
+            "additional_calls": (),
+        }
+    )
 
 
 def _ran_full(code: ProviderErrorCode, *, continues: bool, answered: bool) -> bool:
@@ -489,13 +515,13 @@ def _ran_full(code: ProviderErrorCode, *, continues: bool, answered: bool) -> bo
 
 
 def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
-    """The failure of an inference that still calls the code tool once closed."""
+    """The failure of an inference that still cannot end once the tool closed."""
 
     summary = (
-        "No progress in consecutive CodeRuns and answers, and the model went on "
-        "calling the code tool after it was closed"
+        "No progress in consecutive CodeRuns and answers, and the model returned "
+        "an invalid or unfinished answer after the code tool was closed"
         if limited
-        else "The model went on calling the code tool after its last turn"
+        else "The model returned an invalid or unfinished answer after its last turn"
     )
     return InferenceRequestFailed(
         summary,

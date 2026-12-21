@@ -24,7 +24,12 @@ from helpers.queued_inference import (
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_definitions import continuation_progress_limited
+from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
+    CodeRunOutcome,
+    InferenceContextFull,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -266,6 +271,16 @@ async def test_maintenance_preserves_rejected_answer_progress(
         assert _progress_streaks(state) == [1, 2, 3]
         rejected = [turn for turn in state.code_runs.turns if turn.progress is not None]
         assert len({turn.progress_chain for turn in rejected}) == 1
+        (full,) = tuple(
+            InferenceContextFull.model_validate(frame.payload)
+            for frame in state.inbox.frames
+            if frame.meta.name == INFERENCE_CONTEXT_FULL
+        )
+        assert full.progress_limited is closed
+        earlier = InferenceContextFull.model_validate(
+            full.model_dump(exclude={"progress_limited"})
+        )
+        assert continuation_progress_limited(state, earlier, progress_limit=3) is closed
         assert [_offers_code(payload) for payload in inference.received_payloads] == (
             [True, True, True, False, True, False]
             if closed

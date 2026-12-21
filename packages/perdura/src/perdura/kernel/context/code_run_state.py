@@ -122,6 +122,11 @@ class InferenceContextFull(BaseModel):
     conversation_reply_to: MessageId | None = None
     # What the continuing inference counts its progress on.
     progress_chain: str = Field(min_length=1)
+    # Whether the chain closed its code tool before Maintenance. Earlier facts
+    # lack this verdict and the continuation reads it from the predecessor.
+    progress_limited: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The Maintenance it asks for, named by the inference's last model request:
     # this message is the input of the work, and Maintenance does not take it.
     maintenance_request_id: MessageId
