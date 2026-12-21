@@ -696,14 +696,6 @@ async def test_a_continued_inference_recalls_for_the_input_it_goes_on_with(
         assert "blue cabinet" in rest.rpartition("[Input]")[2]
 
 
-_READ_DELIVERED = """\
-[
-    path.read_text()
-    for path in sorted((me.agentdir / "reference-inputs").rglob("content"))
-]
-"""
-
-
 async def test_code_opens_the_content_a_reference_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -740,6 +732,12 @@ async def test_code_opens_the_content_a_reference_names(
                 assert published.status_code == 200, published.text
 
             await publish(b"apples 4", None)
+            exports_response = await host.http.get(
+                f"/ui-api/v1/contexts/{source}/exports"
+            )
+            assert exports_response.status_code == 200, exports_response.text
+            (first_export,) = exports_response.json()["exports"]
+            first_version = first_export["version"]
             granted = await host.http.patch(
                 f"/ui-api/v1/contexts/{source}/resource-grants",
                 json={
@@ -759,6 +757,19 @@ async def test_code_opens_the_content_a_reference_names(
                 headers=headers("grant", "grant"),
             )
             assert granted.status_code == 200, granted.text
+            pinned = await host.http.post(
+                f"/ui-api/v1/contexts/{reader}/references",
+                json={
+                    "source_context_id": source,
+                    "export_id": "prices",
+                    "mode": "pinned",
+                    "version": first_version,
+                    "label": "Pinned price list",
+                },
+                headers=headers("attach-pinned", "attach-pinned"),
+            )
+            assert pinned.status_code == 200, pinned.text
+            pinned_id = pinned.json()["reference_id"]
             attached = await host.http.post(
                 f"/ui-api/v1/contexts/{reader}/references",
                 json={
@@ -766,23 +777,47 @@ async def test_code_opens_the_content_a_reference_names(
                     "export_id": "prices",
                     "mode": "live",
                     "version": None,
-                    "label": "Price list",
+                    "label": "Live price list",
                 },
-                headers=headers("attach", "attach"),
+                headers=headers("attach-live", "attach-live"),
             )
             assert attached.status_code == 200, attached.text
+            live_id = attached.json()["reference_id"]
+            await publish(b"bananas 2", first_version)
 
-            inference.load((code_tool_turn("Read the list.", _READ_DELIVERED), "Read."))
-            assert _value(await _run_code(host, reader, "Read it")) == ["apples 4"]
-            first, second = (
-                _request(payload)[1] for payload in inference.received_payloads[-2:]
+            code = f"""\
+from hashlib import sha256
+
+files = tuple((me.agentdir / "reference-inputs").rglob("content"))
+def delivered(reference_id):
+    directory = sha256(reference_id.encode()).hexdigest()
+    return sorted(path.read_text(encoding="utf-8") for path in files if path.parent.name == directory)
+
+return {{"pinned": delivered({pinned_id!r}), "live": delivered({live_id!r})}}
+"""
+            inference.load((code_tool_turn("Read the list.", code), "Read."))
+            first_read = _value(await _run_code(host, reader, "Read the references"))
+            assert first_read == {
+                "pinned": ["apples 4"],
+                "live": ["bananas 2"],
+            }
+
+            exports_response = await host.http.get(
+                f"/ui-api/v1/contexts/{source}/exports"
             )
-            assert first == second
-            (line,) = [
-                row
-                for row in first.splitlines()
-                if row.startswith("# input ") and "Price list" in row
-            ]
-            path = line.rpartition(" / ")[2].strip("'\"")
-            delivered = context_shared_root(tmp_path, ContextId(reader)) / path
-            assert delivered.read_bytes() == b"apples 4"
+            assert exports_response.status_code == 200, exports_response.text
+            (current_export,) = exports_response.json()["exports"]
+            await publish(b"cherries 8", current_export["version"])
+            revision = runtime.resident_state(ContextId(source)).record.revision
+            revoked = await host.http.patch(
+                f"/ui-api/v1/contexts/{source}/resource-grants",
+                json={"expected_revision": revision, "resource_grants": []},
+                headers=headers("revoke", "revoke"),
+            )
+            assert revoked.status_code == 200, revoked.text
+
+            inference.load((code_tool_turn("Read the list again.", code), "Read."))
+            second_read = _value(
+                await _run_code(host, reader, "Read the references again")
+            )
+            assert second_read == first_read
