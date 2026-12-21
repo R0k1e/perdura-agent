@@ -1,0 +1,34 @@
+[change]
+schema_version = 2
+id = "v7-api-native-core-observability"
+
+[change.source]
+kind = "human_direction"
+summary = "Migrate core-plugin API and Dashboard observability integration tests to native execution."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized adapting the core-plugin and Dashboard observability API integration tests to native CodeRun script execution while preserving their public boundary assertions and historical observability scope."
+
+[change.contract]
+version = 1
+approved_base = "982ac38212f73b78aaa8c74e0aefc47ab813ae80"
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The core-plugin API and Dashboard observability integrations exercise their existing public contracts on native execution."
+acceptance = [
+  "Use shared terminal-expression scripts for Agent outcomes while preserving core-plugin refusal and dependency assertions.",
+  "Preserve the Dashboard observability query's canonical operation and CodeRun summaries and restart behavior.",
+  "State or preserve historical boundaries when observable history predates native CodeRun evidence; do not invent observability values."
+]
+
+[change.contract.autonomy]
+allowed = ["Adapt only the two named API integration tests and their scripted Agent turns for native CodeRun execution."]
+requires_confirmation = ["Change public plugin refusal behavior, observability storage/query contracts, or historical evidence boundaries."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate native-compatible scripts and preserve the existing API observations."
