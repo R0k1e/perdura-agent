@@ -110,7 +110,7 @@ def _write_runtime_overlay(store_root: Path) -> None:
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "max_kernel_recovery_attempts": _KERNEL_RECOVERY_ATTEMPTS,
                     }
                 }

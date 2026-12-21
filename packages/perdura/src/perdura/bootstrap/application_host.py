@@ -1052,7 +1052,7 @@ async def _open_validated_application_services_with_process_broker(
                 instance_publication_loader=instance_publication_loader,
                 observer=CombinedLogAdvanceObserver(LogAdvanceObservation(), activity),
                 mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
-                runtime_operation_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                runtime_operation_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
                 sandbox=bootstrap.runtime.security.sandbox,
                 approval=bootstrap.runtime.security.approval,
                 network=bootstrap.runtime.security.network,
@@ -1446,7 +1446,7 @@ async def _open_context_services(
         )
         context_deadline = partial(
             create_local_deadline,
-            bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+            bootstrap.runtime.execution.runtime_operation_timeout_seconds,
         )
         (
             context_access,
@@ -1533,7 +1533,7 @@ async def _open_context_services(
                 home=Path.home(),
                 instance_private_root=security.instance_private_root,
                 timeout_seconds=(
-                    bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
+                    bootstrap.runtime.execution.runtime_operation_timeout_seconds
                 ),
             )
             logger.debug(
@@ -1570,7 +1570,7 @@ async def _open_context_services(
                 memory_runtimes=memory_runtimes,
                 lifecycle=ContextLifecycleUseCases(
                     context_access,
-                    wait_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                    wait_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
                 ),
                 exports=context_exports,
                 execution_authorities=execution_authorities,
@@ -1683,7 +1683,7 @@ async def _open_instance_runtime_capabilities(
             configurations=context.configurations,
             deadline_factory=partial(
                 create_local_deadline,
-                bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                bootstrap.runtime.execution.runtime_operation_timeout_seconds,
             ),
         )
         email_configuration, email = compose_email_services(

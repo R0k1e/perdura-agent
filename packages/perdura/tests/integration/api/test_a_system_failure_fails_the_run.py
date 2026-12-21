@@ -108,8 +108,8 @@ async def test_a_recoverable_sandbox_failure_does_not_end_the_work(
     write_runtime_overlay(
         root,
         {
-            "step_execution": {
-                "max_steps_without_progress": 1,
+            "execution": {
+                "max_code_runs_without_progress": 1,
                 "max_system_recovery_restarts": 1,
             }
         },

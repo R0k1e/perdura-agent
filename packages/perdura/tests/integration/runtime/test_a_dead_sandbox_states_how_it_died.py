@@ -164,7 +164,7 @@ async def test_a_dead_sandbox_states_its_signal_and_a_deadline_kill_its_bound(
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": (
                             _COMPUTE_DEADLINE_SECONDS
                         ),
@@ -243,7 +243,7 @@ async def test_deaths_by_different_signals_are_one_signature(
     # script holds the same deaths for every attempt it could make.
     attempts = DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS + 1
     write_runtime_overlay(
-        tmp_path / "instance", {"step_execution": {"max_steps_without_progress": 3}}
+        tmp_path / "instance", {"execution": {"max_code_runs_without_progress": 3}}
     )
     run = await run_and_record(
         tmp_path / "instance",

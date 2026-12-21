@@ -165,7 +165,7 @@ def _no_system_restart_overlay() -> dict[str, object]:
     ceiling; this overlay leaves it at zero so the extra turn is the next
     Step, not a new Task attempt.
     """
-    return {"step_execution": {"max_system_recovery_restarts": 0}}
+    return {"execution": {"max_system_recovery_restarts": 0}}
 
 
 @contextmanager

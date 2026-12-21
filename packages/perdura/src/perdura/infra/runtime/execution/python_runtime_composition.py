@@ -76,7 +76,7 @@ class ProductionPythonRuntimeFactoryBuilder:
     decision_completion_is_streaming: Callable[[CommittedStepExecution], bool]
 
     def __call__(self) -> PythonRuntimeFactory:
-        execution = self.bootstrap.runtime.step_execution
+        execution = self.bootstrap.runtime.execution
 
         async def provision(
             *, environment_root: Path, shared_dir: Path, context_id: ContextId

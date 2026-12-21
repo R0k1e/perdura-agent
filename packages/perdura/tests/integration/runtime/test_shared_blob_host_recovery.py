@@ -46,7 +46,7 @@ async def main():
     root = Path(sys.argv[1])
     async with DefaultApplicationServicesFactory().open(
         config=FinalBootstrapConfig(runtime=FinalRuntimeBootstrapConfig(
-            step_execution=StepExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
+            execution=StepExecutionConfig(runtime_operation_timeout_seconds=float(sys.argv[2]))
         )),
         store_root=root,
         shutdown_deadline=1.0,
@@ -76,7 +76,7 @@ async def test_host_sigkill_retains_unreleased_names_and_reclaims_before_reopen(
                 _HOST_WITH_ALLOCATION,
                 str(root),
                 str(
-                    build_test_bootstrap_config().runtime.step_execution.runtime_operation_timeout_seconds
+                    build_test_bootstrap_config().runtime.execution.runtime_operation_timeout_seconds
                 ),
             ],
             stdout=subprocess.PIPE,

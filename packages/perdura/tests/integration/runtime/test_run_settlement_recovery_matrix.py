@@ -147,7 +147,7 @@ async def test_public_graceful_cancel_escalates_for_an_unresponsive_live_step(
     escalation_seconds = execution.cancellation_escalation_seconds
     _write_runtime_overlay(
         store_root,
-        {"step_execution": execution.model_dump(mode="json")},
+        {"execution": execution.model_dump(mode="json")},
     )
     mutable_wall_time = [current_time()]
 
@@ -290,7 +290,7 @@ async def test_graceful_cancel_prevents_recovery_after_sandbox_death(
     store_root = tmp_path / "cancelled-sandbox-death"
     _write_runtime_overlay(
         store_root,
-        {"step_execution": {"max_system_recovery_restarts": 2}},
+        {"execution": {"max_system_recovery_restarts": 2}},
     )
     inference = _CancellationGateSandboxKiller((_WAIT_FOR_OPERATOR, _CANCEL_DEATH_STEP))
     with inference:
@@ -424,7 +424,7 @@ async def test_public_run_uses_its_configured_no_progress_limit(
     store_root = tmp_path / "custom-agent-failure-ceiling"
     _write_runtime_overlay(
         store_root,
-        {"step_execution": {"max_steps_without_progress": 2}},
+        {"execution": {"max_code_runs_without_progress": 2}},
     )
     run = await run_and_record(
         store_root,

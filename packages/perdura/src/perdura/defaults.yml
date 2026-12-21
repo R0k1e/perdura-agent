@@ -12,7 +12,7 @@ runtime:
     namespace_generation_keep: 2
     task_environment_cache_keep: 2
     task_environment_uv_cache_max_bytes: 134217728
-  step_execution:
+  execution:
     # The compute phase's own fixed wall-clock cap (the sandboxed
     # exec_step/exec_block call), separate from the decision phase's
     # deadline: this bounds only sandboxed code execution. Work that cannot
@@ -42,7 +42,7 @@ runtime:
     step_settlement_timeout_seconds: 5.0
     # Consecutive Steps without new input, state change or new observation
     # that end a Run; also consecutive refusals of one continuation.
-    max_steps_without_progress: 5
+    max_code_runs_without_progress: 5
     max_kernel_recovery_attempts: 3
     # How many times a Task may replace an execution attempt its sandbox took
     # down. Counted across attempts, which is what an attempt change resets.

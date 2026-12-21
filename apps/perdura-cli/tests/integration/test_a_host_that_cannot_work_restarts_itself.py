@@ -212,7 +212,7 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": 60.0,
                         "decision_phase_timeout_seconds": 60.0,
                     }

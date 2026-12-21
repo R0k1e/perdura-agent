@@ -875,7 +875,7 @@ class ContextRunLoop:
                 self._consecutive_refusals += 1
                 if (
                     self._consecutive_refusals
-                    >= self._execution.max_steps_without_progress
+                    >= self._execution.max_code_runs_without_progress
                 ):
                     await self._fail(
                         run, error, refused=(command, self._consecutive_refusals)
@@ -1915,7 +1915,7 @@ class ContextRunLoop:
                     occurred_at=self._clock(),
                     source=_SOURCE,
                     settlement=settlement,
-                    progress_limit=self._execution.max_steps_without_progress,
+                    progress_limit=self._execution.max_code_runs_without_progress,
                     namespace=None
                     if namespace is None
                     else namespace.model_dump(mode="json"),

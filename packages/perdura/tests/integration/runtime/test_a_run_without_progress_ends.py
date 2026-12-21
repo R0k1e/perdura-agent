@@ -118,7 +118,7 @@ async def _run(
 
     store_root = tmp_path / "instance"
     write_runtime_overlay(
-        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+        store_root, {"execution": {"max_code_runs_without_progress": 3}}
     )
     async with scripted_inference(store_root, monkeypatch, responses):
         app = create_test_http_app(store_root)

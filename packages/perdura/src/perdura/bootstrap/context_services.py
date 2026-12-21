@@ -248,7 +248,7 @@ async def compose_context_owners(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, config.instance_dir),
         ),
-        execution_config=bootstrap.runtime.step_execution,
+        execution_config=bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
         skill_is_effective=lambda run, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
@@ -265,7 +265,7 @@ async def compose_context_owners(
         artifacts=context_artifacts,
         clock=lambda: OccurredAt(time()),
         mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
-        command_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+        command_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
         shutdown_timeout_seconds=shutdown_deadline,
         stop_clock=shutdown_clock,
     )
@@ -275,7 +275,7 @@ async def compose_context_owners(
         coordinator=context_admission,
         defaults=lambda: instance_execution_settings_with_origin(
             runtime.state.settings,
-            code_program_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+            code_program_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
             sandbox=runtime.configured_sandbox,
             approval=runtime.configured_approval,
             network=runtime.configured_network,
@@ -429,7 +429,7 @@ def compose_context_file_services(
             resources=ContextResourceServices(
                 config.instance_dir, contexts, context_deadline
             ),
-            execution_config=bootstrap.runtime.step_execution,
+            execution_config=bootstrap.runtime.execution,
             contexts=contexts,
             commands=context_commands,
             configurations=context_configurations,

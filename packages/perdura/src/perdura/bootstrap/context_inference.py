@@ -330,7 +330,7 @@ class ContextCodeInferenceExecutor:
             inference_origin=origin,
             maintenance=maintenance,
             budget_chars=_budget_chars(configured, model_id),
-            progress_limit=self.execution.max_steps_without_progress,
+            progress_limit=self.execution.max_code_runs_without_progress,
             continues=continued is not None,
         )
         if isinstance(result, Failure):

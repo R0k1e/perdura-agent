@@ -189,7 +189,7 @@ _STEP_27_CODE = (
 # These Steps are identical filler for the code-history window; the
 # no-progress limit is not what this module is about.
 _EXECUTION_CONFIG = StepExecutionConfig(
-    runtime_operation_timeout_seconds=30, max_steps_without_progress=1_000
+    runtime_operation_timeout_seconds=30, max_code_runs_without_progress=1_000
 )
 
 

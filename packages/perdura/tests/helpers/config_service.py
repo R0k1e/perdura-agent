@@ -27,7 +27,7 @@ TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS = 30.0
 def build_test_bootstrap_config() -> FinalBootstrapConfig:
     return FinalBootstrapConfig(
         runtime=FinalRuntimeBootstrapConfig(
-            step_execution=StepExecutionConfig(
+            execution=StepExecutionConfig(
                 runtime_operation_timeout_seconds=(
                     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
                 )
@@ -38,7 +38,7 @@ def build_test_bootstrap_config() -> FinalBootstrapConfig:
 
 def build_test_runtime_config() -> RuntimeConfig:
     return RuntimeConfig(
-        step_execution=StepExecutionConfig(
+        execution=StepExecutionConfig(
             runtime_operation_timeout_seconds=TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
         )
     )

@@ -155,7 +155,8 @@ def _run_fold_harness() -> _RunFoldHarness:
             # The generated Steps are identical filler for the fold; the
             # no-progress limit is not what this property is about.
             StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             ),
             message_definitions=message_definitions,
         )

@@ -180,7 +180,7 @@ def _write_runtime_overlay(
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": operation_timeout_seconds,
                         "compute_stop_grace_seconds": _STOP_GRACE_SECONDS,
                         "decision_phase_timeout_seconds": 60.0,

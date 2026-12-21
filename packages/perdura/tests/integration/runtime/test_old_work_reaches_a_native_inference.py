@@ -126,7 +126,7 @@ def _hold_while_code_runs(root: Path, connection: Connection, cut: str) -> None:
         turn = execute_python_turn("Long work.", _CUTS[cut])
         if cut == "last":
             write_runtime_overlay(
-                root, {"step_execution": {"max_system_recovery_restarts": 0}}
+                root, {"execution": {"max_system_recovery_restarts": 0}}
             )
         async with scripted_inference(root, monkeypatch, (turn,)):
             async with open_lane_host(root) as host:

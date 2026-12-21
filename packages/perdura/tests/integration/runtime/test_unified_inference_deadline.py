@@ -109,7 +109,7 @@ def _write_runtime_overlay(store_root: Path) -> None:
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         # Nonstreaming decision and compute retain separate
                         # finite budgets; streaming uses the persisted idle
                         # and retry settings instead of a total clock.

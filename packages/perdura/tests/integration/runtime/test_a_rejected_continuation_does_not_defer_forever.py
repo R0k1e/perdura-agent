@@ -43,7 +43,7 @@ from perdura.primitive.identities import (
 
 _CEILING = 3
 _EXECUTION = StepExecutionConfig(
-    runtime_operation_timeout_seconds=2, max_steps_without_progress=_CEILING
+    runtime_operation_timeout_seconds=2, max_code_runs_without_progress=_CEILING
 )
 _SETTLE_CHECKPOINTS = 200
 _SOURCE = RuntimeMessageSource(

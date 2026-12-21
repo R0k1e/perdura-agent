@@ -98,7 +98,7 @@ def _configure(store_root: Path) -> None:
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": (
                             _COMPUTE_DEADLINE_SECONDS
                         ),

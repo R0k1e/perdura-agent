@@ -147,7 +147,7 @@ async def compose_instance_plugin_services(
         plugin_configs=setup_plugin_configs,
         change_setup_phase_command=new_change_setup_phase_command,
         runtime_operation_timeout_seconds=(
-            bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
+            bootstrap.runtime.execution.runtime_operation_timeout_seconds
         ),
     )
     plugin_runtime_lifecycle = PinnedPluginRuntimeLifecycle(

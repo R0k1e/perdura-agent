@@ -1258,7 +1258,7 @@ async def _settle_steps(
     runtime: LiveAgentStepExecution,
     step_count: int,
     *,
-    max_steps_without_progress: int = 3,
+    max_code_runs_without_progress: int = 3,
     context: _DecisionContext | None = None,
 ) -> tuple[_SettledStep, ...]:
     selected = _DecisionContext() if context is None else context
@@ -1267,7 +1267,7 @@ async def _settle_steps(
     definitions = context_commands(
         StepExecutionConfig(
             runtime_operation_timeout_seconds=60,
-            max_steps_without_progress=max_steps_without_progress,
+            max_code_runs_without_progress=max_code_runs_without_progress,
         )
     )
     settled: list[_SettledStep] = []

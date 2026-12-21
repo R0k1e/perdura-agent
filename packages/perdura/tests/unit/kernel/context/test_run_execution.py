@@ -209,7 +209,8 @@ def _apply(state: ContextState, name: str, data) -> ContextState:
         item
         for item in context_commands(
             StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             )
         )
         if str(item.name) == name

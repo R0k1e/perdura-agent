@@ -97,10 +97,10 @@ class StepExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     compute_stop_grace_seconds: float = Field(
         default=_DEFAULT_COMPUTE_STOP_GRACE_SECONDS, gt=0
     )
-    # How many consecutive Steps without new input, state change or new
-    # observation end a Run (kernel/run/no_progress.py); also how many
-    # consecutive refusals of one continuation fail its Run.
-    max_steps_without_progress: int = Field(default=5, ge=1)
+    # How many consecutive CodeRuns without new input, state change or new
+    # observation stop their progress chain. The retained Step execution path
+    # uses this same ceiling for its consecutive no-progress outcomes.
+    max_code_runs_without_progress: int = Field(default=5, ge=1)
     max_kernel_recovery_attempts: int = Field(default=3, ge=0)
     max_system_recovery_restarts: int = Field(default=3, ge=0)
     # Past this a CANCELLING Task can hold no legitimately running Step: the
@@ -203,7 +203,7 @@ class RuntimeConfig(BaseModel, frozen=True, extra="forbid"):
     """Sole static runtime configuration accepted before MessageLog startup."""
 
     residency: ResidencyConfig = Field(default_factory=ResidencyConfig)
-    step_execution: StepExecutionConfig
+    execution: StepExecutionConfig
     mailbox_queue_maxsize: int = Field(default=512, ge=1)
     ingress_queues: IngressQueuesConfig = Field(default_factory=IngressQueuesConfig)
     syscall_limits: dict[str, SyscallLimitConfig] = Field(

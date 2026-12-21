@@ -391,7 +391,7 @@ into repetition stops at the cap instead of writing until its own maximum.
 the Claude Code and LiteLLM (Chat, Responses and Anthropic Messages)
 adapters: the request's own cap, which the output-cap retry lowers, wins over
 the model entry's `args.max_tokens`, which wins over the default. The default
-is `runtime.step_execution.max_output_tokens` (32,000 shipped in
+is `runtime.execution.max_output_tokens` (32,000 shipped in
 `defaults.yml`), reaching adapters as `ProviderInferenceConfig.max_output_tokens`,
 and it is lowered to the model's stated maximum when that is smaller. Claude
 Code discovery reads each Anthropic `/v1/models` entry's `max_tokens` into its
