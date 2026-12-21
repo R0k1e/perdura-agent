@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.actor_deadline import actor_test_deadline
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -26,24 +29,74 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.native_active_run import start_native_run
 from helpers.queued_inference import (
     QueuedInferenceServer,
-    ScriptedTurn,
     code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.runtime_context import runtime_context
 from helpers.sandbox_killing_inference import write_runtime_overlay
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.bootstrap.application_host import ShutdownClock
-from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.context.layout import (
+    context_store_path,
+    context_store_root,
+)
+from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.models import (
+    ErrorCategory,
+    StepError,
+    StepExecutionRecord,
+    StepOutput,
+    StepTerminal,
+    StepTerminalKind,
+    StepTextOutput,
+)
+from perdura.kernel.execution.python_value import (
+    PythonValueProducer,
+    PythonValueProducerId,
+    PythonValueProducerKind,
+    PythonValueSlot,
+)
+from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.run.commands import (
+    RecordStepExit,
+    RunContinue,
+    RunReturn,
+    StartStep,
+)
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_STEP
 from perdura.kernel.run.final_failure import awaits_system_recovery
+from perdura.kernel.run.inbox_lane import (
+    next_step_wake_message_ids,
+    pending_inbox_ids_for_mode,
+    pending_lane_from,
+)
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    RunId,
+    RuntimeComponentId,
+    StepId,
+)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -102,21 +155,198 @@ def _request_text(payload: object) -> str:
     return "\n".join(parts)
 
 
-async def _work_in_steps(
-    store: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *turns: ScriptedTurn,
-    context_id: str | None = None,
-) -> str:
-    """Answer one message in Steps, and stop the Host when the Run has ended."""
+_SOURCE = RuntimeMessageSource(
+    kind=MessageSourceKind.RUNTIME,
+    content_authority=MessageAuthority.RUNTIME,
+    component_id=RuntimeComponentId("test:recorded-step-upgrade"),
+)
 
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    async with scripted_inference(store, monkeypatch, turns):
+
+@dataclass(frozen=True)
+class _RecordedTurn:
+    summary: str
+    code: str
+    stdout: str = ""
+    error: str | None = None
+
+
+_SUMS_STEP = _RecordedTurn("Add up.", _SUMS, "the total is 42\n")
+_FAILS_STEP = _RecordedTurn(
+    "Open the ledger.", _FAILS, error="ValueError: the ledger is locked"
+)
+_REPLIES_STEP = _RecordedTurn("Report.", _REPLIES)
+
+
+@asynccontextmanager
+async def _historical_run(
+    store: Path, monkeypatch: pytest.MonkeyPatch, *, context_id: str | None = None
+) -> AsyncIterator[tuple[LaneHost, ContextHostRuntime, ContextId, RunId, StepId]]:
+    """Commit the old Run and active Step into the actual Host's Context store."""
+    async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
+        inference.hold_first_response()
         async with open_lane_host(store) as host:
             if context_id is None:
                 context_id = await permitted_personal_context(host)
-            await converse(host, context_id, "Add up the ledger.")
-    return context_id
+            await post_directed_message(host, context_id, "Add up the ledger.")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not inference.received_payloads:
+                    await anyio.sleep(0.01)
+            runtime = host_server_state(host.app).services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            owner = ContextId(context_id)
+            queued = await runtime.snapshot(owner)
+            run = queued.runs[-1]
+            assert run.phase is RunPhase.QUEUED
+            step_id = await start_native_run(
+                runtime,
+                owner,
+                run.invocation.run_id,
+                started_at=float(runtime.command_time()),
+            )
+            seeded = await runtime.snapshot(owner)
+            active = seeded.active_step(run.invocation.run_id)
+            assert active is not None and active.step_id == step_id
+            yield host, runtime, owner, run.invocation.run_id, step_id
+        inference.release_first_response()
+
+
+async def _next_recorded_step(
+    runtime: ContextHostRuntime, owner: ContextId, run_id: RunId
+) -> StepId:
+    state = await runtime.snapshot(owner)
+    run = state.run(run_id)
+    seq = state.next_step_seq()
+    step_id = StepId(f"{run_id}:recorded-{seq}")
+    command_id = CommandId(f"{step_id}:start")
+    definitions = runtime.contexts.artifacts_for(owner).message_definitions
+    lane = pending_lane_from(definitions)
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=START_STEP,
+            data=StartStep(
+                context_id=owner,
+                run_id=run_id,
+                step_id=step_id,
+                seq=seq,
+                attempt=run.attempt,
+                inbox_message_ids=pending_inbox_ids_for_mode(
+                    state, run, StepMode.NORMAL, lane
+                ),
+                wake_message_ids=next_step_wake_message_ids(
+                    state, run, lane, definitions
+                ),
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+                source=_SOURCE,
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    return step_id
+
+
+async def _record_turn_exit(
+    runtime: ContextHostRuntime,
+    owner: ContextId,
+    run_id: RunId,
+    step_id: StepId,
+    turn: _RecordedTurn,
+    *,
+    returned: bool = False,
+) -> None:
+    step = (await runtime.snapshot(owner)).step(step_id)
+    ref = None
+    if returned:
+        ref = FilesystemPythonValueRepository(
+            context_store_root(runtime.instance_root, owner)
+        ).write(
+            None,
+            producer=PythonValueProducer(
+                kind=PythonValueProducerKind.STEP,
+                producer_id=PythonValueProducerId(str(step_id)),
+            ),
+            slot=PythonValueSlot.STEP_RETURN_VALUE,
+            created_at=runtime.command_time(),
+        )
+    output = StepOutput(value=ref) if turn.error is None else None
+    if turn.error is None:
+        terminal = StepTerminal(
+            kind=StepTerminalKind.COMPLETED, output=output, error=None
+        )
+    else:
+        terminal = StepTerminal(
+            kind=StepTerminalKind.FAILED,
+            output=None,
+            failure_origin=StepFailureOrigin.LIVE,
+            error=StepError(
+                category=ErrorCategory.EXECUTION_FAILED,
+                developer=DeveloperDiagnostic(summary=turn.error),
+                agent_sentence=turn.error,
+                location="sandbox",
+            ),
+        )
+    command_id = CommandId(f"{step_id}:exit")
+    await runtime.commands.submit(
+        owner,
+        Command(
+            command_id=command_id,
+            name=RECORD_STEP_EXIT,
+            data=RecordStepExit(
+                context_id=owner,
+                run_id=run_id,
+                step_id=step_id,
+                attempt=step.attempt,
+                terminal=terminal,
+                transition=RunReturn(value=ref) if ref is not None else RunContinue(),
+                execution=StepExecutionRecord(
+                    runtime_context=runtime_context(
+                        step_index=int(step.seq),
+                        context_id=owner,
+                        run_id=run_id,
+                        step_id=step_id,
+                    ),
+                    canonical_code=turn.code,
+                    intent_summary=turn.summary,
+                    execution_result=output,
+                    text_output=StepTextOutput(
+                        display=turn.stdout, total_characters=len(turn.stdout)
+                    ),
+                    execution_ms=1.0,
+                ),
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+                source=_SOURCE,
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+
+
+async def _work_in_steps(
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *turns: _RecordedTurn,
+    context_id: str | None = None,
+) -> str:
+    """Seed the old settled Run with its committed code and observed outcomes."""
+    async with _historical_run(store, monkeypatch, context_id=context_id) as (
+        _,
+        runtime,
+        owner,
+        run_id,
+        step_id,
+    ):
+        for index, turn in enumerate(turns):
+            if index:
+                step_id = await _next_recorded_step(runtime, owner, run_id)
+            await _record_turn_exit(
+                runtime, owner, run_id, step_id, turn, returned=index == len(turns) - 1
+            )
+        settled = await runtime.snapshot(owner)
+        assert settled.run(run_id).phase is RunPhase.SUCCEEDED
+    return str(owner)
 
 
 def _hold_while_code_runs(root: Path, connection: Connection, cut: str) -> None:
@@ -286,9 +516,9 @@ async def test_the_first_native_request_holds_the_work_done_in_steps(
     context_id = await _work_in_steps(
         store,
         monkeypatch,
-        execute_python_turn("Add up.", _SUMS),
-        execute_python_turn("Open the ledger.", _FAILS),
-        execute_python_turn("Report.", _REPLIES),
+        _SUMS_STEP,
+        _FAILS_STEP,
+        _REPLIES_STEP,
     )
     if sections == "absent":
         _forget_sections(store, context_id)
@@ -325,8 +555,8 @@ async def test_a_first_request_the_host_stops_leaves_the_old_work_in_once(
     context_id = await _work_in_steps(
         store,
         monkeypatch,
-        execute_python_turn("Add up.", _SUMS),
-        execute_python_turn("Report.", _REPLIES),
+        _SUMS_STEP,
+        _REPLIES_STEP,
     )
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
@@ -365,8 +595,8 @@ async def test_old_work_joins_what_an_agent_already_wrote_natively(
     await _work_in_steps(
         store,
         monkeypatch,
-        execute_python_turn("Add up.", _SUMS),
-        execute_python_turn("Report.", _REPLIES),
+        _SUMS_STEP,
+        _REPLIES_STEP,
         context_id=context_id,
     )
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -492,25 +722,8 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
-        inference.hold_first_response()
-        async with open_lane_host(store) as host:
-            context_id = await permitted_personal_context(host)
-            await post_directed_message(host, context_id, "Add up the ledger.")
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not inference.received_payloads:
-                    await anyio.sleep(0.01)
-            runtime = host_server_state(host.app).services.runtime
-            queued = await runtime.snapshot(ContextId(context_id))
-            (run,) = queued.runs
-            assert run.phase is RunPhase.QUEUED
-            step_id = await start_native_run(
-                runtime, ContextId(context_id), run.invocation.run_id
-            )
-            seeded = await runtime.snapshot(ContextId(context_id))
-            active = seeded.active_step(run.invocation.run_id)
-            assert active is not None and active.step_id == step_id
-        inference.release_first_response()
+    async with _historical_run(store, monkeypatch) as (_, _, owner, _, _):
+        context_id = str(owner)
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
