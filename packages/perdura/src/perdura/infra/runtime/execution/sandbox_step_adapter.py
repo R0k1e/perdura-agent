@@ -15,13 +15,7 @@ from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.runtime.execution.long_text_spill import spill_json_value
 from perdura.infra.runtime.execution.python_result import admit_python_result
 from perdura.infra.runtime.execution.step_text_output import build_step_text_output
-from perdura.infra.runtime.sandbox.process_contract import (
-    SandboxContinueOutcome,
-    SandboxFinishOutcome,
-    SandboxResourceUsage,
-    SandboxStepProcess,
-    SandboxWaitOutcome,
-)
+from perdura.infra.runtime.sandbox import process_contract
 from perdura.kernel.execution.directives import StepExecutionReport
 from perdura.kernel.execution.models import (
     StepCompletedExit,
@@ -57,7 +51,7 @@ from perdura.primitive.identities import ContextId, OccurredAt, RunId, StepId, S
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 
-def _record_resource_usage(usage: SandboxResourceUsage | None) -> None:
+def _record_resource_usage(usage: process_contract.SandboxResourceUsage | None) -> None:
     """Attach the sandbox process cost of this Step to the execution span.
 
     The adapter call runs inside the Step's execute span, so the figures land
@@ -80,7 +74,7 @@ class SandboxStepAdapter:
 
     def __init__(
         self,
-        process: SandboxStepProcess,
+        process: process_contract.SandboxStepProcess,
         *,
         context_id: ContextId,
         run_id: RunId,
@@ -216,7 +210,7 @@ class SandboxStepAdapter:
             self._process.set_syscall_handler(None)
         _record_resource_usage(outcome.resource_usage)
         tool_calls = self._spill_tool_calls(outcome.tool_calls)
-        if isinstance(outcome, SandboxContinueOutcome):
+        if isinstance(outcome, process_contract.SandboxContinueOutcome):
             return StepExecutionReport(
                 exit=StepCompletedExit(
                     kind=StepExitKind.COMPLETED, output=outcome.output
@@ -237,7 +231,7 @@ class SandboxStepAdapter:
                 captured_file_reads=outcome.captured_file_reads,
                 workdir_delta=outcome.workdir_delta,
             )
-        if isinstance(outcome, SandboxFinishOutcome):
+        if isinstance(outcome, process_contract.SandboxFinishOutcome):
             admit_result = partial(
                 admit_python_result,
                 outcome.return_value,
@@ -294,7 +288,7 @@ class SandboxStepAdapter:
                 captured_file_reads=outcome.captured_file_reads,
                 workdir_delta=outcome.workdir_delta,
             )
-        if isinstance(outcome, SandboxWaitOutcome):
+        if isinstance(outcome, process_contract.SandboxWaitOutcome):
             return StepExecutionReport(
                 exit=StepCompletedExit(
                     kind=StepExitKind.COMPLETED, output=outcome.output
