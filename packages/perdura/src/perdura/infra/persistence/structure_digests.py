@@ -179,6 +179,9 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ActorStatePartition.CONTEXT_DELIVERY_CIRCUIT: PersistedStructure(
         digest="5857ef1142c9a725b2ae3b49e742dc5b801976e1542c2eb76d9d81405799df6d"
     ),
+    ActorStatePartition.CONTEXT_PENDING_EVENT_FIRING: PersistedStructure(
+        digest="05862cef2f1619ff2b150228503dc38232b2e28e3c3e89c725d95d256ed3fbb7"  # pragma: allowlist secret
+    ),
     ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION: PersistedStructure(
         digest="4642f3aa679f098d891899c2419485f86363bfd9bf708e392775591e4eac3487"  # pragma: allowlist secret
     ),

@@ -79,6 +79,7 @@ from perdura.kernel.context.context_sections import (
     ContextEdit,
     EditSources,
 )
+from perdura.kernel.context.events.pending_firings import require_pending_firing
 from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -1459,6 +1460,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     # settlement moves the namespace and appends its own tail entry.
     edited: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
+        require_pending_firing(state, data.submission)
         name = CODE_RUN_SUBMITTED
         submission = data.submission.model_copy(
             update={

@@ -36,8 +36,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
-    EventSubscriptionOrigin,
-    MessageEventValue,
     event_task_argument,
 )
 from perdura.abi.plugin.provider_stream_liveness import (
@@ -109,8 +107,10 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
-from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.pending_firings import (
+    EventFiringDispatchRefused,
+    dispatchable_firings,
+)
 from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
@@ -2017,41 +2017,15 @@ class ContextRunLoop:
             required_message_id=message_id,
         )
 
-    async def enqueue_event_code(
-        self, state: ContextState, *, after: LogPosition
-    ) -> LogPosition:
-        subscriptions = {
-            record.subscription.subscription_id: record.subscription
-            for record in state.events.subscriptions
-            if not record.cancelled
-            and record.hold is None
-            and record.code_goal_revision in {None, state.code_runs.goal_revision.value}
-            and record.subscription.origin is EventSubscriptionOrigin.AGENT
-            and record.subscription.owner_context_id == self.context_id
-            and record.subscription.action is not None
-        }
+    async def enqueue_event_code(self, state: ContextState) -> bool:
         if state.record.paused:
-            return after
+            return False
         await self._name_cancelled_commands(state)
-        if not subscriptions:
-            return after
-        admitted = {item.code_run_id for item in state.code_runs.pending} | {
-            item.claim.code_run_id for item in state.code_runs.settled
-        }
-        page = await self._contexts.read_by_name(
-            self.context_id, EVENT_FIRED, after=after, limit=64
-        )
-        for _, _, message in page:
-            fire = message.data
-            if not isinstance(fire, EventFired) or fire.action is None:
-                continue
-            subscription = subscriptions.get(fire.subscription_id)
-            if subscription is None or fire.action != subscription.action:
-                continue
-            command_id = event_code_command_id(message.meta.id)
-            code_run_id, legacy_code_run_id = code_run_id_forms(command_id)
-            if code_run_id in admitted or legacy_code_run_id in admitted:
-                continue
+        firings = dispatchable_firings(state)[:64]
+        for fire in firings:
+            subscription = state.events.require(fire.subscription_id).subscription
+            command_id = event_code_command_id(fire.message_id)
+            code_run_id, _ = fire.code_run_ids
             program = action_program(fire.action)
             parsed = parse_agent_code(program)
             arguments = {"event": event_task_argument(fire.source)}
@@ -2078,15 +2052,13 @@ class ContextRunLoop:
                             notify=subscription.notify,
                             title=subscription.name,
                             subscription_id=subscription.subscription_id,
-                            claimed_message_id=fire.source.id
-                            if isinstance(fire.source, MessageEventValue)
-                            else None,
+                            claimed_message_id=fire.claimed_message_id,
                         ),
                     ),
                 ),
                 required_message_id=message_id,
             )
-        return page[-1][0] if page else after
+        return bool(firings)
 
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         """Claim every submitted CodeRun and run it beside the others.
@@ -2105,7 +2077,6 @@ class ContextRunLoop:
         execute: ExecuteCodeRun | None = None
         resident_policy: CurrentFilePolicy | None = None
         resident_security = RequestFlags()
-        event_cursor = LogPosition(0)
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
             async with AsyncExitStack() as residency, anyio.create_task_group() as runs:
@@ -2126,10 +2097,8 @@ class ContextRunLoop:
                         unclaimed = state.code_runs.unclaimed()
                         if not unclaimed:
                             try:
-                                observed = await self.enqueue_event_code(
-                                    state, after=event_cursor
-                                )
-                            except ContextCommandRefused:
+                                dispatched = await self.enqueue_event_code(state)
+                            except ContextCommandRefused as error:
                                 current = await self._contexts.current(self.context_id)
                                 if (
                                     current.record.lifecycle
@@ -2139,11 +2108,14 @@ class ContextRunLoop:
                                 if (
                                     current.code_runs.goal_revision
                                     != state.code_runs.goal_revision
+                                    or (
+                                        isinstance(error, EventFiringDispatchRefused)
+                                        and current.log_position != state.log_position
+                                    )
                                 ):
                                     continue
                                 raise
-                            if observed != event_cursor:
-                                event_cursor = observed
+                            if dispatched:
                                 continue
                             if execute is not None and not self._code_running:
                                 reclaim = self._code_capacity.idle(self.context_id)

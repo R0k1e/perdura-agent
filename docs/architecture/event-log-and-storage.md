@@ -339,7 +339,13 @@ packed, and the log is again untouched. The fourth
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
 projection as part of store admission and reseals the current-state root without
-rewriting the log. Earlier development revisions were
+rewriting the log. The fifth (`pending_event_firings_upgrade`, revision 6)
+materializes outstanding eligible callback occurrences from committed fire
+facts, excluding those already admitted as CodeRuns under either retained ID
+form. Held occurrences remain available for resume. The migration writes the
+keyed current-state projection and reseals the root on the unpublished copy;
+the fire facts keep their original bytes. Dispatch reads the current projection.
+Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
 rewriting its source bytes. A fresh
