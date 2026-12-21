@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-inference-lifecycle"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime refactor by scheduling and settling native Inferences directly under their recorded Inference identity and input, retiring live Run lifecycle authority. Preserve prior Run and Step history and adjacent native admission migration."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 code refactor, including retirement of live Run execution authority and migration of native Inference lifecycle, removing old mechanisms and corresponding tests, and delivering to the temporary test branch."
+
+[change.contract]
+version = 1
+approved_base = "232c77199f72f7b4fccfb5979e134ef2f2e29dcc" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each native Inference is admitted, dispatched, continued and settled under its immutable admission and exact canonical input, with one owner and lifecycle projection and no newly emitted Run execution facts."
+acceptance = ["Native input admission, including directed, opening and event inputs, claims the exact input and frozen configuration under its Inference identity before model dispatch. Existing routing, explicit waiting, subscriptions and duplicate delivery precedence remain effective.", "The Context supervises one active Inference, retaining its exact admission during Host restart and model retry, with atomic terminal, cancellation, failure and Maintenance continuation behavior. CodeRuns retain their own execution claims and settlement.", "Established old Run and Step records remain readable through explicit historical identities. The existing native admission upgrade derives lifecycle only from exact stored evidence and preserves raw history and configuration references without replay.", "Actual native provider stop and restart, reply identity, maintenance, failure, cancellation, permissions, context input claims and historical upgrade are verified after integration."]
+
+[change.contract.autonomy]
+allowed = ["Replace native admission, lifecycle, input claims and execution readers, using existing configuration references and current-state persistence", "Preserve historical Run and Step read compatibility and exact adjacent migration evidence", "Update corresponding native tests and architecture decisions under the approved v7 retirement"]
+requires_confirmation = ["Altering recorded historical facts or permission policy outside the approved plan", "Reopening an accepted architecture decision outside the approved retirement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Transfer native lifecycle and input ownership atomically to the existing Inference identity and keyed authority, consume it across dispatch and settlement and configuration readers, preserve historical compatibility, and verify real native and retained-store evidence."
