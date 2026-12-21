@@ -36,7 +36,11 @@ class OperationExecutionProvider:
                     prepare=KernelPreparationBinding(cls._prepare, owner_type=cls),
                     # A five-second Handle settle needs a ceiling above SETTLE's
                     # equal five-second limit, including boundary overhead.
-                    ceiling=SyscallCeiling.EXTERNAL,
+                    ceiling=(
+                        SyscallCeiling.LOCAL
+                        if operation is OperationOperation.STATE_READ
+                        else SyscallCeiling.EXTERNAL
+                    ),
                 )
                 for operation in OperationOperation
             ),
