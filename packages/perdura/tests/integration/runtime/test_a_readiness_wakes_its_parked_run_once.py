@@ -1,55 +1,29 @@
-"""A Handle's readiness wakes the Run parked on it once.
-
-A Step starts a download and parks before reading it. When the transfer
-finishes, its `handle.ready` wakes one execution whose mailbox shows that
-readiness, whether it lands while the Run is parked or while the parking Step
-is still running.
-
-Everything is the real public path: the HTTP SDK, a real sandbox, the real Web
-tool and a local origin whose answer the test releases.
-"""
+"""Unconsumed readiness wakes one native inference, including during an active inference."""
 
 from __future__ import annotations
 
 import threading
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import anyio
-import httpx
 import pytest
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_app import (
-    create_test_http_app,
-    http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
-)
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.native_inference_inputs import native_input_facts
 from helpers.queued_inference import (
-    ExecutePythonTurn,
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     configure_local_provider,
-    execute_python_turn,
     scripted_inference,
-    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import (
-    create_agent_context,
-    read_written_json_object,
-)
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.tool_sandbox_lane_support import create_agent_context
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.handle_ready import HANDLE_READY
-from perdura.sdk import (
-    Client,
-)
-from perdura.sdk import ContextId as SdkContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -61,7 +35,6 @@ pytestmark = pytest.mark.contract_family("runtime.handles")
 _ORIGIN_HOST = "0.0.0.0"
 _FILENAME = "left-unread.bin"
 _BODY = b"left unread\n"
-_HANDLE_READY = "handle.ready"
 
 
 class _HeldOrigin:
@@ -104,23 +77,14 @@ class _HeldOrigin:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit one fixture data download with repr-quoted URL and fixed filename, then a JSON operation-ID report and a suspend; no dependency resolver or installer is generated.",
+    reason="Start a fixed data download from the repr-quoted local origin.",
 )
-def _start_download(url: str) -> ExecutePythonTurn:
-    start = (
+def _start_unread_download(url: str):
+    return code_tool_turn(
+        "Start a download and leave its result unread.",
         f"transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()\n"
-        'report = {"operation_id": str(transfer.operation_id)}\n'
+        "str(transfer.operation_id)",
     )
-    return execute_python_turn(
-        "Starting a transfer and waiting for it.",
-        # The written report, with the park in place of the return.
-        start
-        + written_report_return(return_value=None).removesuffix("return\n")
-        + "await suspend()\n",
-    )
-
-
-_RETURN = execute_python_turn("Done.", "return True\n")
 
 
 def _readiness_ids(state: ContextState) -> tuple[str, ...]:
@@ -129,103 +93,72 @@ def _readiness_ids(state: ContextState) -> tuple[str, ...]:
     )
 
 
-def _settled(state: ContextState, runs: int) -> bool:
-    return len(state.runs) == runs and state.runs[-1].phase is RunPhase.SUCCEEDED
-
-
-@asynccontextmanager
-async def _host(
-    store_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    responses: tuple[ScriptedTurn, ...],
-) -> AsyncIterator[tuple[Client, QueuedInferenceServer, object]]:
-    async with scripted_inference(store_root, monkeypatch, responses) as inference:
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                yield client, inference, host_server_state(app)
-
-
-async def _mailbox_readiness(store_root: Path, context_id: str) -> tuple[str, ...]:
-    """The `handle.ready` operation ids the last Step's mailbox showed."""
-
-    steps = await read_test_context_steps(store_root, SdkContextId(context_id))
-    step_context = await read_test_context_step_context(
-        store_root, SdkContextId(context_id), steps[-1].step_id
-    )
-    return tuple(
-        str(item.message.data["operation_id"])
-        for item in step_context.mailbox_items
-        if str(item.message.meta.name) == _HANDLE_READY
-        and isinstance(item.message.data, dict)
-    )
+def _assert_one_wake(state: ContextState, inference: QueuedInferenceServer) -> None:
+    (readiness_id,) = _readiness_ids(state)
+    assert inference.request_count == 3
+    assert inference.exhausted_requests == 0
+    (fact,) = native_input_facts(inference, kinds={"handle.ready"})
+    assert fact["message_id"] == readiness_id
+    body = fact["body"]
+    assert isinstance(body, dict)
+    (settled,) = state.code_runs.settled
+    assert settled.outcome is CodeRunOutcome.SUCCEEDED
+    assert settled.value_excerpt.strip("'\"") == str(body["operation_id"])
+    notes = state.code_runs.notes
+    assert len(notes) == 2
+    assert str(notes[1].input_message_id) == readiness_id
+    assert str(notes[0].input_message_id) != readiness_id
 
 
 @pytest.mark.anyio
-async def test_readiness_arriving_while_parked_wakes_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_readiness_arriving_while_idle_wakes_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
-    store_root.mkdir(parents=True, exist_ok=True)
     with _HeldOrigin() as origin:
-        async with _host(
+        async with scripted_inference(
             store_root,
             monkeypatch,
-            (_start_download(origin.url), _RETURN),
-        ) as (client, inference, host):
-            created = await create_agent_context(
-                client,
-                "start a transfer and wait for it",
-            )
-            context_id = str(created.context_id)
-            await wait_for_context_state(
-                host,
-                context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the first execution to park on its download",
-            )
-            report = await read_written_json_object(
-                store_root, created.context_id, context="parked transfer report"
-            )
-
-            assert inference.request_count == 1
-            origin.release.set()
-            woken = await wait_for_context_state(
-                host,
-                context_id=context_id,
-                predicate=lambda state: _settled(state, runs=2),
-                what="the readiness to wake the parked Run",
-            )
-
-            assert len(woken.runs) == 2
-            assert len(_readiness_ids(woken)) == 1
-            assert woken.runs[1].invocation.wake_message_id in _readiness_ids(woken)
-            assert inference.exhausted_requests == 0
-            assert inference.request_count == 2
-            assert await _mailbox_readiness(store_root, context_id) == (
-                report["operation_id"],
-            )
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Start one download from a repr-quoted fixture URL with a fixed filename; no dependency installation or executable input is interpolated.",
-)
-def _start_unread_download(url: str) -> ExecutePythonTurn:
-    return execute_python_turn(
-        "Start a download and leave its result unread.",
-        f"transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()\n",
-    )
+            (
+                _start_unread_download(origin.url),
+                "The transfer runs.",
+                "One transfer is ready.",
+            ),
+        ) as inference:
+            async with open_lane_host(store_root) as host:
+                created = await create_agent_context(
+                    host.sdk, "start a transfer and leave it unread"
+                )
+                context = str(created.context_id)
+                server = host_server_state(host.app)
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: any(
+                        note.text == "The transfer runs."
+                        for note in state.code_runs.notes
+                    ),
+                    what="the starting inference to end",
+                )
+                assert len(waiting.code_runs.settled) == 1
+                assert inference.request_count == 2
+                assert not _readiness_ids(waiting)
+                origin.release.set()
+                woken = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: any(
+                        note.text == "One transfer is ready."
+                        for note in state.code_runs.notes
+                    ),
+                    what="the readiness to wake one new inference",
+                )
+                _assert_one_wake(woken, inference)
 
 
 class _HeldReturnInference(QueuedInferenceServer):
-    """Hold the returning Step's model response until readiness commits."""
+    """Hold the starting inference's final response until readiness commits."""
 
     def __init__(self, responses: tuple[ScriptedTurn, ...]) -> None:
         super().__init__(responses)
@@ -243,65 +176,49 @@ class _HeldReturnInference(QueuedInferenceServer):
 
 
 @pytest.mark.anyio
-async def test_readiness_during_a_suspending_step_wakes_once_after_it_ends(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_readiness_during_an_inference_wakes_once_after_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
-    store_root.mkdir(parents=True, exist_ok=True)
     with _HeldOrigin() as download:
         start = _start_unread_download(download.url)
-        suspending = execute_python_turn("Wait for the transfer.", "await suspend()\n")
-        with _HeldReturnInference((start, suspending, _RETURN)) as inference:
+        with _HeldReturnInference(
+            (start, "The transfer runs.", "One transfer is ready.")
+        ) as inference:
             await configure_local_provider(store_root, inference.port, monkeypatch)
-            app = create_test_http_app(store_root)
             try:
-                async with app.router.lifespan_context(app):
-                    async with Client.connect(
-                        "http://perdura.test",
-                        transport=httpx.ASGITransport(app=app),
-                        token=http_app_token(app),
-                    ) as client:
-                        host = host_server_state(app)
-                        created = await create_agent_context(
-                            client,
-                            "suspend while an earlier download becomes ready",
-                        )
-                        context_id = str(created.context_id)
-                        assert await anyio.to_thread.run_sync(
-                            inference.return_requested.wait,
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS,
-                        )
-                        download.release.set()
-                        landed = await wait_for_context_state(
-                            host,
-                            context_id=context_id,
-                            predicate=lambda state: bool(_readiness_ids(state)),
-                            what="readiness while the suspending Step is held",
-                        )
-                        held_step = landed.steps[-1]
-                        assert held_step.terminal is None
-                        assert len(landed.runs) == 1
-                        assert inference.request_count == 2
-                        readiness = _readiness_ids(landed)
-                        assert len(readiness) == 1
-                        inference.release_return.set()
-                        returned = await wait_for_context_state(
-                            host,
-                            context_id=context_id,
-                            predicate=lambda state: state.record.lifecycle
-                            is ContextLifecycle.CLOSED,
-                            what="one readiness wake after the suspending Step ends",
-                        )
-                        assert len(returned.runs) == 2
-                        assert returned.runs[0].phase is RunPhase.WAITING
-                        assert returned.runs[1].phase is RunPhase.SUCCEEDED
-                        assert (
-                            str(returned.runs[1].invocation.wake_message_id)
-                            == readiness[0]
-                        )
-                        assert returned.step(held_step.step_id).terminal is not None
-                        assert inference.request_count == 3
-                        assert inference.exhausted_requests == 0
+                async with open_lane_host(store_root) as host:
+                    created = await create_agent_context(
+                        host.sdk, "end an inference while the download becomes ready"
+                    )
+                    context = str(created.context_id)
+                    server = host_server_state(host.app)
+                    assert await anyio.to_thread.run_sync(
+                        inference.return_requested.wait,
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                    )
+                    download.release.set()
+                    landed = await wait_for_context_state(
+                        server,
+                        context_id=context,
+                        predicate=lambda state: bool(_readiness_ids(state)),
+                        what="readiness while the final inference response is held",
+                    )
+                    assert len(landed.code_runs.settled) == 1
+                    assert len(_readiness_ids(landed)) == 1
+                    assert not landed.code_runs.notes
+                    assert inference.request_count == 2
+                    inference.release_return.set()
+                    returned = await wait_for_context_state(
+                        server,
+                        context_id=context,
+                        predicate=lambda state: any(
+                            note.text == "One transfer is ready."
+                            for note in state.code_runs.notes
+                        ),
+                        what="one readiness wake after the held inference ends",
+                    )
+                    _assert_one_wake(returned, inference)
             finally:
                 inference.release_return.set()

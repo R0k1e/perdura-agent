@@ -4,31 +4,35 @@ The origin here never goes quiet: after a first block it sends one byte at an
 interval far shorter than the declared time, so no gap between two reads ever
 reaches a per-read timeout. Only a bound on the whole transfer ends it.
 
-Driven through a real Agent run that parks on the download, so what is asserted
-is what the Agent was given: the readiness that woke it, what ``get()`` raised,
-and what was left under its downloads directory.
+Driven through a real Agent whose code leaves a download Handle unread. Its
+readiness wakes a new inference, whose CodeRun awaits the Handle and reads
+the download directory.
 """
 
 from __future__ import annotations
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import anyio
 import pytest
-from helpers.grounded_work_prelude import (
-    CLOSE_GROUNDED_WORK_PROGRAM,
-    GROUNDED_WORK_PRELUDE_STEPS,
-    grounded_programs,
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.native_inference_inputs import native_input_facts
+from helpers.queued_inference import (
+    NATIVE_REPORT_RETURN_REPLY,
+    code_tool_turn,
+    scripted_inference,
+    written_report_return,
 )
-from helpers.http_app import read_test_context_step_context, read_test_context_steps
-from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
-    execute_agent_program,
-    json_object,
+    create_agent_context,
+    read_written_json_object,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -101,36 +105,23 @@ class _TricklingOrigin:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit a web download from the repr-quoted trickling loopback origin with a fixed data filename/deadline, then wait and suspend; no dependency installer is involved.",
+    reason="Emit a web download from the repr-quoted trickling loopback origin with a fixed data filename/deadline, then leave its Handle unread; no dependency installer is involved.",
 )
 def _start_program(origin: _TricklingOrigin):
-    return execute_python_turn(
-        "Start the download and park until it is ready.",
+    return code_tool_turn(
+        "Start the download and leave its Handle unread.",
         f"""slow = await web.download(
     {origin.url!r},
     filename={_FILENAME!r},
     timeout={_DECLARED_SECONDS!r},
-).handle()
-await suspend()""",
+).handle()""",
     )
 
 
-_AWAIT_READINESS_PROGRAM = execute_python_turn(
-    "Observe the wait receipt without consuming the download's outcome.",
-    """download_ready = any(
-    item.meta["name"] == "handle.ready"
-    and isinstance(item.gist, dict)
-    and item.gist.get("operation_id") == str(slow.operation_id)
-    for item in me.mailbox[me.step]
-)
-if not download_ready:
-    await suspend()""",
-)
-
-
-_READ_PROGRAM = execute_python_turn(
-    "Read the download the readiness announced.",
-    """import os
+def _read_program():
+    return code_tool_turn(
+        "Read the download the readiness announced.",
+        """import os
 
 try:
     await slow
@@ -147,63 +138,58 @@ deadline_report = {
     "operation_id": str(slow.operation_id),
     "outcome": outcome,
     "left_in_downloads": sorted(os.listdir(downloads)),
-}""",
-)
-
-_REPORT_PROGRAM = execute_python_turn(
-    "Executing the requested step.",
-    """return deadline_report""",
-)
+}
+"""
+        + written_report_return("deadline_report"),
+    )
 
 
-@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.anyio
 async def test_a_trickling_download_times_out_at_its_declared_deadline(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with _TricklingOrigin() as origin:
-        lane_inference.load(
-            grounded_programs(
-                _start_program(origin),
-                _AWAIT_READINESS_PROGRAM,
-                _READ_PROGRAM,
-                CLOSE_GROUNDED_WORK_PROGRAM,
-                _REPORT_PROGRAM,
-            )
-        )
-        run = await execute_agent_program(
-            host.sdk,
-            "download from an origin that never goes quiet",
-        )
-        context_id = ContextId(run.context_id)
-        steps = await host.read(read_test_context_steps, context_id)
-        assert all(step.status == "succeeded" for step in steps), [
-            (step.step_seq, step.status, step.error) for step in steps
-        ]
-        inputs = [
-            await host.read(read_test_context_step_context, context_id, step.step_id)
-            for step in steps
-            if step.step_seq >= GROUNDED_WORK_PRELUDE_STEPS
-        ]
-        assert await anyio.to_thread.run_sync(
-            origin.client_went_away.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
-        )
-
-        report = json_object(run.output, context="download deadline run output")
-        readinesses = [
-            item.message.data
-            for snapshot in inputs
-            for item in snapshot.mailbox_items or ()
-            if str(item.message.meta.name) == "handle.ready"
-            and isinstance(item.message.data, dict)
-            and item.message.data["operation_id"] == report["operation_id"]
-        ]
-
-        (readiness,) = readinesses
-        assert readiness["status"] == "timed_out"
-        assert report["outcome"] == {
-            "raised": "OperationTimedOut",
-            "category": "timeout",
-            "code": "web_download_timed_out",
-        }
-        assert report["left_in_downloads"] == []
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (_start_program(origin), "The download is running.", _read_program()),
+        ) as inference:
+            async with open_lane_host(tmp_path) as host:
+                started = await create_agent_context(
+                    host.sdk, "download from an origin that never goes quiet"
+                )
+                context_id = ContextId(started.context_id)
+                observed = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=str(context_id),
+                    predicate=lambda state: any(
+                        note.text == NATIVE_REPORT_RETURN_REPLY
+                        for note in state.code_runs.notes
+                    ),
+                    what="the CodeRun reading the settled download",
+                )
+                assert all(
+                    run.outcome is CodeRunOutcome.SUCCEEDED
+                    for run in observed.code_runs.settled
+                )
+                assert await anyio.to_thread.run_sync(
+                    origin.client_went_away.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+                )
+                report = await read_written_json_object(
+                    host.store_root, context_id, context="download deadline run output"
+                )
+                assert len(observed.code_runs.settled) == 2
+                first, continued = native_input_facts(inference, kinds={"handle.ready"})
+                assert first == continued
+                ready = first["body"]
+                assert isinstance(ready, dict)
+                assert ready["operation_id"] == report["operation_id"]
+                assert ready["status"] == "timed_out"
+                assert inference.request_count == 4
+                assert report["outcome"] == {
+                    "raised": "OperationTimedOut",
+                    "category": "timeout",
+                    "code": "web_download_timed_out",
+                }
+                assert report["left_in_downloads"] == []
