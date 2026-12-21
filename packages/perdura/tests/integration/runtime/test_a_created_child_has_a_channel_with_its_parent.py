@@ -30,6 +30,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOrigin
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     Client,
@@ -183,15 +184,29 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     expected_parent_messages = ["hello from the child Context"]
     if native_execution():
         expected_parent_messages.append(_ACTIVATION)
-        origin = child.state.original_invocation(
-            child.state.runs[0]
-        ).communication_origin
-        assert origin is not None
         activation_id = parent_report["activation_id"]
         assert isinstance(activation_id, str)
-        assert origin.message_id == MessageId(activation_id)
-        assert origin.source_context_id == parent_context_id
-        assert str(origin.channel_id) == child.output["channel_id"]
+        (executed,) = (
+            record
+            for record in child.state.code_runs.records
+            if record.origin is CodeRunOrigin.INFERENCE
+            and record.claim_id is not None
+            and any(
+                operation.request.name == "communication.channel.send"
+                for operation in child.state.operations.of_code_run(record.claim_id)
+            )
+        )
+        assert executed.run_id is not None
+        invocation = child.state.original_invocation(child.state.run(executed.run_id))
+        assert invocation.input_message_id == MessageId(activation_id)
+        incoming = child.state.conversation_input(MessageId(activation_id))
+        assert incoming is not None
+        assert incoming.source_context_id == child_context_id
+        assert incoming.source_message_id == MessageId(activation_id)
+        assert str(incoming.channel_id) == child.output["channel_id"]
+        activation = child.state.communication.posted_message(MessageId(activation_id))
+        assert activation.sender_endpoint_id == context_endpoint_id(parent_context_id)
+        assert str(activation.channel_id) == child.output["channel_id"]
     assert child.output["parent_messages"] == expected_parent_messages
     assert child.output["operator_channel_id"] != child.output["channel_id"]
     operator_messages = child.output["operator_messages"]

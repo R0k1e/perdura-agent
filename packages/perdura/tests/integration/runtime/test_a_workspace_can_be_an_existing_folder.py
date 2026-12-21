@@ -17,10 +17,12 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_root,
 )
+from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -157,12 +159,29 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                 child_state = await host.read(
                     read_test_context_state, ContextId(child_id)
                 )
-                origin = child_state.original_invocation(
-                    child_state.runs[0]
-                ).communication_origin
-                assert origin is not None
-                assert origin.message_id == MessageId(child_request_id)
-                assert origin.source_context_id == ContextId(first_id)
+                (child_run_id,) = {
+                    code.run_id for code in child_state.code_runs.records
+                }
+                assert child_run_id is not None
+                invocation = child_state.original_invocation(
+                    child_state.run(child_run_id)
+                )
+                assert invocation.input_message_id == MessageId(child_request_id)
+                incoming = child_state.conversation_input(MessageId(child_request_id))
+                assert incoming is not None
+                assert incoming.source_context_id == ContextId(child_id)
+                assert incoming.source_message_id == MessageId(child_request_id)
+                parent_channel = parent_context_channel_id(
+                    ContextId(child_id), ContextId(first_id)
+                )
+                assert incoming.channel_id == parent_channel
+                activation = child_state.communication.posted_message(
+                    MessageId(child_request_id)
+                )
+                assert activation.sender_endpoint_id == context_endpoint_id(
+                    ContextId(first_id)
+                )
+                assert activation.channel_id == parent_channel
             assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
             assert (folder / ".perdura" / "memory" / "shared.md").is_file()
             assert {path.name for path in folder.iterdir()} == {
