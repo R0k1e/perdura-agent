@@ -180,6 +180,7 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
             _as_revision_four(database)
         async with open_lane_host(tmp_path) as host:
             assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
+            await host_server_state(host.app).services.runtime.current(ContextId(owner))
             restored = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,

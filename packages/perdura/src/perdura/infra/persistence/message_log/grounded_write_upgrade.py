@@ -55,6 +55,11 @@ def _observed_versions(
 def materialize_grounded_write_versions(connection: sqlite3.Connection) -> None:
     """Build the projection once during storage admission, without replay."""
 
+    _materialize_context_projection(connection)
+    connection.execute("PRAGMA user_version = 5")
+
+
+def _materialize_context_projection(connection: sqlite3.Connection) -> None:
     root = connection.execute(
         "SELECT scope, owner_id, position FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
