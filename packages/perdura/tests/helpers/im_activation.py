@@ -41,6 +41,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -431,19 +432,30 @@ class ActivationInference(QueuedInferenceServer):
                 )
         return turn
 
+    def _answer_outside_the_script(self, request):
+        response = super()._answer_outside_the_script(request)
+        if response is None and self.report_requested.is_set() and not self._responses:
+            # Messages the bound conversation sends after the report wake the
+            # Agent again; it only notes them.
+            return "The conversation is attached."
+        return response
+
+
+def parked(turn: ExecutePythonTurn) -> ExecutePythonTurn:
+    """A turn whose code ends its inference where it used to wait for a wake.
+
+    The code's handles stay in the Context's namespace; their end wakes the
+    Agent again, and its next inference answers with the next turn.
+    """
+
+    return turn.replace("await suspend()", return_expression())
+
 
 @asynccontextmanager
 async def activation_host(store_root, monkeypatch, turns, report_turn):
+    native_turns = tuple(parked(turn) for turn in turns)
     with ActivationInference(
-        (
-            *turns,
-            report_turn,
-            execute_python_turn(
-                "Finish the Goal after recording the activation.", "return True"
-            ),
-        ),
-        turns[-1],
-        report_turn,
+        (*native_turns, report_turn), native_turns[-1], report_turn
     ) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:

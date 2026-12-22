@@ -198,7 +198,7 @@ def _hold_sends_open(monkeypatch: pytest.MonkeyPatch) -> None:
 _SETUP = execute_python_turn(
     "Prepare the isolated IM profile.",
     """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_interruption", app_secret="test-only")
-item = await work.create("Prepare IM", refs=[me.context], done_when="The IM profile is configured.")
+item = await work.create("Prepare IM", refs=[], done_when="The IM profile is configured.")
 await item.start()
 await suspend()
 """,
@@ -213,7 +213,7 @@ await suspend()
 _ACTIVATE = execute_python_turn(
     "Activate the explicit conversation and await its confirmation.",
     """profile = next(p for p in await comms.list_configured() if p.name == "work")
-item = await work.create("Connect IM", refs=[me.context], done_when="The confirmation send has ended.")
+item = await work.create("Connect IM", refs=[], done_when="The confirmation send has ended.")
 await item.start()
 activation = profile.activate_for_context(chat_id="oc_interrupted", greeting="You can chat here now.")
 await suspend()

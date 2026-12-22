@@ -14,6 +14,8 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.im_activation import (
     BOT_FIRST_ACTIVATE_TURN,
@@ -115,14 +117,37 @@ async def _run(
         context_id = ContextId(str(created.unwrap().context_id))
         if scans:
             await marked(store_root, context_id, SETTLED_MARKER)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context_id),
+                predicate=lambda current: len(current.code_runs.settled)
+                >= len(turns) - 1
+                and current.code_runs.active_inference() is None,
+                what="the code that settles the scanned setup to end",
+            )
             scanned.set()
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context_id),
+                predicate=lambda current: any(
+                    admission.account.profile_name == "work"
+                    for configuration in current.record.declarations.plugin_configurations
+                    if str(configuration.name) == "feishu"
+                    for admission in configuration.credential_admissions
+                ),
+                what="the scanned account to be configured",
+            )
+            # The person scanned; asking for the activation wakes the Agent.
+            await post_directed_message(
+                host, str(context_id), "Activate the scanned profile."
+            )
         ready = await anyio.to_thread.run_sync(
             inference.activation_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
         snapshot = host_server_state(host.app).services.runtime.resident_state(
             context_id
         )
-        assert ready, [repr(step.terminal) for step in snapshot.steps]
+        assert ready, [n.text for n in snapshot.code_runs.notes]
         [account] = [
             admission.account
             for configuration in snapshot.record.declarations.plugin_configurations
@@ -470,7 +495,6 @@ async def _run(
             store_root,
             context_id,
             context="IM activation report",
-            step_index=len(turns),
         )
         assert report.pop("verification_message_id") == verification_message_id
         assert (
