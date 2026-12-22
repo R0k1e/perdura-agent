@@ -212,8 +212,11 @@ class InfoTool(Tool):
 
     @staticmethod
     def _source_label(identity: str, source: object) -> str:
-        if isinstance(source, Mapping) and isinstance(source.get("code_run_id"), str):
-            label = f"CodeRun {source['code_run_id']}"
+        if not isinstance(source, Mapping):
+            return f"Step {identity}"
+        code_run_id = source.get("code_run_id")
+        if isinstance(code_run_id, str):
+            label = f"CodeRun {code_run_id}"
             title = source.get("title")
             return label if not isinstance(title, str) else f"{label} ({title})"
         return f"Step {identity}"
