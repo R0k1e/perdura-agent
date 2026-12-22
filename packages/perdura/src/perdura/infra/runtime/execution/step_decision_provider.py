@@ -108,7 +108,7 @@ def _python_tool(*, name: str, description: str) -> dict[str, object]:
 def step_tool_request_kwargs() -> dict[str, object]:
     """The tool and tool-choice request kwargs every Step decision sends.
 
-    A model test sends these too, so it is refused exactly where a Step is.
+    A legacy model connection test sends the same request options.
     """
 
     return {

@@ -54,7 +54,10 @@ from perdura.app.application_boundary import (
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
-from perdura.infra.setup.constants import SETUP_PROVIDER_TEST_INSTRUCTIONS
+from perdura.infra.setup.constants import (
+    SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
+    SETUP_PROVIDER_TEST_INSTRUCTIONS,
+)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import PrincipalId, RequestId
 from returns.result import Failure
@@ -682,6 +685,17 @@ def _text_completion(text: str, *, streamed: bool) -> tuple[bytes, str]:
     )
 
 
+def is_setup_provider_test_request(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    messages = payload.get("messages")
+    first = messages[0] if isinstance(messages, list) and messages else None
+    return isinstance(first, dict) and first.get("content") in (
+        SETUP_PROVIDER_TEST_INSTRUCTIONS,
+        SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
+    )
+
+
 def _is_naming_request(payload: object) -> bool:
     """A request that offers no tool, carries no tool result and is not the setup
     inference check."""
@@ -695,11 +709,7 @@ def _is_naming_request(payload: object) -> bool:
     ):
         # An inference whose code tool was closed still carries its results.
         return False
-    first = messages[0] if isinstance(messages, list) and messages else None
-    return not (
-        isinstance(first, dict)
-        and first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
-    )
+    return not is_setup_provider_test_request(payload)
 
 
 def _answers_a_report_return(payload: object) -> bool:
