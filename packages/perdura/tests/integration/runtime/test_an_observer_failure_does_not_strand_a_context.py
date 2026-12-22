@@ -22,7 +22,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     ExecutePythonTurn,
-    code_tool_turn,
+    execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -58,7 +58,7 @@ _WAITED = "inbox/*.txt"
     reason="Builds a fixed directory/file-watch subscription; replacement supplies only the fixture glob, with no dependency installation.",
 )
 def _build_subscribe_and_park() -> ExecutePythonTurn:
-    return code_tool_turn(
+    return execute_python_turn(
         "Watching an inbox.",
         """from pathlib import Path
 
@@ -70,7 +70,7 @@ waited = await events.subscribe(
 
 
 _SUBSCRIBE_AND_PARK = _build_subscribe_and_park()
-_READ_THE_FIRES = code_tool_turn(
+_READ_THE_FIRES = execute_python_turn(
     "Reading how often the inbox fired.",
     """report = {
     row["source"]["paths"][0]: row["fire_count"]
