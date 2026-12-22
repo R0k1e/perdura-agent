@@ -22,7 +22,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.infra.diagnostics.bundle import write_run_diagnostic_bundle
+from perdura.infra.diagnostics.bundle import write_inference_diagnostic_bundle
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -48,6 +48,7 @@ from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     RunId,
@@ -315,7 +316,11 @@ async def test_diagnosis_archive_contains_the_recorded_internal_failure(
     assert "ValueError" in summary and reason in summary
     archive = tmp_path / "diagnosis.zip"
     await anyio.to_thread.run_sync(
-        write_run_diagnostic_bundle, tmp_path, owner, run_id, archive
+        write_inference_diagnostic_bundle,
+        tmp_path,
+        owner,
+        InferenceAddress(run_id),
+        archive,
     )
     with ZipFile(archive) as export:
         manifest = json.loads(export.read("manifest.json"))
