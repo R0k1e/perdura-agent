@@ -207,10 +207,12 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.conversation_projection import claimed_answer
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.observation import context_read_observation
+from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.operation_source import (
     calling_code,
     calls_left_by_code,
@@ -1237,11 +1239,6 @@ class ContextCodeEffects:
                         raise PermissionError(
                             "WorkItem is unavailable in this Context"
                         ) from None
-                    policy = (
-                        source_policy
-                        if target is source
-                        else await runtime.configurations.runtime_file_policy(target)
-                    )
                     item = target.work.get(request.work_item_id)
                     if item is None or item.context_id != request.context_id:
                         raise PermissionError("WorkItem is unavailable in this Context")
@@ -1249,6 +1246,11 @@ class ContextCodeEffects:
                         None
                         if target is source or item.delegation is None
                         else source.delegation(item.delegation.delegation_id)
+                    )
+                    policy = (
+                        source_policy
+                        if target is source
+                        else await self._worker_policy(target, delegated, source_policy)
                     )
                     if delegated is None:
                         require_context_control_access(
@@ -1330,6 +1332,28 @@ class ContextCodeEffects:
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()
+
+    async def _worker_policy(
+        self,
+        target: ContextState,
+        delegated: DelegationRecord | None,
+        source_policy: CurrentFilePolicy,
+    ) -> CurrentFilePolicy:
+        """The policy a wait reads another Agent's WorkItem under.
+
+        Perdura closes a child that finished its work; the result of a task
+        this Agent delegated is in its own ledger, so the wait goes on under
+        this Agent's policy. Any other WorkItem of a closed Agent is refused.
+        """
+
+        try:
+            return await self.runtime.configurations.runtime_file_policy(target)
+        except ContextLifecycleRefused:
+            if delegated is None:
+                raise PermissionError(
+                    "The Agent that owns this WorkItem is closed"
+                ) from None
+            return source_policy
 
     async def build_context(self, **_operation: object) -> Never:
         raise PermissionError("CodeRun has no Step hook context")
