@@ -18,7 +18,6 @@ import httpx
 import pytest
 from helpers.context_completion import (
     RunOutcomeStatus,
-    run_outcome,
     wait_for_store_completion,
 )
 from helpers.host_context_observation import wait_for_context_state
@@ -28,6 +27,7 @@ from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
@@ -57,14 +57,12 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.primitive.identities import ChannelId as KernelChannelId
 from perdura.primitive.identities import ContextId as KernelContextId
 from perdura.primitive.identities import OccurredAt, OperationId
-from perdura.primitive.identities import RunId as KernelRunId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextId,
     IdempotencyKey,
-    MessageRequest,
     NetworkNamespace,
 )
 from returns.result import Success
@@ -364,19 +362,33 @@ async def test_an_email_is_an_external_message_that_can_be_answered(
     assert ("message", "external") in posted_headers
 
 
+_WATCHING = "Watching the mailbox."
+_ACCEPTED = "The email is accepted."
+
+
+async def _until_noted(state, context_id: object, notes: int) -> None:
+    """Wait until the Context's inferences have ended `notes` times."""
+
+    await wait_for_context_state(
+        state,
+        context_id=str(context_id),
+        predicate=lambda snapshot: len(snapshot.code_runs.notes) >= notes,
+        what=f"the mailbox Context's inference {notes} to end",
+    )
+
+
 @pytest.mark.anyio
-async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
+async def test_the_same_mail_stays_one_message_after_its_lease_rotates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "email-lease-rotation"
     turns = (
-        _WAIT_FOR_MAIL,
-        execute_python_turn("Accepting the email.", 'return "processed"'),
-        _WAIT_FOR_MAIL,
-        _WAIT_FOR_MAIL,
-        execute_python_turn(
-            "Accepting the other Context's email.", 'return "processed independently"'
-        ),
+        _WATCHING,
+        code_tool_turn("Accepting the email.", '"processed"'),
+        _ACCEPTED,
+        _WATCHING,
+        code_tool_turn("Accepting the other Context's email.", '"processed"'),
+        _ACCEPTED,
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         app = create_test_http_app(store_root)
@@ -387,29 +399,7 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
                 transport=httpx.ASGITransport(app=app),
                 token=http_app_token(app),
             ) as client:
-                result = await client.contexts.create(
-                    ContextCreateRequest(
-                        instructions="watch the mailbox",
-                        spec=ContextCreateSpec(
-                            model_id=SCRIPTED_MODEL_ID,
-                            mcp_servers=(),
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("mail-lease:first-run"),
-                )
-                assert isinstance(result, Success), result
-                started = result.unwrap()
-                parked = await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the initial mailbox execution to wait",
-                )
-                first_run_id = parked.runs[-1].invocation.run_id
                 runtime = state.services.plugin_library_runtime
-                context_id = KernelContextId(str(started.context_id))
-                channel_id = KernelChannelId(str(started.channel_id))
                 profile = GatewayProfile(
                     profile_id=GatewayProfileId("email:stable-account"),
                     owner=IMProfileOwner.instance(),
@@ -423,127 +413,78 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
                     subject="One external email",
                     sender=EmailAddress(address="source@example.test"),
                 )
-
                 leases: list[str] = []
 
-                async def deliver(
-                    run_id: str,
-                    destination_context: KernelContextId = context_id,
-                    destination_channel: KernelChannelId = channel_id,
-                ) -> None:
-                    owner = EmailExecutionOwner(
-                        context_id=destination_context, run_id=KernelRunId(run_id)
+                async def watching(key: str) -> tuple[KernelContextId, KernelChannelId]:
+                    created = await client.contexts.create(
+                        ContextCreateRequest(
+                            instructions="watch the mailbox",
+                            spec=ContextCreateSpec(
+                                model_id=SCRIPTED_MODEL_ID, mcp_servers=()
+                            ),
+                        ),
+                        idempotency_key=IdempotencyKey(key),
                     )
+                    assert isinstance(created, Success), created
+                    started = created.unwrap()
+                    await _until_noted(state, started.context_id, 1)
+                    return (
+                        KernelContextId(str(started.context_id)),
+                        KernelChannelId(str(started.channel_id)),
+                    )
+
+                async def deliver(
+                    acquisition: str,
+                    context_id: KernelContextId,
+                    channel_id: KernelChannelId,
+                ) -> None:
+                    # Code acquires the account for its Context; each
+                    # acquisition is a lease of its own.
+                    owner = EmailExecutionOwner(context_id=context_id, run_id=None)
                     leases.append(
                         str(
                             email_connection_identity(
                                 profile.owner,
                                 profile.connection_name,
                                 owner,
-                                acquisition_id=OperationId(f"email-acquire:{run_id}"),
+                                acquisition_id=OperationId(acquisition),
                             )
                         )
-                    )
-                    envelope = normalize_email_event(
-                        profile,
-                        event,
-                        occurred_at=OccurredAt(runtime.command_time()),
                     )
                     await CommunicationIngressService(
                         runtime, approval_grants=HostApprovalGrants()
                     ).ingest_bound(
-                        envelope,
-                        context_id=destination_context,
-                        channel_id=destination_channel,
-                        receiving_run_id=owner.run_id,
+                        normalize_email_event(
+                            profile,
+                            event,
+                            occurred_at=OccurredAt(runtime.command_time()),
+                        ),
+                        context_id=context_id,
+                        channel_id=channel_id,
                     )
 
-                await deliver(str(first_run_id))
-                completed = await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda snapshot: run_outcome(snapshot).status
-                    is not RunOutcomeStatus.PENDING,
-                    what="the mailbox Context goal to return",
-                )
-                completed_run_ids = frozenset(
-                    run.invocation.run_id for run in completed.runs
-                )
-                renewed = await client.channels.send_message(
-                    ContextId(started.context_id),
-                    started.channel_id,
-                    MessageRequest(message="Watch the same mailbox in a new Run."),
-                    idempotency_key=IdempotencyKey("mail-lease:renew-watch"),
-                )
-                assert isinstance(renewed, Success), renewed
-                second = await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda current: any(
-                        run.invocation.run_id not in completed_run_ids
-                        and run.phase is RunPhase.WAITING
-                        for run in current.runs
-                    ),
-                    what="the second mailbox Run to wait",
-                )
-                second_run = next(
-                    run
-                    for run in second.runs
-                    if run.invocation.run_id not in completed_run_ids
-                )
-                await deliver(str(second_run.invocation.run_id))
-                history = await client.channels.list_messages(
-                    ContextId(started.context_id), started.channel_id
-                )
-                assert isinstance(history, Success), history
+                context_id, channel_id = await watching("mail-lease:first-context")
+                await deliver("email-acquire:first", context_id, channel_id)
+                await _until_noted(state, context_id, 2)
+                # The same mail read again under a renewed lease.
+                await deliver("email-acquire:renewed", context_id, channel_id)
                 snapshot = await runtime.snapshot(context_id)
                 observed = [
                     message
                     for message in snapshot.communication.messages
                     if message.content
                     == normalize_email_event(
-                        profile,
-                        event,
-                        occurred_at=OccurredAt(0),
+                        profile, event, occurred_at=OccurredAt(0)
                     ).content
                 ]
                 assert len(observed) == 1
                 assert len(set(leases)) == 2
-                assert (
-                    snapshot.run(second_run.invocation.run_id).phase is RunPhase.WAITING
+
+                other_context, other_channel = await watching(
+                    "mail-lease:independent-context"
                 )
-                other_result = await client.contexts.create(
-                    ContextCreateRequest(
-                        instructions="independently watch the same account",
-                        spec=ContextCreateSpec(
-                            model_id=SCRIPTED_MODEL_ID,
-                            mcp_servers=(),
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("mail-lease:independent-context"),
-                )
-                assert isinstance(other_result, Success), other_result
-                other = other_result.unwrap()
-                other_parked = await wait_for_context_state(
-                    state,
-                    context_id=other.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the independent mailbox execution to wait",
-                )
-                other_context = KernelContextId(str(other.context_id))
-                await deliver(
-                    str(other_parked.runs[-1].invocation.run_id),
-                    other_context,
-                    KernelChannelId(str(other.channel_id)),
-                )
-                await wait_for_context_state(
-                    state,
-                    context_id=other.context_id,
-                    predicate=lambda snapshot: run_outcome(snapshot).status
-                    is not RunOutcomeStatus.PENDING,
-                    what="the independent mailbox Context goal to return",
-                )
+                await deliver("email-acquire:independent", other_context, other_channel)
+                await _until_noted(state, other_context, 2)
                 other_snapshot = await runtime.snapshot(other_context)
                 assert [
                     message.message_id
