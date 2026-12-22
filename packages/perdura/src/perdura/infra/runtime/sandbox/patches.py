@@ -76,7 +76,11 @@ from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
 from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
-from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
+from perdura.infra.runtime.sandbox.deadline_stop import (
+    AGENT_CODE_FILENAME,
+    FrameOwner,
+    nearest_frame_owner,
+)
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
@@ -744,6 +748,19 @@ def _permissive_confinement_checker() -> _ConfinementChecker:
     return _check
 
 
+def _captures_agent_read(ctx: SandboxProcessContext) -> bool:
+    """A runtime-owned file access is not evidence of an Agent observing bytes."""
+    return (
+        ctx.read_capture_active()
+        and nearest_frame_owner(
+            sys._getframe(2),
+            ignored_filenames=(__file__, python_file_io.__file__),
+            agent_filename_prefix=(AGENT_CODE_FILENAME, CODE_RUN_FILENAME_PREFIX),
+        )
+        is not FrameOwner.RUNTIME
+    )
+
+
 def _build_patch_open(
     workdir_path: str,
     check_workdir_confinement: _ConfinementChecker,
@@ -807,7 +824,7 @@ def _build_patch_open(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif not is_write and ctx.read_capture_active():
+        elif not is_write and _captures_agent_read(ctx):
             # Read-operation capture (the write-capture design applied to
             # the read direction):
             # the whole record is known the moment the read happens -- there
@@ -891,7 +908,7 @@ def _build_patch_fileio(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif not is_write and ctx.read_capture_active():
+        elif not is_write and _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
                 content_hash, byte_size = captured
@@ -923,7 +940,7 @@ def _build_patch_open_code(
         path_str = str(path)
         resolved = os.path.realpath(os.path.join(workdir_path, path_str))
         check_workdir_confinement(path_str, is_write=False)
-        if ctx.read_capture_active():
+        if _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
                 content_hash, byte_size = captured
@@ -1172,12 +1189,17 @@ def _build_patch_os_open(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif ctx.read_capture_active() and not is_write:
+        elif not is_write and _captures_agent_read(ctx):
             # Read-operation capture: mirrors the `_sandboxed_open` branch
             # above for the `os.open` entry point (OPEN-POLICY-001/
             # CANDIDATE-A: no path-based secret handling).
             resolved = resolve_capture_path(path)
-            captured = ctx.capture_read_content(resolved)
+            try:
+                captured = ctx.capture_read_content(resolved)
+            except IsADirectoryError:
+                # `os.open`, unlike `open`, opens a directory. That reads no
+                # content, so there is none to record.
+                captured = None
             if captured is not None:
                 content_hash, byte_size = captured
                 ctx.record_captured_read(

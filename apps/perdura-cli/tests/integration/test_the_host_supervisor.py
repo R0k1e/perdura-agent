@@ -11,10 +11,14 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 from itertools import pairwise
 from pathlib import Path
+from typing import TextIO
 
 import anyio
+import portalocker
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -25,6 +29,7 @@ from perdura.cli.host_supervisor import (
     supervise_host,
 )
 from perdura.infra.runtime.host_restart import HOST_RESTART_EXIT_STATUS
+from perdura.infra.runtime.instance_lock import InstanceLock, InstanceLockHolder
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -367,3 +372,77 @@ def test_a_host_that_fails_before_it_is_ready_is_not_started_again(
     assert supervised.restarts == 0
     assert _launches(launches) == [HostLaunch.INITIAL.value]
     assert deaths == []
+
+
+# Takes the Instance lock as a Host does, says when the lock was refused, and
+# reports ready once it owns the lock.
+_STARTS_WITH_THE_LOCK = """
+import os
+import sys
+from pathlib import Path
+
+import portalocker
+from perdura.infra.runtime.instance_lock import InstanceLock, InstanceLockHolder
+
+lock = portalocker.lock
+
+
+def report_refusal(stream, flags):
+    try:
+        lock(stream, flags)
+    except portalocker.LockException:
+        Path(sys.argv[2]).touch()
+        raise
+
+
+portalocker.lock = report_refusal
+holder = InstanceLockHolder(pid=os.getpid(), started_at=1.0, runtime_id="host")
+with InstanceLock(path=Path(sys.argv[1]), holder=holder):
+    os.write(int(sys.argv[3]), b"ready")
+"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in Host child is this interpreter running a fixed script that only locks and touches test-owned files.",
+)
+def test_a_host_that_starts_during_a_status_query_becomes_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path, refused = tmp_path / "instance.lock", tmp_path / "refused"
+    with InstanceLock(
+        path=lock_path,
+        holder=InstanceLockHolder(pid=1, started_at=1.0, runtime_id="stopped"),
+    ):
+        pass
+    observing = threading.Event()
+    unlock = portalocker.unlock
+
+    def unlock_after_the_refusal(stream: TextIO) -> None:
+        observing.set()
+        deadline = time.monotonic() + RUNTIME_OBSERVATION_BUDGET_SECONDS
+        while not refused.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        unlock(stream)
+
+    monkeypatch.setattr(portalocker, "unlock", unlock_after_the_refusal)
+    query = threading.Thread(target=InstanceLock.observe, args=(lock_path,))
+    query.start()
+    assert observing.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+    supervised = supervise_host(
+        lambda _launch, ready: [
+            sys.executable,
+            "-c",
+            _STARTS_WITH_THE_LOCK,
+            str(lock_path),
+            str(refused),
+            str(ready),
+        ],
+        hand_on_stdin=False,
+    )
+    refused.touch()
+    query.join()
+
+    assert supervised.end is not SupervisionEnd.STARTUP_FAILED
+    assert supervised.exit_status == 0

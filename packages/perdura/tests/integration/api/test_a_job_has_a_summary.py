@@ -321,7 +321,11 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             assert item["version"] > waiting_receipt["version"]
             period_path = "/ui-api/v1/receipts/period"
             from_time = item["summary"]["created_at"]
-            through = item["summary"]["outcome_at"] + 1
+            observed_at = finished["observed_at"]
+            assert isinstance(observed_at, (int, float))
+            # The final execution can settle after the WorkItem's outcome.
+            # The period must include the executions counted by the summary.
+            through = observed_at + 1
             period = await host.http.get(
                 period_path,
                 params=[

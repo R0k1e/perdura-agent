@@ -12,7 +12,11 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
@@ -36,7 +40,7 @@ from returns.result import Failure, Success
 
 _OPEN_RUN = execute_python_turn(
     "Open a Run for the public Context capabilities.",
-    'return {"opened": True}',
+    return_expression('{"opened": True}'),
 )
 
 

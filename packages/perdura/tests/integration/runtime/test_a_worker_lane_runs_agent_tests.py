@@ -15,12 +15,17 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import (
     LANE_UNSTREAMED_MODEL_ID,
     LaneHost,
     WorkerHostLane,
 )
-from helpers.queued_inference import SCRIPTED_MODEL_ID, execute_python_turn
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.sdk import (
     ContextCreateRequest,
@@ -33,9 +38,11 @@ from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
-_RETURN_STREAMED = execute_python_turn("Returning.", "return 'streamed'")
-_RETURN_UNSTREAMED = execute_python_turn("Returning.", "return 'unstreamed'")
-_NEVER_ASKED = execute_python_turn("Never asked for.", "return 'unreached'")
+_RETURN_STREAMED = execute_python_turn("Returning.", return_expression("'streamed'"))
+_RETURN_UNSTREAMED = execute_python_turn(
+    "Returning.", return_expression("'unstreamed'")
+)
+_NEVER_ASKED = execute_python_turn("Never asked for.", return_expression("'unreached'"))
 
 
 async def _run(host: LaneHost, task: str, model_id: str) -> RunOutcome:
@@ -83,8 +90,10 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         )
         assert streamed.status is RunOutcomeStatus.RETURNED, streamed.error
         assert streamed.output == "streamed"
-        assert inference.request_count == 1
-        assert [_asked_to_stream(p) for p in inference.received_payloads] == [True]
+        assert inference.request_count == 1 + int(native_execution())
+        assert [_asked_to_stream(p) for p in inference.received_payloads] == [True] * (
+            1 + int(native_execution())
+        )
     finally:
         await lane.finish_test()
 
@@ -96,8 +105,12 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         )
         assert unstreamed.status is RunOutcomeStatus.RETURNED, unstreamed.error
         assert unstreamed.output == "unstreamed"
-        assert inference.request_count == 1, "each test counts its own script"
-        assert [_asked_to_stream(p) for p in inference.received_payloads] == [False]
+        assert inference.request_count == 1 + int(native_execution()), (
+            "each test counts its own script"
+        )
+        assert [_asked_to_stream(p) for p in inference.received_payloads] == [False] * (
+            1 + int(native_execution())
+        )
         # The provider is written before a Host starts, under the exclusive
         # Instance lock; one Host serving both tests is one provider write.
         assert second.app is first.app, "both tests ran on one Host"
