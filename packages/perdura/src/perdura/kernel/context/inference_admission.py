@@ -353,7 +353,8 @@ def admitted_inference_fact(
                     responsible_endpoint_id=run.responsible_endpoint_id,
                     maintenance=is_idle_maintenance(invocation),
                     execution_skills=run.execution_skills,
-                )
+                ),
+                configuration=run.configuration,
             ),
         ),
     )
