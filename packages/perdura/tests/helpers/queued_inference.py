@@ -201,20 +201,20 @@ def written_report_return(
     if return_value is not None and not isinstance(return_value, bool):
         raise ValueError("written_report_return: return_value must be bool or None")
 
+    # One return statement, so the launch check reads the program as one string
+    # that callers can prepend their own literal to.
     if native_execution():
-        return (
-            "import json\n"
-            "from pathlib import Path\n"
-            f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
-            f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-            f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}\n"
-        )
+        report_file = f'"{NATIVE_REPORT_FILE_NAME}"'
+        ending = f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}"
+    else:
+        report_file = f'f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json"'
+        ending = f"return{'' if return_value is None else ' ' + repr(return_value)}"
     return (
         "import json\n"
         "from pathlib import Path\n"
-        f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
+        f"(Path(me.agentdir) / {report_file})"
         f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-        f"return{'' if return_value is None else ' ' + repr(return_value)}\n"
+        f"{ending}\n"
     )
 
 
