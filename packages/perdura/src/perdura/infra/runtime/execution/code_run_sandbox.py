@@ -114,7 +114,9 @@ class ResidentCodeRunExecutor:
                 ),
                 canonical_code=submission.canonical_code,
                 code_preparation=submission.inputs,
-                context=await self._context(),
+                context=(await self._context()).model_copy(
+                    update={"code_run_id": str(claim.code_run_id)}
+                ),
                 file_limit=None
                 if self._file_limit is None
                 else await self._file_limit(submission),
