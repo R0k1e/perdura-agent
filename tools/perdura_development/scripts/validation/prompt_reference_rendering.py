@@ -510,6 +510,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                 inventory_started = time.monotonic()
                 # The rendered matrix still states the retained Step `me`; a
                 # live CodeRun binds the native one.
+                # The Step half goes with the Step executor deletion (group 8).
                 paths = tuple(
                     sorted(
                         {*collect_paths(namespace, module_names), *code_run_me_paths()}
