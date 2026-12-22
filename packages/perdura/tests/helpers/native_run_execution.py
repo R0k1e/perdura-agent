@@ -70,9 +70,11 @@ from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.commands import StartStep
 from perdura.kernel.run.continuation_planner import CurrentStateRunContinuationPlanner
 from perdura.kernel.run.directive_builder import RetainedFrontForStep
-from perdura.kernel.run.interrupted_step_recovery import InterruptedOperationRecovery
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    InterruptedOperationRecovery,
+)
 from perdura.primitive.identities import ContextId, OccurredAt, StepId
 
 NATIVE_EXECUTION_CONFIG = StepExecutionConfig(runtime_operation_timeout_seconds=2)
@@ -234,6 +236,13 @@ class CallbackCodeRuns:
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return {}
+
+    async def is_current(self, state: ContextState) -> bool:
+        del state
+        return True
+
+    async def close_sessions(self) -> None:
+        return None
 
 
 def build_native_execution_supervisor(

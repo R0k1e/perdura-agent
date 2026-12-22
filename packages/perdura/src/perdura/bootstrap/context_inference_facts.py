@@ -37,6 +37,9 @@ from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_capabilities,
     code_run_tool_docs,
 )
+from perdura.app.plugin_host.runtime_config_binding import (
+    project_context_runtime_config,
+)
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_source_checks import (
     HostFileAuthority,
@@ -48,6 +51,10 @@ from perdura.infra.runtime.execution.attachment_materialization import (
 from perdura.infra.runtime.execution.data_plane_resolution import (
     host_data_plane_declarations,
     resolve_data_plane_content,
+)
+from perdura.infra.runtime.execution.eager_mcp_activation import (
+    mcp_connected_ahead_lines,
+    mcp_servers_connected_ahead,
 )
 from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
 from perdura.kernel.communication.models import (
@@ -63,7 +70,7 @@ from perdura.kernel.run.runtime_projection import (
     instance_flags,
     submitted_now_security,
 )
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt, PluginName
 
 # What a Provider reads as an image. Another file is named with its path, and
 # code opens it.
@@ -187,9 +194,7 @@ class ContextInferenceFacts:
             else tuple(_input_messages(state, input_message_id, anchor))
         )
         return InferenceFacts(
-            capabilities=code_run_capabilities(
-                registry, tool_docs, module_order=_MODULE_ORDER
-            ),
+            capabilities=code_run_capabilities(tool_docs, module_order=_MODULE_ORDER),
             plane=plane,
             permissions=permission_lines(authority),
             granted=tuple(
@@ -210,6 +215,17 @@ class ContextInferenceFacts:
                 run, _input_text(state, input_message_id, messages), now=now
             ),
             media=tuple(self._images(state, authority, messages)),
+            mcp_connected_ahead=mcp_connected_ahead_lines(
+                state,
+                mcp_servers_connected_ahead(
+                    project_context_runtime_config(
+                        PluginName("tool-mcp"),
+                        configuration=authority.configuration,
+                        registry=registry,
+                        secret_backend=runtime.secret_backend,
+                    )
+                ),
+            ),
         )
 
     async def _plane(
