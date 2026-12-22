@@ -106,6 +106,18 @@ def _first_record(
     }
 
 
+def remove_pending_event_projection(connection: sqlite3.Connection) -> None:
+    """Stores through revision five did not contain outstanding callback records."""
+    partition = ActorStatePartition.CONTEXT_PENDING_EVENT_FIRING.value
+    connection.execute(
+        "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
+    )
+    connection.execute(
+        "DELETE FROM actor_state_partition WHERE partition = ?", (partition,)
+    )
+    reseal_partition_root(connection)
+
+
 def remove_grounded_write_projection(connection: sqlite3.Connection) -> None:
     """Stores through revision four did not yet contain this derived partition."""
     partition = ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION.value
@@ -158,9 +170,14 @@ def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject])
                         key,
                     ),
                 )
+        remove_pending_event_projection(connection)
         remove_grounded_write_projection(connection)
         connection.execute("PRAGMA user_version = 3")
     return changed
 
 
-__all__ = ["remove_grounded_write_projection", "write_as_first_version"]
+__all__ = [
+    "remove_grounded_write_projection",
+    "remove_pending_event_projection",
+    "write_as_first_version",
+]

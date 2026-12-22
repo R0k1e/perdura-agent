@@ -12,6 +12,7 @@ from perdura.kernel.context.conversation_projection import (
     reconcile_settled_conversation_input,
     settle_awaited_inputs,
 )
+from perdura.kernel.context.events.pending_firings import project_pending_event_firings
 from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.state import ContextState
@@ -39,6 +40,7 @@ def finish_context_message(
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.reduced_message"
     )
+    context = project_pending_event_firings(context, position=position, message=message)
     context = project_conversation_input(
         context, position=position, message=message, definitions=definitions
     )

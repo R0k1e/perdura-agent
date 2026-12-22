@@ -70,6 +70,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_CURRENT_OPERATION = "context.current_operation"
     CONTEXT_HISTORY_BLOB = "context.history_blob"
     CONTEXT_EVENT_SUBSCRIPTION = "context.event_subscription"
+    CONTEXT_PENDING_EVENT_FIRING = "context.pending_event_firing"
     CONTEXT_STEP_PROMPT = "context.step_prompt"
     CONTEXT_PROMPT_DEFINITION = "context.prompt_definition"
     CONTEXT_REFERENCE = "context.reference"

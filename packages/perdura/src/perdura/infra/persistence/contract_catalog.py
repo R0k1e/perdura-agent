@@ -337,6 +337,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/definitions.py",
     "packages/perdura/src/perdura/kernel/context/events/messages.py",
     "packages/perdura/src/perdura/kernel/context/events/models.py",
+    "packages/perdura/src/perdura/kernel/context/events/pending_firings.py",
     "packages/perdura/src/perdura/kernel/context/events/source_failure.py",
     "packages/perdura/src/perdura/kernel/context/export_commands.py",
     "packages/perdura/src/perdura/kernel/context/lifecycle_commands.py",

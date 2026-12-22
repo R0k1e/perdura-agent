@@ -48,6 +48,10 @@ from perdura.kernel.context.events.models import (
     EventState,
     EventSubscriptionRecord,
 )
+from perdura.kernel.context.events.pending_firings import (
+    PendingEventFiring,
+    retained_firing,
+)
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
@@ -166,6 +170,7 @@ class ContextState(BaseModel):
     # The editable model context: standing, history and tail lists.
     context_sections: ContextSections = ContextSections()
     events: EventState = EventState()
+    pending_event_firings: tuple[PendingEventFiring, ...] = ()
     work: WorkState = WorkState()
     # What this Agent delegated to others and how each delegation ended.
     delegations: tuple[DelegationRecord, ...] = ()
@@ -974,6 +979,21 @@ class ContextState(BaseModel):
             for item in self.events.subscriptions
         ):
             raise ValueError("Event subscriptions must belong to their owning Context")
+        firing_positions = tuple(item.position for item in self.pending_event_firings)
+        if (
+            firing_positions != tuple(sorted(set(firing_positions)))
+            or any(
+                item.position > self.log_position for item in self.pending_event_firings
+            )
+            or len({item.message_id for item in self.pending_event_firings})
+            != len(self.pending_event_firings)
+            or any(
+                not retained_firing(self, item) for item in self.pending_event_firings
+            )
+        ):
+            raise ValueError(
+                "Pending event firings require ordered, eligible owned occurrences"
+            )
         known_runs = frozenset(identities)
         named = tuple(entry.run_id for entry in self.run_names)
         if len(named) != len(set(named)) or not set(named) <= known_runs:
