@@ -1583,6 +1583,7 @@ class TaskExecutionNamespace(dict):
             previous=self._previous_functions,
             observed=self._observed_functions(),
             step_id=step_id,
+            writers=self._var_changed_step,
         )
         self._previous_functions = stamped
         return AgentDataPlaneNamespaceObservation(
