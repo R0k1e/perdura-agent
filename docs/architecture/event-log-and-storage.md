@@ -339,7 +339,7 @@ packed, and the log is again untouched. The fourth
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
 projection as part of store admission and reseals the current-state root without
-rewriting the log. The fifth (`inference_admission_upgrade`, revision 6)
+rewriting the log. The seventh (`inference_admission_upgrade`, revision 8)
 materializes keyed authority for historical native requests whose original
 Run admission and first non-naming provider request prove their identity,
 configuration reference and explicit request flags. The original log is

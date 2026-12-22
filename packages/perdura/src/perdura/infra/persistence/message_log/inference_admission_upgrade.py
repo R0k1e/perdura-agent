@@ -209,11 +209,11 @@ def _materialize(connection: sqlite3.Connection, through: int) -> None:
     )
 
 
-@register_generation_migrator(from_generation=5, to_generation=6)
+@register_generation_migrator(from_generation=7, to_generation=8)
 def materialize_inference_admissions(connection: sqlite3.Connection) -> None:
     root = connection.execute(
         "SELECT scope, position FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
     if root is not None and root[0] == "context":
         _materialize(connection, root[1])
-    connection.execute("PRAGMA user_version = 6")
+    connection.execute("PRAGMA user_version = 8")
