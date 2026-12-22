@@ -1,6 +1,7 @@
 """Receipt contents survive rebuilding or a failed Context transaction."""
 
 import asyncio
+import shutil
 import sqlite3
 from contextlib import AsyncExitStack
 from fractions import Fraction
@@ -26,7 +27,7 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.long_context_reads import call_context
 from helpers.native_aging_context import native_code_wake
-from helpers.queued_inference import code_tool_turn, execute_python_turn
+from helpers.queued_inference import code_tool_turn
 from helpers.recorded_run import run_and_record
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message_definition import MessageScope
@@ -54,6 +55,8 @@ from perdura.primitive.identities import ContextId, LogPosition, MessageId, Work
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+
+_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/step_era_work_1"
 
 
 @pytest.mark.parametrize("damage", ["absent", "old-digest"])
@@ -198,7 +201,7 @@ class _ReceiptCut(BaseModel):
 def _crash_between_fact_and_receipt(
     root: Path, connection: Connection, cut: str
 ) -> None:
-    if cut not in {"before-receipt", "native-before-receipt"}:
+    if cut != "native-before-receipt":
         raise ValueError("Unexpected receipt cut")
     write = sqlite_adapter.write_receipt_work_on
 
@@ -230,16 +233,7 @@ def _crash_between_fact_and_receipt(
                 'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
                 "await item.start()\nawait item.complete()\n"
             )
-            if cut == "native-before-receipt":
-                monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-                turn = code_tool_turn(
-                    "Complete the receipt exercise.", program + "True"
-                )
-            else:
-                monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-                turn = execute_python_turn(
-                    "Complete the receipt exercise.", program + "return True"
-                )
+            turn = code_tool_turn("Complete the receipt exercise.", program + "True")
             await run_and_record(
                 root,
                 monkeypatch,
@@ -251,18 +245,9 @@ def _crash_between_fact_and_receipt(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("cut", ["before-receipt", "native-before-receipt"])
-async def test_crash_cannot_publish_a_work_fact_without_its_receipt(
-    tmp_path: Path, cut: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if cut == "native-before-receipt":
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    else:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    instance = tmp_path / "instance"
-    proposed = _ReceiptCut.model_validate_json(
-        await kill_host_at_cut(_crash_between_fact_and_receipt, instance, cut)
-    )
+async def _committed(instance: Path, proposed: _ReceiptCut) -> bool:
+    """Whether the completion the Host proposed is in its Context's log."""
+
     store = await SQLiteMessageLog.open_read_only(
         context_store_path(instance, proposed.context_id),
         definitions=context_message_registry(),
@@ -271,9 +256,38 @@ async def test_crash_cannot_publish_a_work_fact_without_its_receipt(
         validate_history=False,
     )
     try:
-        assert await store.get(proposed.completion) is None
+        return await store.get(proposed.completion) is not None
     finally:
         await store.close()
+
+
+async def _killed_before_receipt(instance: Path, cut: str) -> _ReceiptCut:
+    """A store whose Host was killed after a completion, before its receipt."""
+
+    if cut == "native-before-receipt":
+        return _ReceiptCut.model_validate_json(
+            await kill_host_at_cut(_crash_between_fact_and_receipt, instance, cut)
+        )
+    # A Step completed the item; the Step runtime wrote this store at the
+    # commit its provenance names.
+    retained = _RETAINED / "work_fact_before_receipt"
+    shutil.copytree(retained / "instance", instance)
+    for context in (instance / "contexts").iterdir():
+        # The fixture's empty owned directories have no tracked files.
+        for name in ("workspace", "shared", "resources"):
+            (context / name).mkdir(exist_ok=True)
+    return _ReceiptCut.model_validate_json((retained / "identities.json").read_text())
+
+
+@pytest.mark.parametrize("cut", ["before-receipt", "native-before-receipt"])
+async def test_crash_cannot_publish_a_work_fact_without_its_receipt(
+    tmp_path: Path, cut: str
+) -> None:
+    instance = tmp_path / "instance"
+    proposed = await _killed_before_receipt(instance, cut)
+    # A retained Step-era store is read once a Host has opened and upgraded it.
+    if cut == "native-before-receipt":
+        assert not await _committed(instance, proposed)
     reopened = create_test_http_app(instance)
     async with reopened.router.lifespan_context(reopened):
         async with httpx.AsyncClient(
@@ -289,6 +303,7 @@ async def test_crash_cannot_publish_a_work_fact_without_its_receipt(
             assert item["goal"] == "Atomic receipt"
             assert item["outcome"] != "delivered"
             assert item["summary"]["outcome_at"] is None
+    assert not await _committed(instance, proposed)
 
 
 async def test_the_same_receipt_counts_only_activity_inside_each_day(

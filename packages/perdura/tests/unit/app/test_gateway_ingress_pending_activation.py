@@ -45,7 +45,7 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    run_gateway_session_admission,
 )
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
@@ -213,7 +213,7 @@ def _pending_activation(
         executor,
         services=replace(
             executor.services,
-            im_admission=RunGatewaySessionAdmission(
+            im_admission=run_gateway_session_admission(
                 RunActivation(
                     file_policy=CurrentFilePolicy(
                         instance_id=boundary.family.instance_id,
