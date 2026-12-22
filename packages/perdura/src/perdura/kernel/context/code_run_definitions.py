@@ -109,7 +109,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.no_progress import (
     code_run_observation_digest,
@@ -593,11 +592,11 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             "settled_at": message.meta.at,
         }
     )
-    inbox = consume_message_deliveries(
-        state.inbox, state.inbox_id(origin.input_message_id)
+    inbox = state.inbox.with_message_deliveries_consumed(
+        state.inbox_id(origin.input_message_id)
     )
     for answer in _answers_read_with(state, origin):
-        inbox = consume_message_deliveries(inbox, answer)
+        inbox = inbox.with_message_deliveries_consumed(answer)
     return state.with_execution(settled).model_copy(update={"inbox": inbox})
 
 
