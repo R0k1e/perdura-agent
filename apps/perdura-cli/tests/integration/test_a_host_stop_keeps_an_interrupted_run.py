@@ -330,7 +330,7 @@ async def test_host_sigterm_during_busy_cpu_leaves_the_run_uncompleted(
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": 8.0,
                         "decision_phase_timeout_seconds": 60.0,
                     }

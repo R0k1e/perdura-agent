@@ -212,7 +212,7 @@ async def _opened(
     if no_progress_limit is not None:
         write_runtime_overlay(
             store_root,
-            {"step_execution": {"max_steps_without_progress": no_progress_limit}},
+            {"execution": {"max_code_runs_without_progress": no_progress_limit}},
         )
     async with scripted_inference(store_root, monkeypatch, programs):
         app = create_test_http_app(store_root)

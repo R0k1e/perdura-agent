@@ -152,7 +152,7 @@ def _write_runtime_overlay(store_root: Path) -> None:
                     "security": {
                         "sandbox_silence_timeout": _SILENCE_BOUND_SECONDS,
                     },
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": (
                             _UNMISSABLE_OPERATION_BUDGET_SECONDS
                         ),

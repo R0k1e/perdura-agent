@@ -85,10 +85,10 @@ def _write_runtime_overlay(
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         "runtime_operation_timeout_seconds": operation_timeout_seconds,
                         "decision_phase_timeout_seconds": operation_timeout_seconds,
-                        "step_settlement_timeout_seconds": settlement_timeout_seconds,
+                        "settlement_timeout_seconds": settlement_timeout_seconds,
                     }
                 }
             },

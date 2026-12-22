@@ -65,7 +65,7 @@ from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     OPEN_CONTEXT,
     context_command_definitions,
@@ -740,7 +740,7 @@ class NativeArtifacts:
         definitions, installer = compose_effective_message_definition_registry(registry)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
+            ExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,

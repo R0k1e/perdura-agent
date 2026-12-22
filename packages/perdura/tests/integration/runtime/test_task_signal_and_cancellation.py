@@ -35,7 +35,7 @@ from perdura.abi.notice.message import (
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.lifecycle_commands import (
@@ -409,7 +409,7 @@ async def test_public_graceful_cancel_settles_the_step_and_keeps_its_generation(
         failures = _GenerationFailures()
         factory = _GenerationActorFactory(runtime, store, failures, clock)
         completed = _CompletedRun()
-        execution_config = StepExecutionConfig(runtime_operation_timeout_seconds=10)
+        execution_config = ExecutionConfig(runtime_operation_timeout_seconds=10)
         async with build_native_execution_supervisor(
             opened.contexts,
             tmp_path,
@@ -516,7 +516,7 @@ async def test_public_cancel_preserves_a_waiting_execution_without_fabricating_f
             completed,
             owner=context_id,
             clock=clock,
-            execution_config=StepExecutionConfig(runtime_operation_timeout_seconds=10),
+            execution_config=ExecutionConfig(runtime_operation_timeout_seconds=10),
         ) as execution:
             await execution.start(context_id)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

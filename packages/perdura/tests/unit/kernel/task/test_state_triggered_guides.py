@@ -48,7 +48,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
 from perdura.kernel.context.work.tool_guide import (
@@ -242,7 +242,7 @@ def _write_receipt_exit(work_items: tuple[WorkItemRecord, ...]) -> Message:
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == "run.record_step_exit"
     )

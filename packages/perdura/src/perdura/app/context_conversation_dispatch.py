@@ -70,7 +70,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import (
@@ -237,7 +237,7 @@ class ContextConversationDispatcher:
         configurations: ContextRuntimeQueries,
         coordinator: ContextAdmissionCoordinator,
         deadline: Callable[[], LocalDeadline],
-        execution_config: StepExecutionConfig,
+        execution_config: ExecutionConfig,
         resources: Callable[[ContextId], ResourceApplicationService],
         reopening: ReclaimedWorkspaceSender,
     ) -> None:

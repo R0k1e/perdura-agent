@@ -30,7 +30,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import resolve_message_source_authority
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -149,7 +149,7 @@ def _decide_start(
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.name == START_RUN
     )

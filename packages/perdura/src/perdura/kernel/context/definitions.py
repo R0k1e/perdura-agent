@@ -45,7 +45,7 @@ from perdura.kernel.communication.policy import (
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.aggregate_reduction import (
     reduce_context_event,
@@ -990,7 +990,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
 
 
 def context_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
     skill_is_effective: SkillAvailability,

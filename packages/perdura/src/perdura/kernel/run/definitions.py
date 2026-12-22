@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
@@ -98,7 +98,7 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
 
 
 def run_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[CommandDefinition, ...]:

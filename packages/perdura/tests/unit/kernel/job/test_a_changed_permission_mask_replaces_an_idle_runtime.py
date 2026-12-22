@@ -25,7 +25,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -72,7 +72,7 @@ def _start_run(state: ContextState) -> ContextState:
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == "run.start"
     )

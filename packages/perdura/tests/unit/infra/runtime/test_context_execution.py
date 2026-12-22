@@ -102,7 +102,7 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
@@ -304,8 +304,9 @@ class Artifacts:
         for definition in context_command_definitions(
             # Steps these cases record are identical filler; the no-progress
             # limit is not what they are about.
-            StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+            ExecutionConfig(
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             ),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
@@ -752,11 +753,11 @@ async def test_stop_releases_a_blocked_admission_without_the_step_escalation(
 
     # Longer than the observation backstop below, so a stop that waits for the
     # escalation instead of cancelling the admission cannot pass.
-    escalation = StepExecutionConfig(
+    escalation = ExecutionConfig(
         runtime_operation_timeout_seconds=30,
         decision_phase_timeout_seconds=30,
         compute_stop_grace_seconds=5,
-        step_settlement_timeout_seconds=5,
+        settlement_timeout_seconds=5,
         cancellation_escalation_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS * 2,
     )
     async with _context(tmp_path) as contexts:
@@ -855,8 +856,8 @@ async def test_actual_python_actor_executes_one_native_step_and_settles_run(
 async def test_actor_reply_does_not_end_a_step_at_the_compute_budget(
     tmp_path: Path,
 ) -> None:
-    config = StepExecutionConfig(
-        runtime_operation_timeout_seconds=0.1, step_settlement_timeout_seconds=0.1
+    config = ExecutionConfig(
+        runtime_operation_timeout_seconds=0.1, settlement_timeout_seconds=0.1
     )
     async with _context(tmp_path) as contexts:
         await _admit(contexts)
@@ -891,11 +892,11 @@ async def test_actor_reply_does_not_end_a_step_at_the_compute_budget(
 async def test_shutdown_bounds_a_healthy_actor_with_an_unfinished_step(
     tmp_path: Path,
 ) -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=0.05,
         decision_phase_timeout_seconds=0.05,
         compute_stop_grace_seconds=0.05,
-        step_settlement_timeout_seconds=0.05,
+        settlement_timeout_seconds=0.05,
     )
     async with _context(tmp_path) as contexts:
         await _admit(contexts)
@@ -960,11 +961,11 @@ async def test_shutdown_bounds_a_healthy_actor_with_an_unfinished_step(
 async def test_shutdown_preserves_a_step_that_finishes_inside_its_window(
     tmp_path: Path,
 ) -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=0.1,
         decision_phase_timeout_seconds=0.1,
         compute_stop_grace_seconds=0.1,
-        step_settlement_timeout_seconds=0.1,
+        settlement_timeout_seconds=0.1,
     )
     async with _context(tmp_path) as contexts:
         await _admit(contexts)
@@ -1007,11 +1008,11 @@ async def test_shutdown_preserves_a_step_that_finishes_inside_its_window(
 async def test_stopping_during_runtime_startup_cleans_up_and_releases_capacity(
     tmp_path: Path, mode: CancellationMode | None
 ) -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=0.05,
         decision_phase_timeout_seconds=0.05,
         compute_stop_grace_seconds=0.05,
-        step_settlement_timeout_seconds=0.05,
+        settlement_timeout_seconds=0.05,
     )
     async with _context(tmp_path) as contexts:
         await _admit(contexts)
@@ -1084,7 +1085,7 @@ async def test_stopping_during_runtime_startup_cleans_up_and_releases_capacity(
 async def test_runtime_startup_does_not_spend_actor_admission_budget(
     tmp_path: Path,
 ) -> None:
-    config = StepExecutionConfig(runtime_operation_timeout_seconds=0.02)
+    config = ExecutionConfig(runtime_operation_timeout_seconds=0.02)
     async with _context(tmp_path) as contexts:
         await _admit(contexts)
         executor = _Executor()

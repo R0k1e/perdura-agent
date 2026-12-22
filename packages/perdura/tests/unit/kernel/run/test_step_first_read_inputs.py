@@ -28,7 +28,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_transform import AgentViewContext
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.execution.models import (
@@ -147,7 +147,7 @@ def _exit(
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == "run.record_step_exit"
     )

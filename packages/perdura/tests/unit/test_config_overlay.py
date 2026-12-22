@@ -68,8 +68,8 @@ def test_absent_overlay_uses_repository_default_operation_timeout(
     assert not paths.config_path.exists()
     config = _read(paths.config_path)
 
-    assert config.runtime.step_execution.runtime_operation_timeout_seconds == 60.0
-    assert config.runtime.step_execution.decision_phase_timeout_seconds == 300.0
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 60.0
+    assert config.runtime.execution.decision_phase_timeout_seconds == 300.0
 
 
 def test_overlay_overrides_one_leaf_without_restating_its_siblings(
@@ -83,7 +83,7 @@ def test_overlay_overrides_one_leaf_without_restating_its_siblings(
         {
             "runtime": {
                 "security": {"max_var_value_len": 45},
-                "step_execution": {"runtime_operation_timeout_seconds": 60},
+                "execution": {"runtime_operation_timeout_seconds": 60},
             }
         },
     )
@@ -159,7 +159,7 @@ def test_overlay_supplies_public_base_url(
         paths.config_path,
         {
             "public_base_url": "https://perdura.example",
-            "runtime": {"step_execution": {"runtime_operation_timeout_seconds": 60}},
+            "runtime": {"execution": {"runtime_operation_timeout_seconds": 60}},
         },
     )
 

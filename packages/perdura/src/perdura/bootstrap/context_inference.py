@@ -26,7 +26,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     continuation_progress_limited,
     continued_inference,
@@ -213,7 +213,7 @@ class ContextCodeInferenceExecutor:
     reader: CodeSubmissionReader
     clock: Callable[[], OccurredAt]
     admission_deadline: Callable[[], LocalDeadline]
-    execution: StepExecutionConfig
+    execution: ExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
     facts: GatherInferenceFacts
@@ -343,7 +343,7 @@ class ContextCodeInferenceExecutor:
             inference_origin=origin,
             maintenance=maintenance,
             budget_chars=_budget_chars(configured, model_id),
-            progress_limit=self.execution.max_steps_without_progress,
+            progress_limit=self.execution.max_code_runs_without_progress,
             continues=continued is not None,
             progress_limited=continued is not None
             and continuation_progress_limited(

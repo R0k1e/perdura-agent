@@ -301,7 +301,7 @@ never by the values it left: the same code, failure category and location,
 and requests are the same failure, and dynamic exception text is not
 progress. Chains are counted per source: one per Subscription, and one per
 submitting inference for model code. At the ceiling
-(`runtime.step_execution.max_steps_without_progress`, five by default) the
+(`runtime.execution.max_code_runs_without_progress`, five by default) the
 Subscription pauses, or that chain stops waking the model, and the person is
 told the source, the count and the latest error; a confirmation resumes it.
 One settlement with progress resets the count. A limit that is hit is

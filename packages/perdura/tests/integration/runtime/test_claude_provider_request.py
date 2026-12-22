@@ -1523,7 +1523,7 @@ async def test_configured_reply_cap_is_lowered_to_a_smaller_model_maximum(
         update={
             "runtime": base.runtime.model_copy(
                 update={
-                    "step_execution": base.runtime.step_execution.model_copy(
+                    "execution": base.runtime.execution.model_copy(
                         update={"max_output_tokens": 5_000}
                     )
                 }

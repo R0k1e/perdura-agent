@@ -37,7 +37,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
 )
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -118,9 +118,7 @@ def resolve_native_approval(
             communication=seeded.communication,
         ),
     )
-    commands = context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
-    )
+    commands = context_commands(ExecutionConfig(runtime_operation_timeout_seconds=5))
     post_definition = next(item for item in commands if item.name == POST_MESSAGE)
     post = PostCommunicationMessage(
         channel_id=operator_channel_id(CONTEXT_ID),

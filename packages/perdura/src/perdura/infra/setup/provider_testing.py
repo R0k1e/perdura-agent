@@ -354,16 +354,14 @@ def _connection_test_config(
 
     models = dict(configured.models)
     models[model_id] = model_config
-    step_execution = configured.runtime.step_execution.model_copy(
+    execution = configured.runtime.execution.model_copy(
         update={"max_output_tokens": SETUP_PROVIDER_TEST_MAX_OUTPUT_TOKENS}
     )
     return configured.model_copy(
         update={
             "models": models,
             "retry": configured.retry.model_copy(update={"max_attempts": 1}),
-            "runtime": configured.runtime.model_copy(
-                update={"step_execution": step_execution}
-            ),
+            "runtime": configured.runtime.model_copy(update={"execution": execution}),
         }
     )
 

@@ -46,7 +46,7 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     MemoryRuntimes,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import (
@@ -126,7 +126,7 @@ def running_memory_state(record: ContextRecord, source: ContextRecord) -> Contex
         component_id=RuntimeComponentId("test:memory-store-reads"),
     )
     definitions = context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=30)
+        ExecutionConfig(runtime_operation_timeout_seconds=30)
     )
     for name in ("run.start", "run.start_step"):
         command = (

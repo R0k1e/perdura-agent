@@ -76,7 +76,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
-from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.carried_steps import (
     CARRY_STEPS,
     CarrySteps,
@@ -521,7 +521,7 @@ class ContextRunLoop:
         step_admission: AdmitRunStep,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
-        execution_config: StepExecutionConfig,
+        execution_config: ExecutionConfig,
         residency_config: ResidencyConfig,
         residency_capacity: RunResidencyCapacity,
         code_capacity: CodeResidencyPool,
@@ -652,9 +652,7 @@ class ContextRunLoop:
         return await self._contexts.submit(
             self.context_id,
             command,
-            deadline=create_local_deadline(
-                self._execution.step_settlement_timeout_seconds
-            ),
+            deadline=create_local_deadline(self._execution.settlement_timeout_seconds),
         )
 
     async def _submit_retry(
@@ -882,7 +880,7 @@ class ContextRunLoop:
                 self._consecutive_refusals += 1
                 if (
                     self._consecutive_refusals
-                    >= self._execution.max_steps_without_progress
+                    >= self._execution.max_code_runs_without_progress
                 ):
                     await self._fail(
                         run, error, refused=(command, self._consecutive_refusals)
@@ -1926,7 +1924,7 @@ class ContextRunLoop:
                     occurred_at=self._clock(),
                     source=_SOURCE,
                     settlement=settlement,
-                    progress_limit=self._execution.max_steps_without_progress,
+                    progress_limit=self._execution.max_code_runs_without_progress,
                     namespace=None
                     if namespace is None
                     else namespace.model_dump(mode="json"),
@@ -2736,7 +2734,7 @@ class ContextExecutionSupervisor:
         step_admission: AdmitRunStep,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
-        execution_config: StepExecutionConfig,
+        execution_config: ExecutionConfig,
         residency_config: ResidencyConfig,
         diagnostics: RuntimeDiagnosticSink | None = None,
         restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,

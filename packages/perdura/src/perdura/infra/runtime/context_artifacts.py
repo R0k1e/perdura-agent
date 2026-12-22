@@ -16,7 +16,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -96,7 +96,7 @@ class NativeContextArtifactsFactory:
     builtin_definitions: tuple[MessageDefinition, ...]
     builtin_presentations: tuple[MessagePresentationRegistration, ...]
     resource_dependencies: ResourceCommandDependencies
-    execution_config: StepExecutionConfig
+    execution_config: ExecutionConfig
     skill_is_effective: SkillAvailability
     delivery_policies: DeliveryPolicyResolver
 

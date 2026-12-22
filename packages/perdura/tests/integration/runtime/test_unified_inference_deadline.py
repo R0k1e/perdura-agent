@@ -109,7 +109,7 @@ def _write_runtime_overlay(store_root: Path) -> None:
         yaml.safe_dump(
             {
                 "runtime": {
-                    "step_execution": {
+                    "execution": {
                         # Nonstreaming decision and compute retain separate
                         # finite budgets; streaming uses the persisted idle
                         # and retry settings instead of a total clock.
@@ -117,9 +117,7 @@ def _write_runtime_overlay(store_root: Path) -> None:
                             _OPERATION_TIMEOUT_SECONDS
                         ),
                         "decision_phase_timeout_seconds": (_OPERATION_TIMEOUT_SECONDS),
-                        "step_settlement_timeout_seconds": (
-                            _SETTLEMENT_TIMEOUT_SECONDS
-                        ),
+                        "settlement_timeout_seconds": (_SETTLEMENT_TIMEOUT_SECONDS),
                         "max_kernel_recovery_attempts": 0,
                     }
                 }

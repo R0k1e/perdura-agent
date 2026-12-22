@@ -82,7 +82,7 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemV
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.export_commands import (
@@ -241,7 +241,7 @@ async def test_live_and_pinned_inputs_keep_delivered_bytes_and_recheck_future_ac
             state_selector=_resource_state,
             integrity_validator=partial(_verify, tmp_path),
         ),
-        execution_config=StepExecutionConfig(runtime_operation_timeout_seconds=5),
+        execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,
     )

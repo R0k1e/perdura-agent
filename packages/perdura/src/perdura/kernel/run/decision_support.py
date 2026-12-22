@@ -10,7 +10,7 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -24,7 +24,7 @@ from pydantic import BaseModel
 
 @dataclass(frozen=True)
 class RunDecisionServices:
-    execution_config: StepExecutionConfig
+    execution_config: ExecutionConfig
     pending_lane: PendingLaneClassifier
     message_definitions: EffectiveMessageDefinitionRegistry
 

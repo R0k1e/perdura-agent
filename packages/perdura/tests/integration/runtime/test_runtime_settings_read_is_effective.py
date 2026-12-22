@@ -54,7 +54,7 @@ _OBSERVATION_KEY = "runtime-settings-read-is-effective"
 _COMPUTE_BUDGET_SECONDS = 47.0
 _BOOTSTRAP_SANDBOX = SandboxMode.FULL_ACCESS
 _INSTANCE_OVERLAY = f"""runtime:
-  step_execution:
+  execution:
     runtime_operation_timeout_seconds: {_COMPUTE_BUDGET_SECONDS}
 """
 

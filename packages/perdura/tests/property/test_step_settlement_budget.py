@@ -21,7 +21,7 @@ from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import (
@@ -153,9 +153,9 @@ async def test_settlement_deadline_is_positive_whatever_execution_left_behind(
                         factory,
                         complete,
                         owner=context_id,
-                        execution_config=StepExecutionConfig(
+                        execution_config=ExecutionConfig(
                             runtime_operation_timeout_seconds=2,
-                            step_settlement_timeout_seconds=settlement_timeout_seconds,
+                            settlement_timeout_seconds=settlement_timeout_seconds,
                         ),
                     ) as execution:
                         await execution.start(context_id)
@@ -192,7 +192,7 @@ def test_a_settlement_budget_that_cannot_fund_an_append_is_refused(
     settlement_timeout_seconds: float,
 ) -> None:
     with pytest.raises(ValueError, match="settlement_timeout_seconds"):
-        StepExecutionConfig(
+        ExecutionConfig(
             runtime_operation_timeout_seconds=2,
-            step_settlement_timeout_seconds=settlement_timeout_seconds,
+            settlement_timeout_seconds=settlement_timeout_seconds,
         )

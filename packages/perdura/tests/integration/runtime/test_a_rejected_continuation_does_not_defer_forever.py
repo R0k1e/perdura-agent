@@ -16,7 +16,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
@@ -42,8 +42,8 @@ from perdura.primitive.identities import (
 )
 
 _CEILING = 3
-_EXECUTION = StepExecutionConfig(
-    runtime_operation_timeout_seconds=2, max_steps_without_progress=_CEILING
+_EXECUTION = ExecutionConfig(
+    runtime_operation_timeout_seconds=2, max_code_runs_without_progress=_CEILING
 )
 _SETTLE_CHECKPOINTS = 200
 _SOURCE = RuntimeMessageSource(

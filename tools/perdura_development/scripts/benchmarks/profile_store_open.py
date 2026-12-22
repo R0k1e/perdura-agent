@@ -34,7 +34,7 @@ from perdura.infra.runtime.context_supervisor import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -75,7 +75,7 @@ class _Artifacts:
         definitions, installer = compose_effective_message_definition_registry(registry)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
+            ExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,

@@ -87,7 +87,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
@@ -218,7 +218,7 @@ class _DecisionContext:
         definition = next(
             item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=60)
+                ExecutionConfig(runtime_operation_timeout_seconds=60)
             )
             if item.name == command.name
         )
@@ -1258,16 +1258,16 @@ async def _settle_steps(
     runtime: LiveAgentStepExecution,
     step_count: int,
     *,
-    max_steps_without_progress: int = 3,
+    max_code_runs_without_progress: int = 3,
     context: _DecisionContext | None = None,
 ) -> tuple[_SettledStep, ...]:
     selected = _DecisionContext() if context is None else context
     state = selected.state
     lane = pending_lane_from(context_message_registry())
     definitions = context_commands(
-        StepExecutionConfig(
+        ExecutionConfig(
             runtime_operation_timeout_seconds=60,
-            max_steps_without_progress=max_steps_without_progress,
+            max_code_runs_without_progress=max_code_runs_without_progress,
         )
     )
     settled: list[_SettledStep] = []
