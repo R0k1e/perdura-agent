@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-model-transition"
+
+[change.source]
+kind = "human_direction"
+summary = "Restore the approved model-change delta in the native inference prompt. The migrated real Host conversation test preserved the earlier message history and changed Provider session but failed only the recorded model transition assertion."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 refactor and correcting retained native behavior gaps proved by the migration tests."
+
+[change.contract]
+version = 1
+approved_base = "3ab35f4d82cea4d060ceda553acab8022c4644d0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native inference identifies a change from the previous model within the same Context conversation."
+acceptance = ["Through a real Host, prove that the first native inference after a model change receives and retains the old and new configured model IDs, including after a legacy Step history, while later same-model inferences do not repeat the delta.", "Derive the prior model from current committed execution facts without replaying the message log or loading historical configurations, keeping the established Step model-change representation."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing model-change projection to native prompts and add focused real Host regression coverage."]
+requires_confirmation = ["Changing the established Context conversation contract or adding durable model authority."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reuse the model-change rendering and committed prior execution facts, then verify native and retained legacy conversation paths."

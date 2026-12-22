@@ -54,7 +54,10 @@ from perdura.app.application_boundary import (
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
-from perdura.infra.setup.constants import SETUP_PROVIDER_TEST_INSTRUCTIONS
+from perdura.infra.setup.constants import (
+    SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
+    SETUP_PROVIDER_TEST_INSTRUCTIONS,
+)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import PrincipalId, RequestId
 from returns.result import Failure
@@ -201,20 +204,20 @@ def written_report_return(
     if return_value is not None and not isinstance(return_value, bool):
         raise ValueError("written_report_return: return_value must be bool or None")
 
+    # One return statement, so the launch check reads the program as one string
+    # that callers can prepend their own literal to.
     if native_execution():
-        return (
-            "import json\n"
-            "from pathlib import Path\n"
-            f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
-            f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-            f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}\n"
-        )
+        report_file = f'"{NATIVE_REPORT_FILE_NAME}"'
+        ending = f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}"
+    else:
+        report_file = f'f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json"'
+        ending = f"return{'' if return_value is None else ' ' + repr(return_value)}"
     return (
         "import json\n"
         "from pathlib import Path\n"
-        f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
+        f"(Path(me.agentdir) / {report_file})"
         f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-        f"return{'' if return_value is None else ' ' + repr(return_value)}\n"
+        f"{ending}\n"
     )
 
 
@@ -333,7 +336,9 @@ type ScriptedTurn = (
 )
 
 
-def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -> bytes:
+def _several_calls_event_stream(
+    turn: SeveralCallsTurn, *, request_count: int, tool: str
+) -> bytes:
     """SSE for one completed Responses reply carrying several function calls."""
 
     items = [
@@ -341,7 +346,7 @@ def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -
             "type": "function_call",
             "id": f"fc-{request_count}-{index}",
             "call_id": several_calls_call_id(request_count, index),
-            "name": "execute_python",
+            "name": tool,
             "arguments": json.dumps({"code": code}),
             "status": "completed",
         }
@@ -432,7 +437,9 @@ def _chat_output_limit_reply(
     )
 
 
-def _output_limit_event_stream(turn: OutputLimitTurn, *, request_count: int) -> bytes:
+def _output_limit_event_stream(
+    turn: OutputLimitTurn, *, request_count: int, tool: str
+) -> bytes:
     """SSE for one incomplete Responses reply, including a cut-off call."""
 
     item = None
@@ -441,7 +448,7 @@ def _output_limit_event_stream(turn: OutputLimitTurn, *, request_count: int) -> 
             "type": "function_call",
             "id": f"fc-{request_count}",
             "call_id": f"call-{request_count}",
-            "name": "execute_python",
+            "name": tool,
             "arguments": turn.arguments,
         }
     response: dict[str, object] = {
@@ -682,11 +689,28 @@ def _text_completion(text: str, *, streamed: bool) -> tuple[bytes, str]:
     )
 
 
+def is_setup_provider_test_request(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    messages = payload.get("messages")
+    first = messages[0] if isinstance(messages, list) and messages else None
+    return isinstance(first, dict) and first.get("content") in (
+        SETUP_PROVIDER_TEST_INSTRUCTIONS,
+        SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
+    )
+
+
 def _is_naming_request(payload: object) -> bool:
     """A request that offers no tool, carries no tool result and is not the setup
     inference check."""
 
     if _requested_python_tool(payload) or not isinstance(payload, dict):
+        return False
+    if "You are Perdura, the Agent responsible for this Context." in json.dumps(
+        payload
+    ):
+        # A native inference still has its execution prompt when no code tool
+        # remains, including after a continuation's Maintenance.
         return False
     messages = payload.get("messages")
     if isinstance(messages, list) and any(
@@ -695,11 +719,7 @@ def _is_naming_request(payload: object) -> bool:
     ):
         # An inference whose code tool was closed still carries its results.
         return False
-    first = messages[0] if isinstance(messages, list) and messages else None
-    return not (
-        isinstance(first, dict)
-        and first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
-    )
+    return not is_setup_provider_test_request(payload)
 
 
 def _answers_a_report_return(payload: object) -> bool:
@@ -993,7 +1013,10 @@ class QueuedInferenceServer:
                 if isinstance(content, OutputLimitTurn):
                     if self.path.rstrip("/").endswith("/responses"):
                         body = _output_limit_event_stream(
-                            content, request_count=outer.request_count
+                            content,
+                            request_count=outer.request_count,
+                            tool=_requested_python_tool(request_payload)
+                            or "execute_python",
                         )
                         content_type = "text/event-stream"
                     else:
@@ -1039,7 +1062,10 @@ class QueuedInferenceServer:
                     "/"
                 ).endswith("/responses"):
                     body = _several_calls_event_stream(
-                        content, request_count=outer.request_count
+                        content,
+                        request_count=outer.request_count,
+                        tool=_requested_python_tool(request_payload)
+                        or "execute_python",
                     )
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")

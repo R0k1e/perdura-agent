@@ -15,25 +15,22 @@ that no longer hold the exit command's facts.
 
 from __future__ import annotations
 
-import json
-from collections.abc import Container
-
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.file_shown import FILE_SHOWN
 from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN
 from perdura.abi.tool.effect import ToolEffect
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
     ErrorCategory,
-    StepProgress,
     StepTerminalKind,
     text_sha256,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
+from perdura.kernel.execution.progress import classify_progress
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
 from perdura.kernel.execution.step_observation import step_observation_digest
 from perdura.kernel.execution.step_report import STEP_REPORT
@@ -116,7 +113,7 @@ def admit_progress(
             else (command.unexecuted_output or None)
         ),
     )
-    progress = _classify_progress(
+    progress = classify_progress(
         new_input=new_input,
         state_changed=state_changed,
         observation_digest=digest,
@@ -168,53 +165,6 @@ def admit_progress(
     if streak == max_steps_without_progress - 1:
         return admitted, first.seq
     return admitted, None
-
-
-def step_progress(
-    *,
-    new_input: bool,
-    state_changed: bool,
-    observation_digest: str,
-    earlier: tuple[StepProgress | None, ...],
-) -> StepProgress:
-    """One Step's verdict from its own facts and its earlier Steps' verdicts.
-
-    `earlier` is newest first. The window is every earlier Step back to, and
-    including, the latest one that brought new input or changed state; a Step
-    with no recorded verdict bounds it.
-    """
-
-    window: list[str] = []
-    for recorded in earlier:
-        if recorded is None:
-            break
-        window.append(recorded.observation_digest)
-        if recorded.new_input or recorded.state_changed:
-            break
-    return _classify_progress(
-        new_input=new_input,
-        state_changed=state_changed,
-        observation_digest=observation_digest,
-        seen=window,
-        previous=earlier[0] if earlier else None,
-    )
-
-
-def _classify_progress(
-    *,
-    new_input: bool,
-    state_changed: bool,
-    observation_digest: str,
-    seen: Container[str],
-    previous: StepProgress | None,
-) -> StepProgress:
-    made_progress = new_input or state_changed or observation_digest not in seen
-    return StepProgress(
-        observation_digest=observation_digest,
-        new_input=new_input,
-        state_changed=state_changed,
-        streak=0 if made_progress else (1 if previous is None else previous.streak + 1),
-    )
 
 
 def _consumed_new_input(state: ContextState, step: StepProjection) -> bool:
@@ -271,58 +221,6 @@ def _namespace_view(observation: StepNamespaceObservation) -> tuple[object, ...]
     )
 
 
-def code_run_observation_digest(
-    *,
-    code: str,
-    outcome: str,
-    failed: bool,
-    exception_type: str | None,
-    failed_line: int | None,
-    printed: str,
-    value_excerpt: str | None,
-    inputs_digest: str,
-    operations: tuple[OperationRecord, ...],
-) -> str:
-    """Digest what one CodeRun observed, judged like a Step's observation.
-
-    A failed CodeRun is its attempt: the code, the kind and place of the
-    failure and the requests it issued, never the failure's message or what it
-    printed. A completed CodeRun also observed its output and its value.
-    """
-
-    requests = [
-        {"name": str(operation.request.name), "arguments": operation.request.arguments}
-        for operation in operations
-    ]
-    observation: dict[str, object] = {
-        "outcome": outcome,
-        "code": text_sha256(code),
-        "inputs": inputs_digest,
-        "requests": requests,
-    }
-    if failed:
-        observation["failure"] = [exception_type, failed_line]
-    else:
-        observation["printed"] = text_sha256(printed)
-        observation["value"] = value_excerpt
-    return text_sha256(json.dumps(observation, sort_keys=True, default=str))
-
-
-def code_run_state_changed(
-    *, succeeded: bool, namespace_written: bool, operations: tuple[OperationRecord, ...]
-) -> bool:
-    """A successful write Operation, or names assigned by a completed CodeRun."""
-
-    return (succeeded and namespace_written) or any(
-        operation.outcome is OperationOutcome.SUCCEEDED
-        and operation.request.tool_effect is ToolEffect.MUTATE
-        for operation in operations
-    )
-
-
 __all__ = [
     "admit_progress",
-    "code_run_observation_digest",
-    "code_run_state_changed",
-    "step_progress",
 ]

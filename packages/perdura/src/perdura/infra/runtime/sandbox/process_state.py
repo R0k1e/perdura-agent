@@ -135,6 +135,7 @@ class SubmissionScope:
 
     # The CodeRun this scope runs, when it runs one; opaque to this module.
     code_run: object | None = None
+    namespace_reads: set[str] = field(default_factory=set)
     # Refuses the paths this CodeRun may not reach though its process may.
     file_limit: FileCheck | None = None
     # What the CodeRun awaits right now, for its stop point.

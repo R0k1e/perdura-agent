@@ -46,10 +46,12 @@ from perdura.infra.runtime.context_live_permissions import (
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.live_step_context import (
-    MemoryRuntimeResolver,
     PackageMcpServerResolver,
 )
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.execution.memory_runtimes import (
+    MemoryRuntimeResolver,
+    MemoryRuntimes,
+)
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
 )
