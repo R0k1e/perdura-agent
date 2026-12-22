@@ -77,7 +77,7 @@ from perdura.kernel.execution.agent_provider_message import (
 from perdura.kernel.execution.invocation_boundary import InvocationBoundary
 from perdura.kernel.execution.transcript_presentation import present_sections
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import MessageId, OccurredAt, StepSeq
+from perdura.primitive.identities import MessageId, StepSeq
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -469,7 +469,6 @@ def render_agent_prompt(
     prior_turns: tuple[AgentGenerationTurn, ...],
     window_policy: AgentPromptWindowPolicy,
     namespace: AgentDataPlaneNamespaceObservation,
-    run_started_at: OccurredAt,
     dashboard_assembly: DashboardAssemblyFacts | None = None,
     require_complete_mailbox: bool = False,
     full_required: FullStateReason | None = None,
@@ -491,9 +490,6 @@ def render_agent_prompt(
     renderer decides ``NO_ANCHOR`` from what this rendering finds, and
     ``INTERRUPTED_NAMESPACE`` from a recovery fact that says the interrupted
     Step did not save its names.
-
-    ``run_started_at`` is retained as a projection input; me.started_at is
-    readable in Python rather than repeated in the prompt.
 
     ``call_result`` is the previous Step's call result when that call is
     replayed; it is this Step's observation, and ``context`` then holds only

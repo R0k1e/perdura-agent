@@ -64,7 +64,6 @@ from perdura.kernel.execution.code_history import CodeHistoryState
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     RuntimeComponentId,
     StepId,
     StepSeq,
@@ -220,7 +219,6 @@ def _namespace() -> AgentDataPlaneNamespaceObservation:
 
 def test_prompt_snapshot_is_the_only_provider_projection() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(0),
@@ -247,7 +245,6 @@ def test_prompt_snapshot_is_the_only_provider_projection() -> None:
 
 def test_prompt_data_plane_is_stable_when_only_current_mailbox_changes() -> None:
     first = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-a"),
         run=_run(),
         step_index=StepSeq(0),
@@ -261,7 +258,6 @@ def test_prompt_data_plane_is_stable_when_only_current_mailbox_changes() -> None
         namespace=_namespace(),
     )
     second = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-b"),
         run=_run(),
         step_index=StepSeq(1),
@@ -290,7 +286,6 @@ def test_structured_visible_messages_agree_with_the_flattened_mailbox_text() -> 
     appear verbatim inside the flattened mailbox text."""
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-consistent", memory=(_MEMORY_HIT,)),
         run=_run(),
         step_index=StepSeq(0),
@@ -331,7 +326,6 @@ def test_current_visible_messages_stores_the_durable_form_while_the_prompt_stays
     independent suffix instead."""
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context_with_attachment("message-attachment"),
         run=_run(),
         step_index=StepSeq(0),
@@ -372,7 +366,6 @@ def test_a_recall_hit_renders_as_one_line_carrying_its_tags() -> None:
     `tags` is the comma-joined tag list."""
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-recall", memory=(_MEMORY_HIT,)),
         run=_run(),
         step_index=StepSeq(0),
@@ -398,7 +391,6 @@ def test_a_recall_hit_states_its_markers_between_its_tags_and_its_excerpt() -> N
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-recall-marked", memory=(marked,)),
         run=_run(),
         step_index=StepSeq(0),
@@ -424,7 +416,6 @@ def test_a_recall_hit_states_its_markers_between_its_tags_and_its_excerpt() -> N
 
 def test_a_message_without_recall_hits_renders_no_memory_section() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-no-recall"),
         run=_run(),
         step_index=StepSeq(0),
@@ -484,7 +475,6 @@ def test_dashboard_assembly_agrees_with_the_flattened_data_plane_text() -> None:
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -508,7 +498,6 @@ def test_dashboard_assembly_agrees_with_the_flattened_data_plane_text() -> None:
 
 def test_observation_window_zero_drops_prior_turns_but_keeps_current_mailbox() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-current"),
         run=_run(),
         step_index=StepSeq(2),
@@ -579,7 +568,6 @@ def _resident_snapshot(*, memory_index_body: str) -> AgentPromptSnapshot:
         visible_messages=(),
     )
     return render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),

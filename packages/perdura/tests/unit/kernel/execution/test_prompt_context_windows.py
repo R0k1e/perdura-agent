@@ -357,7 +357,6 @@ def test_mailbox_projection_keeps_internal_transport_state_out_of_agent_content(
 
 def _rendered_mailbox(messages: tuple[AgentVisibleMessage, ...]) -> str:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), messages),
         run=_run(),
         step_index=StepSeq(0),
@@ -488,7 +487,6 @@ def test_evicted_turns_contribute_no_retained_media_content() -> None:
                 context=_context(_data_plane(), (_visible("recorded", "recorded"),)),
                 run=_run(),
                 namespace=_namespace(),
-                run_started_at=OccurredAt(100.0),
             ),
             step_id=StepId(f"step-{index}"),
             step_index=StepSeq(index),
@@ -498,7 +496,6 @@ def test_evicted_turns_contribute_no_retained_media_content() -> None:
         for index in range(3)
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("current", "current mailbox"),)),
         run=_run(),
         step_index=StepSeq(3),
@@ -537,7 +534,6 @@ def test_control_plane_eviction_preserves_whole_turns_and_selects_one_prefix() -
                 context=_context(_data_plane(), (_visible("recorded", "recorded"),)),
                 run=_run(),
                 namespace=_namespace(),
-                run_started_at=OccurredAt(100.0),
             ),
             step_id=StepId(f"step-{index}"),
             step_index=StepSeq(index),
@@ -551,7 +547,6 @@ def test_control_plane_eviction_preserves_whole_turns_and_selects_one_prefix() -
         for index in range(4)
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("current", "now"),)),
         run=_run(),
         step_index=StepSeq(4),
@@ -582,7 +577,6 @@ def test_compression_request_uses_the_ordinary_prompt_pipeline() -> None:
     request = _compaction_request(_code_history_state(4))
     assert request is not None
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             _data_plane(code_history="evicted code history"),
             (_visible("current", "unrelated mailbox fact"),),
@@ -629,7 +623,6 @@ def test_definition_sections_never_sort_after_state_sections(
     variable_excerpt: str,
 ) -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             _data_plane(variable_excerpt=variable_excerpt),
             (_visible("m", "tail"),),
@@ -665,7 +658,6 @@ def test_stable_prefix_is_byte_identical_across_volatile_only_changes(
     tail: str,
 ) -> None:
     baseline = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m0", "base"),)),
         run=_run(),
         step_index=StepSeq(0),
@@ -674,7 +666,6 @@ def test_stable_prefix_is_byte_identical_across_volatile_only_changes(
         namespace=_namespace(),
     )
     changed = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             _data_plane(variable_excerpt=variable_excerpt),
             (_visible("m1", tail),),
@@ -704,7 +695,6 @@ def test_stable_prefix_is_byte_identical_across_volatile_only_changes(
 
 def test_prefix_identity_changes_when_stable_content_actually_changes() -> None:
     baseline = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m", "tail"),)),
         run=_run(),
         step_index=StepSeq(0),
@@ -713,7 +703,6 @@ def test_prefix_identity_changes_when_stable_content_actually_changes() -> None:
         namespace=_namespace(),
     )
     changed_goal = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             _data_plane(goal="a different goal"), (_visible("m", "tail"),)
         ),
@@ -724,7 +713,6 @@ def test_prefix_identity_changes_when_stable_content_actually_changes() -> None:
         namespace=_namespace(),
     )
     changed_run = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m", "tail"),)),
         run=_run(description="a different description"),
         step_index=StepSeq(0),
@@ -767,7 +755,6 @@ def test_cache_metadata_does_not_make_prompt_content_or_model_selection_stale() 
                 context=_context(_data_plane(), (_visible("recorded", "recorded"),)),
                 run=_run(),
                 namespace=_namespace(),
-                run_started_at=OccurredAt(100.0),
             ),
             step_id=StepId("step-0"),
             step_index=StepSeq(0),
@@ -785,7 +772,6 @@ def test_cache_metadata_does_not_make_prompt_content_or_model_selection_stale() 
         )
 
     cold = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m", "tail"),)),
         run=_run(),
         step_index=StepSeq(1),
@@ -794,7 +780,6 @@ def test_cache_metadata_does_not_make_prompt_content_or_model_selection_stale() 
         namespace=_namespace(),
     )
     warm = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m", "tail"),)),
         run=_run(),
         step_index=StepSeq(1),
@@ -813,7 +798,6 @@ def test_cache_metadata_does_not_make_prompt_content_or_model_selection_stale() 
 
 def test_unspecified_language_and_timezone_add_no_run_lines() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m", "tail"),)),
         run=_run(),
         step_index=StepSeq(0),
@@ -832,7 +816,6 @@ def test_unspecified_language_and_timezone_add_no_run_lines() -> None:
 
 def test_contributed_section_title_carries_no_owner() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane(), (_visible("m", "tail"),)),
         run=_run(),
         step_index=StepSeq(0),

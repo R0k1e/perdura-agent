@@ -173,7 +173,7 @@ class GatherInferenceFacts(Protocol):
     async def __call__(
         self,
         state: ContextState,
-        execution: InferenceExecution,
+        inference: InferenceExecution,
         input_message_id: MessageId,
         *,
         anchor: MessageId | None,

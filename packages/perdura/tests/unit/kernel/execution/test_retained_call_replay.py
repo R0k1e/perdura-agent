@@ -69,7 +69,6 @@ from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.transcript import render_generation_turn
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -215,7 +214,6 @@ def _turn(
             context=_context("recorded"),
             run=_run(),
             namespace=_namespace(),
-            run_started_at=OccurredAt(2.0),
         ),
     )
 
@@ -241,7 +239,6 @@ def _snapshot(
     rendered = render_agent_prompt(
         context=_context(f"mailbox-{current}"),
         run=run,
-        run_started_at=run.started_at,
         step_index=StepSeq(current),
         prior_turns=turns,
         window_policy=_policy(replay=replay),

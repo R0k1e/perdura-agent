@@ -27,7 +27,7 @@ from perdura.kernel.execution.step_prompt_record import (
     recorded_definition_segment,
     recorded_state_segment,
 )
-from perdura.primitive.identities import OccurredAt, StepId, StepSeq
+from perdura.primitive.identities import StepId, StepSeq
 
 
 @given(
@@ -82,7 +82,6 @@ def test_variable_changed_matches_exactly_the_documented_field_set(
         prior_turns=(),
         window_policy=policy,
         namespace=before,
-        run_started_at=OccurredAt(1.0),
     )
     retained = AgentGenerationTurn(
         step_id=StepId("before"),
@@ -106,7 +105,6 @@ def test_variable_changed_matches_exactly_the_documented_field_set(
         prior_turns=(retained,),
         window_policy=policy,
         namespace=after,
-        run_started_at=OccurredAt(1.0),
     )
     state = current.current_state
     assert state is not None

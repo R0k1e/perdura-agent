@@ -9,6 +9,7 @@ from perdura.kernel.context.definitions import (
 from perdura.kernel.context.presentation_catalog import (
     install_context_message_presentations,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -18,7 +19,6 @@ from perdura.kernel.messaging.definition_registry import MessageDefinitionRegist
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import PluginName
 from pydantic import BaseModel
 
@@ -49,9 +49,11 @@ def context_commands(
     )
 
 
-def no_effective_skills(run: RunRecord, plugin_name: PluginName, name: str) -> bool:
+def no_effective_skills(
+    configuration: ResolvedContext, plugin_name: PluginName, name: str
+) -> bool:
     """This isolated composition has no installed package Skills."""
-    del run, plugin_name, name
+    del configuration, plugin_name, name
     return False
 
 
