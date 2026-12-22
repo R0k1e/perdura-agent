@@ -530,9 +530,6 @@ class InteractionUseCases:
                     message_id=str(reply.reply_to_message_id),
                     once=reply.response.decision is ApprovalDecision.APPROVE,
                     entries=sandbox_entries,
-                    subscription=None
-                    if content.subscription_id is None
-                    else str(content.subscription_id),
                 )
             if (
                 self._remember_always is not None

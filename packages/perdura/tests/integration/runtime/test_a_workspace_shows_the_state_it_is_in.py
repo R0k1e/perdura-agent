@@ -259,17 +259,19 @@ async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
 async def test_a_paused_workspace_reads_as_paused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "paused"
-    park = execute_python_turn("Wait for the person.", "await suspend()")
+    park = "Wait for the person."
     async with scripted_inference(root, monkeypatch, (park,)):
         async with open_lane_host(root) as host:
             context_id = await _create(host, "Wait for the person")
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the Run to park",
+                predicate=lambda state: any(
+                    note.text == park for note in state.code_runs.notes
+                ),
+                what="the opening inference to finish",
             )
             assert (await _progress(host, context_id))["paused"] is False
             state = await _read(host, f"/ui-api/v1/contexts/{context_id}/state")

@@ -812,6 +812,9 @@ def _skill_run(state: ContextState, caller: ContextCaller) -> RunRecord:
     """The Run a Skill is active in: the caller's own.
 
     Code has none. Its next inference continues the Skills of the latest Run.
+    The latest Run serves because Skills are the Context's continuous state,
+    carried from Run to Run, and grant nothing, so which request that Run
+    answers does not matter.
     """
 
     if caller.run_id is None:
