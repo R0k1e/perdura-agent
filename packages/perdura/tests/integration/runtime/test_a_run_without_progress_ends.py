@@ -30,11 +30,14 @@ from helpers.http_app import (
 )
 from helpers.queued_inference import (
     ScriptedTurn,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
+from helpers.recorded_run import run_and_record
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_limit import RunLimit
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import (
     derive_step_report_message_id,
@@ -50,6 +53,11 @@ from perdura.sdk import (
 )
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 _RETURN = execute_python_turn("Returning.", """return {"done": True}""")
 
@@ -421,3 +429,83 @@ async def test_a_failing_step_that_writes_a_file_each_time_is_not_ended(
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the fixed arithmetic and comment variants in this test's parameter table are accepted; none launches a process or installs dependencies.",
+)
+def _progress_fixture_code(code: str) -> str:
+    if code not in {
+        "3",
+        "# same calculation\n3",
+        "3 # again",
+        "1 + 2",
+        "6 // 2",
+        "9 - 6",
+        "3 * 1",
+    }:
+        raise ValueError("Unknown progress fixture code")
+    return code
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("programs", "streaks"),
+    [
+        pytest.param(("3", "3", "3", "3"), (0, 1, 2, 3), id="repeated"),
+        pytest.param(
+            ("3", "# same calculation\n3", "3 # again", "3"),
+            (0, 1, 2, 3),
+            id="respelled",
+        ),
+        pytest.param(
+            ("1 + 2", "6 // 2", "9 - 6", "3 * 1"),
+            (0, 0, 0, 0),
+            id="different-code",
+        ),
+    ],
+)
+async def test_native_code_progress_controls_whether_the_next_turn_can_call_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    programs: tuple[str, ...],
+    streaks: tuple[int, ...],
+) -> None:
+    """The observation limit closes the tool for this inference only."""
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    store_root = tmp_path / "instance"
+    write_runtime_overlay(
+        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+    )
+    recorded = await run_and_record(
+        store_root,
+        monkeypatch,
+        (
+            *(
+                code_tool_turn(
+                    "Calculate.", _progress_fixture_code(code), title="Calculate"
+                )
+                for code in programs
+            ),
+            "Finished observing.",
+        ),
+        task="calculate three repeatedly",
+    )
+
+    assert recorded.result.error is None
+    assert recorded.inference.request_count == len(programs) + 1
+    settlements = recorded.state.code_runs.settled
+    assert len(settlements) == len(programs)
+    for settlement, streak in zip(settlements, streaks, strict=True):
+        assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+        assert settlement.value_excerpt == "3"
+        assert settlement.progress is not None
+        assert settlement.progress.streak == streak
+        assert settlement.progress_limited is (streak == 3)
+    payload = recorded.inference.received_payloads[-1]
+    assert isinstance(payload, dict)
+    assert bool(payload.get("tools")) is (streaks[-1] < 3)
+    assert [note.text for note in recorded.state.code_runs.notes] == [
+        "Finished observing."
+    ]
