@@ -18,6 +18,7 @@ from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import (
     code_tool_turn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from mcp.server.fastmcp import FastMCP
@@ -146,14 +147,13 @@ async def test_a_registered_server_is_connected_and_called_from_the_next_executi
         turns = (
             execute_python_turn(
                 "Registering the server.",
-                f"await mcp.register({_NAME!r}, {url!r})\nreturn",
+                f"await mcp.register({_NAME!r}, {url!r})\n" + return_expression(),
             ),
             execute_python_turn(
                 "Calling the registered server.",
                 f"server = await mcp.connect({_NAME!r})\n"
                 "answer = server.call('add_one', value=41)\n"
-                "await answer\n"
-                "return",
+                "await answer\n" + return_expression(),
             ),
         )
         store_root = tmp_path / "instance"
