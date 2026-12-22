@@ -43,6 +43,7 @@ from perdura.abi.plugin.permission import (
     PermissionObject,
     PermissionRequirement,
     PluginBindingPermissionObject,
+    PythonEnvironmentPermissionObject,
     is_person_answered_object,
 )
 from perdura.kernel.context.authorization import (
@@ -614,6 +615,15 @@ def classify_escalation(
     if isinstance(target, PluginBindingPermissionObject):
         if requirement.level is PermissionLevel.READ_WRITE:
             return EscalationKind.PLUGIN_CHANGE
+        return None
+    if isinstance(target, PythonEnvironmentPermissionObject):
+        # A read-only sandbox reads its packages; installing or removing one
+        # writes outside it.
+        if (
+            requirement.level is PermissionLevel.READ_WRITE
+            and lineage.sandbox is SandboxMode.READ_ONLY
+        ):
+            return EscalationKind.WRITE_OUTSIDE
         return None
     if isinstance(target, NetworkEndpointPermissionObject):
         if lineage.network:
