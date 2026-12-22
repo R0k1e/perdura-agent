@@ -161,7 +161,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.execution.run_owned_operation_factory import (
-    CodeRunIMAdmission,
     CodeRunOperations,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
@@ -1643,7 +1642,7 @@ class ContextCodeRuntimeFactory:
             return CodeRunOperations(
                 factory=runtime.operations(
                     im=await runtime.im_operations(owner),
-                    im_admission=CodeRunIMAdmission(),
+                    im_admission=await runtime.im_admission(owner),
                     activation=None,
                 ),
                 context_id=owner,

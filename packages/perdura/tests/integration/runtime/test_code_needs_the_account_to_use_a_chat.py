@@ -125,7 +125,6 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
             finally:
                 inference.release_first_response()
                 transport.close()
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         replies = ["Noted.", "The chat was tried."]
         if expected[1] == "done":
             replies.append("The delivery outcome is known.")
@@ -140,7 +139,7 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
         async with open_lane_host(store) as host:
             try:
                 server = host_server_state(host.app)
-                # A closed workspace has no rules to change; a message opens it.
+                # The person returns to the workspace before changing its rules.
                 await post_directed_message(host, chat.context_id, "Open again")
                 await set_rules(
                     host,
@@ -179,10 +178,11 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                 ended = await wait_for_context_state(
                     server,
                     context_id=chat.context_id,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    # The code that attached the chat ran first.
+                    predicate=lambda state: len(state.code_runs.settled) > 1,
                     what="the code to finish with the chat",
                 )
-                (run,) = ended.code_runs.settled
+                (_, run) = ended.code_runs.settled
                 assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
                 assert run.value_excerpt is not None
                 assert literal_eval(run.value_excerpt) == expected
