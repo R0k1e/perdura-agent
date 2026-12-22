@@ -1478,9 +1478,10 @@ class _ResidentCodeRuns:
                 },
             ):
                 reads: list[tuple[str, ...]] = []
-                settlement = await self._execute(
-                    submission, claim, on_namespace_reads=reads.append
-                )
+                with self._process.code_run_source(claim.code_run_id):
+                    settlement = await self._execute(
+                        submission, claim, on_namespace_reads=reads.append
+                    )
             namespace = None
             async with self._commit:
                 # A cancelled CodeRun was stopped because its authority, goal or

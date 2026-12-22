@@ -80,8 +80,13 @@ async def acquired_native_filesystem_view(
     task_tmp_directory: str | None = None,
     home_registry: ProcessHomeRegistry | None = None,
     credential: NamespaceCredential = NamespaceCredential.ORDINARY,
+    code_runs: bool = False,
 ) -> AsyncIterator[HeldFilesystemView]:
-    """Retain authenticated observation and exact backing objects."""
+    """Retain authenticated observation and exact backing objects.
+
+    With ``code_runs`` the source is sealed for native CodeRuns before ACK, as
+    a resident process seals it on a Linux namespace view.
+    """
     receiver, sender = bootstrap_view_channel()
     receiver.settimeout(10.0)
     try:
@@ -241,6 +246,10 @@ async def acquired_native_filesystem_view(
                         profile=profile,
                     )
                     release.push_async_callback(view.aclose)
+                    if code_runs:
+                        view.seal_code_run_sources(
+                            context_id=context_id, namespace_owner=home_lease
+                        )
                     if before_ack is not None:
                         before_ack()
                     acknowledge_bootstrap_view(receiver, observation)
