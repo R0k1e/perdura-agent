@@ -400,17 +400,23 @@ def render_inference_prompt(
     budget_chars: int | None = None,
     changed_sources: tuple[ChangedSource, ...] = (),
     facts: InferenceFacts = _NO_FACTS,
+    namespace: AgentDataPlaneNamespaceObservation | None = None,
 ) -> RenderedInference:
     """Build the prompt one inference sends, and the Dashboard shows.
 
     ``budget_chars`` bounds the whole request. Over it, the oldest tail
     entries are left out and named; in Maintenance the first page of the tail
-    is kept instead, so Maintenance always runs.
+    is kept instead, so Maintenance always runs. ``namespace`` is the
+    observed namespace with its Handles as they are now.
     """
 
     view = context_view(state, now=now)
     reading = StateReading(
-        state, now=now, current_run=run.invocation.run_id, workspaces=workspaces
+        state,
+        now=now,
+        current_run=run.invocation.run_id,
+        workspaces=workspaces,
+        namespace=namespace,
     )
     current_state = overridden(
         current_state_entries(reading),

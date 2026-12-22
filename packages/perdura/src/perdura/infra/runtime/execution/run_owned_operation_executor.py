@@ -1090,9 +1090,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if operation is not ChannelOperation.SEND:
                 return None, None
             self._require_recorded_user_reply(state, arguments)
-            if self.origin_run_id is None:
-                # Code speaks only on the Channels its own Context is a member of.
-                return None, None
             intent = ChannelSendIntent.model_validate(arguments)
             owners = {
                 item.source_context_id
@@ -1155,9 +1152,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             cross_context,
         ) = await deliver_to_workspace(
             self.coordinator.hold,
-            None
-            if self.origin_run_id is None
-            else self.services.context_messages.workspace_sender(self.caller),
+            self.services.context_messages.workspace_sender(self.caller),
             admit,
             prepare_held,
         )
@@ -1196,12 +1191,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         async def send_held(
             _admitted: None, _restored: ContextState | None
         ) -> JsonObject | None:
+            from_code = self.origin_run_id is None
+            if from_code and self.sources is not None:
+                await self.sources.confirm_held()
             return await self.services.context_messages.send_channel(
                 self.caller,
                 prepared.intent,
                 expected_owner=prepared.target_context_id,
                 delivery_targets=prepared.targets,
                 expected_members=prepared.members,
+                publications=self.services.submission_files if from_code else None,
             )
 
         result = await deliver_to_workspace(

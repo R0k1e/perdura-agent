@@ -29,9 +29,15 @@ from perdura.abi.tool.handle_status import (
     SessionState,
     handle_state_summary,
 )
+from perdura.kernel.context.observation import ContextObservationMessages
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_authorities import (
+    CONTEXT_HANDLE_TYPE,
     DurableControlAuthority,
     ResourceAuthorityIndex,
+)
+from perdura.kernel.execution.handle_recovery import (
+    context_state_durable_control_authorities,
 )
 from perdura.kernel.execution.handle_registry import (
     HandleClassRegistry,
@@ -304,3 +310,53 @@ async def refresh_handle_observations(
         observation=observation.model_copy(update={"handles": tuple(refreshed)}),
         assignments=tuple(assignments.values()),
     )
+
+
+@dataclass(frozen=True)
+class _OneSnapshot:
+    """One Context's committed state, as an inference reads it."""
+
+    state: ContextState
+
+    def resident_state(self, context_id: ContextId) -> ContextState:
+        if context_id != self.state.record.context_id:
+            raise ValueError("A snapshot answers only for its own Context")
+        return self.state
+
+
+async def handles_as_now(
+    observation: AgentDataPlaneNamespaceObservation,
+    state: ContextState,
+    *,
+    handle_classes: HandleClassRegistry,
+    messages: ContextObservationMessages,
+    observed_at: OccurredAt,
+    holding_run_id: RunId,
+) -> AgentDataPlaneNamespaceObservation:
+    """The namespace a settlement observed, its Handles as this snapshot has them.
+
+    Code observes its Handles when it settles, and what they hold goes on
+    changing in the Context: a timer fires, a WorkItem ends, an Operation
+    settles. Each Handle whose object this Context's state holds reads it
+    from the snapshot; an Agent Handle reads another Context and keeps what
+    code observed.
+    """
+
+    authorities = context_state_durable_control_authorities(
+        _OneSnapshot(state), state.record.context_id, messages=messages
+    )
+    del authorities[CONTEXT_HANDLE_TYPE]
+    refreshed = await refresh_handle_observations(
+        observation,
+        FirstAnswerHandleStateSource(
+            sources=(
+                OperationRecordStateSource(operations=state.operations),
+                DurableControlStateSource(
+                    authorities=authorities, handle_classes=handle_classes
+                ),
+            )
+        ),
+        step_started_at=observed_at,
+        holding_run_id=holding_run_id,
+    )
+    return refreshed.observation
