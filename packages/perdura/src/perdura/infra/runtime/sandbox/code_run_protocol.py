@@ -97,9 +97,9 @@ def parse_code_run_result(
     raw_projection = msg.get("value_projection")
     raw_decision = msg.get("decision")
     raw_writes = msg.get("file_writes") or []
-    raw_reads = msg.get("namespace_reads", [])
-    if not isinstance(raw_reads, list) or not all(
-        isinstance(item, str) for item in raw_reads
+    raw_namespace_reads = msg.get("namespace_reads", [])
+    if not isinstance(raw_namespace_reads, list) or not all(
+        isinstance(item, str) for item in raw_namespace_reads
     ):
         raise ValueError("code_run_result.namespace_reads must be a list of strings")
     if not isinstance(raw_writes, list):
@@ -153,7 +153,7 @@ def parse_code_run_result(
         context_edit=(
             msg["context_edit"] if isinstance(msg.get("context_edit"), dict) else None
         ),
-        namespace_reads=tuple(raw_reads),
+        namespace_reads=tuple(raw_namespace_reads),
     )
 
 
