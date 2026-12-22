@@ -26,13 +26,16 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.channel import (
     ChannelOperation,
-    CommunicationOrigin,
     InteractionRequestLifecycleState,
 )
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.email import EmailConnectionId, EmailOutboundMessage
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id, im_session_endpoint_id
+from perdura.abi.plugin.endpoint import (
+    context_endpoint_id,
+    dashboard_endpoint_id,
+    im_session_endpoint_id,
+)
 from perdura.abi.plugin.gateway import (
     CommunicationIngressResult,
     GatewayProfile,
@@ -224,7 +227,7 @@ async def _card_effect(runtime, executor, operation, arguments, *, interaction):
         # the exact prepared account/Channel/counterpart, through the real writer.
         state = runtime.context
         command_id = CommandId(
-            f"card-authority:{runtime.run_id}:{executor.operation_id}"
+            f"card-authority:{runtime.claim.claim_id}:{executor.operation_id}"
         )
         permissions = materialize_permission_rules(
             PermissionRulesDraft(
@@ -1022,9 +1025,7 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
                     channel_id=channel_id,
-                    sender_endpoint_id=runtime.context.run(
-                        runtime.run_id
-                    ).responsible_endpoint_id,
+                    sender_endpoint_id=context_endpoint_id(owner),
                     content=TextMessageContent(
                         kind=MessageContentKind.TEXT, text="Report attached."
                     ),
@@ -1032,9 +1033,9 @@ async def test_telegram_upload_uses_the_bytes_committed_on_the_message(
                     message_id=message_id,
                     occurred_at=runtime.command_time(),
                     reply_to=None,
-                    origin=CommunicationOrigin(
-                        context_id=owner, run_id=runtime.run_id, step_id=runtime.step_id
-                    ),
+                    # A CodeRun's message states its CodeRun, not an origin.
+                    origin=None,
+                    code_run_id=str(runtime.claim.code_run_id),
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=target.endpoint_id,

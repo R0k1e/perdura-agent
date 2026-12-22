@@ -1,6 +1,5 @@
 """Actual Context approval commands through the native Actor/SQLite writer."""
 
-from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -21,14 +20,13 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
 )
 from perdura.kernel.communication.queries import context_operator_channel
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
     OccurredAt,
-    RunId,
-    StepId,
 )
 
 from helpers.actor_deadline import actor_test_deadline
@@ -37,8 +35,7 @@ from helpers.actor_deadline import actor_test_deadline
 async def resolve_native_approval(
     opened,
     context_id: ContextId,
-    run_id: RunId,
-    step_id: StepId,
+    claim: CodeRunClaim,
     *,
     permissions,
     decision: ApprovalDecision,
@@ -64,7 +61,7 @@ async def resolve_native_approval(
                 content=InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=context_id,
-                    run_id=run_id,
+                    run_id=None,
                     request=ApprovalRequest(
                         goal_epoch=state.record.permission_goal_epoch,
                         intent=InteractionIntent.APPROVAL,
@@ -77,11 +74,9 @@ async def resolve_native_approval(
                 message_id=request_id,
                 occurred_at=OccurredAt(6),
                 reply_to=None,
-                origin=CommunicationOrigin(
-                    context_id=context_id,
-                    run_id=run_id,
-                    step_id=step_id,
-                ),
+                # A CodeRun's request states its CodeRun and no Step origin.
+                origin=None,
+                code_run_id=str(claim.code_run_id),
             ),
         ),
         deadline=actor_test_deadline(),
@@ -93,7 +88,7 @@ async def resolve_native_approval(
             name=RESOLVE_INTERACTION,
             data=ResolveInteraction(
                 context_id=context_id,
-                run_id=run_id,
+                run_id=None,
                 channel_id=channel.definition.channel_id,
                 sender_endpoint_id=dashboard_endpoint_id(context_id),
                 request_message_id=request_id,

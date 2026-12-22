@@ -6,16 +6,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.plugin.endpoint import context_endpoint_id, im_session_endpoint_id
+from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewaySession,
     GatewaySessionId,
@@ -25,18 +21,11 @@ from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    run_gateway_session_admission,
+    GatewaySessionAdmission,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.context.commands import AdmitRun
-from perdura.kernel.context.definitions import ADMIT_RUN
-from perdura.kernel.context.resolution import resolve_context
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import CancellationMode
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.commands import CancelRun
-from perdura.kernel.run.definitions import CANCEL_RUN
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -50,35 +39,43 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
 )
 
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.interaction_support import AcceptingInteractionSupport
-from helpers.native_active_run import native_active_run, start_native_run
+from helpers.native_active_run import native_active_run, start_native_code
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 
 
 @dataclass(frozen=True)
 class _RunSessions(GatewaySessionUseCases):
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
 
 
 class NativeIMRuntime:
-    def __init__(self, opened, root, context_id, run_id, step_id):
+    def __init__(
+        self,
+        opened,
+        root,
+        context_id: ContextId,
+        admission: InferenceAdmission,
+        claim: CodeRunClaim,
+    ):
         self.opened = opened
         self.root = root
         self.context_id = context_id
-        self.run_id = run_id
-        self.step_id = step_id
+        self.admission = admission
+        self.claim = claim
+        # A CodeRun's calls name no Run: its Context owns their sessions.
+        self.run_id = None
         self.context_commands = []
         self.instance_commands = []
         self._time = 10
         self.fail_submissions = False
         self.template = NativeRunOperationBoundary(root / "isolated-ports").template
-        self.sessions = _RunSessions(self, context_id, run_id)
+        self.sessions = _RunSessions(self, context_id, None)
         self.access = LocalContextExecutionAccess(
             instance_root=root,
             contexts=opened.contexts,
@@ -167,72 +164,24 @@ class NativeIMRuntime:
             operation_id=OperationId("session-discovered"),
         )
 
-    async def start_later_run(self, run_id):
-        source = RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test:native-im-owner"),
+    async def start_later_code(self, label: str) -> None:
+        """Claim a later CodeRun of the same Inference; its calls are the Context's."""
+
+        self.claim = await start_native_code(
+            self.opened, self.context_id, self.admission, started_at=31, label=label
         )
-        await self.opened.commands.submit(
-            self.context_id,
-            Command(
-                command_id=CommandId(f"{self.run_id}:cancel"),
-                name=CANCEL_RUN,
-                data=CancelRun(
-                    context_id=self.context_id,
-                    run_id=self.run_id,
-                    message_id=MessageId(f"{self.run_id}:cancelled"),
-                    occurred_at=OccurredAt(30),
-                    source=source,
-                    mode=CancellationMode.HARD,
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        async with self.opened.coordinator.hold():
-            current = await self.opened.contexts.snapshot(self.context_id)
-            lineage = await self.opened.configurations.lineage_for_held(current)
-            configuration = resolve_context(lineage)
-        responsible = current.communication.endpoint(
-            context_endpoint_id(self.context_id)
-        ).endpoint.descriptor
-        await self.opened.commands.submit(
-            self.context_id,
-            Command(
-                command_id=CommandId(f"{run_id}:admit"),
-                name=ADMIT_RUN,
-                data=AdmitRun(
-                    invocation=RunInvocation(
-                        context_id=self.context_id,
-                        run_id=run_id,
-                        operation_id=OperationId(f"{run_id}:invoked"),
-                    ),
-                    lineage=lineage,
-                    configuration=configuration,
-                    responsible=responsible,
-                    message_id=MessageId(f"{run_id}:admitted"),
-                    occurred_at=OccurredAt(31),
-                    source=source,
-                    system_recovery_ceiling=3,
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        self.run_id = run_id
-        self.step_id = await start_native_run(self.opened, self.context_id, run_id)
-        self.sessions = _RunSessions(self, self.context_id, run_id)
         self._time = 50
 
     async def executor(self, name, arguments, suffix):
         operation_id = OperationId(f"native:{suffix}")
-        origin = StepOperationOrigin(step_id=self.step_id)
+        origin = CodeRunOperationOrigin(claim_message_id=self.claim.claim_id)
         for command_name, payload in (
             (
                 RECORD_SYSCALL_REQUEST,
                 RecordSyscallRequest(
                     host_handle_source_operation_id=None,
                     context_id=self.context_id,
-                    run_id=self.run_id,
+                    run_id=None,
                     operation_id=operation_id,
                     origin=origin,
                     request=SyscallRequest(
@@ -263,7 +212,6 @@ class NativeIMRuntime:
                 ),
                 deadline=actor_test_deadline(),
             )
-        run = self.context.run(self.run_id)
         services = replace(
             self.template.services,
             interaction_support=AcceptingInteractionSupport(),
@@ -271,16 +219,8 @@ class NativeIMRuntime:
                 self.context_id,
                 self.opened.configurations,
             ),
-            im_admission=run_gateway_session_admission(
-                RunActivation(
-                    run=run,
-                    attempt=run.attempt,
-                    settings=run.configuration.settings,
-                    file_policy=await self.opened.configurations.runtime_file_policy(
-                        self.context
-                    ),
-                ),
-                self.sessions,
+            im_admission=GatewaySessionAdmission(
+                context_id=self.context_id, run_id=None, sessions=self.sessions
             ),
         )
         return replace(
@@ -290,8 +230,8 @@ class NativeIMRuntime:
             commands=self.opened.commands,
             coordinator=self.opened.coordinator,
             context_id=self.context_id,
-            origin_run_id=self.run_id,
-            origin_step_id=self.step_id,
+            origin_run_id=None,
+            origin_step_id=None,
             operation_id=operation_id,
             operation_origin=origin,
             instance_root=self.root,
@@ -305,7 +245,7 @@ async def native_im_run(tmp_path, *, delivery_policies=fixture_delivery_policy):
     async with native_active_run(tmp_path, delivery_policies=delivery_policies) as (
         opened,
         context_id,
-        run_id,
-        step_id,
+        admission,
+        claim,
     ):
-        yield NativeIMRuntime(opened, tmp_path, context_id, run_id, step_id)
+        yield NativeIMRuntime(opened, tmp_path, context_id, admission, claim)

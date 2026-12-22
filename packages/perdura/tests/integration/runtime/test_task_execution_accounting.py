@@ -14,7 +14,6 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.context_execution import read_responsible, responsible_descriptor
-from helpers.native_active_run import start_native_run
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
@@ -69,6 +68,8 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
+from perdura.kernel.execution.opening_brief import opening_brief_message_ids
+from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
@@ -83,9 +84,10 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
+    StartRun,
     StartStep,
 )
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_STEP
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_RUN, START_STEP
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -233,6 +235,63 @@ async def _contained_owner(
         )
     )
     return await _admit(opened, context_id, f"execution-{key}")
+
+
+async def start_native_run(opened, context_id, run_id, *, started_at=4):
+    """Start this file's admitted Run and its first Step, as Step accounting reads."""
+
+    start_id = CommandId(f"{run_id}:start")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=start_id,
+            name=START_RUN,
+            data=StartRun(
+                context_id=context_id,
+                run_id=run_id,
+                message_id=MessageId(f"{run_id}:started"),
+                occurred_at=OccurredAt(started_at),
+                source=_source(),
+                opening_facts=RunOpeningFacts(),
+                opening_brief_message_ids=opening_brief_message_ids(start_id),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    state = await opened.contexts.snapshot(context_id)
+    run = state.run(run_id)
+    lane = pending_lane_from(
+        opened.contexts.artifacts_for(context_id).message_definitions
+    )
+    step_id = StepId(f"{run_id}:active-step")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=CommandId(f"{run_id}:step-start"),
+            name=START_STEP,
+            data=StartStep(
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+                seq=state.next_step_seq(),
+                attempt=run.attempt,
+                inbox_message_ids=pending_inbox_ids_for_mode(
+                    state, run, StepMode.NORMAL, lane
+                ),
+                wake_message_ids=next_step_wake_message_ids(
+                    state,
+                    run,
+                    lane,
+                    opened.contexts.artifacts_for(context_id).message_definitions,
+                ),
+                message_id=MessageId(f"{run_id}:step-started"),
+                occurred_at=OccurredAt(started_at + 1),
+                source=_source(),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    return step_id
 
 
 async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
