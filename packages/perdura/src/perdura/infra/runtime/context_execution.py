@@ -83,11 +83,14 @@ from perdura.kernel.context.carried_steps import (
     steps_to_carry,
 )
 from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
     CLAIM_CODE_RUN,
     REMIND_CODE_RUN,
     SETTLE_CODE_RUN,
     SUBMIT_CODE_RUN,
+    CancelCodeRun,
     ClaimCodeRun,
+    CodeRunCancelRequested,
     RemindCodeRun,
     SettleCodeRun,
     SubmitCodeRun,
@@ -322,6 +325,7 @@ class RunRuntimeFactory(Protocol):
 # How long a cancelled CodeRun may take to end in its process before the Host
 # abandons it and closes the process.
 _CODE_CANCEL_GRACE_SECONDS = 10.0
+_CODE_CONTEXT_CLOSING = "The Context is closing"
 
 
 @dataclass
@@ -2098,6 +2102,8 @@ class ContextRunLoop:
                     while not self._stopping:
                         state = await self._contexts.current(self.context_id)
                         if state.record.lifecycle is not ContextLifecycle.OPEN:
+                            if state.record.lifecycle is ContextLifecycle.CLOSING:
+                                await self._cancel_closing_code(state)
                             return
                         if (
                             execute is not None
@@ -2118,7 +2124,7 @@ class ContextRunLoop:
                                     current.record.lifecycle
                                     is not ContextLifecycle.OPEN
                                 ):
-                                    return
+                                    continue
                                 if (
                                     current.code_runs.goal_revision
                                     != state.code_runs.goal_revision
@@ -2188,7 +2194,7 @@ class ContextRunLoop:
                         except ContextCommandRefused:
                             current = await self._contexts.current(self.context_id)
                             if current.record.lifecycle is not ContextLifecycle.OPEN:
-                                return
+                                continue
                             raise
                         if await self._cancel_obsolete_code_claim(claim):
                             continue
@@ -2256,6 +2262,8 @@ class ContextRunLoop:
                             )
                             await residency.aclose()
                             execute = None
+                            if await self._cancel_obsolete_code_claim(claim):
+                                continue
                             await self._settle_code_run(
                                 CodeRunSettlement(
                                     claim=claim,
@@ -2283,6 +2291,49 @@ class ContextRunLoop:
                     await self._release_code_work()
                 finally:
                     await subscription.aclose()
+
+    async def _cancel_closing_code(self, state: ContextState) -> None:
+        """Settle submitted code without starting any more execution."""
+
+        for active in tuple(self._code_running.values()):
+            active.cancel(_CODE_CONTEXT_CLOSING)
+        for submission in state.code_runs.unclaimed():
+            reason = submission.cancel_reason or _CODE_CONTEXT_CLOSING
+            if submission.cancel_reason is None:
+                command_id = derive_downstream_command_id(
+                    MessageId(str(submission.code_run_id)), CANCEL_CODE_RUN
+                )
+                message_id = derive_message_id(command_id, 0)
+                await self._submit_retry(
+                    Command(
+                        command_id=command_id,
+                        name=CANCEL_CODE_RUN,
+                        data=CancelCodeRun(
+                            message_id=message_id,
+                            occurred_at=self._clock(),
+                            source=_SOURCE,
+                            cancellation=CodeRunCancelRequested(
+                                context_id=self.context_id,
+                                code_run_id=submission.code_run_id,
+                                reason=reason,
+                            ),
+                        ),
+                    ),
+                    required_message_id=message_id,
+                )
+            # A closing Context can claim cancelled submissions only to settle
+            # them; no runtime is opened and no code is sent to the sandbox.
+            claim = await self._claim_code_run(submission, None)
+            await self._settle_code_run(
+                CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.CANCELLED,
+                    detail=reason,
+                )
+            )
+        while self._code_running:
+            self._code_ended = anyio.Event()
+            await self._code_ended.wait()
 
     async def _run_code(
         self, active: _RunningCode, submission: CodeRunSubmission
@@ -2456,6 +2507,10 @@ class ContextRunLoop:
         except ContextRuntimeUnavailableError:
             for active in running:
                 active.cancel("The Context execution authority became unavailable")
+            return
+        if state.record.lifecycle is not ContextLifecycle.OPEN:
+            for active in running:
+                active.cancel(_CODE_CONTEXT_CLOSING)
             return
         policy: CurrentFilePolicy | None
         try:

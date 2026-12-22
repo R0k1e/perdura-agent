@@ -416,8 +416,16 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue.model_copy(update={"pending": (*queue.pending, fact)})
     if isinstance(fact, CodeRunClaim):
         submission = queue.submission(fact.code_run_id)
+        closing_cancellation = (
+            state.record.lifecycle is ContextLifecycle.CLOSING
+            and submission is not None
+            and submission.cancel_reason is not None
+        )
         if (
-            state.record.lifecycle is not ContextLifecycle.OPEN
+            (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                and not closing_cancellation
+            )
             or fact.context_id != state.record.context_id
             or submission is None
             or any(claim.code_run_id == fact.code_run_id for claim in queue.running)
