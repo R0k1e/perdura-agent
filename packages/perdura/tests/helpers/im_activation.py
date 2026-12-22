@@ -225,7 +225,7 @@ SETTLED_MARKER = "settled-on-scan"
 TYPED_SETUP_TURN = execute_python_turn(
     "Set up the Feishu profile with typed credentials and wait for it.",
     """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_typed", app_secret="test-only")
-item = await work.create("Connect Feishu", refs=[me.context], done_when="A Feishu conversation is attached.")
+item = await work.create("Connect Feishu", refs=[], done_when="A Feishu conversation is attached.")
 await item.start()
 await suspend()
 """,
@@ -297,7 +297,7 @@ SPARE_SETUP_TURN = execute_python_turn(
     "Set up a spare Feishu profile first, then wait for it.",
     """trace = []
 spare = comms.feishu.setup.begin(name="spare", scope="context", app_id="cli_spare", app_secret="test-only")
-item = await work.create("Connect Feishu", refs=[me.context], done_when="A Feishu conversation is attached.")
+item = await work.create("Connect Feishu", refs=[], done_when="A Feishu conversation is attached.")
 await item.start()
 await suspend()
 """,
