@@ -39,6 +39,10 @@ _VERSION = "1.0.0"
 # Complete the opening inference without submitting work, leaving the Context
 # available for configuration edits.
 _OPEN_CONTEXT = "Ready for configuration."
+# Saved IM profiles stay disabled: an enabled one starts a real account
+# connection, and its failure reaches the Context as `event.source_unavailable`,
+# which wakes the Agent at a time the editor round trip does not control.
+_SAVED_PROFILE_ENABLED = False
 
 
 def _canonical(payload: object) -> str:
@@ -51,7 +55,7 @@ def _server(name: str) -> dict[str, object]:
 
 def _profile(name: str, *, token: str) -> dict[str, object]:
     return {
-        "enabled": True,
+        "enabled": _SAVED_PROFILE_ENABLED,
         "name": name,
         "fields": {"poll_timeout": "30", "token": token},
         "secret_refs": {},
@@ -72,7 +76,12 @@ def _profile_for_platform(platform: str, name: str) -> dict[str, object]:
         }
     if platform == "telegram":
         fields = {"token": "123456:ABCDEF", "poll_timeout": "30"}
-    return {"enabled": True, "name": name, "fields": fields, "secret_refs": {}}
+    return {
+        "enabled": _SAVED_PROFILE_ENABLED,
+        "name": name,
+        "fields": fields,
+        "secret_refs": {},
+    }
 
 
 async def _bind_plugin(host: LaneHost, context_id: ContextId, name: str) -> int:

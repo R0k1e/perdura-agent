@@ -28,6 +28,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
+    continuation_progress_limited,
     continued_inference,
     inference_reply_input,
 )
@@ -332,6 +333,12 @@ class ContextCodeInferenceExecutor:
             budget_chars=_budget_chars(configured, model_id),
             progress_limit=self.execution.max_steps_without_progress,
             continues=continued is not None,
+            progress_limited=continued is not None
+            and continuation_progress_limited(
+                state,
+                continued,
+                progress_limit=self.execution.max_steps_without_progress,
+            ),
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

@@ -1,9 +1,10 @@
 """Pure text-size and namespace delta primitives.
 
-Shared by the observability plugin (``perdura.infra.diagnostics``), the
-Dashboard Step projection and the committing executor, so none of them computes
-this math independently. What a Step lists as changed and what it counts as
-changed are read from here.
+Shared by the native namespace writer projection, observability plugin
+(``perdura.infra.diagnostics``), Dashboard Step projection and committing
+executor, so none computes this comparison independently. What a Step lists
+and counts as changed and the values a native namespace writer changed are
+read from here.
 """
 
 from __future__ import annotations

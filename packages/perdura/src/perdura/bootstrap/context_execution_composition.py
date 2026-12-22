@@ -137,8 +137,8 @@ def compose_context_python_runtime(
         runtime=runtime,
         configurations=context_configurations,
         secret_backend=secret_backend,
-        plugin_data_root=lambda run, name: context_plugin_data_root(
-            config.instance_dir, run.invocation.context_id
+        plugin_data_root=lambda context_id, name: context_plugin_data_root(
+            config.instance_dir, context_id
         )
         / sha256(str(name).encode()).hexdigest(),
     )

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-maintenance-privacy"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the v7 Runtime convergence and Step retirement plan by carrying the compaction regression about unprinted namespace values into native Maintenance."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continued parallel implementation of the v7 Runtime convergence and retirement plan on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "ff1d49b45cdb8e18ad26adbb00677735aad2d3ef" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native Maintenance preserves a held namespace value without copying it into editable context history or tail."
+acceptance = ["A real Host presents the held value only as current state in the Maintenance prompt, publishes a curated revision without that value in the standing, history or tail entries, and allows the later inference to reuse it.", "The original Step Compression coverage remains intact until Step retirement."]
+
+[change.contract.autonomy]
+allowed = ["Exercise the native equivalent of the unprinted-value regression and repair confirmed behavior parity defects."]
+requires_confirmation = ["Changing unrelated product behavior or a decision in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Establish an equivalent real Host Maintenance regression using a generated value."
