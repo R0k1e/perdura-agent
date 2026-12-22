@@ -91,8 +91,8 @@ from perdura.infra.runtime.context_execution_access import LocalContextExecution
 from perdura.infra.runtime.context_live_permissions import HeldPermissionLineage
 from perdura.infra.runtime.execution.live_step_context import (
     LiveStepKernelContextFactory,
-    MemoryRuntimeResolver,
 )
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
