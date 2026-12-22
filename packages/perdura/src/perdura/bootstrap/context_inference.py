@@ -374,7 +374,7 @@ class ContextCodeInferenceExecutor:
             and continuation_progress_limited(
                 state,
                 continued,
-                progress_limit=self.execution.max_steps_without_progress,
+                progress_limit=self.execution.max_code_runs_without_progress,
             ),
             progress_reminder=configuration.settings.progress_reminder,
         )
