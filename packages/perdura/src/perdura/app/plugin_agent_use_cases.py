@@ -60,12 +60,18 @@ from perdura.app.plugin.library import (
 from perdura.app.plugin.package import CapturedPluginPackage
 from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.skill.commands import (
+    ACTIVATE_INFERENCE_SKILL,
     ACTIVATE_RUN_SKILL,
+    DEACTIVATE_INFERENCE_SKILL,
     DEACTIVATE_RUN_SKILL,
+    ActivateInferenceSkill,
     ActivateRunSkill,
+    DeactivateInferenceSkill,
     DeactivateRunSkill,
     RunSkillRefusalReason,
     RunSkillRefused,
@@ -82,6 +88,7 @@ from perdura.kernel.run.models import RunRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     MessageId,
     RuntimeComponentId,
 )
@@ -685,7 +692,7 @@ class SkillAgentUseCases:
         operation: SkillOperation,
         arguments: JsonObject,
         caller: ContextCaller,
-    ) -> tuple[RunRecord, tuple[EffectiveSkillPackage, ...]]:
+    ) -> tuple[RunRecord | InferenceAdmission, tuple[EffectiveSkillPackage, ...]]:
         state = self._contexts.resident_state(caller.context_id)
         effective = self._use_cases.effective_skills(
             self._runtime,
@@ -700,7 +707,12 @@ class SkillAgentUseCases:
                 raise ValueError(
                     f"Skill is not effective in the admitted Run: {request.name}"
                 )
-        return _skill_run(state, caller), effective
+        if caller.run_id is not None:
+            return _caller_run(state, caller), effective
+        if not state.code_runs.admissions:
+            raise ValueError("Skill operation requires an admitted Inference")
+        _skill_claim(state, caller, operation)
+        return state.code_runs.admissions[-1], effective
 
     async def execute_skill(
         self,
@@ -715,7 +727,12 @@ class SkillAgentUseCases:
             arguments=arguments,
             caller=caller,
         )
-        active = frozenset(item.name for item in run.execution_skills)
+        pins = (
+            run.effective_skills
+            if isinstance(run, InferenceAdmission)
+            else run.execution_skills
+        )
+        active = frozenset(item.name for item in pins)
         if operation is SkillOperation.LIST:
             return [
                 {
@@ -738,40 +755,76 @@ class SkillAgentUseCases:
             raise ValueError(
                 f"Skill is not effective in the admitted Run: {request.name}"
             )
-        command_name = (
-            ACTIVATE_RUN_SKILL
-            if operation is SkillOperation.ACTIVATE
-            else DEACTIVATE_RUN_SKILL
-        )
-        command_id = derive_ingress_command_id(
-            IdempotencyKey(f"skill-agent:{caller.operation_id}:{operation.value}"),
-            command_name,
-        )
         source = RuntimeMessageSource(
             kind=MessageSourceKind.RUNTIME,
             content_authority=MessageAuthority.RUNTIME,
             component_id=RuntimeComponentId("skill.agent"),
         )
-        data = (
-            ActivateRunSkill(
-                context_id=caller.context_id,
-                run_id=run.invocation.run_id,
-                plugin_name=selected.plugin_name,
-                name=request.name,
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=self._runtime.command_time(),
-                source=source,
+        activating = operation is SkillOperation.ACTIVATE
+        if isinstance(run, InferenceAdmission):
+            state = self._contexts.resident_state(caller.context_id)
+            claim = _skill_claim(state, caller, operation)
+            # An ended Inference's pinned configuration may be unloaded after
+            # restart. Load that exact digest before granting a Skill.
+            if activating:
+                await self._configurations.inference_execution(
+                    state, run.origin.operation_id
+                )
+            command_name = (
+                ACTIVATE_INFERENCE_SKILL if activating else DEACTIVATE_INFERENCE_SKILL
             )
-            if operation is SkillOperation.ACTIVATE
-            else DeactivateRunSkill(
-                context_id=caller.context_id,
-                run_id=run.invocation.run_id,
-                name=request.name,
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=self._runtime.command_time(),
-                source=source,
+            command_id = _skill_command_id(caller, operation, command_name)
+            message_id = derive_message_id(command_id, 0)
+            occurred_at = self._runtime.command_time()
+            data = (
+                ActivateInferenceSkill(
+                    context_id=caller.context_id,
+                    inference_id=run.origin.operation_id,
+                    operation_id=caller.operation_id,
+                    claim_id=claim.claim_id,
+                    plugin_name=selected.plugin_name,
+                    name=request.name,
+                    message_id=message_id,
+                    occurred_at=occurred_at,
+                    source=source,
+                )
+                if activating
+                else DeactivateInferenceSkill(
+                    context_id=caller.context_id,
+                    inference_id=run.origin.operation_id,
+                    operation_id=caller.operation_id,
+                    claim_id=claim.claim_id,
+                    name=request.name,
+                    message_id=message_id,
+                    occurred_at=occurred_at,
+                    source=source,
+                )
             )
-        )
+        else:
+            command_name = ACTIVATE_RUN_SKILL if activating else DEACTIVATE_RUN_SKILL
+            command_id = _skill_command_id(caller, operation, command_name)
+            message_id = derive_message_id(command_id, 0)
+            occurred_at = self._runtime.command_time()
+            data = (
+                ActivateRunSkill(
+                    context_id=caller.context_id,
+                    run_id=run.invocation.run_id,
+                    plugin_name=selected.plugin_name,
+                    name=request.name,
+                    message_id=message_id,
+                    occurred_at=occurred_at,
+                    source=source,
+                )
+                if activating
+                else DeactivateRunSkill(
+                    context_id=caller.context_id,
+                    run_id=run.invocation.run_id,
+                    name=request.name,
+                    message_id=message_id,
+                    occurred_at=occurred_at,
+                    source=source,
+                )
+            )
         try:
             await self._contexts.submit(
                 caller.context_id,
@@ -808,18 +861,28 @@ def _caller_configuration(
     return _caller_run(state, caller).configuration
 
 
-def _skill_run(state: ContextState, caller: ContextCaller) -> RunRecord:
-    """The Run a Skill is active in: the caller's own.
+def _skill_claim(
+    state: ContextState, caller: ContextCaller, operation: SkillOperation
+) -> CodeRunClaim:
+    record = state.current_operations.get(caller.operation_id)
+    claim = None if record is None else calling_code(state, record)
+    if (
+        state.record.context_id != caller.context_id
+        or claim is None
+        or record is None
+        or record.request.name != operation.value
+    ):
+        raise ValueError("Skill operation requires its actual live CodeRun call")
+    return claim
 
-    Code has none. Its next inference continues the Skills of the latest Run.
-    The latest Run serves because Skills are the Context's continuous state,
-    carried from Run to Run, and grant nothing, so which request that Run
-    answers does not matter.
-    """
 
-    if caller.run_id is None:
-        return state.runs[-1]
-    return _caller_run(state, caller)
+def _skill_command_id(
+    caller: ContextCaller, operation: SkillOperation, command_name: CommandName
+) -> CommandId:
+    return derive_ingress_command_id(
+        IdempotencyKey(f"skill-agent:{caller.operation_id}:{operation.value}"),
+        command_name,
+    )
 
 
 def _caller_run(state: ContextState, caller: ContextCaller) -> RunRecord:

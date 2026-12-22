@@ -482,7 +482,6 @@ def _snapshot(
         )
     assert run.started_at is not None
     return render_agent_prompt(
-        run_started_at=run.started_at,
         context=context,
         run=run,
         step_index=step.seq,
@@ -659,7 +658,6 @@ async def test_recorded_prompt_snapshot_carries_complete_request_audit_evidence(
 
 def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
     stale = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             messages=(_visible("m0", "one"),),
             capabilities=(_tool_capability("shell.exec", "shell.exec(command: str)"),),
@@ -671,7 +669,6 @@ def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
         namespace=_namespace(),
     )
     current = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             messages=(_visible("m1", "two"),),
             data_plane=_data_plane(instructions="Revised instructions"),
@@ -700,7 +697,6 @@ def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
         capabilities=current.capabilities,
     )
     ordinary = render_agent_prompt(
-        run_started_at=OccurredAt(100),
         context=fresh_context,
         run=_run(description="Revised description"),
         step_index=StepSeq(1),
@@ -722,7 +718,6 @@ def test_execution_display_metadata_keeps_the_context_instructions_projection() 
         data_plane=_data_plane(instructions="Keep the Context instructions"),
     )
     first = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(description="Original display description"),
         step_index=StepSeq(0),
@@ -732,7 +727,6 @@ def test_execution_display_metadata_keeps_the_context_instructions_projection() 
         invocation=_CALLER_BOUNDARY,
     )
     changed = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(description="Revised display description"),
         step_index=StepSeq(0),
@@ -777,7 +771,6 @@ def test_first_request_carries_instructions_and_bound_handles() -> None:
         ),
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(
             messages=(_visible("bootstrap", "bootstrap mailbox"),),
             data_plane=_data_plane(instructions="Onboard the owner"),

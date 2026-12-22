@@ -544,7 +544,6 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                         hard_limit_bytes=1_000_000,
                         top_n=20,
                     ),
-                    run_started_at=started_at,
                 )
                 prior_turns += (
                     AgentGenerationTurn(

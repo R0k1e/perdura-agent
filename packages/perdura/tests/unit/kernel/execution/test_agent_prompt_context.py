@@ -152,7 +152,6 @@ def test_step_zero_merges_ordered_data_plane_and_exact_mailbox_into_one_user() -
     run = _run(description="Verify prompt planes.")
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=run,
         step_index=StepSeq(0),
@@ -346,7 +345,6 @@ def test_user_and_email_endpoint_messages_render_different_authority_in_one_step
     run = _run(description="Verify prompt planes.")
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=run,
         step_index=StepSeq(0),
@@ -465,7 +463,6 @@ def test_full_state_at_step_zero_becomes_the_anchor_for_changes_at_step_one() ->
         visible_messages=(_visible("mailbox-0", "start"),),
     )
     step_zero_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=step_zero_context,
         run=run,
         step_index=StepSeq(0),
@@ -499,7 +496,6 @@ def test_full_state_at_step_zero_becomes_the_anchor_for_changes_at_step_one() ->
         visible_messages=(_visible("mailbox-1", "continue"),),
     )
     step_one_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=step_one_context,
         run=run,
         step_index=StepSeq(1),

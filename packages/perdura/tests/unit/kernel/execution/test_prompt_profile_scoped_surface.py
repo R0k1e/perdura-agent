@@ -32,7 +32,6 @@ from perdura.kernel.execution.agent_prompt import render_agent_prompt
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     RuntimeComponentId,
     StepSeq,
 )
@@ -102,7 +101,6 @@ def test_profile_preparation_does_not_broaden_the_agent_tool_surface() -> None:
         replay_retained_calls=False,
     )
     first = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_profile_context(
             capabilities=(_tool_capability("shell.exec", "shell.exec(command: str)"),),
             note="first",
@@ -119,7 +117,6 @@ def test_profile_preparation_does_not_broaden_the_agent_tool_surface() -> None:
         ),
     )
     later = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_profile_context(
             capabilities=(_tool_capability("shell.exec", "shell.exec(command: str)"),),
             note="changed data plane",

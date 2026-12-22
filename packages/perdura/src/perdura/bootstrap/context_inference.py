@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -35,7 +36,8 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettlement,
-    ContextInferenceOrigin,
+    InferenceExecution,
+    InferencePhase,
 )
 from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -49,11 +51,9 @@ from perdura.kernel.execution.inference_prompt import (
     render_inference_prompt,
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.maintenance_round import (
-    is_idle_maintenance,
-)
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure, Result
@@ -175,13 +175,20 @@ class GatherInferenceFacts(Protocol):
     async def __call__(
         self,
         state: ContextState,
-        run: RunRecord,
+        inference: InferenceExecution,
         input_message_id: MessageId,
         *,
         anchor: MessageId | None,
         maintenance: bool,
         now: OccurredAt,
     ) -> InferenceFacts: ...
+
+    def skill_update(
+        self,
+        inference: InferenceExecution,
+        previous: tuple[ExecutionSkillPin, ...],
+        current: tuple[ExecutionSkillPin, ...],
+    ) -> str: ...
 
 
 # Characters per token when a request's size is judged before it is sent.
@@ -220,37 +227,24 @@ class ContextCodeInferenceExecutor:
     state_access: CodeRunStateAccess | None = None
 
     async def __call__(
-        self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        self, state: ContextState, execution: InferenceExecution
     ) -> None:
-        admission = state.code_runs.inference_admission(origin.operation_id)
-        if admission is None:
-            # Stores written before native admission facts can hold queued work.
-            # Their exact historical authority is recovered by the same Run.
-            model_id = run.effective_model_id
-            configuration = run.configuration
-            goal_revision = state.code_runs.goal_revision.value
-            communication_origin = state.original_invocation(run).communication_origin
-        else:
-            if admission.origin != origin:
-                raise ValueError("Inference dispatch requires its exact admitted input")
-            if admission.goal_revision != state.code_runs.goal_revision.value:
-                raise ValueError("Inference admission belongs to a superseded goal")
-            model_id = admission.model_id
-            configuration = state.inference_configuration(
-                admission.configuration_ref.sha256
-            )
-            goal_revision = admission.goal_revision
-            communication_origin = admission.communication_origin
-            # Shared prompt and policy readers still take the historical Run
-            # lifecycle record. Its configuration and authority come from the
-            # admission, never from an updated lifecycle projection.
-            run = run.model_copy(
-                update={
-                    "configuration": configuration,
-                    "request_flags": admission.request_flags,
-                    "permission_goal_epoch": admission.permission_goal_epoch,
-                }
-            )
+        admission = execution.admission
+        origin = admission.origin
+        current = state.code_runs.inference_admission(origin.operation_id)
+        if (
+            current is None
+            or current.origin != origin
+            or current.lifecycle is None
+            or current.lifecycle.phase is not InferencePhase.QUEUED
+        ):
+            raise ValueError("Inference dispatch requires its exact admitted input")
+        if admission.goal_revision != state.code_runs.goal_revision.value:
+            raise ValueError("Inference admission belongs to a superseded goal")
+        model_id = admission.model_id
+        configuration = execution.configuration
+        goal_revision = admission.goal_revision
+        communication_origin = admission.communication_origin
         if model_id is None:
             raise ValueError("Context inference has no selected model")
         configured = self.inference()
@@ -273,8 +267,9 @@ class ContextCodeInferenceExecutor:
             secret_values=self.secret_values,
             retry=configured.retry,
             state_access=self.state_access,
+            skill_update=partial(self.facts.skill_update, execution),
         )
-        maintenance = is_idle_maintenance(run.invocation)
+        maintenance = admission.maintenance
         continued = continued_inference(state, origin.input_message_id)
         if maintenance:
             anchor = None
@@ -306,10 +301,14 @@ class ContextCodeInferenceExecutor:
             else ()
         )
         now = self.clock()
+        initial = InferenceExecution(
+            admission.model_copy(update={"current_execution_skills": None}),
+            configuration,
+        )
         observed = state.code_runs.namespace_view
         rendered = render_inference_prompt(
             state,
-            run,
+            initial,
             origin,
             conversation_anchor=anchor,
             maintenance=maintenance,
@@ -319,7 +318,7 @@ class ContextCodeInferenceExecutor:
             changed_sources=await self.changed_sources(state) if maintenance else (),
             facts=await self.facts(
                 state,
-                run,
+                initial,
                 # A continued inference still works on the input it began with.
                 origin.input_message_id
                 if continued is None
@@ -336,7 +335,7 @@ class ContextCodeInferenceExecutor:
                 handle_classes=registry.handle_classes,
                 messages=self.reader,
                 observed_at=now,
-                holding_run_id=run.invocation.run_id,
+                holding_run_id=origin.run_id,
             ),
         )
         if rendered.omitted and state.context_sections.wants_budget_request():
@@ -370,13 +369,14 @@ class ContextCodeInferenceExecutor:
             budget_chars=_budget_chars(configured, model_id),
             progress_limit=self.execution.max_code_runs_without_progress,
             continues=continued is not None,
+            skill_pins=admission.execution_skills,
             progress_limited=continued is not None
             and continuation_progress_limited(
                 state,
                 continued,
                 progress_limit=self.execution.max_steps_without_progress,
             ),
-            progress_reminder=run.configuration.settings.progress_reminder,
+            progress_reminder=configuration.settings.progress_reminder,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

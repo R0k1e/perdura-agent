@@ -7,12 +7,14 @@ not a queue, and a CodeRun never waits for another one to finish.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, NewType
+from typing import TYPE_CHECKING, Annotated, NewType, Self
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
+from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
@@ -32,7 +34,10 @@ from perdura.kernel.execution.captured_file_operations import CapturedFileOperat
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
+from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
@@ -47,6 +52,7 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+from perdura.primitive.identity_span import IdentitySpan
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import (
     AliasChoices,
@@ -56,6 +62,9 @@ from pydantic import (
     JsonValue,
     model_validator,
 )
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.resolution import ResolvedContext
 
 CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
@@ -110,6 +119,40 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
+class InferencePhase(StrEnum):
+    QUEUED = "queued"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+
+
+class InferenceLifecycle(BaseModel):
+    """Current-state projection of an admission and its exact terminal fact."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase: InferencePhase = InferencePhase.QUEUED
+    terminal_message_id: MessageId | None = None
+    settled_at: OccurredAt | None = None
+    failure: RunFailure | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _terminal_has_evidence(self) -> InferenceLifecycle:
+        queued = self.phase is InferencePhase.QUEUED
+        if queued != (self.terminal_message_id is None and self.settled_at is None):
+            raise ValueError(
+                "Inference lifecycle requires the exact terminal Message and time"
+            )
+        if not queued and (self.terminal_message_id is None or self.settled_at is None):
+            raise ValueError("Terminal Inference requires its committed evidence")
+        if (self.phase is InferencePhase.FAILED) != (self.failure is not None):
+            raise ValueError("Only a failed Inference carries a failure")
+        return self
+
+
 class InferenceAdmission(BaseModel):
     """The immutable authority of an Inference, recorded before model dispatch."""
 
@@ -125,13 +168,52 @@ class InferenceAdmission(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     request_message_id: MessageId
+    continued_from: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    additional_input_ids: tuple[MessageId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     communication_origin: RunCommunicationOrigin | None = None
     model_id: str | None = None
     configuration_ref: RunConfigurationRef
     request_flags: RequestFlags
+    interaction_mode: RunInteractionMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     permission_goal_epoch: int = Field(ge=0)
     goal_revision: int = Field(ge=0)
     responsible_endpoint_id: EndpointId
+    maintenance: bool = Field(default=False, exclude_if=lambda value: not value)
+    execution_skills: tuple[ExecutionSkillPin, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    # Only the materialized projection has a lifecycle. Raw admission facts
+    # stay immutable; the terminal Message advances this field.
+    lifecycle: InferenceLifecycle | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Skill changes are derived from exact committed facts, not a mutation
+    # of the initial pins in the admission. Empty means they were removed.
+    current_execution_skills: tuple[ExecutionSkillPin, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def effective_skills(self) -> tuple[ExecutionSkillPin, ...]:
+        return (
+            self.execution_skills
+            if self.current_execution_skills is None
+            else self.current_execution_skills
+        )
+
+
+@dataclass(frozen=True)
+class InferenceExecution:
+    """The admitted request and its resolved content while the Host dispatches it."""
+
+    admission: InferenceAdmission
+    configuration: ResolvedContext
 
 
 class InferenceContextFull(BaseModel):
@@ -392,6 +474,9 @@ class CodeRunSettlement(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim: CodeRunClaim
+    inference_skill_pins: tuple[ExecutionSkillPin, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     outcome: CodeRunOutcome
     detail: str = ""
     result: PythonValueRef | HandleResultRef | None = None
@@ -657,6 +742,136 @@ class CodeRunState(BaseModel):
             self, lambda: {item.origin.run_id: item for item in self.admissions}
         ).get(run_id)
 
+    def _build_active_inference_index(self) -> tuple[InferenceAdmission, ...]:
+        active = tuple(
+            item
+            for item in self.admissions
+            if item.lifecycle is not None
+            and item.lifecycle.phase is InferencePhase.QUEUED
+        )
+        if len(active) > 1:
+            raise ValueError("A Context owns at most one active Inference")
+        return active
+
+    @model_validator(mode="after")
+    def _require_unique_active_inference(self) -> Self:
+        self.active_inference()
+        return self
+
+    @classmethod
+    def admit_change(
+        cls,
+        *,
+        previous: BaseModel,
+        candidate: BaseModel,
+        fields: Mapping[str, object],
+        spans: Mapping[str, IdentitySpan],
+    ) -> CodeRunState | None:
+        """Carry active ownership through the Actor's validated changed span."""
+        if not isinstance(previous, cls):
+            return None
+        admitted = cls.model_construct(set(fields), **fields)
+        prior = previous.active_inference()
+        span = spans.get("admissions")
+        active = () if prior is None else (prior,)
+        if span is None:
+            if admitted.admissions is not previous.admissions:
+                return None
+        else:
+            leaving = previous.admissions[span.start : span.previous_stop]
+            arriving = admitted.admissions[span.start : span.resulting_stop]
+            retained = tuple(
+                item
+                for item in active
+                if all(item is not removed for removed in leaving)
+            )
+            introduced = tuple(
+                item
+                for item in arriving
+                if item.lifecycle is not None
+                and item.lifecycle.phase is InferencePhase.QUEUED
+            )
+            active = (*retained, *introduced)
+            if len(active) > 1:
+                # The whole validator supplies the same structured refusal.
+                return None
+        return admitted._remember_active(active)
+
+    def active_inference(self) -> InferenceAdmission | None:
+        active = _ACTIVE_INFERENCE.of(self, self._build_active_inference_index)
+        return active[0] if active else None
+
+    def model_copy(
+        self, *, update: Mapping[str, object] | None = None, deep: bool = False
+    ) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        if not deep and copied.admissions is self.admissions:
+            held = _ACTIVE_INFERENCE.held(self)
+            if held is not None:
+                copied._remember_active(held)
+        return copied
+
+    def _remember_active(self, active: tuple[InferenceAdmission, ...]) -> Self:
+        remember_carried(
+            _ACTIVE_INFERENCE,
+            self,
+            active,
+            rebuilt=self._build_active_inference_index,
+            name="native Inference lifecycle",
+        )
+        return self
+
+    def with_inference_admission(self, admission: InferenceAdmission) -> CodeRunState:
+        active = self.active_inference()
+        if (
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+        ):
+            if active is not None:
+                raise ValueError("A Context already has an active Inference")
+            active = admission
+        return self.model_copy(
+            update={"admissions": (*self.admissions, admission)}
+        )._remember_active(() if active is None else (active,))
+
+    def with_inference_lifecycle(
+        self, inference_id: OperationId, lifecycle: InferenceLifecycle
+    ) -> CodeRunState:
+        current = self.active_inference()
+        if current is None or current.origin.operation_id != inference_id:
+            raise ValueError("Inference settlement requires its active admission")
+        replacement = current.model_copy(update={"lifecycle": lifecycle})
+        copied = self.model_copy(
+            update={
+                "admissions": tuple(
+                    replacement if item is current else item for item in self.admissions
+                )
+            }
+        )
+        return copied._remember_active(
+            (replacement,) if lifecycle.phase is InferencePhase.QUEUED else ()
+        )
+
+    def with_inference_skills(
+        self, inference_id: OperationId, pins: tuple[ExecutionSkillPin, ...]
+    ) -> CodeRunState:
+        if (
+            not self.admissions
+            or self.admissions[-1].origin.operation_id != inference_id
+        ):
+            raise ValueError(
+                "Skill mutation requires the latest exact Inference admission"
+            )
+        current = self.admissions[-1]
+        replacement = current.model_copy(update={"current_execution_skills": pins})
+        active = self.active_inference()
+        copied = self.model_copy(
+            update={"admissions": (*self.admissions[:-1], replacement)}
+        )
+        return copied._remember_active(
+            () if active is None else (replacement if active is current else active,)
+        )
+
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(
             (item for item in self.pending if item.code_run_id == code_run_id), None
@@ -754,6 +969,9 @@ _TURNS: DerivedIndex[CodeRunState, dict[MessageId, InferenceTurnRecord]] = (
     DerivedIndex()
 )
 _RUN_TURNS: DerivedIndex[CodeRunState, dict[RunId, tuple[InferenceTurnRecord, ...]]] = (
+    DerivedIndex()
+)
+_ACTIVE_INFERENCE: DerivedIndex[CodeRunState, tuple[InferenceAdmission, ...]] = (
     DerivedIndex()
 )
 _ADMISSIONS: DerivedIndex[CodeRunState, dict[OperationId, InferenceAdmission]] = (

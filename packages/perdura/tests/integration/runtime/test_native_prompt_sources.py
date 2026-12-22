@@ -39,9 +39,8 @@ from perdura.infra.persistence.context.layout import (
     context_workspace_root,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from PIL import Image
@@ -99,7 +98,12 @@ async def _run_code(host: LaneHost, context: str, text: str) -> ContextState:
         server,
         context_id=context,
         predicate=lambda state: len(state.code_runs.settled) > before
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        and bool(state.code_runs.admissions)
+        and all(
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is not InferencePhase.QUEUED
+            for admission in state.code_runs.admissions
+        ),
         what=f"the code answering {text!r}",
     )
 
@@ -601,7 +605,12 @@ async def test_an_attached_image_reaches_a_model_that_reads_images(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda current: bool(current.code_runs.settled)
-                and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                and bool(current.code_runs.admissions)
+                and all(
+                    admission.lifecycle is not None
+                    and admission.lifecycle.phase is not InferencePhase.QUEUED
+                    for admission in current.code_runs.admissions
+                ),
                 what="the code that opened the attachments",
             )
             opened = _value(state)

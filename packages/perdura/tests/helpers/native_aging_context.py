@@ -21,13 +21,12 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
-    ContextInferenceOrigin,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.primitive.identities import CommandId, ContextId, RunId
+from perdura.primitive.identities import CommandId, ContextId, OperationId
 
 from helpers.aging_context import CONTEXT_ID, SOURCE, AgingContext
 
@@ -48,16 +47,13 @@ async def native_code_wake(
     label: str,
     *,
     settings: ExecutionSettings | None = None,
-) -> RunId:
+) -> OperationId:
     """Admit a timer's inference, run one code tool and end its inference."""
     fired, _ = await context.fire(label)
-    run_id, _ = await context.admit(label, fired, settings=settings)
-    run = context.state.run(run_id)
-    origin = ContextInferenceOrigin(
-        run_id=run_id,
-        operation_id=run.invocation.operation_id,
-        input_message_id=fired,
-    )
+    inference_id, _ = await context.admit(label, fired, settings=settings)
+    admission = context.state.code_runs.inference_admission(inference_id)
+    assert admission is not None
+    origin = admission.origin
     writer = _Writer(context)
     goal_revision = context.state.code_runs.goal_revision.value
     requested_at = context.tick()
@@ -138,4 +134,4 @@ async def native_code_wake(
         admission_deadline=create_local_deadline(60),
         turn=1,
     )
-    return run_id
+    return inference_id

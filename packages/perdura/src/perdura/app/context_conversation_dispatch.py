@@ -72,7 +72,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
-from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -86,8 +86,8 @@ from perdura.kernel.context.conversation_projection import (
     is_completed_blocking_approval_reply,
 )
 from perdura.kernel.context.definitions import (
-    ADMIT_CONVERSATION_RUN,
-    ADMIT_RUN,
+    ADMIT_CONVERSATION_INFERENCE,
+    ADMIT_INFERENCE,
     ASSIGN_CONVERSATION_INPUT,
 )
 from perdura.kernel.context.execution_input import (
@@ -152,6 +152,17 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     WorkItemId,
 )
+
+
+def _controlled_phase(state: ContextState) -> str | None:
+    identity = state.record.control_execution_id
+    if identity is None:
+        return None
+    admission = state.code_runs.admission_for_legacy_run(identity)
+    if admission is not None and admission.lifecycle is not None:
+        return admission.lifecycle.phase.value
+    position = state.run_position(identity)
+    return None if position is None else state.runs[position].phase.value
 
 
 def _needs_history(
@@ -281,8 +292,12 @@ class ContextConversationDispatcher:
                 await self._configurations.require_context_access_held(context_id)
             except ContextAccessDenied:
                 return
+            if state.code_runs.active_inference() is not None:
+                return
             if not any(
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
+                is None
                 for run in state.runs
             ):
                 readiness: WakeReadinessEvidence | None = None
@@ -304,6 +319,10 @@ class ContextConversationDispatcher:
                     if item.channel_id is not None
                 }
                 triggered = {run.invocation.wake_message_id for run in state.runs}
+                triggered.update(
+                    admission.request_message_id
+                    for admission in state.code_runs.admissions
+                )
                 waiting = _waits_for_maintenance(state)
                 eligible = {
                     item.message_id: item
@@ -321,6 +340,7 @@ class ContextConversationDispatcher:
                 opening = (
                     (state.record.creation_message_id or state.record.opened_message_id)
                     if not state.runs
+                    and not state.code_runs.admissions
                     and (
                         state.record.creation_message_id is not None
                         or (
@@ -335,18 +355,15 @@ class ContextConversationDispatcher:
                     if state.record.control_action is ContextControlAction.RESUME
                     and state.record.control_message_id not in triggered
                     and state.record.control_execution_id is not None
-                    and state.run(state.record.control_execution_id).phase
-                    is RunPhase.PAUSED
+                    and _controlled_phase(state) == InferencePhase.PAUSED.value
                     else None
                 )
                 retry = (
                     state.record.control_message_id
                     if state.record.control_action is ContextControlAction.RETRY
                     and state.record.control_message_id not in triggered
-                    and state.runs
-                    and state.runs[-1].invocation.run_id
-                    == state.record.control_execution_id
-                    and state.runs[-1].phase is RunPhase.FAILED
+                    and state.record.control_execution_id is not None
+                    and _controlled_phase(state) == InferencePhase.FAILED.value
                     else None
                 )
                 pending_conversation = any(
@@ -382,7 +399,11 @@ class ContextConversationDispatcher:
                     await self._admit_wake(
                         state, retry, state.record.control_occurred_at
                     )
-                elif state.runs and awaits_system_recovery(state.runs[-1]):
+                elif (
+                    state.runs
+                    and not state.code_runs.admissions
+                    and awaits_system_recovery(state.runs[-1])
+                ):
                     # First of all inputs: the replacement answers what its Run
                     # was started for, and reads what arrived since beside it.
                     failed = state.runs[-1]
@@ -437,6 +458,8 @@ class ContextConversationDispatcher:
                         context_id, reminder, deadline=self._deadline()
                     )
                 state = await self._contexts.current(context_id)
+            if state.code_runs.active_inference() is not None:
+                return
             for pending in state.conversation_inputs:
                 if pending.channel_id is None or not pending.unowned:
                     continue
@@ -564,7 +587,7 @@ class ContextConversationDispatcher:
                         ),
                     )
                     command_id = derive_downstream_command_id(
-                        actual.message_id, ADMIT_CONVERSATION_RUN
+                        actual.message_id, ADMIT_CONVERSATION_INFERENCE
                     )
                     if previous_runs:
                         command_id = CommandId(
@@ -576,7 +599,7 @@ class ContextConversationDispatcher:
                         )
                     command = Command(
                         command_id=command_id,
-                        name=ADMIT_CONVERSATION_RUN,
+                        name=ADMIT_CONVERSATION_INFERENCE,
                         data=AdmitConversationRun(
                             invocation=invocation,
                             configuration=configuration,
@@ -590,6 +613,8 @@ class ContextConversationDispatcher:
                 await self._commands.submit_held(
                     context_id, command, deadline=self._deadline()
                 )
+                if command.name == ADMIT_CONVERSATION_INFERENCE:
+                    return
 
     async def send_from_code_operation(
         self,
@@ -1183,11 +1208,14 @@ class ContextConversationDispatcher:
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
-                or not state.runs
+                or not (state.runs or state.code_runs.admissions)
+                or state.code_runs.active_inference() is not None
                 or (state.code_runs.pending and not _waits_for_maintenance(state))
                 or steps_ended(state)
                 or any(
                     run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                    and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
+                    is None
                     for run in state.runs
                 )
             ):
@@ -1206,26 +1234,45 @@ class ContextConversationDispatcher:
         if urgent:
             wake = urgent[-1].request_id
         else:
-            last = state.runs[-1]
-            if (
-                last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
-                or is_idle_maintenance(last.invocation)
-                or awaits_system_recovery(last)
-                or last.settled_at is None
-                or last.transition_message_id is None
-                or not (sections.tail or sections.head.requests)
-            ):
+            if state.code_runs.admissions:
+                last_admission = state.code_runs.admissions[-1]
+                lifecycle = last_admission.lifecycle
+                if (
+                    lifecycle is None
+                    or lifecycle.phase
+                    in {
+                        InferencePhase.QUEUED,
+                        InferencePhase.CANCELLED,
+                        InferencePhase.PAUSED,
+                    }
+                    or last_admission.maintenance
+                    or lifecycle.settled_at is None
+                    or lifecycle.terminal_message_id is None
+                ):
+                    return None
+                settled_at = lifecycle.settled_at
+                wake = lifecycle.terminal_message_id
+            else:
+                last = state.runs[-1]
+                if (
+                    last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
+                    or is_idle_maintenance(last.invocation)
+                    or awaits_system_recovery(last)
+                    or last.settled_at is None
+                    or last.transition_message_id is None
+                ):
+                    return None
+                settled_at = last.settled_at
+                wake = last.transition_message_id
+            if not (sections.tail or sections.head.requests):
                 return None
-            due_at = OccurredAt(
-                last.settled_at + self._execution.maintenance_idle_seconds
-            )
+            due_at = OccurredAt(settled_at + self._execution.maintenance_idle_seconds)
             if now < due_at:
                 return due_at
-            wake = last.transition_message_id
-        if any(
-            run.invocation.run_id == idle_maintenance_run_id(context_id, wake)
-            for run in state.runs
-        ):
+        identity = idle_maintenance_run_id(context_id, wake)
+        if state.code_runs.inference_admission(
+            OperationId(str(identity))
+        ) is not None or any(run.invocation.run_id == identity for run in state.runs):
             return None
         try:
             await self._configurations.require_context_access_held(context_id)
@@ -1279,7 +1326,7 @@ class ContextConversationDispatcher:
             state.record.context_id,
             Command(
                 command_id=command_id,
-                name=ADMIT_RUN,
+                name=ADMIT_INFERENCE,
                 data=AdmitRun(
                     invocation=invocation,
                     lineage=lineage,

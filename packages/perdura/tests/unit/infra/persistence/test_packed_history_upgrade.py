@@ -4,18 +4,22 @@ A store written as revision 2 wrote every current Step with its execution
 record and every payload as text. The registered step rewrites that store in
 place: the immutable log and every record payload stay byte-identical once
 unpacked, settled current Steps lose their execution, and the file holds no
-free pages. A restart reads back the state the running Context derives.
+free pages. The Step records come from a store the Step runtime wrote
+(`fixtures/persisted/context_step_history_1`). A running native Context
+writes packed payloads, and a restart reads back the state it derived.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from helpers.aging_context import (
+    aging_definitions,
     open_aging_context,
     recover_aging_context,
 )
@@ -44,6 +48,15 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _CURRENT_STEP = ActorStatePartition.CONTEXT_CURRENT_STEP.value
+# Two decided wakes whose current Steps kept their execution, as revision 2 did.
+_HELD_STEPS = (
+    Path(__file__).parents[3]
+    / "fixtures"
+    / "persisted"
+    / "context_step_history_1"
+    / "held_steps"
+    / "domain.db"
+)
 
 
 def _records(database: Path) -> dict[tuple[str, str], tuple[str, str]]:
@@ -112,18 +125,10 @@ def test_only_a_settled_operation_outside_an_executing_run_leaves_current_state(
 
 
 async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    # Revision 2 kept every current Step whole.
-    monkeypatch.setattr(
-        "perdura.kernel.context.state.step_is_executing", lambda *_: True
-    )
-    async with open_aging_context(tmp_path) as context:
-        await context.read_wake("first", decided=True)
-        await context.read_wake("second", decided=True)
-        assert context.state.grounded_write_versions == ()
-    monkeypatch.undo()
     database = tmp_path / "domain.db"
+    shutil.copyfile(_HELD_STEPS, database)
     _as_revision_two(database)
     before = _records(database)
     log = _log(database)
@@ -156,7 +161,7 @@ async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
         ).fetchone()[0]
     assert packed > 0
 
-    recovered = await recover_aging_context(tmp_path, context.definitions)
+    recovered = await recover_aging_context(tmp_path, aging_definitions())
     assert [step.execution for step in recovered.current_steps] == [None, None]
     assert len(recovered.steps) == 2
     assert all(step.execution is not None for step in recovered.steps)
@@ -167,12 +172,14 @@ async def test_a_running_store_writes_packed_payloads_and_reads_them_back(
 ) -> None:
     async with open_aging_context(tmp_path) as context:
         await context.read_wake("first", decided=True)
+        await context.read_wake("second", decided=True)
         live = context.state
+    assert len(live.code_runs.admissions) == 2
     with sqlite3.connect(tmp_path / "domain.db") as connection:
         packed = connection.execute(
             "SELECT count(*) FROM actor_state_record WHERE typeof(payload_json) = 'blob'"
         ).fetchone()[0]
     assert packed > 0
     recovered = await recover_aging_context(tmp_path, context.definitions)
-    assert recovered.steps == live.steps
-    assert recovered.current_steps == live.current_steps
+    assert recovered.code_runs == live.code_runs
+    assert recovered.inbox == live.inbox

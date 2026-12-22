@@ -133,8 +133,10 @@ def posted_flags(
         record = state.code_runs.record(CodeRunId(posted.code_run_id))
         if record is not None and record.limit is not None:
             return record.limit.flags
-    author = posting_request(state, posted)
-    return None if author is None else _run_flags(state, author)
+    source = next(iter(_author_sources(state, posted.message_id)), None)
+    if source is None or isinstance(source, RequestFlags):
+        return source
+    return _run_flags(state, source)
 
 
 def posting_request(
@@ -150,9 +152,11 @@ def _sources(
 ) -> _Sources:
     if recovery_of is not None:
         return (recovery_of,)
-    if (not state.runs and state.record.layer is not AgentRole.CHILD) or (
-        input_message_id is not None and state.is_opening_input(input_message_id)
-    ):
+    if (
+        not state.runs
+        and not state.code_runs.admissions
+        and state.record.layer is not AgentRole.CHILD
+    ) or (input_message_id is not None and state.is_opening_input(input_message_id)):
         return (_opening_flags(state),)
     if input_message_id is None:
         return (_OWN,)
@@ -165,6 +169,7 @@ def _unnamed_sources(state: ContextState) -> _Sources:
     Its work may be any that has not ended, or the latest.
     """
 
+    active = state.code_runs.active_inference()
     return (
         _OWN,
         *dict.fromkeys(
@@ -172,6 +177,8 @@ def _unnamed_sources(state: ContextState) -> _Sources:
             for run_id in (
                 *(run.invocation.run_id for run in state.runs[-1:]),
                 *(run.invocation.run_id for run in state.open_runs()),
+                *(item.origin.run_id for item in state.code_runs.admissions[-1:]),
+                *(() if active is None else (active.origin.run_id,)),
                 *(
                     source
                     for claim in state.code_runs.running
@@ -201,20 +208,31 @@ def _opening_flags(state: ContextState) -> RequestFlags:
     return RequestFlags(sandbox=settings.sandbox, approval=settings.approval)
 
 
-def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
+def _run_epoch(state: ContextState, run_id: RunId) -> int:
     admission = state.code_runs.admission_for_legacy_run(run_id)
-    epoch = (
+    return (
         state.run(run_id).permission_goal_epoch
         if admission is None
         else admission.permission_goal_epoch
     )
-    if epoch != state.record.permission_goal_epoch:
+
+
+def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
+    if _run_epoch(state, run_id) != state.record.permission_goal_epoch:
         return _OWN
     return admitted_request_flags(state, run_id)
 
 
 def _known(state: ContextState, run_id: RunId | None) -> tuple[RunId, ...]:
-    return () if run_id is None or state.run_position(run_id) is None else (run_id,)
+    return (
+        ()
+        if run_id is None
+        or (
+            state.run_position(run_id) is None
+            and state.code_runs.admission_for_legacy_run(run_id) is None
+        )
+        else (run_id,)
+    )
 
 
 def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
@@ -227,6 +245,17 @@ def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
         return _message(state, posted)
     if input_id == state.record.control_message_id:
         return _known(state, state.record.control_execution_id)
+    ended_inference = next(
+        (
+            admission
+            for admission in reversed(state.code_runs.admissions)
+            if admission.lifecycle is not None
+            and admission.lifecycle.terminal_message_id == input_id
+        ),
+        None,
+    )
+    if ended_inference is not None:
+        return (ended_inference.origin.run_id,)
     ended = next(
         (run for run in reversed(state.runs) if run.transition_message_id == input_id),
         None,
@@ -241,10 +270,10 @@ def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
 
 
 def _message(state: ContextState, posted: PostedCommunicationMessage) -> _Sources:
-    asked = None if posted.reply_to is None else _author(state, posted.reply_to)
+    asked = () if posted.reply_to is None else _author_sources(state, posted.reply_to)
     if isinstance(posted.content, InteractionResponseContent):
         # An answer to a card goes on with the work that asked.
-        return _known(state, asked)
+        return asked
     sender = state.communication.endpoint(posted.sender_endpoint_id).endpoint.descriptor
     if not isinstance(sender, ContextEndpointDescriptor):
         return (posted.request_flags or _OWN,)
@@ -259,7 +288,7 @@ def _message(state: ContextState, posted: PostedCommunicationMessage) -> _Source
         return (_OWN, stated or _OWN)
     # Another Agent goes on with the work that asked it, within the flags of
     # the work it sent this from.
-    request = _known(state, asked)
+    request = asked
     if stated is None:
         return request
     if stated.stated:
@@ -318,52 +347,56 @@ def _work(state: ContextState, work_item_id: WorkItemId) -> _Sources:
 
 
 def _author(state: ContextState, message_id: MessageId) -> RunId | None:
-    """The Run whose work posted one message, here or into an Agent below."""
+    """The historical request identity, when the author has one."""
+
+    return next(iter(_runs(_author_sources(state, message_id))), None)
+
+
+def _author_sources(state: ContextState, message_id: MessageId) -> _Sources:
+    """The request authority of one of this Agent's messages."""
 
     posted = message_by_id(state.communication, message_id)
     if posted is not None:
         if posted.sender_endpoint_id != context_endpoint_id(state.record.context_id):
-            return None
+            return ()
         if posted.code_run_id is not None:
-            return next(iter(_runs(_code(state, CodeRunId(posted.code_run_id)))), None)
+            return _code(state, CodeRunId(posted.code_run_id))
         if isinstance(posted.content, InteractionRequestContent):
-            return posted.content.run_id
-        return None if posted.origin is None else posted.origin.run_id
+            return _known(state, posted.content.run_id)
+        return _known(state, None if posted.origin is None else posted.origin.run_id)
     delegation = next(
         (item for item in state.delegations if item.request_message_id == message_id),
         None,
     )
     if delegation is not None:
-        return next(iter(_runs(_code(state, delegation.code_run_id))), None)
+        return _code(state, delegation.code_run_id)
     # The receiver alone keeps a message sent to an Agent below; the call that
     # sent it names it in its result.
     return next(
         (
-            source
+            sources
             for operation in reversed(state.operations.operations)
             if operation.result is not None
             and isinstance(value := operation.result.value, dict)
             and value.get("message_id") == str(message_id)
-            for source in _runs(_call(state, operation))
+            and (sources := _call(state, operation))
         ),
-        None,
+        (),
     )
 
 
 def _posted_here(state: ContextState, message_id: MessageId) -> _Sources:
-    author = _author(state, message_id)
+    sources = _author_sources(state, message_id)
     posted = message_by_id(state.communication, message_id)
     if posted is not None and posted.code_run_id is not None:
         record = state.code_runs.record(CodeRunId(posted.code_run_id))
         if record is not None and record.limit is not None:
+            author = next(iter(_runs(sources)), None)
             if author is None:
-                return (_OWN, record.limit.flags)
-            if (
-                state.run(author).permission_goal_epoch
-                == state.record.permission_goal_epoch
-            ):
-                return (author, record.limit.flags)
-    return _known(state, author)
+                return (*(sources or (_OWN,)), record.limit.flags)
+            if _run_epoch(state, author) == state.record.permission_goal_epoch:
+                return (*sources, record.limit.flags)
+    return sources
 
 
 def _handle(state: ContextState, frame: RunInboxFrame) -> _Sources:

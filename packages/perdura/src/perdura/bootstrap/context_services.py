@@ -250,11 +250,9 @@ async def compose_context_owners(
         ),
         execution_config=bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
-        skill_is_effective=lambda run, plugin, name: any(
+        skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
-            for item in plugins.effective_skills(
-                runtime, configuration=run.configuration
-            )
+            for item in plugins.effective_skills(runtime, configuration=configuration)
         ),
     )
     contexts = ContextSupervisor(
@@ -285,6 +283,7 @@ async def compose_context_owners(
         security=runtime.host_security,
         security_stamp=lambda: runtime.state.settings,
         read_run=contexts.read_run,
+        read_inference_configuration=contexts.read_inference_configuration,
         settled_run=lambda run: settled_run_configuration(
             run, registry=registry, catalog=runtime.state.plugins
         ),
@@ -549,6 +548,7 @@ def compose_context_execution_services(
             ),
             inference_diagnostic=inference_diagnostic,
             read_run=contexts.read_run,
+            read_inference_configuration=contexts.read_inference_configuration,
         ),
         runtime=context_access,
         provisioning=provisioner,

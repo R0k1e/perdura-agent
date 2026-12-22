@@ -20,18 +20,15 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from httpx import ASGITransport
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationPhase, StepOperationOrigin
 from perdura.api.http.deps import (
     SERVER_STATE_KEY,
     HostServerState,
 )
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.control import CONTEXT_CONTROLLED
-from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
-    RunId,
 )
 from perdura.sdk import (
     Client,
@@ -75,21 +72,6 @@ class _HoldingFirstInference(QueuedInferenceServer):
     def __exit__(self, *exc: object) -> None:
         self.release_first_request.set()
         super().__exit__(*exc)
-
-
-async def _wait_for_host_run_phase(
-    runtime, context_id: ContextId, run_id: RunId, phase: RunPhase
-):
-    subscription = runtime.subscribe(context_id)
-    try:
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while True:
-                state = await runtime.snapshot(context_id)
-                if state.run(run_id).phase is phase:
-                    return state
-                await subscription.receive()
-    finally:
-        await subscription.aclose()
 
 
 def _host_server_state(app: FastAPI) -> HostServerState:
@@ -157,8 +139,11 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
 ) -> None:
     store_root = tmp_path / "instance"
     responses = (
-        execute_python_turn("Continue after this Step.", "completed_first_step = True"),
-        execute_python_turn("Finish the Run.", "return 'done'"),
+        execute_python_turn(
+            "This cancelled response must not execute.", "discarded = True"
+        ),
+        execute_python_turn("Finish the resumed request.", "'done'"),
+        "Finished.",
     )
     inference = _HoldingFirstInference(responses)
     with inference:
@@ -174,7 +159,7 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            instructions="Pause after the active Step settles, then resume.",
+                            instructions="Pause the held inference, then resume its original input.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model", mcp_servers=()
                             ),
@@ -192,19 +177,12 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 )
                 assert request_started, "The first Host inference request did not start"
                 running = await runtime.snapshot(context_id)
-                run_id = running.runs[0].invocation.run_id
-                active_step = running.active_step(run_id)
-                assert active_step is not None
-                active_inference = tuple(
-                    operation
-                    for operation in running.operations.operations
-                    if operation.phase is OperationPhase.EXECUTING
-                    and isinstance(operation.origin, StepOperationOrigin)
-                    and operation.origin.step_id == active_step.step_id
-                )
-                assert active_inference, (
-                    "The held inference was not an active Operation"
-                )
+                admission = running.code_runs.active_inference()
+                assert admission is not None
+                assert admission.lifecycle is not None
+                assert admission.lifecycle.phase is InferencePhase.QUEUED
+                assert not running.runs
+                assert not running.code_runs.records
 
                 paused_request = await client.contexts.pause(
                     public_context_id,
@@ -218,27 +196,16 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                     paused_request.unwrap().control_revision
                     == running.record.control_revision + 1
                 )
-                pausing = await _wait_for_host_run_phase(
-                    runtime, context_id, run_id, RunPhase.PAUSING
+                paused = await runtime.snapshot(context_id)
+                paused_admission = paused.code_runs.inference_admission(
+                    admission.origin.operation_id
                 )
-                assert pausing.run(run_id).phase is RunPhase.PAUSING
-                assert pausing.active_step(run_id) == active_step
-                assert any(
-                    operation.phase is OperationPhase.EXECUTING
-                    and operation.origin == active_inference[0].origin
-                    for operation in pausing.operations.operations
-                )
-
+                assert paused_admission is not None
+                assert paused_admission.lifecycle is not None
+                assert paused_admission.lifecycle.phase is InferencePhase.PAUSED
+                assert paused.code_runs.active_inference() is None
+                assert not paused.code_runs.records
                 inference.release_first_request.set()
-                paused = await _wait_for_host_run_phase(
-                    runtime, context_id, run_id, RunPhase.PAUSED
-                )
-                paused_run = paused.run(run_id)
-                assert paused_run.attempt == running.run(run_id).attempt
-                assert paused.active_step(run_id) is None
-                opening_briefs_before_resume = await runtime.read_by_name(
-                    context_id, RUN_OPENING_BRIEF, after=LogPosition(0), limit=100
-                )
 
                 resumed = await client.contexts.resume(
                     public_context_id,
@@ -255,24 +222,23 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 settled = await wait_for_context_state(
                     _host_server_state(app),
                     context_id=context_id,
-                    predicate=lambda current: run_outcome(current).status
-                    is not RunOutcomeStatus.PENDING,
-                    what="the resumed Run's outcome",
+                    predicate=lambda current: len(current.code_runs.admissions) == 2
+                    and current.code_runs.active_inference() is None
+                    and run_outcome(current).status is not RunOutcomeStatus.PENDING,
+                    what="the resumed Inference's outcome",
                 )
-                assert settled.run(run_id) == paused_run
-                final_run = settled.runs[-1]
-                assert final_run.invocation.run_id != paused_run.invocation.run_id
-                assert final_run.attempt == 1
-                assert len(settled.steps) == 2
-                opening_briefs_after_resume = await runtime.read_by_name(
-                    context_id, RUN_OPENING_BRIEF, after=LogPosition(0), limit=100
-                )
-                assert {row[2].data.run_id for row in opening_briefs_after_resume} == {
-                    row[2].data.run_id for row in opening_briefs_before_resume
-                }
+                assert settled.code_runs.admissions[0] == paused_admission
+                final = settled.code_runs.admissions[-1]
+                assert final.origin.operation_id != admission.origin.operation_id
+                assert final.continued_from == admission.origin.operation_id
                 assert (
-                    opening_briefs_after_resume[: len(opening_briefs_before_resume)]
-                    == opening_briefs_before_resume
+                    final.origin.input_message_id == admission.origin.input_message_id
                 )
-                assert inference.request_count == 2
+                assert final.request_message_id == settled.record.control_message_id
+                assert final.lifecycle is not None
+                assert final.lifecycle.phase is InferencePhase.SUCCEEDED
+                assert not settled.runs
+                assert not settled.steps
+                assert len(settled.code_runs.records) == 1
+                assert inference.request_count == 3
                 assert run_outcome(settled).status is RunOutcomeStatus.RETURNED

@@ -81,6 +81,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.infra.update_surface import resolve_product_version
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -784,7 +785,9 @@ def _context_evidence(
             store_root=store_root,
             context_id=context_id,
             run_id=run_id,
-            attempt=state.run(RunId(run_id)).attempt,
+            attempt=None
+            if state.run_position(RunId(run_id)) is None
+            else state.run(RunId(run_id)).attempt,
         )
         boot_state: object = {"exists": False}
         for payload in sandbox.files:
@@ -1115,7 +1118,9 @@ def build_diagnostic_bundle(
         if addressed.context_id is not None:
             readable_by_id[addressed.context_id] = True
         selected_context_id = str(state.record.context_id)
-        candidate_run_ids = tuple(str(run.invocation.run_id) for run in state.runs)
+        candidate_run_ids = tuple(
+            str(run.run_id) for run in inference_read_facts(state)
+        )
         if selected_scope is DiagnosisScope.RUN:
             if run_id is None:
                 raise RuntimeError("Run scope lost run_id")

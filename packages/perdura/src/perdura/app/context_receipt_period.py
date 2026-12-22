@@ -361,8 +361,12 @@ class ReceiptPeriodFacts:
         for entry in state.run_names:
             if entry.record.usage is None:
                 continue
-            run = state.run(entry.run_id)
-            at = run.settled_at or run.admitted_at
+            native = state.code_runs.admission_for_legacy_run(entry.run_id)
+            if native is not None and native.lifecycle is not None:
+                at = native.lifecycle.settled_at or native.admitted_at
+            else:
+                run = state.run(entry.run_id)
+                at = run.settled_at or run.admitted_at
             if at is not None:
                 named_runs.append((entry.run_id, float(at), entry.record))
         return cls(

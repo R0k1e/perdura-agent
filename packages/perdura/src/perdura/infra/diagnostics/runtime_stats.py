@@ -30,6 +30,7 @@ from perdura.abi.observability import (
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.app.code_run_facts import code_run_facts
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
+from perdura.kernel.context.inference_reading import inference_read_facts
 
 
 async def build_runtime_stats_view(
@@ -62,15 +63,18 @@ async def build_runtime_stats_view(
             open_contexts += 1
         else:
             closed_contexts += 1
-        for run in state.runs:
+        active = state.code_runs.active_inference()
+        for run in inference_read_facts(state):
             inferences_total += 1
-            if run.phase in {
+            if (
+                active is not None and run.run_id == active.origin.run_id
+            ) or run.phase in {
                 RunPhase.RUNNING,
                 RunPhase.PAUSING,
                 RunPhase.CANCELLING,
             }:
                 inferences_running += 1
-            if run.phase is RunPhase.WAITING:
+            if run.phase in {RunPhase.WAITING, RunPhase.PAUSED}:
                 inferences_suspended += 1
         for fact in code_run_facts(state):
             code_runs_total += 1

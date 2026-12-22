@@ -27,6 +27,8 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
@@ -35,6 +37,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    RunId,
     StepId,
     WorkItemId,
 )
@@ -82,9 +85,29 @@ async def _is_opening_work(
     opened_at: OccurredAt | None,
     read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None,
 ) -> bool:
-    if opened_at is None or not state.runs:
+    if opened_at is None or not (state.runs or state.code_runs.admissions):
         return False
-    run = state.runs[0]
+    native = state.code_runs.admissions[0] if state.code_runs.admissions else None
+    run = state.runs[0] if state.runs else None
+    if (
+        run is not None
+        and native is not None
+        and run.admitted_at is not None
+        and run.admitted_at < native.admitted_at
+    ):
+        native = None
+    if native is not None:
+        first_id = native.origin.run_id
+        wake_id = native.origin.input_message_id
+        communication = native.communication_origin
+        recovery = None
+    elif run is not None:
+        first_id = run.invocation.run_id
+        wake_id = run.invocation.wake_message_id
+        communication = run.invocation.communication_origin
+        recovery = run.invocation.recovery_of
+    else:
+        return False
     if item.created_by_run_id is None:
         created_by = next(
             (
@@ -96,22 +119,25 @@ async def _is_opening_work(
         )
     else:
         created_by = item.created_by_run_id
-    if created_by != run.invocation.run_id:
+    if created_by != first_id:
         return False
-    invocation = run.invocation
-    if (
-        invocation.communication_origin is not None
-        or invocation.recovery_of is not None
-    ):
+    if communication is not None or recovery is not None:
         return False
-    if invocation.wake_message_id not in (
+    if wake_id not in (
         None,
         state.record.opened_message_id,
         state.record.creation_message_id,
     ):
         return False
-    later = state.runs[1:]
-    if not later:
+    later = tuple(
+        candidate for candidate in state.runs if candidate.invocation.run_id != first_id
+    )
+    native_later = {
+        candidate.origin.run_id
+        for candidate in state.code_runs.admissions
+        if candidate.origin.run_id != first_id
+    }
+    if not later and not native_later:
         return True
     served = {
         record.run_id
@@ -122,6 +148,8 @@ async def _is_opening_work(
         for turn in state.code_runs.turns
         if item.work_item_id in turn.work_item_ids
     }
+    if not native_later <= served:
+        return False
     if read_step is not None:
         for candidate in later:
             if candidate.invocation.run_id in served:
@@ -156,8 +184,10 @@ def receipt_outcome(
     if latest is not None and latest.step is None:
         # An Inference ends while its CodeRuns run, and each one's end wakes
         # the next: the item is at work while either is open.
-        working = not latest.settled or any(
-            run.phase in _WORKING_PHASES for run in state.runs
+        working = (
+            not latest.settled
+            or state.code_runs.active_inference() is not None
+            or any(run.phase in _WORKING_PHASES for run in historical_runs(state))
         )
         return (
             DashboardReceiptOutcome.RUNNING
@@ -165,12 +195,28 @@ def receipt_outcome(
             else DashboardReceiptOutcome.NOT_FINISHED
         )
     run_id = item.created_by_run_id if latest is None else latest.run_id
+    native = (
+        None if run_id is None else state.code_runs.admission_for_legacy_run(run_id)
+    )
+    if native is not None and native.lifecycle is not None:
+        return (
+            DashboardReceiptOutcome.RUNNING
+            if native.lifecycle.phase is InferencePhase.QUEUED
+            else DashboardReceiptOutcome.NOT_FINISHED
+        )
     run = None if run_id is None else state.run(run_id)
     if run is not None and run.phase in _WORKING_PHASES:
         return DashboardReceiptOutcome.RUNNING
     if run is not None and run.phase is RunPhase.WAITING:
         return DashboardReceiptOutcome.WAITING
     return DashboardReceiptOutcome.NOT_FINISHED
+
+
+def _wake_id(state: ContextState, run_id: RunId) -> MessageId | None:
+    native = state.code_runs.admission_for_legacy_run(run_id)
+    if native is not None:
+        return native.origin.input_message_id
+    return state.run(run_id).invocation.wake_message_id
 
 
 @dataclass(frozen=True)
@@ -190,9 +236,7 @@ class ReceiptCodeRunIndex:
             sorted(facts, key=lambda fact: (fact.submitted_at, fact.number))
         )
         wakers = tuple(
-            None
-            if fact.run_id is None
-            else state.run(fact.run_id).invocation.wake_message_id
+            None if fact.run_id is None else _wake_id(state, fact.run_id)
             for fact in ordered
         )
         boundaries = [0]

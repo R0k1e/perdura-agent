@@ -19,6 +19,7 @@ from perdura.abi.notice.message import (
     MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
+    revalidate_replaced_nodes,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
@@ -49,6 +50,9 @@ from perdura.kernel.context.code_run_state import (
     CodeRunState,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
 )
 from perdura.kernel.context.conversation_projection import OWN_INPUTS
 from perdura.kernel.context.definitions import context_message_definitions
@@ -79,6 +83,7 @@ from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_SUCCEEDED
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import (
@@ -88,6 +93,7 @@ from perdura.kernel.run.runtime_projection import (
     narrowest_flags,
 )
 from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -284,6 +290,42 @@ def _state(
                 )
                 for identity in _SANDBOXES
             ),
+        }
+    )
+
+
+def _native_state(
+    *, layer: AgentRole = AgentRole.PERSONAL, goal_epoch: int = 0
+) -> ContextState:
+    state = _state(layer=layer, goal_epoch=goal_epoch)
+    admissions = tuple(
+        InferenceAdmission(
+            context_id=state.record.context_id,
+            origin=ContextInferenceOrigin(
+                run_id=run.invocation.run_id,
+                operation_id=run.invocation.operation_id,
+                input_message_id=MessageId(f"{run.invocation.run_id}-input"),
+            ),
+            admission_message_id=MessageId(f"{run.invocation.run_id}-admitted"),
+            admitted_at=_AT,
+            request_message_id=MessageId(f"{run.invocation.run_id}-input"),
+            configuration_ref=configuration_ref(run.configuration),
+            request_flags=run.request_flags or RequestFlags(),
+            permission_goal_epoch=run.permission_goal_epoch,
+            goal_revision=0,
+            responsible_endpoint_id=context_endpoint_id(_OWNER),
+            lifecycle=InferenceLifecycle(
+                phase=InferencePhase.SUCCEEDED,
+                terminal_message_id=run.transition_message_id,
+                settled_at=_AT,
+            ),
+        )
+        for run in state.runs
+    )
+    return state.model_copy(
+        update={
+            "runs": (),
+            "code_runs": state.code_runs.model_copy(update={"admissions": admissions}),
         }
     )
 
@@ -748,3 +790,172 @@ def test_code_beside_narrower_code_records_whose_flags_it_has() -> None:
     # What the limited code started goes on under its request's own flags.
     name, payload = _FACTS["code-result"]
     assert _carried(_with_fact(limited, name, payload("wide")), "input") == wide
+
+
+@pytest.mark.parametrize("layer", (AgentRole.PERSONAL, AgentRole.WORKSPACE))
+def test_native_inputs_use_their_own_recorded_authority_after_admission(layer) -> None:
+    state = _native_state(layer=layer)
+    narrow = RequestFlags(sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER)
+    posted = _with_messages(
+        state,
+        _message(dashboard_endpoint_id(_OWNER), request_flags=narrow),
+    )
+    assert not posted.runs
+    assert _carried(posted, "input") == narrow
+    assert _carried(posted, "narrow-ended") == RequestFlags(
+        sandbox=SandboxMode.READ_ONLY
+    )
+    assert (
+        configurations_read_for_flags(
+            posted, MessageId("narrow-ended"), recovery_of=None
+        )
+        == ()
+    )
+    ordinary = _with_messages(state, _message(dashboard_endpoint_id(_OWNER)))
+    assert _carried(ordinary, "input") == RequestFlags()
+
+
+def test_unnamed_native_input_keeps_the_latest_and_unfinished_request_flags() -> None:
+    state = _native_state().model_copy(
+        update={"operations": OperationState.model_construct(operations=())}
+    )
+    # The latest recorded request is wide; instance settings still narrow
+    # an input with unknown source.
+    assert _carried(state, "unknown") == RequestFlags()
+    narrow, wide = state.code_runs.admissions
+    active = narrow.model_copy(update={"lifecycle": InferenceLifecycle()})
+    state = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={"admissions": (wide, active)}
+            )
+        }
+    )
+    assert _carried(state, "unknown") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+
+
+def test_native_terminal_from_an_old_goal_does_not_carry_its_flags() -> None:
+    state = _native_state(goal_epoch=1)
+    assert _carried(state, "narrow-ended") == RequestFlags()
+
+
+def test_native_subscription_code_messages_carry_the_subscription_flags() -> None:
+    narrow = RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    state = _native_state(layer=AgentRole.WORKSPACE)
+    action = state.code_runs.record(CodeRunId("narrow-action"))
+    assert action is not None
+    state = state.model_copy(
+        update={
+            "code_runs": state.code_runs.with_record(
+                action.model_copy(
+                    update={"subscription_id": SubscriptionId("narrow-watch")}
+                )
+            )
+        }
+    )
+    sent = _message(
+        context_endpoint_id(_OWNER), identity="sent", code_run_id="narrow-action"
+    )
+    reply = _message(context_endpoint_id(_HELPER), reply_to="sent")
+    state = _with_messages(state, sent, reply)
+    assert posted_flags(state, sent) == narrow
+    assert _carried(state, "input") == narrow
+
+
+def test_active_inference_index_carries_exact_authority_between_state_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PERDURA_CROSS_CHECK_INCREMENTAL_STATE", "1")
+    narrow, wide = _native_state().code_runs.admissions
+    queued = narrow.model_copy(update={"lifecycle": InferenceLifecycle()})
+    queue = CodeRunState().with_inference_admission(queued)
+    assert queue.active_inference() is queued
+    carried = queue.model_copy()
+    assert carried.active_inference() is queued
+    updated = carried.with_inference_skills(queued.origin.operation_id, ())
+    active = updated.active_inference()
+    assert active is not None and active.current_execution_skills == ()
+    assert active.origin == queued.origin
+    with_retained = updated.with_inference_admission(wide)
+    assert with_retained.active_inference() is active
+
+    # A cold reader validates the same persisted evidence, including a retained
+    # historical admission supplied after the active one during upgrade.
+    reopened = CodeRunState.model_validate(with_retained.model_dump())
+    assert reopened.active_inference() == active
+    installed = revalidate_replaced_nodes(
+        with_retained,
+        previous=updated,
+        model_type=CodeRunState,
+        location="active-inference append",
+    )
+    assert installed.active_inference() == active
+    copied = installed.model_copy()
+    assert (
+        revalidate_replaced_nodes(
+            copied,
+            previous=installed,
+            model_type=CodeRunState,
+            location="active-inference unchanged",
+        ).active_inference()
+        == active
+    )
+    terminal = narrow.lifecycle
+    assert terminal is not None
+    settled = with_retained.with_inference_lifecycle(
+        queued.origin.operation_id, terminal
+    )
+    assert settled.active_inference() is None
+    assert settled.admissions[-1] is wide
+    assert settled.admissions[0].lifecycle == terminal
+    assert with_retained.active_inference() is active
+
+    duplicate = wide.model_copy(update={"lifecycle": InferenceLifecycle()})
+    with pytest.raises(ValueError, match="active Inference"):
+        updated.with_inference_admission(duplicate)
+    with pytest.raises(ValueError, match="active Inference"):
+        CodeRunState(admissions=(queued, duplicate))
+    damaged = CodeRunState.model_construct(admissions=(queued, duplicate))
+    with pytest.raises(ValueError, match="active Inference"):
+        damaged.active_inference()
+
+
+def test_actor_revalidation_carries_active_inference_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PERDURA_CROSS_CHECK_INCREMENTAL_STATE", raising=False)
+    narrow, wide = _native_state().code_runs.admissions
+    queued = narrow.model_copy(update={"lifecycle": InferenceLifecycle()})
+    owner = CodeRunState().with_inference_admission(queued)
+    retained = owner.with_inference_admission(wide)
+    assert retained.active_inference() is queued
+    rebuilds = 0
+    lookup = DerivedIndex.of
+
+    def counted(index, state, build):
+        def measured():
+            nonlocal rebuilds
+            if isinstance(state, CodeRunState):
+                rebuilds += 1
+            return build()
+
+        return lookup(index, state, measured)
+
+    monkeypatch.setattr(DerivedIndex, "of", counted)
+    installed = revalidate_replaced_nodes(
+        retained,
+        previous=owner,
+        model_type=CodeRunState,
+        location="Actor installed native inference state",
+    )
+    assert installed.active_inference() == queued
+    assert rebuilds == 0
+    copied = installed.model_copy(update={"uses_stored_goal_revision": True})
+    advanced = revalidate_replaced_nodes(
+        copied,
+        previous=installed,
+        model_type=CodeRunState,
+        location="Actor unchanged native inference state",
+    )
+    assert advanced.active_inference() == queued
+    assert rebuilds == 0

@@ -149,9 +149,18 @@ def work_flags(
 def submitting_request(
     state: ContextState, submission: CodeRunSubmission
 ) -> RunId | None:
-    """The Run whose request submitted code works for."""
+    """The Run whose request submitted code works for, if a Run made it.
+
+    Code a native Inference submitted works for no Context Run.
+    """
 
     origin = submission.inference_origin
+    if (
+        origin is not None
+        and state.run_position(origin.run_id) is None
+        and state.code_runs.inference_admission(origin.operation_id) is not None
+    ):
+        return None
     return requesting_run(
         state, None if origin is None else origin.run_id, submission.subscription_id
     )
@@ -172,11 +181,10 @@ def code_run_security(
 
 
 def submitted_now_security(
-    state: ContextState, run: RunRecord, *, instance: RequestFlags
+    state: ContextState, flags: RequestFlags, *, instance: RequestFlags
 ) -> RequestFlags:
-    """The flags code this Run submits now would run under."""
+    """The flags code submitted now would run under beside current code."""
 
-    flags = admitted_request_flags(state, run.invocation.run_id)
     limit = limit_beside_running_code(state, flags, instance=instance)
     return flags if limit is None else limit.flags
 

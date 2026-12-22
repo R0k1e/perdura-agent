@@ -208,7 +208,6 @@ def test_every_printed_me_section_path_resolves_on_the_runtime_binding(
             replay_retained_calls=False,
         ),
         namespace=namespace,
-        run_started_at=OccurredAt(100.0),
         invocation=InvocationBoundary(
             trigger=InvocationTrigger(kind=InvocationTriggerKind.CALLER)
         ),

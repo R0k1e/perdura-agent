@@ -35,7 +35,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -43,10 +42,9 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -85,6 +83,15 @@ async def _turns(host: LaneHost, context: str, run_id: str) -> list[dict[str, ob
     )
     assert page.status_code == 200, page.text
     return page.json()["items"]
+
+
+def _phases(state: ContextState) -> list[InferencePhase]:
+    assert state.runs == ()
+    phases = []
+    for admission in state.code_runs.admissions:
+        assert admission.lifecycle is not None
+        phases.append(admission.lifecycle.phase)
+    return phases
 
 
 def _tokens(turns: list[dict[str, object]]) -> int:
@@ -131,7 +138,7 @@ async def test_an_answer_that_cannot_run_is_corrected_in_the_same_inference(
             run_id = await converse(host, context, "Add one and two")
             state = await _state(host, context)
             turns = await _turns(host, context, run_id)
-        assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED], state.runs
+        assert _phases(state) == [InferencePhase.SUCCEEDED]
         (settled,) = state.code_runs.settled
         assert settled.value_excerpt == "3"
         first, second, third = inference.received_payloads
@@ -171,7 +178,7 @@ async def test_the_first_of_several_calls_runs_and_the_model_is_told(
             context = await personal_context_id(host)
             await converse(host, context, "Set both")
             state = await _state(host, context)
-        assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED], state.runs
+        assert _phases(state) == [InferencePhase.SUCCEEDED]
         assert [item.value_excerpt for item in state.code_runs.settled] == ["1"]
         assistant, result = messages(inference.received_payloads[1])[-2:]
         calls = assistant["tool_calls"]
@@ -191,7 +198,7 @@ async def test_repeated_invalid_answers_close_the_code_tool(
             context = await personal_context_id(host)
             await converse(host, context, "Add one and two")
             state = await _state(host, context)
-        assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED], state.runs
+        assert _phases(state) == [InferencePhase.SUCCEEDED]
         assert [_offers_code(payload) for payload in inference.received_payloads] == [
             *([True] * 5),
             False,
@@ -208,10 +215,12 @@ async def test_a_model_that_keeps_answering_invalidly_fails_with_the_limit_as_ca
             run_id = await converse(host, context, "Add one and two")
             state = await _state(host, context)
             turns = await _turns(host, context, run_id)
-        (run,) = state.runs
-        assert run.phase is RunPhase.FAILED
-        assert run.error is not None
-        assert run.error.limit is RunLimit.NO_PROGRESS
+        assert _phases(state) == [InferencePhase.FAILED]
+        (admission,) = state.code_runs.admissions
+        assert (
+            admission.lifecycle is not None and admission.lifecycle.failure is not None
+        )
+        assert admission.lifecycle.failure.limit is RunLimit.NO_PROGRESS
         assert len(turns) == 6
 
 
@@ -232,7 +241,7 @@ async def test_code_that_runs_starts_the_count_of_invalid_answers_again(
             context = await personal_context_id(host)
             await converse(host, context, "Add one and two")
             state = await _state(host, context)
-        assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED], state.runs
+        assert _phases(state) == [InferencePhase.SUCCEEDED]
         assert all(_offers_code(payload) for payload in inference.received_payloads)
 
 
@@ -265,7 +274,8 @@ async def test_each_request_records_its_usage_once(
         assert _tokens(turns) == reported
         usages = [
             usage
-            for turn in state.code_runs.turns_of(RunId(run_id))
+            for turn in state.code_runs.turns
+            if turn.inference_id == OperationId(run_id)
             for usage in turn.usages
         ]
         assert len(usages) == len(inference.received_payloads)
@@ -285,8 +295,7 @@ async def test_a_request_the_provider_refuses_is_recorded(
             run_id = await converse(host, context, "Add one and two")
             turns = await _turns(host, context, run_id)
             state = await _state(host, context)
-        (run,) = state.runs
-        assert run.phase is RunPhase.FAILED
+        assert _phases(state) == [InferencePhase.FAILED]
         assert len(turns) == 2
         assert turns[1]["code_run"] is None
         assert turns[1]["text"] is None
@@ -337,8 +346,8 @@ async def test_a_request_stopped_during_its_retries_is_recorded_once(
             await runtime.snapshot(ContextId(context))
             await wait_for_retry(2)
             stopped = await _state(host, context)
-            (run,) = stopped.runs
-            assert run.phase is RunPhase.QUEUED
+            assert _phases(stopped) == [InferencePhase.QUEUED]
+            (queued,) = stopped.code_runs.admissions
             assert [len(turn.usages) for turn in stopped.code_runs.turns] == [1, 1]
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
@@ -346,14 +355,14 @@ async def test_a_request_stopped_during_its_retries_is_recorded_once(
             state = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: all(
-                    run.phase in SETTLED_RUN_PHASES for run in snapshot.runs
-                ),
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                and snapshot.code_runs.active_inference() is None,
                 what="the stopped request to be answered",
             )
-            turns = await _turns(host, context, str(run.invocation.run_id))
-        (run,) = state.runs
-        assert run.phase is RunPhase.SUCCEEDED
+            turns = await _turns(host, context, str(queued.origin.run_id))
+        assert _phases(state) == [InferencePhase.SUCCEEDED]
+        (terminal,) = state.code_runs.admissions
+        assert terminal.model_copy(update={"lifecycle": queued.lifecycle}) == queued
         assert [turn.finish_reason for turn in state.code_runs.turns] == [
             "tool_calls",
             "error",
@@ -393,7 +402,7 @@ async def test_a_waiting_retry_is_shown_until_the_request_is_answered(
                     await anyio.sleep(0.02)
             assert retry["attempts"] == 1
             waiting = await _state(host, context)
-            assert waiting.runs[-1].phase is RunPhase.QUEUED
+            assert _phases(waiting) == [InferencePhase.QUEUED]
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
@@ -475,13 +484,12 @@ async def test_a_host_killed_during_a_correction_goes_on_from_it(
             state = await wait_for_context_state(
                 server,
                 context_id=cut.context_id,
-                predicate=lambda snapshot: all(
-                    run.phase is RunPhase.SUCCEEDED for run in snapshot.runs
-                ),
+                predicate=lambda snapshot: _phases(snapshot)
+                == [InferencePhase.SUCCEEDED],
                 what="the corrected inference to end",
             )
-            (run,) = state.runs
-            turns = await _turns(host, cut.context_id, str(run.invocation.run_id))
+            (admission,) = state.code_runs.admissions
+            turns = await _turns(host, cut.context_id, str(admission.origin.run_id))
         # The turns it took are replayed to the model as they were.
         assert messages(inference.received_payloads[0])[3:] == cut.sent[3:]
         assert len(cut.sent) == 7
@@ -518,4 +526,4 @@ async def test_a_message_sent_during_a_correction_is_answered(
                 and answered(snapshot, late),
                 what="both messages to be answered",
             )
-        assert [run.phase for run in state.runs] == [RunPhase.SUCCEEDED] * 2
+        assert _phases(state) == [InferencePhase.SUCCEEDED] * 2

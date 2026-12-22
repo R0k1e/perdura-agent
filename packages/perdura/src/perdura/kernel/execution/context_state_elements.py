@@ -235,6 +235,21 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         else:
             text = f"message {input_id}, waiting for the next inference"
         entries.append(_entry(f"inbox:{input_id}", INBOX_KIND, text, (str(input_id),)))
+    for item in state.conversation_inputs:
+        if (
+            not item.unowned
+            or str(item.message_id) in seen
+            or not state.inbox.has_frame(item.message_id)
+        ):
+            continue
+        frame = input_frame(state, item.message_id)
+        body = json.dumps(frame.payload, ensure_ascii=False, default=str)
+        text = f"{frame.meta.name} {item.message_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+        entries.append(
+            _entry(
+                f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
+            )
+        )
     return tuple(entries)
 
 
@@ -250,6 +265,9 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
             derive_downstream_command_id(settlement.claim.claim_id, _SETTLE_CODE_RUN), 0
         )
         if not state.inbox.has_frame(frame_id) or state.inbox.has_consumed(frame_id):
+            continue
+        input_record = state.conversation_input(frame_id)
+        if input_record is not None and input_record.claimed:
             continue
         if state.inbox.frame(frame_id).meta.name != CODE_RUN_SETTLED:
             continue
@@ -490,9 +508,25 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         ),
         None,
     )
+    native_previous = next(
+        (
+            admission.lifecycle.settled_at
+            for admission in reversed(state.code_runs.admissions)
+            if admission.origin.run_id != reading.current_run
+            and not admission.maintenance
+            and admission.lifecycle is not None
+            and admission.lifecycle.settled_at is not None
+        ),
+        None,
+    )
+    if native_previous is not None and (previous is None or native_previous > previous):
+        previous = native_previous
     routed = []
     for item in state.conversation_inputs:
-        if item.claimed_by is None or item.claimed_by.kind is InputClaimKind.CODE:
+        if item.claimed_by is None or item.claimed_by.kind in {
+            InputClaimKind.CODE,
+            InputClaimKind.INFERENCE,
+        }:
             continue
         posted = message_by_id(state.communication, item.source_message_id)
         if posted is None or (

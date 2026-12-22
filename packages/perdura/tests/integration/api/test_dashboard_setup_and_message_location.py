@@ -23,9 +23,8 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkPhase
 from perdura.sdk import (
@@ -170,6 +169,17 @@ async def _browser_observation(
     return observation_type.model_validate_json(completed.stdout)
 
 
+def _latest_inference_succeeded(snapshot: ContextState) -> bool:
+    """Whether the Context's latest Inference has ended successfully."""
+
+    admissions = snapshot.code_runs.admissions
+    return (
+        bool(admissions)
+        and (lifecycle := admissions[-1].lifecycle) is not None
+        and lifecycle.phase is InferencePhase.SUCCEEDED
+    )
+
+
 async def _wait_for_referenced_work(
     state: HostServerState,
     *,
@@ -189,10 +199,9 @@ async def _wait_for_referenced_work(
             for item in snapshot.work.items
             if item.goal == _WORK_ITEM_GOAL
             and item.phase is WorkPhase.COMPLETED
-            # A CodeRun records no creating Step; the Run that read the
+            # A CodeRun records no creating Step; the Inference that read the
             # Message has ended.
-            and bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+            and _latest_inference_succeeded(snapshot)
             # Stated relative to the grounding observation the create now also
             # cites, rather than as a looser membership test: the sent Message
             # is still exactly the first ref, and the ref list is still exactly
@@ -399,8 +408,7 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
                     await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                        predicate=_latest_inference_succeeded,
                         what="the existing Context idle after its first inference",
                     )
 
@@ -490,8 +498,7 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     before_message = await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                        predicate=_latest_inference_succeeded,
                         what="the CodeRun that showed the file and its inference to settle",
                     )
                     # A shown file commits no Message the Agent can name; the

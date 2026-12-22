@@ -48,6 +48,8 @@ _BY_NAME: dict[str, frozenset[_F]] = {
     "syscall.outcome_unknown": _EXECUTION | {_F.CONTEXTS},
     "context.message_received": _CONVERSATION,
     "context.conversation_input_assigned": _CONVERSATION,
+    "inference.admitted": _EXECUTION | _LIFECYCLE | _CONVERSATION,
+    "inference.terminated": _EXECUTION | _LIFECYCLE | _CONVERSATION | {_F.RESULTS},
     "context.opened": _LIFECYCLE,
     "context.reopened": _LIFECYCLE,
     "context.controlled": _LIFECYCLE | {_F.ATTENTION},

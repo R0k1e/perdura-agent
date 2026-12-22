@@ -9,6 +9,7 @@ import anyio
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
@@ -30,8 +31,8 @@ def describe_context_progress(snapshot: ContextState) -> str:
     """
 
     runs = ", ".join(
-        f"{run.invocation.run_id}={run.phase.value}(error={run.error})"
-        for run in snapshot.runs
+        f"{fact.run_id}={fact.phase.value}(error={fact.error})"
+        for fact in inference_read_facts(snapshot)
     )
     steps = ", ".join(
         f"{step.step_id}@{step.run_id}(terminal={step.terminal is not None})"
@@ -164,17 +165,28 @@ async def wait_for_run_phase(
     state: HostServerState, *, context_id: str, run_id: str, phase: RunPhase
 ) -> None:
     run = RunId(run_id)
+
+    def observed_phase(snapshot: ContextState) -> RunPhase | None:
+        return next(
+            (
+                fact.phase
+                for fact in inference_read_facts(snapshot)
+                if fact.run_id == run
+            ),
+            None,
+        )
+
     snapshot = await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.run(run).phase is phase
-        or snapshot.run(run).phase in SETTLED_RUN_PHASES,
-        what=f"Run {run_id} phase {phase.value}",
+        predicate=lambda current: observed_phase(current) is phase
+        or observed_phase(current) in SETTLED_RUN_PHASES,
+        what=f"Inference {run_id} phase {phase.value}",
         run_id=run,
     )
-    if snapshot.run(run).phase is not phase:
+    if observed_phase(snapshot) is not phase:
         raise AssertionError(
-            f"Run settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
+            f"Inference settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
         )
 
 

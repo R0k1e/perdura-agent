@@ -1,5 +1,7 @@
 """What one native inference reads and what its own text reaches."""
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -16,9 +18,11 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import ContextId, MessageId
@@ -140,6 +144,20 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
                 what="the Inference authority to be committed before provider response",
             )
             (authority,) = admitted.code_runs.admissions
+            assert admitted.runs == ()
+            assert authority.lifecycle is not None
+            assert authority.lifecycle.phase is InferencePhase.QUEUED
+            assert authority.lifecycle.terminal_message_id is None
+            (input_record,) = (
+                item
+                for item in admitted.conversation_inputs
+                if item.source_message_id == MessageId(str(asked))
+            )
+            assert input_record.claimed_by is not None
+            assert input_record.claimed_by.kind is InputClaimKind.INFERENCE
+            assert input_record.claimed_by.consumer_id == str(
+                authority.origin.operation_id
+            )
             assert authority.origin.input_message_id == MessageId(str(asked))
             assert authority.request_message_id == MessageId(str(asked))
             assert authority.model_id == SCRIPTED_MODEL_ID
@@ -184,23 +202,48 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             assert answer.sender_endpoint_id == context_endpoint_id(ContextId(context))
             assert getattr(answer.content, "text", None) == "Forty-two."
             assert _sent_by_agent(state) == ["Forty-two."]
-            assert (
-                state.code_runs.inference_admission(authority.origin.operation_id)
-                == authority
-            )
-            await wait_for_context_state(
+            finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda snapshot: any(
                     note.text == "Sent." for note in snapshot.code_runs.notes
-                ),
+                )
+                and snapshot.code_runs.active_inference() is None,
                 what="the Inference to finish after sending its reply",
             )
+            (terminal,) = finished.code_runs.admissions
+            assert (
+                terminal.model_copy(update={"lifecycle": authority.lifecycle})
+                == authority
+            )
+            assert terminal.lifecycle is not None
+            assert terminal.lifecycle.phase is InferencePhase.SUCCEEDED
+            assert (
+                terminal.lifecycle.terminal_message_id
+                == finished.code_runs.turns[-1].message_id
+            )
+            assert finished.runs == ()
+            requests = inference.request_count
         async with open_lane_host(tmp_path) as restarted:
             recovered = await host_server_state(
                 restarted.app
             ).services.runtime.contexts.current(ContextId(context))
             assert (
                 recovered.code_runs.inference_admission(authority.origin.operation_id)
-                == authority
+                == terminal
             )
+            assert recovered.runs == ()
+            assert inference.request_count == requests
+        database = context_store_path(tmp_path, ContextId(context))
+        with closing(
+            sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+        ) as connection:
+            assert connection.execute(
+                "SELECT count(*) FROM message_log WHERE name LIKE 'run.%'"
+            ).fetchone() == (0,)
+            assert connection.execute(
+                "SELECT message_id FROM message_log WHERE name='inference.admitted'"
+            ).fetchall() == [(str(authority.admission_message_id),)]
+            assert connection.execute(
+                "SELECT message_id FROM message_log WHERE name='inference.reply_recorded'"
+            ).fetchall() == [(str(terminal.lifecycle.terminal_message_id),)]

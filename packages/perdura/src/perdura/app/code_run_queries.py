@@ -281,19 +281,24 @@ class CodeRunQueries:
         async def read() -> DashboardInferenceRequestPage:
             _require_limit(limit)
             state = await self._port.snapshot(call, context_id)
-            run = state.run(run_id)
+            admission = state.code_runs.admission_for_legacy_run(run_id)
+            if admission is not None and admission.lifecycle is not None:
+                admitted_at = admission.admitted_at
+                settled_at = admission.lifecycle.settled_at
+            else:
+                run = state.run(run_id)
+                admitted_at = run.admitted_at
+                settled_at = run.settled_at
             key = None
             if before is not None:
                 position, _, message = await self._request(
                     call, context_id, run_id, before
                 )
                 key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
-            elif run.settled_at is not None:
+            elif settled_at is not None:
                 # Later requests belong to later Inferences.
                 key = MessageTimeKey(
-                    occurred_at=OccurredAt(
-                        float(run.settled_at) + _NAMING_GRACE_SECONDS
-                    ),
+                    occurred_at=OccurredAt(float(settled_at) + _NAMING_GRACE_SECONDS),
                     sequence=LogPosition(max(1, int(state.log_position))),
                 )
             refs: list[DashboardInferenceRequestRef] = []
@@ -304,7 +309,7 @@ class CodeRunQueries:
                     INFERENCE_PROMPT_RECORDED,
                     high_water=state.log_position,
                     before=key,
-                    not_before=run.admitted_at,
+                    not_before=admitted_at,
                     limit=_REQUEST_SCAN,
                 )
                 refs.extend(
@@ -382,7 +387,10 @@ class CodeRunQueries:
             _require_limit(limit)
             state = await self._port.snapshot(call, context_id)
             recorded = state.code_runs.turns_of(run_id)
-            if state.run(run_id).step_ids:
+            admission = state.code_runs.admission_for_legacy_run(run_id)
+            if (admission is None or admission.lifecycle is None) and state.run(
+                run_id
+            ).step_ids:
                 turns = step_turns(state, run_id)
             else:
                 turns = tuple(_turn_view(state, turn) for turn in recorded)

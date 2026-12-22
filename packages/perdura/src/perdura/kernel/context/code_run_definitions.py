@@ -60,8 +60,11 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceAdmission,
     InferenceContextFull,
+    InferenceLifecycle,
     InferenceNote,
+    InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
     NamespaceWriter,
@@ -120,6 +123,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -377,9 +381,10 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue
     if isinstance(fact, InferenceRequestRecorded):
         # The provider answered whatever became of the execution meanwhile.
-        if (
-            fact.context_id != state.record.context_id
-            or state.run_position(fact.inference_origin.run_id) is None
+        if fact.context_id != state.record.context_id or (
+            state.code_runs.inference_admission(fact.inference_origin.operation_id)
+            is None
+            and state.run_position(fact.inference_origin.run_id) is None
         ):
             raise ContextCommandRefused("A model request requires its own execution")
         return queue
@@ -400,7 +405,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             staged = state.context_sections.head.maintenance
             if (
                 origin is None
-                or not is_idle_maintenance(state.run(origin.run_id).invocation)
+                or not _maintenance_inference(state, origin)
                 or staged is None
                 or staged.run_id != origin.run_id
                 or fact.conversation_reply_to is not None
@@ -594,18 +599,39 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     elif isinstance(data, InferenceContextFull):
         origin = data.inference_origin
         run = _require_open_inference(state, origin)
-        if is_idle_maintenance(run.invocation):
+        if _maintenance_inference(state, origin):
             raise ContextCommandRefused("Maintenance does not wait for Maintenance")
     else:
         return state
-    settled = run.model_copy(
-        update={
-            "phase": RunPhase.SUCCEEDED,
-            "transition_message_id": message.meta.id,
-            "transitioned_at": message.meta.at,
-            "settled_at": message.meta.at,
-        }
-    )
+    if isinstance(run, InferenceAdmission):
+        state = state.model_copy(
+            update={
+                "code_runs": state.code_runs.with_inference_lifecycle(
+                    run.origin.operation_id,
+                    InferenceLifecycle(
+                        phase=InferencePhase.SUCCEEDED,
+                        terminal_message_id=message.meta.id,
+                        settled_at=message.meta.at,
+                    ),
+                )
+            }
+        )
+        position = state.run_position(run.origin.run_id)
+        # Only existing historical Run records have a legacy projection to
+        # advance. Newly admitted native Inferences never create one.
+        historical = None if position is None else state.runs[position]
+    else:
+        historical = run
+    if historical is not None:
+        settled = historical.model_copy(
+            update={
+                "phase": RunPhase.SUCCEEDED,
+                "transition_message_id": message.meta.id,
+                "transitioned_at": message.meta.at,
+                "settled_at": message.meta.at,
+            }
+        )
+        state = state.with_execution(settled)
     inbox = state.inbox.with_message_deliveries_consumed(
         state.inbox_id(origin.input_message_id)
     )
@@ -613,7 +639,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         inbox = inbox.with_message_deliveries_consumed(answer)
     for carried in _inputs_claimed_with(state, origin):
         inbox = inbox.with_message_deliveries_consumed(carried)
-    return state.with_execution(settled).model_copy(update={"inbox": inbox})
+    return state.model_copy(update={"inbox": inbox})
 
 
 def _inputs_claimed_with(
@@ -843,7 +869,7 @@ def _with_turn(
                     turn=turn or 0,
                     requested_at=requested_at,
                     completed_at=message.meta.at,
-                    model_id=state.run(origin.run_id).effective_model_id,
+                    model_id=_inference_model(state, origin),
                     finish_reason=finish_reason,
                     usages=usages,
                     code_run_id=code_run_id,
@@ -1044,18 +1070,45 @@ def _namespace_view(
     )
 
 
+def _inference_model(state: ContextState, origin: ContextInferenceOrigin) -> str | None:
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    return (
+        state.run(origin.run_id).effective_model_id
+        if admission is None
+        else admission.model_id
+    )
+
+
+def _maintenance_inference(state: ContextState, origin: ContextInferenceOrigin) -> bool:
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    return (
+        is_idle_maintenance(state.run(origin.run_id).invocation)
+        if admission is None
+        else admission.maintenance
+    )
+
+
 def _inference_still_awaits(
     state: ContextState, submission: CodeRunSubmission | None
 ) -> bool:
     """Whether the inference that waits for this CodeRun inline is still open."""
-
     if submission is None or not submission.awaited_inline:
         return False
     origin = submission.inference_origin
-    if origin is None or state.run_position(origin.run_id) is None:
+    if origin is None:
+        return False
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None and admission.lifecycle is not None:
+        return (
+            admission.origin == origin
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+            and admission.goal_revision == state.code_runs.goal_revision.value
+            and state.record.lifecycle is ContextLifecycle.OPEN
+            and not state.record.paused
+        )
+    if state.run_position(origin.run_id) is None:
         return False
     run = state.run(origin.run_id)
-    # A Run asked to stop will not read the result: it wakes instead.
     return (
         run.phase is RunPhase.QUEUED
         and run.invocation.operation_id == origin.operation_id
@@ -1065,9 +1118,21 @@ def _inference_still_awaits(
     )
 
 
-def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin):
-    """The queued execution an inference still answers, unchanged since it began."""
-
+def _require_open_inference(
+    state: ContextState, origin: ContextInferenceOrigin
+) -> InferenceAdmission | RunRecord:
+    """Resolve the exact open Inference; retained native history can name its old Run."""
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None and admission.lifecycle is not None:
+        if (
+            admission.lifecycle.phase is not InferencePhase.QUEUED
+            or admission.origin != origin
+            or admission.goal_revision != state.code_runs.goal_revision.value
+        ):
+            raise ContextCommandRefused(
+                "Inference result requires its exact queued admission and input"
+            )
+        return admission
     run = state.run(origin.run_id)
     invocation = run.invocation
     expected_input = state.original_invocation(run).input_message_id
@@ -1347,8 +1412,16 @@ def _settlement_fact(
         # An answer to a call's approval was for that call alone.
         and operation.authorization is None
     }
+    admission = (
+        state.code_runs.inference_admission(submission.inference_origin.operation_id)
+        if submission is not None and submission.inference_origin is not None
+        else None
+    )
     fact = data.settlement.model_copy(
         update={
+            "inference_skill_pins": None
+            if admission is None
+            else admission.current_execution_skills,
             "conversation_reply_to": anchor,
             "claimed_message_id": None
             if submission is None
