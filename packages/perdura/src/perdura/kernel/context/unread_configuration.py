@@ -12,9 +12,9 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import ClassVar, Self
 
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.messaging.json_codec import canonical_model_json
+from perdura.kernel.context.resolution import ResolvedContext, addressed_body
 from perdura.primitive.derived_index import DerivedIndex
+from perdura.primitive.json import canonical_json
 from pydantic import model_serializer
 
 _BODIES: DerivedIndex[ResolvedContext, tuple[str, int]] = DerivedIndex()
@@ -79,7 +79,7 @@ def configuration_identity(configuration: ResolvedContext) -> tuple[str, int | N
         return configuration.sha256, configuration.size
 
     def compute() -> tuple[str, int]:
-        body = canonical_model_json(configuration).encode("utf-8")
+        body = canonical_json(addressed_body(configuration)).encode("utf-8")
         return sha256(body).hexdigest(), len(body)
 
     return _BODIES.of(configuration, compute)
