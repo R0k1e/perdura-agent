@@ -115,6 +115,7 @@ from perdura.infra.runtime.sandbox.agent_step_refusal import (
     refusing_getattr,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
+    AssertionMarker,
     BoundSyncToolMethod,
     BoundToolMethod,
     invoke_visible_tool_async,
@@ -136,10 +137,10 @@ from perdura.infra.runtime.sandbox.context_handles import (
     build_parent_channel_handle,
 )
 from perdura.infra.runtime.sandbox.core_dump import install_core_dump_signal_handlers
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, _AssertionMarker
 from perdura.infra.runtime.sandbox.function_provenance import (
     ObservedFunction,
     StampedFunction,
+    ToolMaps,
     function_body_fingerprint,
     stamp_function_provenance,
 )
@@ -2231,7 +2232,7 @@ def build_system_namespace(
     Built-in modules are injected from module_groups (pkgutil-discovered).
     Top-level tools such as `man` are pre-injected standalone.
     """
-    system_ns: dict[str, Any] = {"__perdura_assert__": _AssertionMarker(ctx)}
+    system_ns: dict[str, Any] = {"__perdura_assert__": AssertionMarker(ctx)}
     builtins_copy, set_namespace_binding = _build_runtime_bridge_builtins(
         ctx, system_ns
     )

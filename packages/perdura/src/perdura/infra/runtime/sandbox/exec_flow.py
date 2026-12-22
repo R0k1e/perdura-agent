@@ -14,12 +14,11 @@ import traceback
 import types
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import (
     Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     Protocol,
-    TypeGuard,
     runtime_checkable,
 )
 
@@ -38,15 +37,19 @@ from perdura.abi.json import validate_json_value
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import failure_was_reported
-from perdura.infra.runtime.sandbox.bootstrap_builtins import ToolArgumentBindingError
+from perdura.infra.runtime.sandbox.bootstrap_builtins import (
+    AssertionMarker,
+    ToolArgumentBindingError,
+)
 from perdura.infra.runtime.sandbox.code_task_scope import (
     bind_submitted_handles,
     managed_code_tasks,
 )
 from perdura.infra.runtime.sandbox.deadline_stop import (
     AGENT_CODE_FILENAME,
+    LineTrackingInjector,
     armed_deadline_stop,
-    raise_pending_deadline_stop,
+    make_track_line,
 )
 from perdura.infra.runtime.sandbox.exec_cleanup import (
     flush_pending_vfs_writes_or_emit_failure as _flush_pending_vfs_writes_or_emit_failure,
@@ -60,6 +63,10 @@ from perdura.infra.runtime.sandbox.exec_output import (
 )
 from perdura.infra.runtime.sandbox.exec_output import (
     validate_inline as _validate_inline,
+)
+from perdura.infra.runtime.sandbox.function_provenance import (
+    ToolMaps,
+    sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.process_state import (
     SandboxProcessContext,
@@ -82,10 +89,6 @@ from perdura.infra.runtime.sandbox.syscall_refusal import (
 from perdura.kernel.context.code_run_state import (
     CodeDecisionRequest,
     NeedsDecision,
-)
-from perdura.kernel.execution.namespace_generation import (
-    KernelBindingPath,
-    KernelBoundIdentity,
 )
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
@@ -130,20 +133,6 @@ class _SandboxNS(Protocol):
     ) -> VariableMemoryReport: ...
 
 
-@dataclass
-class ToolMaps:
-    """Tool bindings and function identities shared by sandbox execution and command dispatch."""
-
-    registered_names: set[str] = field(
-        default_factory=set
-    )  # names of all registered tools
-    signatures: dict[str, str] = field(default_factory=dict)  # name → signature string
-    _registered_fns: set[str] = field(default_factory=set)  # user-defined fn names only
-    _fn_ids: dict[str, int] = field(
-        default_factory=dict
-    )  # name → id(fn) for redefinition detection
-
-
 @dataclass(frozen=True)
 class _StepRuntimeContext:
     seq: int
@@ -169,177 +158,6 @@ def _has_unread_output(
         len(step_ctx.stdout_buf.getvalue()) > step_ctx.runtime_text_chars
         or ctx.step_show_operations > 0
     )
-
-
-def _format_annotation(annotation: object) -> str:
-    if annotation is inspect.Signature.empty:
-        return "unannotated"
-    if isinstance(annotation, str):
-        return annotation
-    return inspect.formatannotation(annotation)
-
-
-def _format_default_value(value: object) -> str:
-    rendered = repr(value)
-    if " object at 0x" in rendered:
-        return f"<{type(value).__name__}>"
-    return rendered
-
-
-def _format_parameter(parameter: inspect.Parameter) -> str:
-    prefix = ""
-    if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-        prefix = "*"
-    if parameter.kind is inspect.Parameter.VAR_KEYWORD:
-        prefix = "**"
-
-    rendered = f"{prefix}{parameter.name}: {_format_annotation(parameter.annotation)}"
-    if parameter.default is not inspect.Parameter.empty:
-        rendered = f"{rendered} = {_format_default_value(parameter.default)}"
-    return rendered
-
-
-def _format_function_signature(name: str, fn: object) -> str:
-    prefix = "async def" if inspect.iscoroutinefunction(fn) else "def"
-    if not callable(fn):
-        return f"{prefix} {name}(**kwargs: unannotated) -> unannotated"
-    try:
-        signature = inspect.signature(fn)
-    except (ValueError, TypeError):
-        return f"{prefix} {name}(**kwargs: unannotated) -> unannotated"
-
-    positional_parts: list[str] = []
-    keyword_only_parts: list[str] = []
-    has_var_positional = False
-    for parameter in signature.parameters.values():
-        if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
-            keyword_only_parts.append(_format_parameter(parameter))
-            continue
-        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-            has_var_positional = True
-        positional_parts.append(_format_parameter(parameter))
-
-    parts = list(positional_parts)
-    if keyword_only_parts:
-        if not has_var_positional:
-            parts.append("*")
-        parts.extend(keyword_only_parts)
-    return_annotation = _format_annotation(signature.return_annotation)
-    return f"{prefix} {name}({', '.join(parts)}) -> {return_annotation}"
-
-
-def _function_doc_summary(fn: object) -> str:
-    doc = inspect.getdoc(fn) or ""
-    return doc.strip().split("\n", 1)[0].strip()
-
-
-def _is_user_defined_function(value: object) -> bool:
-    if not isinstance(value, types.FunctionType):
-        return False
-    return getattr(value, "__module__", None) in {None, "__main__"}
-
-
-def sync_fn_registrations(
-    ns: dict[
-        str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-    ctx: SandboxProcessContext,
-    tool_maps: ToolMaps,
-) -> list[
-    dict[str, Any]
-]:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-    """Diff user-defined functions in ns against the previous step; return fn_changes.
-
-    For each newly defined plain function: register its signature metadata for the
-    "Functions:" display only.
-
-    Local invariant — registration must not rebind ns[name]. Agent code calls its
-    own functions directly and without await (``result = f(x)``), so ns[name] must
-    stay the original callable. The signature string is derived from the callable
-    by _format_function_signature; the kernel never dispatches user-defined
-    functions through ns, module tools go through the ZMQ syscall mechanism.
-
-    For each previously registered function that is no longer in ns: unregister it.
-    Returns a list of change dicts:
-      {"name": ..., "sig": ..., "type": ...} — function added/redefined
-      {"name": ..., "removed": True}         — function removed
-    """
-    # Names that were registered as user fns and still exist in ns.
-    still_present = {
-        name
-        for name in tool_maps._registered_fns & set(ns.keys())
-        if _is_user_defined_function(ns[name])
-    }
-    # New plain FunctionType values not yet in the tool registry at all.
-    new_fn_names = {
-        name
-        for name, val in ns.items()
-        if _is_user_defined_function(val)
-        and not name.startswith("_")
-        and name not in tool_maps.registered_names
-    }
-    # Redefined functions: already registered, still in ns, but identity changed.
-    redefined_fn_names = {
-        name
-        for name in tool_maps._registered_fns
-        if name in ns
-        and _is_user_defined_function(ns[name])
-        and id(ns[name]) != tool_maps._fn_ids.get(name)
-    }
-
-    removed = tool_maps._registered_fns - still_present
-    changes: list[
-        dict[str, Any]
-    ] = []  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-    current_source_code = getattr(ctx, "_current_source_code", None)
-    for name in removed:
-        tool_maps.registered_names.discard(name)
-        tool_maps.signatures.pop(name, None)
-        tool_maps._registered_fns.discard(name)
-        tool_maps._fn_ids.pop(name, None)
-        changes.append({"name": name, "removed": True})
-    for name in new_fn_names | redefined_fn_names:
-        fn = ns[name]
-        # Keep the original callable in ns; the wrapper belongs only to dispatch.
-        # See docstring above for the full rationale.
-        sig = _format_function_signature(name, fn)
-        doc = _function_doc_summary(fn)
-        extracted_source = _extract_top_level_function_source(current_source_code, name)
-        if extracted_source is not None:
-            fn.__perdura_source__ = extracted_source
-        tool_maps.registered_names.add(name)
-        tool_maps._registered_fns.add(name)
-        tool_maps._fn_ids[name] = id(fn)
-        tool_maps.signatures[name] = sig
-        fn_type = "async function" if inspect.iscoroutinefunction(fn) else "function"
-        change: dict[str, Any] = {"name": name, "sig": sig, "type": fn_type}
-        if doc:
-            change["doc"] = doc
-        changes.append(change)
-    return changes
-
-
-def _extract_top_level_function_source(
-    source_code: object,
-    function_name: str,
-) -> str | None:
-    if not isinstance(source_code, str) or not source_code.strip():
-        return None
-    try:
-        module = ast.parse(source_code)
-    except SyntaxError:
-        return None
-    for node in module.body:
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        if node.name != function_name:
-            continue
-        segment = ast.get_source_segment(source_code, node)
-        if isinstance(segment, str):
-            normalized = segment.strip()
-            if normalized:
-                return normalized
-    return None
 
 
 def _flush_variable_memory_guard(
@@ -402,53 +220,6 @@ def _extract_agent_frame_info(tb: types.TracebackType, source: str) -> tuple[int
     return agent_lineno, line_text
 
 
-def _is_docstring(statement: ast.stmt) -> bool:
-    """Whether this statement, placed first in a body, becomes its ``__doc__``."""
-
-    if not isinstance(statement, ast.Expr):
-        return False
-    if not isinstance(statement.value, ast.Constant):
-        return False
-    return isinstance(statement.value.value, str)
-
-
-def _track_line_statement(statement: ast.stmt) -> ast.stmt:
-    """Build ``__track_line__(<statement's line>)`` located at that statement."""
-
-    track_call = ast.Expr(
-        value=ast.Call(
-            func=ast.Name(id="__track_line__", ctx=ast.Load()),
-            args=[ast.Constant(value=statement.lineno)],
-            keywords=[],
-        )
-    )
-    ast.copy_location(track_call, statement)
-    ast.fix_missing_locations(track_call)
-    return track_call
-
-
-def _is_statement_body(value: object) -> TypeGuard[list[ast.stmt]]:
-    """Whether one AST field is an executable statement sequence."""
-
-    return isinstance(value, list) and all(isinstance(item, ast.stmt) for item in value)
-
-
-def _inject_line_tracking(body: list[ast.stmt]) -> list[ast.stmt]:
-    """Precede every statement of one body with its own line marker.
-
-    A leading docstring stays first: Python fills ``__doc__`` only from a body's
-    first statement, and an Agent-defined function's docstring is read back as
-    its observed ``documentation_summary``.
-    """
-
-    docstring = body[:1] if body and _is_docstring(body[0]) else []
-    injected: list[ast.stmt] = []
-    for statement in body[len(docstring) :]:
-        injected.append(_track_line_statement(statement))
-        injected.append(statement)
-    return [*docstring, *injected]
-
-
 class _AssertionTrackingInjector(ast.NodeTransformer):
     """Record reached assertions without evaluating their condition or message."""
 
@@ -467,54 +238,6 @@ class _AssertionTrackingInjector(ast.NodeTransformer):
             orelse=[],
         )
         return [ast.copy_location(marker, node), node]
-
-
-class _AssertionMarker(KernelBoundIdentity):
-    """Persist the marker as a kernel symbol, never as live process resources."""
-
-    kernel_binding_path: KernelBindingPath = ("__perdura_assert__",)
-
-    def __init__(self, ctx: SandboxProcessContext) -> None:
-        self._ctx = ctx
-
-    def __call__(self) -> None:
-        self._ctx.step_assert_executed = True
-
-
-class LineTrackingInjector(ast.NodeTransformer):
-    """Inject __track_line__(lineno) before each statement this Step executes.
-
-    The marker is what attributes a tool call and an output chunk to the line
-    that produced it, so it follows the statements rather than the module's top
-    level: a call written inside a `with`, `for`, `if` or `try` body belongs to
-    that call's own line, not to the line the enclosing block opens on.
-
-    Descent stops at any nested function or class, exactly as
-    `_ReturnToSignalTransformer` does. Their bodies run under whichever Step
-    calls them, while their line numbers belong to the Step that compiled them,
-    so a marker inside one would report a line of another Step's source. A call
-    an Agent-defined helper issues therefore keeps the line of the statement
-    that called the helper.
-    """
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-        return node
-
-    def visit_AsyncFunctionDef(
-        self, node: ast.AsyncFunctionDef
-    ) -> ast.AsyncFunctionDef:
-        return node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
-        return node
-
-    def generic_visit(self, node: ast.AST) -> ast.AST:
-        descended = super().generic_visit(node)
-        for field_name, field_value in ast.iter_fields(descended):
-            if not _is_statement_body(field_value):
-                continue
-            setattr(descended, field_name, _inject_line_tracking(field_value))
-        return descended
 
 
 def _make_finish_factory(
@@ -880,20 +603,6 @@ def _emit_suspend(
             "text_output": _step_text_output(ctx),
         },
     )
-
-
-def make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
-    """Build the __track_line__ callable injected into the sandbox namespace.
-
-    Each call updates ctx.current_line so the output buffer can record which
-    source line produced each output chunk.
-    """
-
-    def __track_line__(lineno: int) -> None:
-        ctx.current_line = lineno
-        raise_pending_deadline_stop(ctx)
-
-    return __track_line__
 
 
 def _is_suspend_signal(exc: BaseException) -> bool:
@@ -1408,7 +1117,7 @@ def _install_step_instrumentation(
 
     ns["_FinishSignal"] = _FinishSignal
     ns[_AGENT_FINISH_FACTORY] = finish_factory
-    ns["__perdura_assert__"] = _AssertionMarker(ctx)
+    ns["__perdura_assert__"] = AssertionMarker(ctx)
     ns["__track_line__"] = make_track_line(ctx)
 
 

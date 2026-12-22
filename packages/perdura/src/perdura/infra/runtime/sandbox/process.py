@@ -119,10 +119,6 @@ from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeS
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxFailedOutcome,
-    SandboxStepOutcome,
-)
 from perdura.infra.runtime.sandbox.blob_store import (
     BlobPurpose,
     SharedBlobStore,
@@ -172,6 +168,10 @@ from perdura.infra.runtime.sandbox.patches import (
     CPU_CEILING_TERMINATION_RETURNCODES,
     SandboxComputeCeilings,
     resolve_compute_ceilings,
+)
+from perdura.infra.runtime.sandbox.process_contract import (
+    SandboxFailedOutcome,
+    SandboxStepOutcome,
 )
 from perdura.infra.runtime.sandbox.process_env import (
     build_patch_config,
