@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
@@ -18,12 +17,9 @@ from perdura.abi.notice.message_visibility import (
     WakeAlways,
     WakeNever,
 )
-from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, parse_endpoint_id
-from perdura.abi.plugin.im_operation import IMOperation
-from perdura.abi.tool.handle_ready import IMActivationIdentity
-from perdura.kernel.communication.messages import ImDeliveryTarget
-from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import message_by_id
+from perdura.abi.plugin.endpoint import (
+    parse_endpoint_id,
+)
 from perdura.kernel.context.message_visibility_state import context_visibility_state
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
@@ -33,6 +29,7 @@ from perdura.kernel.delivery.messages import (
     DeliverySucceeded,
 )
 from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.notice_ownership import ordinary_external_send
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict
 
@@ -231,29 +228,14 @@ def _send_delivery_succeeded(
     delivery = state.delivery.require(delivery_id)
     if delivery.phase is not DeliveryPhase.SUCCEEDED:
         return False
-    target = delivery.provider_target
-    if isinstance(target, ImDeliveryTarget) and target.provider == DASHBOARD_PLATFORM:
-        return False
-    posted = message_by_id(state.communication, delivery.message_id)
-    if posted is None or isinstance(posted.content, InteractionRequestContent):
-        return False
-    return not any(
-        _activation_greeting(operation) == delivery.message_id
-        for operation in state.operations.operations
-    )
+    return ordinary_external_send(state, delivery)
 
 
-def _activation_greeting(operation: OperationRecord) -> MessageId | None:
-    if operation.request.name != IMOperation.ACTIVATION.value:
-        return None
-    arguments = operation.request.arguments
-    identity = arguments.get("identity") if isinstance(arguments, dict) else None
-    if not isinstance(identity, dict):
-        return None
-    activation = IMActivationIdentity.model_validate(identity)
-    if activation.delivery is None:
-        return None
-    return activation.delivery.message_id
+def native_delivery_projection(message: Message) -> AgentVisibleMessageProjection:
+    """The same public outcome as the existing delivery presentation."""
+    if isinstance(message.data, DeliverySucceeded):
+        return project_delivery_success(message, AgentViewContext())
+    return project_delivery_failure(message, AgentViewContext())
 
 
 def _delivery_is_abandoned(
@@ -337,6 +319,7 @@ __all__ = [
     "VisibleDeliveryAbandoned",
     "VisibleDeliverySucceeded",
     "VisibleRefusedRecipient",
+    "native_delivery_projection",
     "project_delivery_failure",
     "project_delivery_success",
 ]

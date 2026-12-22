@@ -386,7 +386,9 @@ class ContextResidencyCoordinator:
         current = await self._contexts.current(context_id)
         if current.record.lifecycle is not ContextLifecycle.CLOSING:
             raise ValueError("Context changed during close settlement")
-        if any(run.phase not in SETTLED_RUN_PHASES for run in current.runs):
+        if current.code_runs.pending or any(
+            run.phase not in SETTLED_RUN_PHASES for run in current.runs
+        ):
             return
         if not await self._closing.descendants_closed(context_id):
             return

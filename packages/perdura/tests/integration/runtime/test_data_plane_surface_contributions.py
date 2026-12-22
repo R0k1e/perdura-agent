@@ -497,7 +497,7 @@ async def runtime(tmp_path: Path) -> AsyncIterator[_Runtime]:
             runtime=_Catalog(),
             configurations=queries,
             secret_backend=secret,
-            plugin_data_root=lambda run, name: root / "plugin-data" / str(name),
+            plugin_data_root=lambda _context_id, name: root / "plugin-data" / str(name),
         )
         factory = AgentProjectionResolverFactory(
             process_boundary=SHARED_LOOPBACK_BOUNDARY,

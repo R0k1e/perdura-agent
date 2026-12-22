@@ -103,30 +103,30 @@ reading = {
 }
 """
 
-_READ_AND_REPORT_SETTINGS_CODE = execute_python_turn(
-    "Reading the Context settings surface.",
-    _READ_SETTINGS + 'report = {"read": reading}\n' + written_report_return(),
-)
 
-_READ_STATED_SETTINGS_CODE = execute_python_turn(
-    "Reading the Context settings surface with this Run's timezone stated.",
-    _READ_SETTINGS + "stated_reading = reading\n",
-)
-
-_READ_RELEASED_SETTINGS_CODE = execute_python_turn(
-    "Reading the Context settings surface after the release.",
-    _READ_SETTINGS
-    + 'report = {"stated": stated_reading, "released": reading}\n'
-    + written_report_return(),
-)
-
-_TURNS = (
-    _READ_AND_REPORT_SETTINGS_CODE,
-    _STATE_RUN_SCOPE_CODE,
-    _READ_STATED_SETTINGS_CODE,
-    _RELEASE_RUN_SCOPE_CODE,
-    _READ_RELEASED_SETTINGS_CODE,
-)
+def _turns():
+    """Build result writers after the Host execution path has been selected."""
+    read_and_report = execute_python_turn(
+        "Reading the Context settings surface.",
+        _READ_SETTINGS + 'report = {"read": reading}\n' + written_report_return(),
+    )
+    read_stated = execute_python_turn(
+        "Reading the Context settings surface with this Run's timezone stated.",
+        _READ_SETTINGS + "stated_reading = reading\n",
+    )
+    read_released = execute_python_turn(
+        "Reading the Context settings surface after the release.",
+        _READ_SETTINGS
+        + 'report = {"stated": stated_reading, "released": reading}\n'
+        + written_report_return(),
+    )
+    return (
+        read_and_report,
+        _STATE_RUN_SCOPE_CODE,
+        read_stated,
+        _RELEASE_RUN_SCOPE_CODE,
+        read_released,
+    )
 
 
 def _headers(key: str) -> dict[str, str]:
@@ -215,12 +215,13 @@ async def _state_instance_sandbox(store_root: Path) -> None:
 
 
 async def _two_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root.mkdir(parents=True, exist_ok=True)
     store_root = root / "instance"
     store_root.mkdir()
     (store_root / "config.yml").write_text(_INSTANCE_OVERLAY, encoding="utf-8")
     await _state_instance_sandbox(store_root)
-    async with scripted_inference(store_root, monkeypatch, _TURNS):
+    async with scripted_inference(store_root, monkeypatch, _turns()):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -292,6 +293,8 @@ async def test_read_returns_bootstrap_and_run_context_values(
     assert "locale" not in values
     assert report["agent_writable"] == [
         "default_model_id",
+        "operation_timeout",
+        "progress_reminder",
         "user_timezone",
     ]
 

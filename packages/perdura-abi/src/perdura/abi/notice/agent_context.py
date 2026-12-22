@@ -295,7 +295,7 @@ class AgentDataPlaneHandleOperation(DeferredBoundaryModel):
     """What the Job records of the Operation one observed Handle names.
 
     ``outcome`` is absent while the Operation has not ended. ``elapsed_seconds``
-    runs from the request to the observing Step's start while it runs and to
+    runs from the request to the observation clock while it runs and to
     the ending once it ended. ``deadline_seconds`` is the budget the request
     declared, absent when it declared none. ``read`` is whether the observing
     Task has a recorded read of the result that returned the ending.

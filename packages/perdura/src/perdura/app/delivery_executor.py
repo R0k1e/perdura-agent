@@ -93,7 +93,7 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.handle_terminal_command import handle_completion_ready
+from perdura.kernel.operation.handle_terminal_command import terminal_syscall_payload
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
@@ -487,9 +487,7 @@ class DurableDeliveryExecutor:
         # greeting's delivery has nothing to catch up and loads no history.
         current = await self._runtime.current(context_id)
         if not current.delivery.unsettled() and not any(
-            operation.outcome is None
-            and operation.run_id is not None
-            and has_im_activation_delivery(current, operation)
+            operation.outcome is None and has_im_activation_delivery(current, operation)
             for operation in current.current_operations.operations
         ):
             return False
@@ -499,7 +497,7 @@ class DurableDeliveryExecutor:
         if completion is not None:
             await self._runtime.submit_if_operation_pending(
                 context_id,
-                handle_completion_ready(completion).operation_id,
+                terminal_syscall_payload(completion).operation_id,
                 completion,
                 deadline=self._runtime.new_deadline(),
             )

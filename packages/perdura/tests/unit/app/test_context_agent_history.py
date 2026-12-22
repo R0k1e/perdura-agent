@@ -157,6 +157,7 @@ async def test_context_history_reads_continuous_steps_across_executions(monkeypa
     assert result["n"] == 4
     assert result["items"] == [
         {
+            "code_run_id": str(step.step_id),
             "step": int(step.seq),
             "code": None if step.execution is None else step.execution.canonical_code,
             "status": None if step.terminal is None else step.terminal.kind.value,

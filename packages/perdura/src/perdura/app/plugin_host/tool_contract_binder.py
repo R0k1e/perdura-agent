@@ -1058,6 +1058,9 @@ def handle_class_spec(handle_type: type) -> PluginHandleClassSpec:
             module=handle_type.__module__, cls=handle_type.__name__
         ),
         contract=registered_spec.model_copy(update={"custom_methods": methods}),
+        native_method_signatures=dict(
+            require_handle_class(handle_type).native_method_signatures
+        ),
         abi_identity=f"{handle_type.__module__}:{handle_type.__qualname__}"
         if handle_type.__module__.startswith("perdura.abi.")
         else None,

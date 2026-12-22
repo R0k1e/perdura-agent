@@ -712,7 +712,7 @@ async def test_output_limit_keeps_truncated_call_for_length_policy(
     )
     assert decision.finish_reason == "length"
     assert completion.tool_calls == ()
-    assert salvage_output_limit_code(completion) == (
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == (
         'kept = 1\nbody = """\nfirst line\nsecond'
     )
 
