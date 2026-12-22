@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-public-results"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This M2 member migrates public activity, receipt and alert test scripts that currently end a Step with a top-level return."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "de5159ccb6b81df89dea525f4618ba128adf9d01" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Public reader tests drive native CodeRuns while retaining their evidence on the default Step path."
+acceptance = ["Migrated activity, receipt and alert tests pass on both execution paths without weakening their result, ordering, error or message assertions."]
+
+[change.contract.autonomy]
+allowed = ["Migrate test scripts and their recorded public assertions where the native equivalent differs."]
+requires_confirmation = ["Changing product code or a decision listed in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the shared terminal expression helper and native CodeRun title where the corresponding Step supplied a summary, and validate both execution paths."

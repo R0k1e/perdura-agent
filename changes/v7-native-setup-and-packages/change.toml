@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-setup-and-packages"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member lets native code set up IM and email accounts and install packages."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "cdb98373aebd3a0af51248242d257068393c520b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native code can set up an IM or email account from start to end, with the person who asked for it as the one who completes each step."
+acceptance = ["An IM setup started by code reaches the person, survives a Host restart while it waits, and ends connected or with a stated cause."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Native code can install and use packages with me.packages, under the flags of its request."
+acceptance = ["A package installed by one CodeRun is importable by the next one, and a read-only request cannot install."]
+
+[change.contract.autonomy]
+allowed = ["Change the setup, connect and package drivers to work without a Run or Step"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each gap through a real Host first, then fix it in the driver that owns it and remove its line from the list of absent tools."

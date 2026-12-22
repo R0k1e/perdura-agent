@@ -33,7 +33,6 @@ from perdura.kernel.run.inbox_projection import (
     deliverable_pending,
     deliverable_wake_message_ids,
 )
-from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import LogPosition, MessageId, RunId, StepId
@@ -194,7 +193,7 @@ def settle_special_step_output(
         return state.inbox
     if _resolve_lane(state, lane, message_id) is StepMode.NORMAL:
         return state.inbox
-    return consume_message_deliveries(state.inbox, message_id)
+    return state.inbox.with_message_deliveries_consumed(message_id)
 
 
 def classify_inbox_lane(
