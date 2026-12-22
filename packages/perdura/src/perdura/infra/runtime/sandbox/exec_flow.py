@@ -1418,8 +1418,6 @@ async def _execute_with_compiled_exec(
             compiled = compile(
                 step_ctx.dedented_code,
                 AGENT_CODE_FILENAME,
-                LineTrackingInjector,
-                make_track_line,
                 "exec",
                 flags=_COMPILE_FLAGS,
             )
