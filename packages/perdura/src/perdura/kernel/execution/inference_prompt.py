@@ -29,6 +29,7 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TimezonePolicy,
 )
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
@@ -62,6 +63,13 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
+from perdura.kernel.delivery.transform import native_delivery_projection
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     SEGMENT_SEPARATOR,
@@ -568,10 +576,20 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
     """One Inbox frame as the model reads it: its kind and committed body."""
 
     frame = input_frame(state, message_id)
+    body = frame.payload
+    if frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+        payload_type = (
+            DeliverySucceeded
+            if frame.meta.name == DELIVERY_SUCCEEDED
+            else DeliveryAbandoned
+        )
+        body = native_delivery_projection(
+            Message(meta=frame.meta, data=payload_type.model_validate(body))
+        ).data
     return {
         "kind": str(frame.meta.name),
         "message_id": str(message_id),
-        "body": frame.payload,
+        "body": body,
     }
 
 
