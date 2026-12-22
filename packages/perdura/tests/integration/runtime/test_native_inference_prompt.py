@@ -11,12 +11,17 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    code_tool_turn,
+    scripted_inference,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId
+from perdura.kernel.run.configuration_storage import configuration_ref
+from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -128,6 +133,23 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             asked = await post_directed_message(
                 host, context, "What is six times seven?"
             )
+            admitted = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions),
+                what="the Inference authority to be committed before provider response",
+            )
+            (authority,) = admitted.code_runs.admissions
+            assert authority.origin.input_message_id == MessageId(str(asked))
+            assert authority.request_message_id == MessageId(str(asked))
+            assert authority.model_id == SCRIPTED_MODEL_ID
+            assert (
+                authority.permission_goal_epoch == admitted.record.permission_goal_epoch
+            )
+            assert authority.configuration_ref == configuration_ref(
+                admitted.inference_configuration(authority.configuration_ref.sha256)
+            )
+            assert not admitted.code_runs.records
             inference.load(
                 (
                     code_tool_turn(
@@ -162,3 +184,23 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             assert answer.sender_endpoint_id == context_endpoint_id(ContextId(context))
             assert getattr(answer.content, "text", None) == "Forty-two."
             assert _sent_by_agent(state) == ["Forty-two."]
+            assert (
+                state.code_runs.inference_admission(authority.origin.operation_id)
+                == authority
+            )
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    note.text == "Sent." for note in snapshot.code_runs.notes
+                ),
+                what="the Inference to finish after sending its reply",
+            )
+        async with open_lane_host(tmp_path) as restarted:
+            recovered = await host_server_state(
+                restarted.app
+            ).services.runtime.contexts.current(ContextId(context))
+            assert (
+                recovered.code_runs.inference_admission(authority.origin.operation_id)
+                == authority
+            )

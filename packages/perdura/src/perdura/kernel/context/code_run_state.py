@@ -25,7 +25,9 @@ from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
@@ -37,6 +39,7 @@ from perdura.primitive.identities import (
     CommandId,
     CommandName,
     ContextId,
+    EndpointId,
     MessageId,
     OccurredAt,
     OperationId,
@@ -105,6 +108,30 @@ class ContextInferenceOrigin(BaseModel):
     run_id: RunId
     operation_id: OperationId
     input_message_id: MessageId
+
+
+class InferenceAdmission(BaseModel):
+    """The immutable authority of an Inference, recorded before model dispatch."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    origin: ContextInferenceOrigin
+    admission_message_id: MessageId
+    admitted_at: OccurredAt
+    # On upgraded native history this is the actual first provider request
+    # that proves the old admission ran as an Inference.
+    legacy_proof_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    request_message_id: MessageId
+    communication_origin: RunCommunicationOrigin | None = None
+    model_id: str | None = None
+    configuration_ref: RunConfigurationRef
+    request_flags: RequestFlags
+    permission_goal_epoch: int = Field(ge=0)
+    goal_revision: int = Field(ge=0)
+    responsible_endpoint_id: EndpointId
 
 
 class InferenceContextFull(BaseModel):
@@ -611,6 +638,24 @@ class CodeRunState(BaseModel):
     records: tuple[CodeRunRecord, ...] = ()
     # Every completed Inference turn, in completion order.
     turns: tuple[InferenceTurnRecord, ...] = ()
+    # One immutable request authority per admitted Inference.
+    admissions: tuple[InferenceAdmission, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    def inference_admission(
+        self, inference_id: OperationId
+    ) -> InferenceAdmission | None:
+        return _ADMISSIONS.of(
+            self, lambda: {item.origin.operation_id: item for item in self.admissions}
+        ).get(inference_id)
+
+    def admission_for_legacy_run(self, run_id: RunId) -> InferenceAdmission | None:
+        """Resolve the historical alias while Run lifecycle conversion completes."""
+
+        return _RUN_ADMISSIONS.of(
+            self, lambda: {item.origin.run_id: item for item in self.admissions}
+        ).get(run_id)
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(
@@ -709,5 +754,11 @@ _TURNS: DerivedIndex[CodeRunState, dict[MessageId, InferenceTurnRecord]] = (
     DerivedIndex()
 )
 _RUN_TURNS: DerivedIndex[CodeRunState, dict[RunId, tuple[InferenceTurnRecord, ...]]] = (
+    DerivedIndex()
+)
+_ADMISSIONS: DerivedIndex[CodeRunState, dict[OperationId, InferenceAdmission]] = (
+    DerivedIndex()
+)
+_RUN_ADMISSIONS: DerivedIndex[CodeRunState, dict[RunId, InferenceAdmission]] = (
     DerivedIndex()
 )

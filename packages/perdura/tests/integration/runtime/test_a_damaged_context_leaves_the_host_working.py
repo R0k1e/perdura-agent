@@ -13,7 +13,11 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
-from helpers.first_version_store import remove_work_terminal_projection
+from helpers.first_version_store import (
+    remove_grounded_write_projection,
+    remove_pending_event_projection,
+    remove_work_terminal_projection,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -39,6 +43,9 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+# The revision the grounded write upgrade starts from.
+_BEFORE_GROUNDED_WRITES = 4
 
 
 @pytest.fixture
@@ -232,16 +239,18 @@ def _store_format(root: Path, context_id: str) -> int:
 
 
 def _written_by_the_previous_format(root: Path, context_id: str) -> None:
-    """Mark a store as written by the format before this one.
+    """Mark a store as written by the format before grounded write versions.
 
-    The step to the current format rewrites the records it reads, and leaves
-    alone what it does not need to change.
+    The steps to the current format rewrite the records they read, and leave
+    alone what they do not need to change.
     """
 
     store = context_store_path(root, ContextId(context_id))
     with closing(sqlite3.connect(store)) as connection, connection:
+        remove_grounded_write_projection(connection)
+        remove_pending_event_projection(connection)
         remove_work_terminal_projection(connection)
-        connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
+        connection.execute(f"PRAGMA user_version = {_BEFORE_GROUNDED_WRITES}")
 
 
 def _unreadable_operations(root: Path, context_id: str) -> None:

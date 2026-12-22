@@ -107,6 +107,12 @@ from perdura.kernel.context.export_commands import (
     export_command_definitions,
     export_message_definitions,
 )
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_ADMITTED,
+    admitted_inference_fact,
+    inference_admission_message_definition,
+    inference_admission_message_id,
+)
 from perdura.kernel.context.inference_prompt_record import (
     inference_prompt_command_definition,
     inference_prompt_message_definition,
@@ -401,6 +407,18 @@ def _decide_run(
         ),
     )
     current: BaseModel = admitted
+    authority = admitted_inference_fact(
+        admitted,
+        admitted.runs[-1],
+        run_admission_id=request.message_id,
+        occurred_at=request.occurred_at,
+        source=request.source,
+    )
+    for fact in authority:
+        current = message_definitions.resolve_current(fact.meta.name).reducer(
+            current, fact
+        )
+    messages = (*messages, *authority)
     for index, selection in enumerate(_continued_skills(context)):
         if not skill_is_effective(
             admitted.runs[-1], selection.plugin_name, selection.name
@@ -477,7 +495,10 @@ async def _resolve_conversation_message_ids(
     request = require_closed_frozen_model_instance(
         data, model_type=AdmitConversationRun, location="conversation.message_ids"
     )
-    identities = [request.message_id]
+    identities = [
+        request.message_id,
+        inference_admission_message_id(request.message_id),
+    ]
     if request.imported_history is not None:
         identities.extend(request.imported_history.fact_message_ids)
     if request.instruction is not None:
@@ -643,6 +664,19 @@ def _decide_conversation(
                 ),
                 data=RunAdmitted(run=run),
             ),
+        )
+    )
+
+    admitted = require_closed_frozen_model_instance(
+        current, model_type=ContextState, location="conversation.inference_admission"
+    )
+    append(
+        admitted_inference_fact(
+            admitted,
+            admitted.run(request.invocation.run_id),
+            run_admission_id=request.message_id,
+            occurred_at=request.occurred_at,
+            source=request.source,
         )
     )
 
@@ -958,6 +992,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
         inference_prompt_message_definition(),
+        inference_admission_message_definition(),
         *context_editing_message_definitions(),
         carried_steps_message_definition(),
         workspace_handoff_message(),
@@ -1110,6 +1145,7 @@ def context_command_definitions(
                 dict.fromkeys(
                     (
                         RUN_ADMITTED,
+                        INFERENCE_ADMITTED,
                         RUN_SKILL_ACTIVATED,
                         CONVERSATION_INPUT_ASSIGNED,
                         *post_input.emitted_message_names,
@@ -1130,6 +1166,10 @@ def context_command_definitions(
                 skill_is_effective=skill_is_effective,
                 message_definitions=message_definitions,
             ),
-            emitted_message_names=(RUN_ADMITTED, RUN_SKILL_ACTIVATED),
+            emitted_message_names=(
+                RUN_ADMITTED,
+                INFERENCE_ADMITTED,
+                RUN_SKILL_ACTIVATED,
+            ),
         ),
     )

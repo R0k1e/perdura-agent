@@ -358,6 +358,11 @@ Opening the Context does not assemble the historical terminals, and native
 waits and delegation settlement do not page the raw log to locate them.
 The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
+The seventh (`inference_admission_upgrade`, revision 8)
+materializes keyed authority for historical native requests whose original
+Run admission and first non-naming provider request prove their identity,
+configuration reference and explicit request flags. The original log is
+unchanged; incomplete source histories retain their original read contract.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

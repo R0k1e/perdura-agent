@@ -222,11 +222,39 @@ class ContextCodeInferenceExecutor:
     async def __call__(
         self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
     ) -> None:
-        model_id = run.effective_model_id
+        admission = state.code_runs.inference_admission(origin.operation_id)
+        if admission is None:
+            # Stores written before native admission facts can hold queued work.
+            # Their exact historical authority is recovered by the same Run.
+            model_id = run.effective_model_id
+            configuration = run.configuration
+            goal_revision = state.code_runs.goal_revision.value
+            communication_origin = state.original_invocation(run).communication_origin
+        else:
+            if admission.origin != origin:
+                raise ValueError("Inference dispatch requires its exact admitted input")
+            if admission.goal_revision != state.code_runs.goal_revision.value:
+                raise ValueError("Inference admission belongs to a superseded goal")
+            model_id = admission.model_id
+            configuration = state.inference_configuration(
+                admission.configuration_ref.sha256
+            )
+            goal_revision = admission.goal_revision
+            communication_origin = admission.communication_origin
+            # Shared prompt and policy readers still take the historical Run
+            # lifecycle record. Its configuration and authority come from the
+            # admission, never from an updated lifecycle projection.
+            run = run.model_copy(
+                update={
+                    "configuration": configuration,
+                    "request_flags": admission.request_flags,
+                    "permission_goal_epoch": admission.permission_goal_epoch,
+                }
+            )
         if model_id is None:
             raise ValueError("Context inference has no selected model")
         configured = self.inference()
-        registry = self.configurations.runtime_for(run.configuration).registry
+        registry = self.configurations.runtime_for(configuration).registry
         adapter = RegistryCodeInference(
             registry=LLMRegistry(
                 config_reader=self.inference,
@@ -237,9 +265,7 @@ class ContextCodeInferenceExecutor:
             ),
             context_id=state.record.context_id,
             chain=contribution_owner_chain(
-                context_lineage=tuple(
-                    item.context_id for item in run.configuration.lineage
-                )
+                context_lineage=tuple(item.context_id for item in configuration.lineage)
             ),
             writer=self.writer,
             reader=self.reader,
@@ -248,14 +274,13 @@ class ContextCodeInferenceExecutor:
             retry=configured.retry,
             state_access=self.state_access,
         )
-        goal_revision = state.code_runs.goal_revision.value
         maintenance = is_idle_maintenance(run.invocation)
         continued = continued_inference(state, origin.input_message_id)
         if maintenance:
             anchor = None
         elif continued is not None:
             anchor = continued.conversation_reply_to
-        elif state.original_invocation(run).communication_origin is not None:
+        elif communication_origin is not None:
             # Only the owner's Dashboard and a parent handoff anchor the code
             # this inference submits; any other message is an input like the rest.
             anchor = (

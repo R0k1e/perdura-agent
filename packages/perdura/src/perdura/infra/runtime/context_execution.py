@@ -1089,6 +1089,9 @@ class ContextRunLoop:
         """
 
         invocation = run.invocation
+        admission = state.code_runs.inference_admission(invocation.operation_id)
+        if admission is not None:
+            return admission.origin
         input_id = state.original_invocation(run).input_message_id
         if input_id is None:
             return None
@@ -1145,7 +1148,10 @@ class ContextRunLoop:
         whose record is lost raises `StoredRunConfigurationInvalid`.
         """
 
-        if run_id is None or state.run(run_id).request_flags is not None:
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or state.run(run_id).request_flags is not None
+        ):
             return state
         return await self._with_configuration_of(state, state.run(run_id))
 

@@ -522,6 +522,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/tests/fixtures/persisted/message_log_generation_1/**",
                 "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
                 "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1/**",
+                "packages/perdura/tests/fixtures/persisted/native_inference_pre_authority_1/**",
                 "packages/perdura/tests/fixtures/persisted/step_era_work_1/**",
             ),
             fixture_versions=(1,),
@@ -538,6 +539,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             ),
             compatibility_test_patterns=(
                 "packages/perdura/tests/integration/api/test_dashboard_observability_analysis.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_a_retained_native_inference_recovers_its_authority.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_current_store_admission.py",
                 "packages/perdura/tests/integration/runtime/"

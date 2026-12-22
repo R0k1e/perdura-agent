@@ -166,6 +166,15 @@ it claimed several. Its calls are `code` submissions; it may also cancel a
 CodeRun by its `r_` id. A message that arrives while code runs starts its own
 inference; running CodeRuns continue.
 
+The Context admits an Inference with an immutable `inference.admitted` fact.
+Its existing inference identity names the exact input, continuation origin,
+model, content-addressed configuration, request flags, permission goal epoch,
+and responsible endpoint. Admission and the input's scheduling decision are
+committed together before a provider request. Native model dispatch and
+request authorization use this keyed authority. During retirement of the Run
+lifecycle, the historical Run identity can locate the admission; records
+written before this fact use their retained configuration and request evidence.
+
 One renderer builds every native inference's prompt from the Context's state
 snapshot, never from raw records, in this order:
 
