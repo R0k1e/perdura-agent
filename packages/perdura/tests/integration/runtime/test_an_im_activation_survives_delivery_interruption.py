@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -23,14 +24,15 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    QueuedInferenceServer,
+    configure_local_provider,
     execute_python_turn,
-    scripted_inference,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
@@ -200,15 +202,15 @@ _SETUP = execute_python_turn(
     """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_interruption", app_secret="test-only")
 item = await work.create("Prepare IM", refs=[], done_when="The IM profile is configured.")
 await item.start()
-await suspend()
-""",
+"""
+    + return_expression(),
 )
 _STAGE = execute_python_turn(
     "Park before choosing the operator-authorized conversation.",
     """assert (await setup)["status"] == "completed"
 await item.complete()
-await suspend()
-""",
+"""
+    + return_expression(),
 )
 _ACTIVATE = execute_python_turn(
     "Activate the explicit conversation and await its confirmation.",
@@ -216,12 +218,12 @@ _ACTIVATE = execute_python_turn(
 item = await work.create("Connect IM", refs=[], done_when="The confirmation send has ended.")
 await item.start()
 activation = profile.activate_for_context(chat_id="oc_interrupted", greeting="You can chat here now.")
-await suspend()
-""",
+"""
+    + return_expression(),
 )
 _RETAINED_INPUT = execute_python_turn(
     "Accept the preserved discovery message while the confirmation is pending.",
-    "await suspend()\n",
+    return_expression(),
 )
 _REPORT = execute_python_turn(
     "Read the recovered activation outcome without sending again.",
@@ -251,7 +253,30 @@ followup = await conversation.send("Delivery after cancellation.")
     + written_report_return(return_value=None),
 )
 
-_CLOSE = execute_python_turn("End the work after the activation settled.", "return")
+_CLOSE = execute_python_turn(
+    "End the work after the activation settled.", return_expression()
+)
+
+
+class _NotingInference(QueuedInferenceServer):
+    """Answer the wakes that follow the scripted turns with a note.
+
+    A queued send's delivery outcome, and a late notice around a cancelled
+    activation, wake the Agent once more after the script's last turn.
+    """
+
+    def _answer_outside_the_script(self, request):
+        answered = super()._answer_outside_the_script(request)
+        if answered is None and not self._responses:
+            return "The outcome is noted."
+        return answered
+
+
+@asynccontextmanager
+async def scripted_inference(root, monkeypatch, turns):
+    with _NotingInference(turns) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        yield inference
 
 
 def _activation(state: ContextState) -> OperationRecord | None:
@@ -280,10 +305,8 @@ async def _start_parked_activation(
     stage = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: len(state.steps) >= 2
-        and state.steps[-1].terminal is not None
-        and bool(state.runs)
-        and state.runs[-1].phase is RunPhase.WAITING,
+        predicate=lambda state: len(state.code_runs.settled) >= 2
+        and state.code_runs.active_inference() is None,
         what="the setup to complete and the Agent to park before activation",
     )
     [account] = [
@@ -343,9 +366,8 @@ async def _start_parked_activation(
         context_id=context_id,
         predicate=lambda state: (operation := _activation(state)) is not None
         and operation.outcome is None
-        and len(state.steps) >= (3 if source_held else 4)
-        and state.steps[-1].terminal is not None
-        and state.runs[-1].phase is RunPhase.WAITING,
+        and len(state.code_runs.settled) >= (3 if source_held else 4)
+        and state.code_runs.active_inference() is None,
         what="the Agent to accept its preserved first message and park on activation",
     )
     operation = _activation(pending)
@@ -549,7 +571,7 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                 )
                 assert isinstance(result, Success), result
                 report = await read_written_json_object(
-                    root, context_id, context="cancelled IM activation", step_index=4
+                    root, context_id, context="cancelled IM activation"
                 )
                 assert report["cancelled_get_failed"] is True
                 assert gate.counter.read_text().splitlines() == ["send", "send"]
@@ -625,6 +647,17 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                 else DeliveryPhase.ABANDONED
             )
             assert delivery.completed_attempts == 1
+            # The recovered activation's end wakes the Agent, which reads it.
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=evidence.context_id,
+                predicate=lambda state: any(
+                    operation.request.name == "file.write"
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    for operation in state.operations.operations
+                ),
+                what="the Agent to report the recovered activation",
+            )
             result = await wait_for_store_completion(
                 host.store_root, SdkContextId(str(evidence.context_id))
             )
@@ -633,7 +666,6 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                 root,
                 evidence.context_id,
                 context="recovered IM activation",
-                step_index=4,
             )
             assert report == (
                 {"status": "connected", "verified": True}
