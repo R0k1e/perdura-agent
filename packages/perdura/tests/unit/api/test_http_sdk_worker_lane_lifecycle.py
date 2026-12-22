@@ -39,26 +39,35 @@ def host_loop() -> Iterator[BlockingPortal]:
         yield portal
 
 
+class _IdleRuntime:
+    """The Application of a fake Host that serves HTTP only.
+
+    It has no Personal Context, and each Context it archived owns no work.
+    """
+
+    state = SimpleNamespace(contexts=SimpleNamespace(personal_context_id=None))
+
+    async def snapshot(self, context_id: ContextId) -> SimpleNamespace:
+        return SimpleNamespace(
+            code_runs=SimpleNamespace(active_inference=lambda: None, pending=())
+        )
+
+
+@pytest.fixture(autouse=True)
+def http_only_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        http_sdk_lane_app,
+        "application_services",
+        lambda host: SimpleNamespace(runtime=_IdleRuntime()),
+    )
+
+
 @pytest.fixture
-def host_opener(
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[
+def host_opener() -> tuple[
     list[Path],
     LaneHostOpener,
 ]:
     roots: list[Path] = []
-    # The fake Host serves HTTP only: its Application has no Personal Context.
-    monkeypatch.setattr(
-        http_sdk_lane_app,
-        "application_services",
-        lambda host: SimpleNamespace(
-            runtime=SimpleNamespace(
-                state=SimpleNamespace(
-                    contexts=SimpleNamespace(personal_context_id=None)
-                )
-            )
-        ),
-    )
 
     @asynccontextmanager
     async def open_host(root: Path) -> AsyncIterator[LaneHost]:

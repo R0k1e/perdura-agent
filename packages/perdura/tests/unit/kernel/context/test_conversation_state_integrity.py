@@ -47,6 +47,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.config import ExecutionConfig
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     ContextCommandRefused,
@@ -60,6 +61,10 @@ from perdura.kernel.context.conversation_projection import (
     reconcile_settled_conversation_input,
 )
 from perdura.kernel.context.definitions import ADMIT_CONVERSATION_RUN
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -119,20 +124,42 @@ def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin(
             }
         )
         current = current.with_execution(failed)
-        return reconcile_settled_conversation_input(
+        source = RuntimeMessageSource(
+            kind=MessageSourceKind.RUNTIME,
+            content_authority=MessageAuthority.RUNTIME,
+            component_id=RuntimeComponentId("test"),
+        )
+        current = reconcile_settled_conversation_input(
             current,
             Message(
                 meta=MessageMeta(
                     id=MessageId(f"failed-{run_id}"),
                     name=RUN_FAILED,
                     at=OccurredAt(8),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test"),
-                    ),
+                    source=source,
                 ),
                 data=RunChanged(run=failed),
+            ),
+        )
+        # The Run's native Inference ends with it.
+        active = current.code_runs.active_inference()
+        if active is None:
+            return current
+        termination = next(
+            item for item in commands if item.name == TERMINATE_INFERENCE
+        )
+        return project_context_batch(
+            current,
+            termination.decision(
+                TerminateInference(
+                    context_id=current.record.context_id,
+                    inference_id=active.origin.operation_id,
+                    phase=InferencePhase.CANCELLED,
+                    message_id=MessageId(f"ended-{run_id}"),
+                    occurred_at=OccurredAt(8),
+                    source=source,
+                ),
+                current,
             ),
         )
 
