@@ -37,6 +37,7 @@ from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     PermissionConfiguration,
     PermissionLevel,
+    PermissionRequirement,
 )
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.kernel.communication.channel_commands import (
@@ -62,6 +63,7 @@ from perdura.kernel.communication.policy import (
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.queries import (
+    approval_answer,
     channel_dashboard_reader_endpoint,
     context_operator_channel,
     interaction_response_for,
@@ -81,6 +83,10 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import (
     operation_source,
     validate_live_operation_permission_origin,
+)
+from perdura.kernel.context.permission_match import (
+    object_covers,
+    rule_applies_to_context,
 )
 from perdura.kernel.context.permissions import level_covers
 from perdura.kernel.context.security_commands import (
@@ -309,11 +315,14 @@ def _policies(
         # The code's operation reads this answer itself and uses it once, so it
         # leaves no rule that would admit a second effect.
         return ()
-    return approval_permission_facts(command, request, state)
+    return approval_permission_facts(command, content, request, state)
 
 
 def approval_permission_facts(
-    command: ResolveInteraction, request: ApprovalRequest, state: ContextState
+    command: ResolveInteraction,
+    content: InteractionRequestContent,
+    request: ApprovalRequest,
+    state: ContextState,
 ) -> tuple[Message, ...]:
     response = command.response
     if not isinstance(response, ApprovalResponse):
@@ -332,7 +341,8 @@ def approval_permission_facts(
     # Sandbox Allow once stays on the Host for its one Operation. A sandbox
     # workspace answer is recorded on the requesting Context by
     # `_workspace_grants`. Sandbox Always allow stays on the instance. A
-    # domain object becomes a rule on the requesting Context.
+    # domain object becomes a rule on the requesting Context, except that
+    # Allow once on a card of code admits its one call and leaves no rule.
     try:
         request.sandbox_entries_for(response)
         edited = replace_rules(
@@ -345,11 +355,15 @@ def approval_permission_facts(
         )
     except ValueError as error:
         raise ContextCommandRefused(str(error)) from error
-    added = domain_rules_for_approval(
-        request,
-        decision=response.decision,
-        owner_context_id=state.record.context_id,
-        request_message_id=command.request_message_id,
+    added = (
+        ()
+        if content.run_id is None and response.decision is ApprovalDecision.APPROVE
+        else domain_rules_for_approval(
+            request,
+            decision=response.decision,
+            owner_context_id=state.record.context_id,
+            request_message_id=command.request_message_id,
+        )
     )
     merged = (*edited, *added)
     if merged == state.record.declarations.permissions.rules:
@@ -567,7 +581,7 @@ def decide_admit_permission_approval(
         raise ContextCommandRefused(
             "Permission admission requires one current requirement vector"
         )
-    from_code = content.run_id is None and content.subscription_id is None
+    from_code = content.from_code
     if content.run_id is not None:
         current.run(content.run_id)
     elif from_code:
@@ -582,9 +596,7 @@ def decide_admit_permission_approval(
     permission = content.request.permissions[0]
     among = (
         cards_of_one_code_call(current, command.operation_id)
-        if from_code
-        and content.request.waits_for_decision
-        and content.request.always_allow
+        if from_code and content.request.waits_for_decision
         else None
     )
     uncovered = []
@@ -691,14 +703,38 @@ def cards_of_one_code_call(
 ) -> tuple[MessageId, ...]:
     """The cards this call waits on.
 
-    Allow once on a sandbox card admits one call of code, so no other call
-    waits on the same card.
+    Allow once admits one call of code, so no other call waits on the same
+    card.
     """
 
     operation = None if operation_id is None else state.operations.get(operation_id)
     if operation is None or operation.authorization is None:
         return ()
     return operation.authorization.request_message_ids
+
+
+def allowed_once_for_code_call(
+    state: ContextState, operation_id: OperationId
+) -> tuple[AlwaysAllowEntry, ...]:
+    """The leavings a person allowed once on this call's own cards.
+
+    They admit traffic the call opens in another task, such as a browser
+    page's requests, as they admit the call itself.
+    """
+
+    entries: list[AlwaysAllowEntry] = []
+    for message_id in cards_of_one_code_call(state, operation_id):
+        answer = approval_answer(state.communication, message_id)
+        content = state.communication.posted_message(message_id).content
+        if (
+            answer is None
+            or answer.decision is not ApprovalDecision.APPROVE
+            or not isinstance(content, InteractionRequestContent)
+            or not isinstance(content.request, ApprovalRequest)
+        ):
+            continue
+        entries.extend(content.request.sandbox_entries_for(answer))
+    return tuple(dict.fromkeys(entries))
 
 
 def code_waits_on_card(state: ContextState, request_message_id: MessageId) -> bool:
@@ -712,12 +748,39 @@ def code_waits_on_card(state: ContextState, request_message_id: MessageId) -> bo
     )
 
 
+def unspent_approval(
+    state: ContextState, requirement: PermissionRequirement
+) -> MessageId | None:
+    """The card code asked itself, allowed once, that no call has used yet."""
+
+    return next(
+        (
+            posted.message_id
+            for posted in state.communication.messages
+            if isinstance(content := posted.content, InteractionRequestContent)
+            and content.from_code
+            and isinstance(request := content.request, ApprovalRequest)
+            and request.goal_epoch == state.record.permission_goal_epoch
+            and any(
+                requirement in permission.requirements
+                for permission in request.permissions
+            )
+            and (answer := approval_answer(state.communication, posted.message_id))
+            is not None
+            and answer.decision is ApprovalDecision.APPROVE
+            and not code_waits_on_card(state, posted.message_id)
+        ),
+        None,
+    )
+
+
 def answered_for_the_goal(
     state: ContextState, request_message_id: MessageId
-) -> tuple[AlwaysAllowEntry, ...]:
-    """What a lasting answer to another card of this goal allows a call of code.
+) -> tuple[AlwaysAllowEntry, ...] | None:
+    """The sandbox entries a lasting answer to another card allows a call of code.
 
-    Empty while this card still needs its own answer.
+    None while this card still needs its own answer. An object a lasting
+    answer allows is a rule by then, which the call's next check reads.
     """
 
     asked = message_by_id(state.communication, request_message_id)
@@ -726,10 +789,9 @@ def answered_for_the_goal(
         or not isinstance(asked.content, InteractionRequestContent)
         or asked.content.run_id is not None
         or not isinstance(card := asked.content.request, ApprovalRequest)
-        or not card.always_allow
         or card.blocks
     ):
-        return ()
+        return None
     granted: list[AlwaysAllowEntry] = []
     for answer in state.communication.messages:
         if (
@@ -751,7 +813,27 @@ def answered_for_the_goal(
         any(allow_covers(entry, item) for entry in granted)
         for item in card.always_allow
     )
-    return card.always_allow if covered else ()
+    ruled = all(
+        _is_ruled(state, requirement)
+        for permission in card.permissions
+        for requirement in permission.requirements
+        if is_domain_authorization(requirement)
+    )
+    return card.always_allow if covered and ruled else None
+
+
+def _is_ruled(state: ContextState, requirement: PermissionRequirement) -> bool:
+    """Whether a rule of this Context allows the object now."""
+
+    context_id = state.record.context_id
+    return any(
+        rule_applies_to_context(
+            rule, context_id, context_id, state.record.permission_goal_epoch
+        )
+        and object_covers(rule.object, requirement.object)
+        and level_covers(rule.level, requirement.level)
+        for rule in state.record.declarations.permissions.rules
+    )
 
 
 def _waiting_calls_ended(state: ContextState, request_message_id: MessageId) -> bool:

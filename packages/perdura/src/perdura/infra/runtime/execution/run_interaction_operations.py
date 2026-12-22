@@ -74,6 +74,7 @@ from perdura.app.prepared_communication_targets import (
     RequesterApprovalTargets,
     requester_approval_source,
 )
+from perdura.infra.runtime.execution.pre_effect_authorization import note_authorization
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
     required_text,
@@ -86,6 +87,7 @@ from perdura.kernel.communication.interaction_commands import (
     AdmitPermissionApproval,
     ResolveInteraction,
     cards_of_one_code_call,
+    unspent_approval,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -111,6 +113,7 @@ from perdura.kernel.communication.queries import (
     message_by_id,
     pending_permission_request,
 )
+from perdura.kernel.context.authorization import is_domain_authorization
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
@@ -633,10 +636,10 @@ class RunInteractionOperations:
     def _admit_own_answers(
         self, decision: ObjectPermissionDecision
     ) -> ObjectPermissionDecision:
-        """Admit what a person approved on this call's own cards.
+        """Admit what a person allowed once on this call's own cards.
 
-        An object a person answers each time leaves no rule: its approval
-        admits the one call of code that asked, and no other.
+        Such an answer leaves no rule: it admits the one call of code that
+        asked, and no other.
         """
 
         state = self.context.snapshot()
@@ -649,9 +652,10 @@ class RunInteractionOperations:
                 card := state.communication.posted_message(message_id).content,
                 InteractionRequestContent,
             )
-            and card.answered_each_time
+            and (card.answered_each_time or answer.decision is ApprovalDecision.APPROVE)
             and isinstance(card.request, ApprovalRequest)
             for requirement in requested_requirements(card.request.permissions)
+            if is_domain_authorization(requirement)
         }
         if approved.isdisjoint(decision.missing):
             return decision
@@ -662,6 +666,36 @@ class RunInteractionOperations:
                 )
             }
         )
+
+    async def _spend_requested_approvals(
+        self, decision: ObjectPermissionDecision
+    ) -> None:
+        """Give this call the approvals its code asked for before it.
+
+        ``request_approval`` waits for no call, so the first call that needs
+        what was allowed once takes the card as its own.
+        """
+
+        state = self.context.snapshot()
+        own = self._own_cards(state)
+        origin = self.communication.operation_origin
+        if own is None or not isinstance(origin, CodeRunOperationSource):
+            return
+        cards = tuple(
+            card
+            for requirement in self._admit_own_answers(decision).missing
+            if is_domain_authorization(requirement)
+            and (card := unspent_approval(state, requirement)) is not None
+        )
+        if cards:
+            await note_authorization(
+                self.context.submit,
+                operation=state.operations.require(origin.operation_id),
+                state=OperationAuthorizationState.GRANTED,
+                request_message_ids=tuple(dict.fromkeys((*own, *cards))),
+                goal_epoch=state.record.permission_goal_epoch,
+                occurred_at=self.context.clock(),
+            )
 
     def _honor_denied_answers(
         self, decision: ObjectPermissionDecision
@@ -818,13 +852,11 @@ class RunInteractionOperations:
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
     ) -> None:
-        decision = self._honor_denied_answers(
-            self._admit_own_answers(
-                await self.live_permissions.resolve(
-                    requirements, ownership=ownership, refusal_aliases=refusal_aliases
-                )
-            )
+        decision = await self.live_permissions.resolve(
+            requirements, ownership=ownership, refusal_aliases=refusal_aliases
         )
+        await self._spend_requested_approvals(decision)
+        decision = self._honor_denied_answers(self._admit_own_answers(decision))
         if decision.structural:
             raise PermissionDeniedError(
                 decision.denied or requirements,
@@ -1008,9 +1040,7 @@ class RunInteractionOperations:
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             without_run=self.communication.from_code,
-            among=self._own_cards(state)
-            if waits_for_decision and always_allow
-            else None,
+            among=self._own_cards(state) if waits_for_decision else None,
         )
         if retained is not None and not _authorization_note_missing(
             state,
@@ -1057,7 +1087,7 @@ class RunInteractionOperations:
             waits_for_decision=waits_for_decision,
             without_run=submission is not None,
             among=self._own_cards(self.context.snapshot())
-            if waits_for_decision and always_allow
+            if waits_for_decision
             else None,
         )
         if retained is None:

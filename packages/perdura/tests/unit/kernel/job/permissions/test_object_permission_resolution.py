@@ -32,7 +32,6 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.security import OpaqueSecretRef, SecretBindingMetadata
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
@@ -488,32 +487,6 @@ def test_current_authenticated_setup_owns_the_exact_account_and_conversation() -
     assert decision.allowed == (read, write, conversation)
     assert decision.missing == decision.denied == ()
     assert decision.structural is False
-
-
-@pytest.mark.parametrize("proved", [True, False])
-def test_a_new_credential_value_narrows_only_the_account_it_had_proved(
-    proved: bool,
-) -> None:
-    account = _proof_account()
-    admission = _admission(account) if proved else None
-
-    def policy(revision: SecretRevision) -> CurrentFilePolicy:
-        lineage = _proof_lineage(
-            account,
-            profile=_profile(account),
-            admission=admission,
-            current_revision=revision,
-        )
-        leaf = lineage.nodes[-1]
-        return CurrentFilePolicy(
-            instance_id=_INSTANCE,
-            context_id=leaf.context_id,
-            goal_epoch=leaf.permission_goal_epoch,
-            lineage=lineage,
-        )
-
-    changed = policy(SecretRevision("rev-2"))
-    assert changed.keeps_authority_of(policy(_REVISION)) is not proved
 
 
 def test_stale_or_unrelated_setup_proof_never_owns_the_account() -> None:

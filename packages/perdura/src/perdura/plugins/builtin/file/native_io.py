@@ -15,7 +15,6 @@ from perdura.abi.execution.context import (
     FilesystemSourcePort,
     FilesystemTargetPort,
     StepKernelCtx,
-    originating_run,
 )
 from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
@@ -27,7 +26,7 @@ from perdura.abi.execution.verified_route import VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonValue, validate_json_value
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.permission import FileAction, FilesystemObjectExtent
 from perdura.primitive.hash import sha256_hex_bytes
 from perdura.primitive.identities import ContextId, InstanceId, RunId
 
@@ -36,7 +35,7 @@ from perdura.primitive.identities import ContextId, InstanceId, RunId
 class HeldFile:
     descriptor: int | None
     path: str
-    owner: tuple[InstanceId, ContextId, RunId]
+    owner: tuple[InstanceId, ContextId, RunId | None]
     writable: bool
     identity: FilesystemIdentity
     native_identity: tuple[int, int] | None
@@ -206,6 +205,77 @@ def _capture_parent(entry: FilesystemParentEntryPort) -> dict[str, JsonValue]:
     return _captured_bytes(b"".join(parts))
 
 
+# What code does through a file it opened. The opening was the call a person
+# approved, so these neither ask nor check the file's permission again.
+_HANDLE_ACTIONS = frozenset(
+    {
+        FileIOAction.READ,
+        FileIOAction.WRITE,
+        FileIOAction.SEEK,
+        FileIOAction.STAT,
+        FileIOAction.LSTAT,
+        FileIOAction.SNAPSHOT,
+        FileIOAction.TRUNCATE,
+    }
+)
+
+
+def _read_up_to_threshold(descriptor: int) -> bytes | None:
+    parts: list[bytes] = []
+    position = 0
+    while position <= DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES:
+        part = os.pread(
+            descriptor,
+            min(65536, DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES + 1 - position),
+            position,
+        )
+        if not part:
+            break
+        parts.append(part)
+        position += len(part)
+    if position > DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES:
+        return None
+    return b"".join(parts)
+
+
+def _capture_handle(held: "HeldFile", descriptor: int) -> dict[str, JsonValue]:
+    """The content of an opened file, read through that same file."""
+
+    information = os.fstat(descriptor)
+    status = (
+        WriteContentCaptureStatus.NOT_A_REGULAR_FILE
+        if not stat.S_ISREG(information.st_mode)
+        else WriteContentCaptureStatus.OVER_THRESHOLD
+        if information.st_size > DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES
+        else None
+    )
+    if status is not None:
+        return {"status": status.value, "text": None, "sha256": None}
+    if held.writable:
+        # A file opened only for writing cannot be read: read the same file
+        # again by its path, and only if the path still names it.
+        reader = os.open(held.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            again = os.fstat(reader)
+            if (again.st_dev, again.st_ino) != (
+                information.st_dev,
+                information.st_ino,
+            ):
+                raise PermissionError("The opened file no longer has its path")
+            raw = _read_up_to_threshold(reader)
+        finally:
+            os.close(reader)
+    else:
+        raw = _read_up_to_threshold(descriptor)
+    if raw is None:
+        return {
+            "status": WriteContentCaptureStatus.OVER_THRESHOLD.value,
+            "text": None,
+            "sha256": None,
+        }
+    return _captured_bytes(raw)
+
+
 def _entry_identity(entry: FilesystemParentEntryPort) -> tuple[int, int] | None:
     information = entry.information()
     return None if information is None else (information.st_dev, information.st_ino)
@@ -243,7 +313,8 @@ class HostFileIO:
     async def prepare(
         self, request: FileIORequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        owner = (ctx.instance_id, ctx.context_id, originating_run(ctx))
+        # Code has no Run: what it opens is its process's, until that ends.
+        owner = (ctx.instance_id, ctx.context_id, ctx.run_id)
         held = None
         if request.descriptor is not None:
             held = self._files.get(request.descriptor)
@@ -308,6 +379,13 @@ class HostFileIO:
                 raise PermissionError(
                     "An open file cannot authorize a namespace effect"
                 )
+        if (
+            held is not None
+            and held.descriptor is not None
+            and owner[2] is None
+            and request.action in _HANDLE_ACTIONS
+        ):
+            return self._prepare_on_handle(request, owner, held)
         access = FileAccess.READ_WRITE if write else FileAccess.READ_ONLY
         # Missing paths and held handles have no prepared directory target.
         extent = FilesystemObjectExtent.EXACT
@@ -475,15 +553,64 @@ class HostFileIO:
                 ownership=ctx.filesystem_ownership,
                 refusal_aliases=tuple(refusal_aliases),
                 _close=leases.close,
+                # Code keeps what it opens: its card says how long.
+                display=FileAction(path=request.path)
+                if owner[2] is None and request.action is FileIOAction.OPEN
+                else None,
             )
         except BaseException:
             leases.close()
             raise
 
+    def _prepare_on_handle(
+        self,
+        request: FileIORequest,
+        owner: tuple[InstanceId, ContextId, RunId | None],
+        held: HeldFile,
+    ) -> PreparedEffectPort:
+        """One operation of code on a file it opened, under that opening."""
+
+        ticket = request.descriptor
+        descriptor = held.descriptor
+        if ticket is None or descriptor is None:
+            raise ValueError("An operation on an opened file names that file")
+
+        async def invoke(value: FileIORequest, current: StepKernelCtx) -> JsonValue:
+            if (
+                (current.instance_id, current.context_id, current.run_id) != owner
+                or value != request
+                or self._files.get(ticket) is not held
+            ):
+                raise PermissionError("The opened file belongs to another execution")
+            action = value.action
+            try:
+                if action is FileIOAction.READ:
+                    return base64.b64encode(os.read(descriptor, value.count)).decode(
+                        "ascii"
+                    )
+                if action is FileIOAction.WRITE:
+                    return os.write(
+                        descriptor, base64.b64decode(value.content, validate=True)
+                    )
+                if action is FileIOAction.SEEK:
+                    return os.lseek(descriptor, value.offset, value.whence)
+                if action is FileIOAction.TRUNCATE:
+                    os.ftruncate(descriptor, value.offset)
+                    return None
+                if action is FileIOAction.SNAPSHOT:
+                    return _capture_handle(held, descriptor)
+                return _metadata(os.fstat(descriptor))
+            except PermissionError:
+                raise
+            except OSError as error:
+                return {"errno": error.errno, "message": error.strerror}
+
+        return PreparedEffect(provider_input=request, _execute=invoke, requirements=())
+
     def _execute(
         self,
         request: FileIORequest,
-        owner: tuple[InstanceId, ContextId, RunId],
+        owner: tuple[InstanceId, ContextId, RunId | None],
         held: HeldFile | None,
         target: FilesystemSourcePort,
         existing: FilesystemTargetPort | None,
@@ -720,6 +847,11 @@ class HostFileIO:
             if held.owner[1] == context_id and (
                 run_id is None or held.owner[2] == run_id
             ):
+                self._close(ticket, held)
+
+    def release_code(self, context_id: ContextId) -> None:
+        for ticket, held in tuple(self._files.items()):
+            if held.owner[1] == context_id and held.owner[2] is None:
                 self._close(ticket, held)
 
     def close(self) -> None:

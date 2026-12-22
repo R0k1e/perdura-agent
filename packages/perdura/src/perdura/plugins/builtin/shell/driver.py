@@ -55,7 +55,6 @@ from perdura.abi.execution.context import (
     FilesystemDirectoryPort,
     FilesystemTargetPort,
     StepKernelCtx,
-    originating_run,
 )
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -153,6 +152,7 @@ from perdura.abi.plugin.shell_denial import (
     shell_command_result,
 )
 from perdura.abi.plugin.shell_runtime import (
+    AgentShellLaunchOwner,
     BoundedShellCapture,
     ContextShellLaunchOwner,
     ObservedShellInvocation,
@@ -169,7 +169,6 @@ from perdura.abi.plugin.shell_runtime import (
     ShellReceiverReleaseUncertain,
     ShellReleaseFence,
     ShellRunningAs,
-    StepShellLaunchOwner,
     SubscriptionShellOutcome,
 )
 from perdura.abi.plugin.upstream_error import upstream_error_text
@@ -1029,7 +1028,10 @@ class ShellSessionHandle(SessionHandle):
                 "that it can change the session, and has no process group: "
                 "its timeout settles this Handle as timed out without stopping "
                 "the command or closing the session; the cancel method still refuses it; "
-                "it ends when it returns or when the session is closed. A "
+                "it ends when it returns or when the session is closed. After "
+                "set -e or set -u, a failure inside a sourced script, eval or "
+                "function ends that bash and so the session; any other failing "
+                "command only reports its exit code. A "
                 "multi-line script is input='''...'''. Delimit an embedded "
                 "script with the triple quote its text does not contain.\n"
                 "\n"
@@ -1271,7 +1273,9 @@ class ShellNewSessionTool(Tool):
             "terminal is not this session, and a nested ['bash', '-lc', ...] command "
             "does not persist its child shell's cd/export state. If the persistent "
             "bash process dies, the session is terminally failed; create a new "
-            "session rather than assuming the old state was restored."
+            "session rather than assuming the old state was restored. When this "
+            "Agent's code has been idle past its limit, its sessions close, and "
+            "with them every process started in them."
         ),
         signature="await shell.new_session() -> ShellSessionHandle",
         tier=ToolTier.SIGNED,
@@ -1534,7 +1538,7 @@ class ShellResource(FDResource):
         session_id: str = "",
         shared_resource_identity: str = "",
         close_session: Callable[[], Awaitable[None]] | None = None,
-        release_shared: Callable[[str], Awaitable[None]] | None = None,
+        release_shared: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.session_id = session_id
         self.shared_resource_identity = shared_resource_identity
@@ -1547,14 +1551,14 @@ class ShellResource(FDResource):
             await close_session()
             self._close_session = None
 
-    async def release_shared(self, run_id: str) -> None:
+    async def release_shared(self) -> None:
         release_shared = self._release_shared
         if release_shared is not None:
-            await release_shared(run_id)
+            await release_shared()
             return
         raise RuntimeError(
             "ShellResource.release_shared: missing shared release hook; "
-            f"session_id={self.session_id!r}, run_id={run_id!r}"
+            f"session_id={self.session_id!r}"
         )
 
 
@@ -2060,19 +2064,12 @@ class ShellDriver(ResourceDriver):
             raise PermissionError("Shell session belongs to another owner")
         return live
 
-    def shell_session_is_owned(
-        self,
-        *,
-        context_id: str,
-        session_id: str,
-        run_id: str,
-    ) -> bool:
+    def shell_session_is_owned(self, *, context_id: str, session_id: str) -> bool:
         session = self._sessions.get(session_id)
         return (
             session is not None
             and session.context_owner is None
             and session.context_id == context_id
-            and bool(run_id)
         )
 
     held_handle_types: ClassVar[frozenset[str]] = frozenset(
@@ -2107,9 +2104,7 @@ class ShellDriver(ResourceDriver):
         released_by = self._released_sessions.get(str(identity.get("session_id") or ""))
         return SessionState.CLOSED if released_by == str(context_id) else None
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         """Every shell session this driver holds for the Context."""
 
         return tuple(
@@ -2122,13 +2117,13 @@ class ShellDriver(ResourceDriver):
         )
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        """Close one shell session `held_by` returned for the same Task."""
+        """Close one shell session `held_by` returned for the same Context."""
 
         session_id = str(dict(resource.identity)["session_id"])
         if not self.shell_session_is_owned(
-            context_id=str(context_id), session_id=session_id, run_id=str(run_id)
+            context_id=str(context_id), session_id=session_id
         ):
             return
         await self._close_shell_session(session_id)
@@ -2584,7 +2579,7 @@ class ShellDriver(ResourceDriver):
         request = PreparedShellSession.model_validate(arguments)
         if request.connect_id.startswith("event-"):
             raise PermissionError("A subscription receiver belongs to its firing")
-        owner = StepShellLaunchOwner(originating_run(ctx))
+        owner = AgentShellLaunchOwner(ctx.run_id)
         prepared = await self.prepare_persistent_session(request, ctx, owner)
 
         async def execute(
@@ -2616,7 +2611,7 @@ class ShellDriver(ResourceDriver):
     ) -> PreparedPersistentShellSession:
         self._reject_released_session(request.connect_id, ctx)
         session = self._grant_session_holder(request.connect_id, ctx)
-        if not isinstance(owner, StepShellLaunchOwner) and session is not None:
+        if not isinstance(owner, AgentShellLaunchOwner) and session is not None:
             raise PermissionError("A Context invocation requires a fresh Shell session")
         workdir = (
             session.workdir
@@ -2683,7 +2678,7 @@ class ShellDriver(ResourceDriver):
             raise
 
         async def launch(current: ShellLaunchContext) -> None:
-            if not isinstance(owner, StepShellLaunchOwner) and current is not ctx:
+            if not isinstance(owner, AgentShellLaunchOwner) and current is not ctx:
                 raise PermissionError(
                     "Prepared Shell session belongs to another invocation"
                 )
@@ -2943,9 +2938,7 @@ class ShellDriver(ResourceDriver):
                 and (
                     session is None
                     or not self.shell_session_is_owned(
-                        context_id=ctx.context_id,
-                        session_id=request.session_id,
-                        run_id=str(ctx.run_id),
+                        context_id=ctx.context_id, session_id=request.session_id
                     )
                 )
             ):
@@ -3130,7 +3123,7 @@ class ShellDriver(ResourceDriver):
             last_known_cwd=os.path.realpath(str(workdir)),
             release_driver_session=_release_driver_session,
             context_owner=owner
-            if not isinstance(owner, StepShellLaunchOwner)
+            if not isinstance(owner, AgentShellLaunchOwner)
             else None,
         )
 
@@ -3151,11 +3144,9 @@ class ShellDriver(ResourceDriver):
         async def _close_session() -> None:
             await self._close_shell_session(session_id)
 
-        async def _release_shared(run_id: str) -> None:
+        async def _release_shared() -> None:
             await self._release_shared_session(
-                context_id=context_id,
-                session_id=session_id,
-                run_id=run_id,
+                context_id=context_id, session_id=session_id
             )
 
         return ShellResource(
@@ -3164,12 +3155,7 @@ class ShellDriver(ResourceDriver):
             release_shared=_release_shared,
         )
 
-    async def _release_shared_session(
-        self,
-        context_id: str,
-        session_id: str,
-        run_id: str,
-    ) -> None:
+    async def _release_shared_session(self, context_id: str, session_id: str) -> None:
         session = self._sessions.get(session_id)
         if session is None or session.context_id != context_id:
             raise RuntimeError(
@@ -3484,7 +3470,7 @@ class ShellDriver(ResourceDriver):
                             else cwd,
                             cwd=cwd,
                             context_id=ctx.context_id,
-                            run_id=originating_run(ctx),
+                            run_id=ctx.run_id,
                             process_boundary=ctx.process_boundary,
                             sandbox_profile=plan.profile,
                             filesystem_plan=plan,
@@ -4115,14 +4101,9 @@ class ShellDriver(ResourceDriver):
         session_id = str(data.get("session_id") or "")
         if not session_id:
             raise ValueError("shell.close: session_id is required")
-        current_run_id = str(getattr(ctx, "run_id", "") or "")
-        if not current_run_id:
-            raise ValueError("shell.close: run_id is required")
         self._require_held_session(session_id, ctx)
         await self._release_shared_session(
-            context_id=ctx.context_id,
-            session_id=session_id,
-            run_id=current_run_id,
+            context_id=ctx.context_id, session_id=session_id
         )
         return {"ok": True, "closed": True, "session_id": session_id}
 
@@ -4410,8 +4391,6 @@ class ShellDriver(ResourceDriver):
         return names
 
     async def close(self, resource: ShellResource, ctx: StepKernelCtx) -> None:
-        """Stop the external session once the closing Task is proven to own it."""
-        current_run_id = str(getattr(ctx, "run_id", "") or "")
-        if current_run_id:
-            await resource.release_shared(current_run_id)
-        return None
+        """Stop the external session once the closing Context is proven to own it."""
+        del ctx
+        await resource.release_shared()

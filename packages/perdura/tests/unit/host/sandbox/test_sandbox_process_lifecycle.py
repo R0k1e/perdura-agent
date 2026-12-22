@@ -49,7 +49,6 @@ from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistr
 from perdura.infra.runtime.execution.python_runtime_source import (
     capture_python_runtime_source,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxContinueOutcome
 from perdura.infra.runtime.sandbox import isolated_bootstrap
 from perdura.infra.runtime.sandbox import process as sandbox_process
 from perdura.infra.runtime.sandbox.process import (
@@ -61,6 +60,7 @@ from perdura.infra.runtime.sandbox.process import (
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_host_execution_policy,
 )
+from perdura.infra.runtime.sandbox.process_contract import SandboxContinueOutcome
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.models import StepOutput
