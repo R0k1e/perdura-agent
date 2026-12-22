@@ -18,6 +18,7 @@ from perdura.abi.execution.syscall import (
     OperationOrigin,
     OperationPhase,
 )
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -34,7 +35,11 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextAccessDenied, ContextNotFoundError
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextNotFoundError,
+    require_context_control_access,
+)
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import (
     ContextCommandActorPort,
@@ -617,6 +622,11 @@ class ContextConversationDispatcher:
                 raise ContextAccessDenied(
                     "send reaches only the Agents directly below you"
                 )
+            require_context_control_access(
+                await self._configurations.lineage_for_held(target),
+                context_id,
+                FileAccess.READ_WRITE,
+            )
             return state, receiver_id
 
         async def deliver(
@@ -720,6 +730,12 @@ class ContextConversationDispatcher:
                 # The delivery below refuses it with its own reason.
                 return (state, claim), None
             below = target.record.parent_context_id == context_id
+            if below:
+                require_context_control_access(
+                    await self._configurations.lineage_for_held(target),
+                    context_id,
+                    FileAccess.READ_WRITE,
+                )
             return (state, claim), request.context_id if below else None
 
         async def deliver(

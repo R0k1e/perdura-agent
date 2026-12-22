@@ -93,6 +93,9 @@ class _History:
         assert caller.context_id == context_id == self.state.record.context_id
         return self.state
 
+    async def get_message(self, context_id: ContextId, message_id: MessageId) -> None:
+        raise AssertionError("Retained Step search does not need native submissions")
+
 
 def _snapshot(body: str) -> AgentPromptSnapshot:
     return AgentPromptSnapshot(

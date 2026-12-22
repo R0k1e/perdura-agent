@@ -66,6 +66,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
+from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
 from perdura.infra.runtime.execution.run_step_report import run_step_exit_command
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -157,6 +158,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueGraph,
 )
 from perdura.kernel.execution.sandbox_errors import (
+    SandboxCrashError,
     error_category,
     is_dead_residency_error,
 )
@@ -2317,6 +2319,7 @@ class ContextRunLoop:
 
         claim = active.claim
         settled = False
+        stopped_detail = "The CodeRun process stopped"
 
         async def settle(
             settlement: CodeRunSettlement,
@@ -2357,7 +2360,17 @@ class ContextRunLoop:
                 watchers.start_soon(self._remind_code_progress, active, submission)
                 with active.scope:
                     await self._observe_code_cancellation()
-                    await active.execute(submission, claim, settle)
+                    try:
+                        await active.execute(submission, claim, settle)
+                    except SandboxCrashError as crash:
+                        # Publication can lose the sandbox after its code ran.
+                        # Preserve the known cause before the task group wraps
+                        # it, while still using the existing broken-residency
+                        # settlement and reconciliation path.
+                        stopped_detail = (
+                            code_run_peer_loss_detail(crash) or stopped_detail
+                        )
+                        raise
                 watchers.cancel_scope.cancel()
         except Exception:
             logger.exception("Code executor lost its claim: {}", claim.claim_id)
@@ -2385,8 +2398,7 @@ class ContextRunLoop:
                                     if cancelled
                                     else CodeRunOutcome.INTERRUPTED
                                 ),
-                                detail=active.cancellation_detail
-                                or "The CodeRun process stopped",
+                                detail=active.cancellation_detail or stopped_detail,
                                 stopped_at=stopped_at,
                             )
                         )

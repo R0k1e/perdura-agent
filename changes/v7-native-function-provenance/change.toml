@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-function-provenance"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete v7 Runtime retirement while retaining function source and definition attribution through the native man tool on the integration test branch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 refactor and preserving existing capability on the runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "854e1ba595776b69cd2f6f108665d0fc8ee16259" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native code can read the actual canonical code that defined and redefined a resident function using man, with attributable CodeRun identity."
+acceptance = ["A real Host test defines a function, observes its source through man, redefines it, observes the new source and original and current CodeRun identities, and demonstrates the changed behavior.", "Read the attributed source by exact owner-bound CodeRun submission identity under the existing Context read grant, without a history scan. Historical Step metadata remains readable until retirement."]
+
+[change.contract.autonomy]
+allowed = ["Add a real native regression and correct the InfoTool provenance path, canonical source read and necessary current CodeRun claim lookup", "Preserve historical Step payload and authorization compatibility"]
+requires_confirmation = ["Changing a decided permission boundary or unrelated tool behavior", "Creating new persisted data structures or a migration without necessity"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the missing native provenance through a real scripted Host, then correct exact canonical source retrieval and validate the native and historical paths."

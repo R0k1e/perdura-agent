@@ -586,7 +586,7 @@ async def test_skill_only_public_run_opening_facts_do_not_require_mcp(tmp_path):
             runtime=opened.instance,
             configurations=opened.configurations,
             secret_backend=opened.secret_backend,
-            plugin_data_root=lambda selected, name: tmp_path
+            plugin_data_root=lambda _context_id, name: tmp_path
             / "plugin-data"
             / str(name),
         )
