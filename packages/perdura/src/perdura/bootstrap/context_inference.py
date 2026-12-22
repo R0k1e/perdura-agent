@@ -339,6 +339,7 @@ class ContextCodeInferenceExecutor:
                 continued,
                 progress_limit=self.execution.max_steps_without_progress,
             ),
+            progress_reminder=run.configuration.settings.progress_reminder,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

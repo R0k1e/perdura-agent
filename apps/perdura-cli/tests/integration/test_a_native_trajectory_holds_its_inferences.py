@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import json
 from pathlib import Path
+from threading import Event
 from zipfile import ZipFile
 
 import anyio
@@ -34,13 +35,17 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.app.secret_operations import SecretBindingKey, SecretOperationReceipt
 from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.persistence.security.secrets.operation_backend import (
+    SecretOperationBackend,
+)
 from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.context.inference_prompt_record import prompt_revision
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import CommandId, ContextId
 from pydantic import JsonValue, TypeAdapter
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
@@ -384,6 +389,60 @@ async def test_each_tool_call_of_a_code_run_is_exported_once(
     assert usage["request_count"] == received == 2
     assert usage["code_run_count"] == usage["inference_count"] == 1
     assert (usage["input_tokens"], usage["output_tokens"]) == shown
+
+
+def _hold_the_secret_store(monkeypatch: pytest.MonkeyPatch, release: Event) -> None:
+    original = SecretOperationBackend.set_batch
+
+    def held(
+        self: SecretOperationBackend,
+        command_id: CommandId,
+        fields: tuple[tuple[SecretBindingKey, str], ...],
+    ) -> tuple[SecretOperationReceipt, ...]:
+        release.wait()
+        return original(self, command_id, fields)
+
+    monkeypatch.setattr(SecretOperationBackend, "set_batch", held)
+
+
+async def test_a_call_stopped_at_its_limit_is_exported_as_the_code_saw_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(_NATIVE, "1")
+    root = tmp_path / "instance"
+    release = Event()
+    _hold_the_secret_store(monkeypatch, release)
+    code = (
+        "try:\n"
+        "    await workspace.secrets.store('held_key', 'value')\n"
+        "    raised = None\n"
+        "except Exception as failure:\n"
+        "    raised = type(failure).__name__\n"
+        "raised"
+    )
+    script = (code_tool_turn("Store it.", code), "Stored.")
+    try:
+        async with scripted_inference(root, monkeypatch, script):
+            async with open_lane_host(root) as host:
+                context_id = await personal_context_id(host)
+                await converse(host, context_id, "Store the key")
+    finally:
+        release.set()
+    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+
+    (code_run,) = _rows(files, "code_runs.jsonl")
+    settlement = code_run["settlement"]
+    assert isinstance(settlement, dict)
+    assert settlement["value_excerpt"] == "'OperationOutcomeUnknown'"
+    (stored,) = (
+        row
+        for row in _rows(files, "operations.jsonl")
+        if _request_name(row) == "workspace.secrets.store"
+    )
+    assert stored["outcome"] == "outcome_unknown"
+    error = stored["error"]
+    assert isinstance(error, dict)
+    assert (error["category"], error["code"]) == ("timeout", "syscall_ceiling_expired")
 
 
 async def test_a_code_run_still_running_leaves_the_trajectory_incomplete(

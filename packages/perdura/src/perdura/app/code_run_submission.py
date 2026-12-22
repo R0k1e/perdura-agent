@@ -90,13 +90,17 @@ class CodeToolArguments(BaseModel):
             return 0.0
         return DEFAULT_CODE_WAIT_SECONDS if self.wait is None else self.wait
 
-    @property
-    def reminder_seconds(self) -> float | None:
-        if self.progress_reminder is None:
+    def reminder_seconds(self, agent_default: float | None = None) -> float | None:
+        """The first reminder: this call's, else the Agent's, else the Runtime's."""
+
+        stated = self.progress_reminder
+        if stated is None:
+            stated = agent_default
+        if stated is None:
             return DEFAULT_PROGRESS_REMINDER_SECONDS
-        if self.progress_reminder == 0:
+        if stated == 0:
             return None
-        return max(MIN_PROGRESS_REMINDER_SECONDS, self.progress_reminder)
+        return max(MIN_PROGRESS_REMINDER_SECONDS, stated)
 
 
 class ModelAnswerRejected(ValueError):
@@ -538,12 +542,14 @@ async def submit_model_code(
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
     turn: int | None = None,
+    progress_reminder: float | None = None,
 ) -> CodeSubmissionReceipt:
     """Acknowledge an accepted native call as soon as the Context commits it.
 
     Raises ``ModelAnswerRejected`` for an answer that cannot run.
     ``conversation_anchor`` is the conversation input the submitting inference
     answers; a handoff from this CodeRun is routed under it.
+    ``progress_reminder`` is the Agent's own default first reminder.
     """
     call = read_code_call(completion)
     args = call.arguments
@@ -576,7 +582,7 @@ async def submit_model_code(
                     goal_revision=goal_revision,
                     title=args.title,
                     notify=args.notify,
-                    progress_reminder_seconds=args.reminder_seconds,
+                    progress_reminder_seconds=args.reminder_seconds(progress_reminder),
                     write_names=top_level_write_names(call.tree),
                     awaited_inline=awaited_inline,
                     inference_turn=turn,
