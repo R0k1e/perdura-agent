@@ -39,7 +39,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
 from perdura.infra.runtime.run_opening_facts import FilesystemRunOpeningFacts
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSettlement,
@@ -70,12 +70,14 @@ from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.commands import StartStep
 from perdura.kernel.run.continuation_planner import CurrentStateRunContinuationPlanner
 from perdura.kernel.run.directive_builder import RetainedFrontForStep
-from perdura.kernel.run.interrupted_step_recovery import InterruptedOperationRecovery
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    InterruptedOperationRecovery,
+)
 from perdura.primitive.identities import ContextId, OccurredAt, StepId
 
-NATIVE_EXECUTION_CONFIG = StepExecutionConfig(runtime_operation_timeout_seconds=2)
+NATIVE_EXECUTION_CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=2)
 
 
 def _now() -> OccurredAt:
@@ -258,7 +260,7 @@ def build_native_execution_supervisor(
     projection_factory: RunProjectionFactory = _projection,
     retained_front: RetainedFrontForStep = _retained_front,
     continuation_planner_factory: RunContinuationPlannerFactory | None = None,
-    execution_config: StepExecutionConfig = NATIVE_EXECUTION_CONFIG,
+    execution_config: ExecutionConfig = NATIVE_EXECUTION_CONFIG,
     step_admission: AdmitRunStep | None = None,
     diagnostics: RuntimeDiagnosticSink | None = None,
     restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,

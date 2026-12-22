@@ -25,17 +25,17 @@ function resourceFetch(bodies: Readonly<Record<string, string>>) {
   });
 }
 
-function runDetail(phase: DashboardInferenceDetailViewOutput["run"]["phase"]): DashboardInferenceDetailViewOutput {
+function runDetail(phase: DashboardInferenceDetailViewOutput["inference"]["phase"]): DashboardInferenceDetailViewOutput {
   return {
     context_id: "context",
-    run_id: "run",
+    inference_id: "run",
     cursor: "cursor",
     observed_at: 1,
     turn_count: 2,
     code_run_count: 2,
     failed_code_run_count: 0,
     active_code_run_count: 0,
-    run: { context_id: "context", run_id: "run", name: "Execution", phase, admitted_at: 1 },
+    inference: { context_id: "context", inference_id: "run", name: "Execution", phase, admitted_at: 1 },
     configuration: { lineage: [], settings: {}, setting_origins: [], plugins: [], secrets: [], permission_scopes: [] },
   };
 }
@@ -51,7 +51,7 @@ describe("native results and execution evidence", () => {
     vi.stubGlobal("URL", URL);
     URL.createObjectURL = vi.fn(() => "blob:report");
     URL.revokeObjectURL = vi.fn();
-    const submission = { context_id: "context", result_id: "message", run_id: "run", source_context_id: null, source_run_id: null, title: "Report", resources: [{ resource_id: "notes", name: "notes.md", media_type: "text/markdown" }, { resource_id: "resource", name: "report.pdf" }], primary_resource_id: "notes", work_item_id: "work", version: 1, committed_at: 1, unseen: false };
+    const submission = { context_id: "context", result_id: "message", inference_id: "run", source_context_id: null, source_inference_id: null, title: "Report", resources: [{ resource_id: "notes", name: "notes.md", media_type: "text/markdown" }, { resource_id: "resource", name: "report.pdf" }], primary_resource_id: "notes", work_item_id: "work", version: 1, committed_at: 1, unseen: false };
     await act(async () => root.render(<WorkSubmission submission={submission} text="Published report" connectionId="native" onWorkItem={vi.fn()} workItemLabel={() => "Review the work"} onOpenFile={vi.fn()} onOpenWorkspace={vi.fn()} />));
     const resourceTrigger = [...container.querySelectorAll("button")].find((button) => button.textContent === "report.pdf");
     await act(async () => resourceTrigger?.click());
@@ -71,7 +71,7 @@ describe("native results and execution evidence", () => {
     const root = createRoot(container);
     const onOpenCodeRun = vi.fn();
     const codeRuns = [recordedCodeRun({ code_run_id: "first", number: 0, title: "Listed the pages." }), recordedCodeRun({ code_run_id: "second", number: 1, status: "failed" })];
-    const succeeded = { ...runDetail("succeeded"), run: { ...runDetail("succeeded").run, started_at: 10, settled_at: 70 } };
+    const succeeded = { ...runDetail("succeeded"), inference: { ...runDetail("succeeded").inference, started_at: 10, settled_at: 70 } };
     await act(async () => root.render(<WorkExecution receivedAt={Date.now()} detail={succeeded} codeRuns={codeRuns} namespace={null} onOpenCodeRun={onOpenCodeRun} />));
     expect(container.querySelector(".page-head-reason")?.textContent).toContain("2");
     expect(container.querySelector(".run-return")).toBeNull();
@@ -83,7 +83,7 @@ describe("native results and execution evidence", () => {
     expect(rows[1]?.querySelectorAll(".records-code-run-failed")).toHaveLength(1);
     await act(async () => rows[1]?.click());
     expect(onOpenCodeRun).toHaveBeenCalledWith("second");
-    const failed = { ...runDetail("failed"), run: { ...runDetail("failed").run, failure: "RunFailed: 2 broken links" } };
+    const failed = { ...runDetail("failed"), inference: { ...runDetail("failed").inference, failure: "RunFailed: 2 broken links" } };
     await act(async () => root.render(<WorkExecution receivedAt={Date.now()} detail={failed} codeRuns={[]} namespace={null} onOpenCodeRun={onOpenCodeRun} />));
     expect(container.querySelector(".page-head-reason")?.textContent).toBe("RunFailed: 2 broken links");
     await act(async () => root.unmount());
@@ -93,7 +93,7 @@ describe("native results and execution evidence", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");
     const root = createRoot(container);
-    const detail = { ...runDetail("paused"), naming_usage: { model_id: "namer", input_tokens: 11, output_tokens: 3, cached_input_tokens: 0, total_cost: 0 }, run: { ...runDetail("paused").run, trigger_excerpt: "Investigate the pending question" } };
+    const detail = { ...runDetail("paused"), naming_usage: { model_id: "namer", input_tokens: 11, output_tokens: 3, cached_input_tokens: 0, total_cost: 0 }, inference: { ...runDetail("paused").inference, trigger_excerpt: "Investigate the pending question" } };
     await act(async () => root.render(<WorkExecution receivedAt={Date.now()} detail={detail} namespace={null} codeRuns={[]} onOpenCodeRun={vi.fn()} />));
     expect(container.querySelector(".page-head-title")?.textContent).toContain("Execution");
     expect(container.textContent).toContain("Investigate the pending question");
@@ -107,7 +107,7 @@ it("ticks a running CodeRun every second from server time, corrects its snapshot
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   const container = document.createElement("div"); const root = createRoot(container);
-  const detail = { ...runDetail("running"), observed_at: 110, run: { ...runDetail("running").run, started_at: 100 } };
+  const detail = { ...runDetail("running"), observed_at: 110, inference: { ...runDetail("running").inference, started_at: 100 } };
   const codeRun = recordedCodeRun({ code_run_id: "active", submitted_at: 90, started_at: 100, settled_at: null, status: "running", inference_ms: null, execution_ms: null });
   const render = (observed_at: number, row = codeRun) => root.render(<WorkExecution receivedAt={Date.now()} detail={{ ...detail, observed_at }} codeRuns={[row]} namespace={null} onOpenCodeRun={vi.fn()} />);
   const duration = () => container.querySelector(".subject-row-meta")?.textContent;
@@ -136,14 +136,14 @@ it.each(["confirmation", "choose_one"])("localizes runtime execution metadata in
   const container = document.createElement("div"), root = createRoot(container);
   try {
     const detail = runDetail("paused");
-    await act(async () => root.render(<WorkExecution receivedAt={Date.now()} detail={{ ...detail, run: { ...detail.run, name } }} namespace={null} codeRuns={[]} onOpenCodeRun={vi.fn()} />));
+    await act(async () => root.render(<WorkExecution receivedAt={Date.now()} detail={{ ...detail, inference: { ...detail.inference, name } }} namespace={null} codeRuns={[]} onOpenCodeRun={vi.fn()} />));
     expect(container.querySelector(".page-head-title")?.textContent).toBe(t(name === "confirmation" ? "chat.interactionCards.confirmationRequestBadge" : "chat.interactionCards.chooseOneRequestBadge"));
   } finally { await act(async () => root.unmount()); setLocale(Locale.EN); }
 });
 
 describe("the result dialog", () => {
   const text = "# Report\n\nConclusion first.";
-  const submission = { context_id: "context", result_id: "two", source_context_id: null, source_run_id: null, title: "Report", resources: [{ resource_id: "body", name: "out/report.md", media_type: "text/markdown" }], primary_resource_id: "body", work_item_id: "work", version: 2, committed_at: 1, unseen: false };
+  const submission = { context_id: "context", result_id: "two", source_context_id: null, source_inference_id: null, title: "Report", resources: [{ resource_id: "body", name: "out/report.md", media_type: "text/markdown" }], primary_resource_id: "body", work_item_id: "work", version: 2, committed_at: 1, unseen: false };
 
   it("drops a leading heading only when it is the title", () => {
     expect(submissionBodyText("Report", "# Report\n\nBody")).toBe("Body");

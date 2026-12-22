@@ -1,8 +1,8 @@
 """An Agent written before the waits and event actions went opens and answers.
 
-A Run executed, the runtime watched its `AGENTS.md`, and the Agent subscribed
-to a folder and to a timer. In the store the folder's action is a message and
-the timer's is a command. The Agent opens with its history. Each file still
+The Agent subscribed to a folder and to a timer. The stopped store is given
+the retired subscription records: the folder's action is a message and the
+timer's is a command. The Agent opens with its history. Each file still
 hands it the message's text, and it learns once that the command's
 subscription was cancelled, and what the command was.
 """
@@ -39,8 +39,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 _SUBSCRIBE = """from pathlib import Path
 (Path(me.workspace) / "inbox").mkdir(exist_ok=True)
 await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
-await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
-return"""
+await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))"""
 
 
 # What the person asked for at each file: quotes, lines and other scripts.
@@ -74,7 +73,11 @@ def _agent_subscriptions(state: ContextState) -> dict[str, tuple[int, str]]:
 
 
 def _is_idle(state: ContextState) -> bool:
-    return bool(state.runs) and all(run.settled_at is not None for run in state.runs)
+    return (
+        bool(state.runs)
+        and all(run.settled_at is not None for run in state.runs)
+        and not state.code_runs.pending
+    )
 
 
 async def _revise_instructions(host: LaneHost, context: str) -> None:
@@ -92,16 +95,13 @@ async def _revise_instructions(host: LaneHost, context: str) -> None:
     assert changed.status_code == 200, changed.text
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["step", "native"])
 async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
-    asynchronous: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    done = execute_python_turn("Done.", "return")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
-        (execute_python_turn("Subscribe.", _SUBSCRIBE), *(done for _ in range(2))),
+        (execute_python_turn("Subscribe.", _SUBSCRIBE), "Done.", "Done."),
     ) as inference:
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
@@ -122,7 +122,7 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
             )
             # A later goal does not end what the person had set up.
             await _revise_instructions(host, str(context))
-            await wait_for_context_state(
+            before = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: state.code_runs.goal_revision.value == 1
@@ -130,6 +130,10 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
                 and _is_idle(state),
                 what="the Agent to read its revised instructions",
             )
+            assert _agent_subscriptions(before) == {
+                "file": (0, "active"),
+                "timer": (0, "active"),
+            }
         database = context_store_root(tmp_path, ContextId(str(context))) / "domain.db"
         assert write_as_first_version(
             database,
@@ -146,19 +150,18 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
                 },
             },
         )
-        if asynchronous:
-            monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-        inference.load(["Read." if asynchronous else done for _ in range(12)])
+        inference.load(["Read."] * 12)
         asked = inference.request_count
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
             opened = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 1
+                predicate=lambda state: len(state.code_runs.settled)
+                == len(before.code_runs.settled) + 1
                 and _is_idle(state)
                 and state.runs[-1].invocation.wake_message_id
-                == state.code_runs.records[0].settled_message_id,
+                == state.code_runs.records[-1].settled_message_id,
                 what="the Agent to read what the upgrade cancelled",
             )
             cancellation = inference.received_payloads[asked]
@@ -187,8 +190,7 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
             assert _reads(firing, "order.txt")
             told = woken.code_runs.settled[-1]
             assert told.decision is not None and told.decision.reason == _TEXT
-            # Steps own the namespace on their Host; an event leaves it alone.
-            assert (told.namespace_commit is not None) is asynchronous
+            assert told.namespace_commit is not None
             await post_directed_message(host, context, "Are you there?")
             answered = await wait_for_context_state(
                 server,

@@ -28,7 +28,7 @@ describe("pinned work directory metadata", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => new Response(JSON.stringify(String(input).endsWith("/personal-context") ? { context_id: "personal", responsible: null } : { observed_at: 1, items: [{
       context_id: "owner", layer: "workspace", parent_context_id: null, title: input.toString().startsWith("https://remote") ? "Remote work" : "Old local title", instructions: input.toString().startsWith("https://remote") ? "Prepare report" : null, lifecycle: input.toString().startsWith("https://remote") ? "open" : null, revision: input.toString().startsWith("https://remote") ? 1 : null,
-      latest_run: phase === null ? null : { phase, admitted_at: 1, context_id: "owner", name: "Recorded execution", run_id: "run" }, pending_request_count: pending, failed_run_count: phase === "failed" ? 1 : 0,
+      latest_inference: phase === null ? null : { phase, admitted_at: 1, context_id: "owner", name: "Recorded execution", inference_id: "run" }, pending_request_count: pending, failed_inference_count: phase === "failed" ? 1 : 0,
       availability: input.toString().startsWith("https://remote") ? "available" : "unavailable",
     }] }), { headers: { "content-type": "application/json" } }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));

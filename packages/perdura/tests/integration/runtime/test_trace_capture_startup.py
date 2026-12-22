@@ -79,7 +79,7 @@ async def test_host_creates_no_trace_database_and_serves_spans_from_the_span_fil
         summary = traces[0]
         assert summary.root_name == "step"
         assert summary.context_id == CONTEXT_ID
-        assert summary.run_id == RUN_ID
+        assert summary.inference_id == RUN_ID
         assert summary.span_count == 2
 
         spans = await store.get_trace_spans(summary.trace_id)

@@ -1,21 +1,9 @@
-"""A counted timer subscription tells its Agent when it has used its last firing.
+"""A counted timer tells its Agent when it has used its last firing.
 
-A real Host, sandbox and Schedule service run the timers; the Agent's turns are
-scripted. The schedule clock stays at the instant the test holds until the test
-moves it, and every command time is that instant, so no firing can come before
-the Agent's cancellation does, however long its Step takes. The Agent
-subscribes a counted timer and a second one it cancels at once, then parks; the
-test then moves the clock past the counted timer's last firing time. Each woken
-Step records the mailbox items about its own subscriptions and returns once the
-counted timer's last firing has arrived, however the Host groups the firings
-into Steps. The items are read as the Agent reads them, by kind and gist values.
-
-Scenarios:
-- a message action: the notice of the last firing says the subscription ended,
-  and no earlier one does;
-- a scheduled shell action whose every run exits 0: the last run is reported,
-  saying the subscription ended;
-- in both, the subscription the Agent cancelled produces no notice at all.
+The real Host and Schedule service use a clock held by the test. The Agent
+subscribes to two timers, cancels one and ends its inference. Moving the clock
+to the final firing wakes the Agent once per firing of the remaining timer.
+The model's actual inputs identify the subscription, ordinal and final firing.
 """
 
 from __future__ import annotations
@@ -25,29 +13,25 @@ from time import time
 
 import anyio
 import pytest
-from helpers.context_completion import (
-    RunOutcomeStatus,
-    wait_for_store_completion,
-)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.tool_sandbox_lane_support import read_written_json_object
+from helpers.native_inference_inputs import native_input_facts
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
+    TimerEventValue,
 )
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextId,
     IdempotencyKey,
 )
 from returns.result import Success
@@ -88,44 +72,16 @@ class _HeldClock:
     reason="Emit a fixed events.subscribe program whose firings wake the Agent; it runs no shell command.",
 )
 def _subscribe_program():
-    return execute_python_turn(
-        "Subscribing a counted timer and one I cancel, then parking.",
+    return code_tool_turn(
+        "Subscribing a counted timer and one I cancel.",
         f"""ticks = await events.subscribe(
     source=events.source.timer.every({_INTERVAL}, max_fires={_FIRES}),
 )
 other = await events.subscribe(
     source=events.source.timer.every({_INTERVAL}, max_fires={_FIRES}),
 )
-await other.unsubscribe()
-FIRES = {_FIRES}
-seen = []
-await suspend()""",
+await other.unsubscribe()""",
     )
-
-
-_RECORD_PROGRAM = execute_python_turn(
-    "Recording what my subscriptions reported.",
-    """import json
-from pathlib import Path
-
-watched = {ticks.subscription_id, other.subscription_id}
-seen.extend(
-    {"name": item.meta["name"], "gist": item.gist}
-    for item in me.mailbox[me.step]
-    if isinstance(item.gist, dict) and item.gist.get("subscription_id") in watched
-)
-(Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
-    json.dumps({"seen": seen, "ticks": ticks.subscription_id, "other": other.subscription_id}),
-    encoding="utf-8",
-)
-firings = [entry for entry in seen if entry["name"] == "event.fired"]
-if not (
-    any(entry["gist"].get("subscription_ended") for entry in seen)
-    or len(firings) >= FIRES
-):
-    await suspend()
-return 'collected'""",
-)
 
 
 def _agent_subscriptions(state: ContextState) -> list[EventSubscriptionRecord]:
@@ -136,19 +92,13 @@ def _agent_subscriptions(state: ContextState) -> list[EventSubscriptionRecord]:
     ]
 
 
-def _parked_with_one_cancelled(state: ContextState) -> bool:
-    """Step 0 has ended: one subscription is cancelled, the counted one waits."""
-
-    return (
-        sorted(record.status for record in _agent_subscriptions(state))
-        == sorted((EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.CANCELLED))
-        and not state.has_active_step()
-    )
+def _ready_with_one_cancelled(state: ContextState) -> bool:
+    return sorted(record.status for record in _agent_subscriptions(state)) == sorted(
+        (EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.CANCELLED)
+    ) and any(note.text == "The timers are ready." for note in state.code_runs.notes)
 
 
-def _last_firing_time(state: ContextState) -> float:
-    """The counted timer's next due time plus the intervals of its other firings."""
-
+def _next_firing_time(state: ContextState) -> float:
     (counted,) = (
         record.subscription.subscription_id
         for record in _agent_subscriptions(state)
@@ -159,20 +109,25 @@ def _last_firing_time(state: ContextState) -> float:
         for schedule in state.schedules.pending()
         if getattr(schedule.target, "subscription_id", None) == counted
     )
-    return float(pending.due_at) + _INTERVAL * (_FIRES - 1)
+    return float(pending.due_at)
 
 
 async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     clock = _HeldClock(monkeypatch)
-    # One recording turn for each firing: the most Steps the firings can wake.
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_subscribe_program(), *(_RECORD_PROGRAM,) * _FIRES),
-    ):
+        (
+            _subscribe_program(),
+            "The timers are ready.",
+            "The first timer fired.",
+            "The last timer fired.",
+        ),
+    ) as inference:
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
@@ -183,33 +138,51 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
             )
             assert isinstance(created, Success), created
             context_id = created.unwrap().context_id
-            parked = await wait_for_context_state(
+            ready = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=_parked_with_one_cancelled,
-                what="the Agent to cancel one timer and park",
+                predicate=_ready_with_one_cancelled,
+                what="the Agent to cancel one timer and end its inference",
             )
-            clock.move_to(_last_firing_time(parked))
-            finished = await wait_for_store_completion(
-                host.store_root, ContextId(context_id)
+            (subscribed,) = ready.code_runs.settled
+            assert subscribed.outcome is CodeRunOutcome.SUCCEEDED, subscribed.traceback
+            (counted,) = (
+                str(record.subscription.subscription_id)
+                for record in _agent_subscriptions(ready)
+                if record.status is EventSubscriptionStatus.ACTIVE
             )
-            assert isinstance(finished, Success), finished
-            assert finished.unwrap().status is RunOutcomeStatus.RETURNED, (
-                finished.unwrap().error
+            clock.move_to(_next_firing_time(ready))
+            first = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: any(
+                    note.text == "The first timer fired."
+                    for note in state.code_runs.notes
+                ),
+                what="the inference woken by the first firing to end",
             )
-            report = await read_written_json_object(
-                store_root,
-                RuntimeContextId(context_id),
-                context="counted timer report",
+            clock.move_to(_next_firing_time(first))
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: any(
+                    note.text == "The last timer fired."
+                    for note in state.code_runs.notes
+                ),
+                what="the inference woken by the last firing to end",
             )
+            assert inference.request_count == 4
+            firings = [
+                EventFired.model_validate(fact["body"])
+                for fact in native_input_facts(inference, kinds={"event.fired"})
+            ]
 
-    seen = report["seen"]
-    assert isinstance(seen, list), report
-    gists = [entry["gist"] for entry in seen]
-    assert all(gist["subscription_id"] == report["ticks"] for gist in gists), gists
-    ended = [gist for gist in gists if gist.get("subscription_ended")]
-    assert len(ended) == 1, gists
-    assert [gist["event"]["fire_ordinal"] for gist in gists] == list(
-        range(1, _FIRES + 1)
-    )
-    assert ended[0]["event"]["fire_ordinal"] == _FIRES
+    assert len(firings) == _FIRES
+    assert all(str(fact.subscription_id) == counted for fact in firings)
+    assert all(isinstance(fact.source, TimerEventValue) for fact in firings)
+    assert [
+        fact.source.fire_ordinal
+        for fact in firings
+        if isinstance(fact.source, TimerEventValue)
+    ] == list(range(1, _FIRES + 1))
+    assert [fact.last_firing for fact in firings] == [False, True]

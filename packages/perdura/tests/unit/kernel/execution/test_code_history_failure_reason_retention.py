@@ -31,7 +31,7 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.primitive.identities import OccurredAt, StepSeq
+from perdura.primitive.identities import StepSeq
 
 _FAILED_STEP_SUMMARY = "ValueError: tag must not be blank"
 _FAILED_STEP_LOCATION = "line 7"
@@ -112,7 +112,6 @@ def test_a_failed_steps_reason_survives_eviction_from_the_retained_window() -> N
     rendered = render_code_history(history)
     assert rendered is not None
     snapshot = render_agent_prompt(
-        run_started_at=run.started_at or OccurredAt(100.0),
         context=AgentContext(
             definition=AgentDefinition(
                 base_instructions=("Follow the committed context.",),

@@ -19,14 +19,23 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.code_run_state import CodeGoalRevision
+from perdura.kernel.context.code_run_state import CodeGoalRevision, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_TERMINATED,
+    TERMINATE_INFERENCE,
+    InferenceTerminated,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
+)
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_message_id,
 )
 from perdura.primitive.identities import (
     CommandName,
@@ -210,6 +219,27 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             data=fact,
         ),
     )
+    active = owner.code_runs.active_inference()
+    if revised and active is not None:
+        command_id = derive_downstream_command_id(
+            request.message_id, TERMINATE_INFERENCE
+        )
+        messages = (
+            *messages,
+            Message(
+                meta=MessageMeta(
+                    id=derive_message_id(command_id, 0),
+                    name=INFERENCE_TERMINATED,
+                    source=request.source,
+                    at=request.occurred_at,
+                ),
+                data=InferenceTerminated(
+                    context_id=request.context_id,
+                    inference_id=active.origin.operation_id,
+                    phase=InferencePhase.CANCELLED,
+                ),
+            ),
+        )
     return messages
 
 
@@ -233,7 +263,7 @@ def metadata_command_definitions() -> tuple[CommandDefinition, ...]:
             fingerprint_projector=default_fingerprint_projector(ChangeContextMetadata),
             authorizer=_authorize,
             decision=_decide,
-            emitted_message_names=(CONTEXT_METADATA_CHANGED,),
+            emitted_message_names=(CONTEXT_METADATA_CHANGED, INFERENCE_TERMINATED),
         ),
     )
 

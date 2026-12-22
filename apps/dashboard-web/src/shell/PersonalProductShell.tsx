@@ -58,12 +58,12 @@ export function PersonalProductShell({ children, conversation }: { children: Rea
   const [requestedPersonalConnection, setRequestedPersonalConnection] = useState<string | null>(null);
   const personalConnection = useConnectionApi(pageContext?.connectionId ?? requestedPersonalConnection);
   const personalQuery = usePersonalContextQuery(personalConnection.api, personalConnection.connectionId);
-  const personalTarget: ContextTarget | null = personalQuery.isSuccess && personalConnection.connectionId !== null ? { connectionId: personalConnection.connectionId, contextId: personalQuery.data.context_id, runId: null } : null;
+  const personalTarget: ContextTarget | null = personalQuery.isSuccess && personalConnection.connectionId !== null ? { connectionId: personalConnection.connectionId, contextId: personalQuery.data.context_id, inferenceId: null } : null;
   const personalTitle = personalQuery.data?.title ?? t("personal.personalAgent");
   const pageKey = pageContext === null ? null : JSON.stringify([pageContext.connectionId, pageContext.contextId]);
   // The Personal switch belongs to the page's Agent it was made on, so a new page's Agent resets it.
   const [switchedOn, setSwitchedOn] = useState<string | null>(null);
-  const workspaceTarget: ContextTarget | null = pageContext !== null && !sameContext(pageContext, personalTarget) && (personalQuery.isSuccess || personalQuery.isError) ? { ...pageContext, runId: null } : null;
+  const workspaceTarget: ContextTarget | null = pageContext !== null && !sameContext(pageContext, personalTarget) && (personalQuery.isSuccess || personalQuery.isError) ? { ...pageContext, inferenceId: null } : null;
   const switched = workspaceTarget !== null && switchedOn === pageKey;
   const workspaceDetail = useContextDetailQuery(pageConnection.api, workspaceTarget);
   const contextTitle = useContextTitle();
@@ -75,7 +75,7 @@ export function PersonalProductShell({ children, conversation }: { children: Rea
   const homeDirectory = useContextDirectoryQuery(homeConnection.api, homeConnection.connectionId);
   const directory = useContextDirectoryQuery(personalConnection.api, personalConnection.connectionId);
   const marks = useNavigationMarks(personalConnection.api, personalConnection.connectionId);
-  const homeTarget: ContextTarget | null = homePersonal.data !== undefined && homeConnection.connectionId !== null ? { connectionId: homeConnection.connectionId, contextId: homePersonal.data.context_id, runId: null } : null;
+  const homeTarget: ContextTarget | null = homePersonal.data !== undefined && homeConnection.connectionId !== null ? { connectionId: homeConnection.connectionId, contextId: homePersonal.data.context_id, inferenceId: null } : null;
   const workspaceAppeared = center === "home" && homeDirectory.data?.items.some(item => item.layer === "workspace") === true;
   const inlineNow = center === "home" && homeTarget !== null && homeDirectory.data !== undefined && !workspaceAppeared;
   const inline = useHomeSwitch(inlineNow, workspaceAppeared, () => {
@@ -142,12 +142,12 @@ export function PersonalProductShell({ children, conversation }: { children: Rea
         marks={marks}
         dailyDestination={center === "receipts" || center === "apps" ? center : center === "app" ? "apps" : null} onOpenResults={() => openCenter("receipts")} onOpenApps={() => openCenter("apps")} active={active} activeTarget={center === "work" ? target : null} labels={labels} pinnedLabel={t("personal.navigation.pinned")} pins={pins} personalContextId={personalTarget?.contextId} entries={directory.data?.items} connectionId={personalConnection.connectionId ?? undefined}
         onNavigate={(destination) => destination === "search" ? openSearch() : destination === "settings" ? openCenter("settings") : openPersonalPage(destination)}
-        onOpenWork={(pin, unreadChannel) => unreadChannel === null ? openContext({ ...pin, runId: null }) : openContext({ ...pin, runId: null }, "conversation", { kind: "channel", channelId: unreadChannel.channel_id, firstUnread: true })}
+        onOpenWork={(pin, unreadChannel) => unreadChannel === null ? openContext({ ...pin, inferenceId: null }) : openContext({ ...pin, inferenceId: null }, "conversation", { kind: "channel", channelId: unreadChannel.channel_id, firstUnread: true })}
         onCreateWork={personalConnection.api === null || personalConnection.connectionId === null ? undefined : () => {
           if (personalConnection.api !== null && personalConnection.connectionId !== null) setCreatingWork({ api: personalConnection.api, connectionId: personalConnection.connectionId });
         }}
         footer={<PersonalSpaceCard />} />}
-      title={center === "work" && target !== null && (target.runId !== null || focus?.kind === "work_item") ? <WorkLocation target={target} focus={focus} label={labels.work} onOpenDirectory={() => openPersonalPage("work")} onNavigate={(next, page) => openContext(next, page)} /> : null}>
+      title={center === "work" && target !== null && (target.inferenceId !== null || focus?.kind === "work_item") ? <WorkLocation target={target} focus={focus} label={labels.work} onOpenDirectory={() => openPersonalPage("work")} onNavigate={(next, page) => openContext(next, page)} /> : null}>
       {children}
     </PersonalWorkspaceFrame>
 

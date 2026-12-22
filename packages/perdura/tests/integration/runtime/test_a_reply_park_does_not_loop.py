@@ -29,6 +29,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     configure_local_provider,
 )
+from helpers.recorded_run import run_and_record
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
@@ -94,7 +95,7 @@ async def _run_until_ended(
 ) -> _Run:
     store_root = tmp_path / "instance"
     write_runtime_overlay(
-        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+        store_root, {"execution": {"max_code_runs_without_progress": 3}}
     )
     with _AlwaysThreeServer() as server:
         await configure_local_provider(store_root, server.port, monkeypatch)
@@ -217,6 +218,25 @@ async def test_a_failed_maintenance_step_does_not_keep_the_run_alive(
     # fourth NORMAL refusal, the third without progress, ends the Run.
     assert len(normal_failures) == 4, str(run)
     assert run.steps[-1][0] == normal_failures[-1], str(run)
+
+
+@pytest.mark.anyio
+async def test_a_native_text_only_answer_ends_its_inference_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    recorded = await run_and_record(
+        tmp_path / "instance",
+        monkeypatch,
+        (_REPLY,),
+        task="respond with a text-only answer",
+    )
+
+    assert recorded.result.error is None
+    assert recorded.inference.request_count == 1
+    assert recorded.state.code_runs.records == ()
+    assert [note.text for note in recorded.state.code_runs.notes] == [_REPLY]
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

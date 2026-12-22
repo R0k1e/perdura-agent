@@ -1,11 +1,12 @@
 """Render prompt reference fixtures using the production projection and bootstrap."""
 
+import inspect
 import re
 import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_type_hints
 
 from helpers.builtin_plugins import builtin_plugin_package_snapshot, builtin_registry
 from perdura.abi.context import ContextRevision
@@ -44,6 +45,7 @@ from perdura.abi.plugin.events import (
 from perdura.abi.temporal import AgentVisibleTimestamp, render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.info_doc import InfoDoc
+from perdura.app.plugin_host.code_run_tool_surface import code_run_tool_docs
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
 from perdura.infra.runtime.sandbox.bootstrap import (
@@ -51,6 +53,7 @@ from perdura.infra.runtime.sandbox.bootstrap import (
     build_system_namespace,
 )
 from perdura.infra.runtime.sandbox.bootstrap_commands import build_tools
+from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.communication.context_opening import context_endpoint_id
 from perdura.kernel.context.events.messages import EVENT_FIRED
@@ -185,6 +188,33 @@ def collect_manuals(
         targets.extend(match[1] for match in MAN_TARGET.finditer(doc.text))
     modules = tuple(name for name in root.related if docs[name].kind != "unknown")
     return docs, modules
+
+
+def code_run_me_paths() -> frozenset[str]:
+    """The names a native CodeRun reaches from `me`, read from its classes.
+
+    A CodeRun binds `me` to `CodeRunMe`; its properties are resolved over
+    syscalls, so the reference index walks their declared return types.
+    """
+
+    paths: set[str] = set()
+    owners: deque[tuple[str, type, int]] = deque(((("me", CodeRunMe, 0)),))
+    while owners:
+        prefix, owner, depth = owners.popleft()
+        # Instance attributes are declared as class annotations.
+        for name in (*dir(owner), *inspect.get_annotations(owner)):
+            if name.startswith("_"):
+                continue
+            path = f"{prefix}.{name}"
+            paths.add(path)
+            member = inspect.getattr_static(owner, name, None)
+            if depth < 5 and isinstance(member, property) and member.fget is not None:
+                returned = get_type_hints(member.fget).get("return")
+                if isinstance(returned, type) and returned.__module__.startswith(
+                    "perdura."
+                ):
+                    owners.append((path, returned, depth + 1))
+    return frozenset(paths)
 
 
 def collect_paths(
@@ -322,7 +352,8 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                 )
             )
             configuration = resolve_context(ContextLineage(nodes=tuple(lineage)))
-            snapshot = registry.build_context_tool_docs_snapshot(configuration)
+            # The native prompt and `man` describe what a CodeRun can call.
+            snapshot = code_run_tool_docs(registry, configuration)
             links = link_map_for_tools(snapshot.tool_specs)
             definition = project_agent_definition(
                 base_instructions=loaded.base_instructions,
@@ -477,7 +508,14 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                     )
                 )
                 inventory_started = time.monotonic()
-                paths = collect_paths(namespace, module_names)
+                # The rendered matrix still states the retained Step `me`; a
+                # live CodeRun binds the native one.
+                # The Step half goes with the Step executor deletion (group 8).
+                paths = tuple(
+                    sorted(
+                        {*collect_paths(namespace, module_names), *code_run_me_paths()}
+                    )
+                )
                 inventory_seconds += time.monotonic() - inventory_started
                 render_started = time.monotonic()
                 if index:
@@ -506,7 +544,6 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                         hard_limit_bytes=1_000_000,
                         top_n=20,
                     ),
-                    run_started_at=started_at,
                 )
                 prior_turns += (
                     AgentGenerationTurn(

@@ -11,7 +11,7 @@ import { modelFailureReason, codeRunFailureReason } from "@/infra/platform/failu
 
 export type AttentionSelection = {
   contextId: string;
-  runId: string;
+  inferenceId: string;
   codeRunId: string | null;
 };
 
@@ -81,14 +81,14 @@ export function selectionFor(group: AttentionGroupViewOutput): AttentionSelectio
   if (
     group.context_id === null ||
     group.context_id === undefined ||
-    group.run_id === null ||
-    group.run_id === undefined
+    group.inference_id === null ||
+    group.inference_id === undefined
   ) {
     return null;
   }
   return {
     contextId: group.context_id,
-    runId: group.run_id,
+    inferenceId: group.inference_id,
     codeRunId: group.latest_code_run_id ?? null,
   };
 }
@@ -175,10 +175,10 @@ function runLabelFor(
   group: AttentionGroupViewOutput,
   runLabels: ReadonlyMap<string, string>,
 ): string | null {
-  if (group.run_id === null || group.run_id === undefined) {
+  if (group.inference_id === null || group.inference_id === undefined) {
     return null;
   }
-  return runLabels.get(group.run_id) ?? group.run_name ?? group.run_id;
+  return runLabels.get(group.inference_id) ?? group.inference_name ?? group.inference_id;
 }
 
 export function AttentionList({
@@ -204,7 +204,7 @@ export function AttentionList({
       {groups.map((group) => (
         <AttentionRow
           group={group}
-          key={`${group.context_id ?? ""}:${group.run_id ?? ""}:${group.kind}:${group.subject}`}
+          key={`${group.context_id ?? ""}:${group.inference_id ?? ""}:${group.kind}:${group.subject}`}
           onSelect={onSelect}
           runLabel={runLabelFor(group, runLabels)}
         />

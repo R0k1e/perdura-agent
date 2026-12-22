@@ -125,7 +125,7 @@ def compose_context_python_runtime(
 
     execution_deadline = partial(
         create_local_deadline,
-        bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+        bootstrap.runtime.execution.runtime_operation_timeout_seconds,
     )
     inference = partial(project_inference_config, bootstrap=bootstrap)
 
@@ -137,8 +137,8 @@ def compose_context_python_runtime(
         runtime=runtime,
         configurations=context_configurations,
         secret_backend=secret_backend,
-        plugin_data_root=lambda run, name: context_plugin_data_root(
-            config.instance_dir, run.invocation.context_id
+        plugin_data_root=lambda context_id, name: context_plugin_data_root(
+            config.instance_dir, context_id
         )
         / sha256(str(name).encode()).hexdigest(),
     )
@@ -147,7 +147,7 @@ def compose_context_python_runtime(
         core_guides=lambda context_id: context_actors.artifacts_for(context_id).guides,
         capabilities=capabilities,
         memory=memory_runtimes,
-        step_compute_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+        step_compute_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
         process_boundary=process_boundary,
     )
     python_runtime = ContextPythonRuntimeFactory(
@@ -279,7 +279,7 @@ def compose_context_execution_supervisor(
             reader=context_actors,
             clock=execution_clock,
             admission_deadline=execution_deadline,
-            execution=bootstrap.runtime.step_execution,
+            execution=bootstrap.runtime.execution,
             workspace_routes=code_runtime_factory.workspace_routes,
             changed_sources=code_runtime_factory.changed_sources,
             facts=ContextInferenceFacts(python_runtime),
@@ -303,7 +303,7 @@ def compose_context_execution_supervisor(
         filesystem=execution_authorities.filesystem,
         instance_root=config.instance_dir,
         clock=execution_clock,
-        execution_config=bootstrap.runtime.step_execution,
+        execution_config=bootstrap.runtime.execution,
         residency_config=bootstrap.runtime.residency,
         diagnostics=runtime_diagnostic_sink,
     )

@@ -23,6 +23,7 @@ from perdura.abi.plugin.configuration import (
     PluginConfigCredentialReference,
 )
 from perdura.abi.plugin.credential_admission import MessagingCredentialAdmissionOrigin
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.gateway import IMSetupSessionStartRequest, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.im_setup_permission import im_setup_permission
@@ -130,9 +131,9 @@ from perdura.primitive.identities import (
     CommandId,
     CommandName,
     ContextId,
+    InferenceAddress,
     OperationId,
     PluginName,
-    RunId,
     RuntimeComponentId,
     SecretName,
 )
@@ -253,14 +254,14 @@ class ContextPluginApplicationService(Protocol):
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPluginListView, BoundaryError]: ...
     async def read(
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
         name: PluginName,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPluginConfigView, BoundaryError]: ...
     async def patch(
         self,
@@ -302,29 +303,32 @@ class ContextPluginUseCases:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPluginListView, BoundaryError]:
         async def operation():
             async with self._runtime.hold():
                 state = await self._runtime.snapshot(call, context_id)
                 configuration = await self._queries.configuration_for_held(
-                    state, run_id
+                    state, inference_id
                 )
-                return await self._list(state, configuration, run_id)
+                return await self._list(state, configuration, inference_id)
 
         return await boundary_result(operation)
 
     async def _list(
-        self, state: ContextState, configuration: ResolvedContext, run_id: RunId | None
+        self,
+        state: ContextState,
+        configuration: ResolvedContext,
+        inference_id: InferenceAddress | None,
     ) -> DashboardContextPluginListView:
         lineage = await self._queries.lineage_for_held(state)
         leaf = configuration.lineage[-1]
         return DashboardContextPluginListView(
             context_id=state.record.context_id,
-            run_id=run_id,
+            inference_id=inference_id,
             revision=leaf.revision,
             lineage=configuration.lineage,
-            read_only=run_id is not None
+            read_only=inference_id is not None
             or any(
                 node.lifecycle is not ContextLifecycle.OPEN for node in lineage.nodes
             ),
@@ -345,15 +349,15 @@ class ContextPluginUseCases:
         call: BoundaryCallContext,
         context_id: ContextId,
         name: PluginName,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPluginConfigView, BoundaryError]:
         async def operation():
             async with self._runtime.hold():
                 state = await self._runtime.snapshot(call, context_id)
                 configuration = await self._queries.read_configuration_held(
-                    state, run_id
+                    state, inference_id
                 )
-                return await self._read(state, configuration, name, run_id)
+                return await self._read(state, configuration, name, inference_id)
 
         return await boundary_result(operation)
 
@@ -417,7 +421,7 @@ class ContextPluginUseCases:
         state: ContextState,
         configuration: ResolvedContext,
         name: PluginName,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
     ) -> DashboardContextPluginConfigView:
         lineage = await self._queries.lineage_for_held(state)
         # Closure can release materialized views while this read awaits the
@@ -483,7 +487,7 @@ class ContextPluginUseCases:
             owner_kind=OwnerScopeKind.CONTEXT,
             owner_id=leaf.context_id,
             provider_owner=owner,
-            read_only=run_id is not None
+            read_only=inference_id is not None
             or any(
                 node.lifecycle is not ContextLifecycle.OPEN for node in lineage.nodes
             ),
@@ -501,7 +505,7 @@ class ContextPluginUseCases:
         )
         return DashboardContextPluginConfigView(
             context_id=state.record.context_id,
-            run_id=run_id,
+            inference_id=inference_id,
             revision=leaf.revision,
             lineage=configuration.lineage,
             config=view,
@@ -981,9 +985,12 @@ class ContextPluginUseCases:
                     raise PermissionError(
                         "Current object permissions refuse IM setup completion"
                     )
-                if lifecycle.run_id is None:
-                    raise ContextAccessDenied("IM setup lifecycle has no owning Run")
-                run = state.run(lifecycle.run_id)
+                # The Run's endpoint for a Step, the Agent's own for code.
+                endpoint_id = (
+                    context_endpoint_id(context_id)
+                    if lifecycle.run_id is None
+                    else state.run(lifecycle.run_id).responsible_endpoint_id
+                )
                 request = ContextPluginConfigPatchRequest(
                     expected_revision=state.record.revision,
                     values=dict(values),
@@ -1006,7 +1013,7 @@ class ContextPluginUseCases:
                     key,
                     EndpointMessageSource(
                         kind=MessageSourceKind.ENDPOINT,
-                        endpoint_id=run.responsible_endpoint_id,
+                        endpoint_id=endpoint_id,
                     ),
                     submit,
                     agent=True,

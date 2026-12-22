@@ -67,7 +67,7 @@ from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.creation import ACTIVATE_CONTEXT_CREATION
 from perdura.kernel.context.definitions import (
     select_context_resources,
@@ -218,7 +218,7 @@ async def native_external_runs(
     recover=False,
     interrupt_before_activation=False,
     delivery_policies=fixture_delivery_policy,
-    execution_config: StepExecutionConfig | None = None,
+    execution_config: ExecutionConfig | None = None,
     capabilities=(),
     builtin_plugins: tuple[str, ...] = (),
 ):
@@ -319,7 +319,7 @@ async def native_external_runs(
                 resolved_execution_config = (
                     execution_config
                     if execution_config is not None
-                    else StepExecutionConfig(runtime_operation_timeout_seconds=5)
+                    else ExecutionConfig(runtime_operation_timeout_seconds=5)
                 )
                 artifacts = NativeContextArtifactsFactory(
                     message_declarations=StoredPluginMessageDeclarationReader(

@@ -175,8 +175,7 @@ def _work_ended(server: _Writer, state: ContextState) -> bool:
 
 
 @pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+def scripted_provider_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
 
 

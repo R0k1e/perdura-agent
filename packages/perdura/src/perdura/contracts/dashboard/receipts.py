@@ -39,7 +39,7 @@ class DashboardReceiptRow(_ReceiptView):
     unseen: bool = False
     unread_message_count: int = Field(default=0, ge=0)
     latest_unread_excerpt: str | None = None
-    latest_run: DashboardInferenceSummaryView | None = None
+    latest_inference: DashboardInferenceSummaryView | None = None
     cancellation_note: str | None = None
     pending_requests: tuple[DashboardContextRequestView, ...] = ()
     summary: DashboardContextSummaryView

@@ -46,10 +46,12 @@ from perdura.infra.runtime.context_live_permissions import (
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.live_step_context import (
-    MemoryRuntimeResolver,
     PackageMcpServerResolver,
 )
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.execution.memory_runtimes import (
+    MemoryRuntimeResolver,
+    MemoryRuntimes,
+)
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
 )
@@ -66,7 +68,8 @@ from perdura.infra.runtime.execution.run_communication_operations import (
     RunIMAdmission,
 )
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    GatewaySessionAdmission,
+    run_gateway_session_admission,
 )
 from perdura.infra.runtime.execution.run_owned_operation_factory import (
     NativeRunOwnedOperationBuilderFactory,
@@ -158,6 +161,17 @@ class ContextPythonRuntimeFactory:
             setup_operations=self.setup_im, context_id=context_id, run_id=None
         )
 
+    async def im_admission(self, context_id: ContextId) -> GatewaySessionAdmission:
+        """The chats one Context's code can attach, from its own sessions."""
+
+        return GatewaySessionAdmission(
+            context_id=context_id,
+            run_id=None,
+            sessions=await self.scoped_im.effective_sessions(
+                context_id=context_id, run_id=None
+            ),
+        )
+
     def operations(
         self,
         *,
@@ -229,7 +243,7 @@ class ContextPythonRuntimeFactory:
         )
         run_operations = self.operations(
             im=im,
-            im_admission=RunGatewaySessionAdmission(activation, sessions),
+            im_admission=run_gateway_session_admission(activation, sessions),
             activation=activation,
         )
 

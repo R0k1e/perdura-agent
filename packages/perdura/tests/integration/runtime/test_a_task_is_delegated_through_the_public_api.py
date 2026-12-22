@@ -60,7 +60,6 @@ async def _requests_settle(inference: QueuedInferenceServer) -> None:
 async def test_a_delegated_task_returns_its_result_to_the_operator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ("Ready.",)) as inference:
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
@@ -126,7 +125,6 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
 async def test_a_delegation_with_an_invalid_result_schema_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ("Ready.",)) as inference:
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
@@ -151,7 +149,6 @@ async def test_a_delegation_with_an_invalid_result_schema_is_refused(
 async def test_an_idle_agent_that_owns_open_work_is_reminded_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ("Ready.",)) as inference:
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(

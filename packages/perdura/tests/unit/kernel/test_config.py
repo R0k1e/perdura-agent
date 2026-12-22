@@ -1,4 +1,4 @@
-"""StepExecutionConfig's declared decision-phase timeout and cancellation
+"""ExecutionConfig's declared decision-phase timeout and cancellation
 escalation bound.
 
 CANCELLED-STEP-011: cancellation_escalation_seconds moved from a derived
@@ -17,18 +17,18 @@ minimum -- is their sum, not either one alone.
 from __future__ import annotations
 
 import pytest
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from pydantic import ValidationError
 
 
 def test_unstated_decision_phase_timeout_resolves_to_the_compute_ceiling() -> None:
-    config = StepExecutionConfig(runtime_operation_timeout_seconds=300.0)
+    config = ExecutionConfig(runtime_operation_timeout_seconds=300.0)
 
     assert config.decision_phase_timeout_seconds == 300.0
 
 
 def test_stated_decision_phase_timeout_is_independent_of_the_compute_ceiling() -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=300.0,
         decision_phase_timeout_seconds=900.0,
     )
@@ -38,16 +38,16 @@ def test_stated_decision_phase_timeout_is_independent_of_the_compute_ceiling() -
 
 
 def test_shipped_defaults_resolve_cancellation_escalation_to_610_seconds() -> None:
-    config = StepExecutionConfig(runtime_operation_timeout_seconds=300.0)
+    config = ExecutionConfig(runtime_operation_timeout_seconds=300.0)
 
-    assert config.step_settlement_timeout_seconds == 5.0
+    assert config.settlement_timeout_seconds == 5.0
     assert config.decision_phase_timeout_seconds == 300.0
     assert config.compute_stop_grace_seconds == 5.0
     assert config.cancellation_escalation_seconds == 610.0
 
 
 def test_stated_decision_timeout_with_a_shorter_compute_ceiling() -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=30.0,
         decision_phase_timeout_seconds=300.0,
     )
@@ -58,7 +58,7 @@ def test_stated_decision_timeout_with_a_shorter_compute_ceiling() -> None:
 
 
 def test_unstated_escalation_sums_a_stated_decision_phase_timeout_too() -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=300.0,
         decision_phase_timeout_seconds=100.0,
     )
@@ -70,10 +70,10 @@ def test_unstated_escalation_sums_a_stated_decision_phase_timeout_too() -> None:
 
 
 def test_cancellation_escalation_seconds_equal_to_the_bound_is_accepted() -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=300.0,
         decision_phase_timeout_seconds=300.0,
-        step_settlement_timeout_seconds=5.0,
+        settlement_timeout_seconds=5.0,
         compute_stop_grace_seconds=5.0,
         cancellation_escalation_seconds=610.0,
     )
@@ -82,10 +82,10 @@ def test_cancellation_escalation_seconds_equal_to_the_bound_is_accepted() -> Non
 
 
 def test_cancellation_escalation_seconds_above_the_bound_is_accepted() -> None:
-    config = StepExecutionConfig(
+    config = ExecutionConfig(
         runtime_operation_timeout_seconds=300.0,
         decision_phase_timeout_seconds=300.0,
-        step_settlement_timeout_seconds=5.0,
+        settlement_timeout_seconds=5.0,
         cancellation_escalation_seconds=900.0,
     )
 
@@ -94,9 +94,9 @@ def test_cancellation_escalation_seconds_above_the_bound_is_accepted() -> None:
 
 def test_cancellation_escalation_seconds_below_the_bound_is_refused() -> None:
     with pytest.raises(ValidationError, match="cancellation_escalation_seconds"):
-        StepExecutionConfig(
+        ExecutionConfig(
             runtime_operation_timeout_seconds=300.0,
             decision_phase_timeout_seconds=300.0,
-            step_settlement_timeout_seconds=5.0,
+            settlement_timeout_seconds=5.0,
             cancellation_escalation_seconds=609.9,
         )

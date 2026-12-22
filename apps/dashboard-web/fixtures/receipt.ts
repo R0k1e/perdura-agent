@@ -56,7 +56,7 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
     const addDelivery = () => items.push({
       kind: "result_submission", category: "results", context_id: result.context_id, ...next(result.committed_at),
       result, title: result.title, version: result.version, work_item_id: result.work_item_id,
-      source_context_id: result.source_context_id, source_run_id: result.source_run_id,
+      source_context_id: result.source_context_id, source_inference_id: result.source_inference_id,
       associations: request.associations, detail: { kind: "result", context_id: result.context_id, result_id: result.result_id, observation: "current" },
     });
     addDelivery();

@@ -83,7 +83,7 @@ it("names an unavailable workspace without claiming it is idle and preserves its
     expect(row?.querySelector(".personal-workspace-unavailable")?.textContent).toBe("Unavailable");
     expect(row?.getAttribute("aria-label")).toBe("Work source · Unavailable");
     await act(async () => row?.click());
-    expect(openWork).toHaveBeenCalledWith({ connectionId: "remote", contextId: "opaque-owner", runId: null }, null);
+    expect(openWork).toHaveBeenCalledWith({ connectionId: "remote", contextId: "opaque-owner", inferenceId: null }, null);
   } finally { await act(async () => root.unmount()); }
 });
 
@@ -112,8 +112,8 @@ it.each([
 ] as const)("marks a workspace with run $0.phase and $1 requests as $2", async ({ phase }, pending, marker) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container);
-  const run = { context_id: "work", run_id: "run", name: "Run", phase, admitted_at: 1, started_at: 1, settled_at: null, failure: null, wait_reason: null };
-  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: pending, failed_run_count: phase === "failed" ? 1 : 0, latest_run: run } as const;
+  const run = { context_id: "work", inference_id: "run", name: "Run", phase, admitted_at: 1, started_at: 1, settled_at: null, failure: null, wait_reason: null };
+  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: pending, failed_inference_count: phase === "failed" ? 1 : 0, latest_inference: run } as const;
   try {
     await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} entries={[item]} connectionId="remote" personalContextId="personal" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />));
     expect(container.querySelector(`.personal-sidebar-pins .status-dot.${marker}`)).not.toBeNull();
@@ -128,8 +128,8 @@ it.each([
 ] as const)("marks a workspace whose run is %s with next timer fire %s by a clock: %s", async (phase, next, clock) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container);
-  const run = { context_id: "work", run_id: "run", name: "Run", phase, admitted_at: 1, started_at: 1, settled_at: null, failure: null, wait_reason: null };
-  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: 0, failed_run_count: phase === "failed" ? 1 : 0, latest_run: run, next_timer_fire_at: next, unread_count: 0, first_unread: null } as const;
+  const run = { context_id: "work", inference_id: "run", name: "Run", phase, admitted_at: 1, started_at: 1, settled_at: null, failure: null, wait_reason: null };
+  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: 0, failed_inference_count: phase === "failed" ? 1 : 0, latest_inference: run, next_timer_fire_at: next, unread_count: 0, first_unread: null } as const;
   try {
     await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} entries={[item]} connectionId="remote" personalContextId="personal" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />));
     expect(container.querySelector(".personal-sidebar-pins .personal-sidebar-timer") !== null).toBe(clock);

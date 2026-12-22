@@ -4,7 +4,7 @@ import { buildWorkspaceSearch, readWorkspaceHistoryState, readWorkspaceUrlSnapsh
 
 describe("product URL boundary", () => {
   it("keeps preview ownership separate from a global or searched body and refuses body-page preview targets", () => {
-    const preview = { target: { connectionId: "remote", contextId: "artifact-owner", runId: null }, focus: { kind: "submission", submissionId: "report" } };
+    const preview = { target: { connectionId: "remote", contextId: "artifact-owner", inferenceId: null }, focus: { kind: "submission", submissionId: "report" } };
     const selection = readWorkspaceUrlSnapshot(`?center=results&search=1&q=report&preview=${encodeURIComponent(JSON.stringify(preview))}`);
     expect(selection).toMatchObject({ center: "receipts", contextTarget: null, preview, searchOpen: true, searchQuery: "report" });
     expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selection))).toEqual(selection);
@@ -14,10 +14,26 @@ describe("product URL boundary", () => {
     expect(readWorkspaceUrlSnapshot("?preview=malformed").preview).toBeNull();
   });
   it("round trips a run-owned CodeRun preview while retaining an ownerless Activity body", () => {
-    const preview = { target: { connectionId: "remote", contextId: "owner", runId: "recorded-run" }, focus: { kind: "code_run", codeRunId: "recorded-code-run" } };
+    const preview = { target: { connectionId: "remote", contextId: "owner", inferenceId: "recorded-run" }, focus: { kind: "code_run", codeRunId: "recorded-code-run" } };
     const selected = readWorkspaceUrlSnapshot(`?center=history&preview=${encodeURIComponent(JSON.stringify(preview))}`);
     expect(selected).toMatchObject({ center: "history", contextTarget: null, contextFocus: null, preview });
     expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selected))).toEqual(selected);
+  });
+  it("canonicalizes a legacy preview's run owner and focus as an Inference", () => {
+    const legacyPreview = { target: { connectionId: "remote", contextId: "owner", runId: "old-bookmark-run" }, focus: { kind: "run" } };
+    const selected = readWorkspaceUrlSnapshot(`?center=work&preview=${encodeURIComponent(JSON.stringify(legacyPreview))}`);
+    expect(selected.preview).toEqual({ target: { connectionId: "remote", contextId: "owner", inferenceId: "old-bookmark-run" }, focus: { kind: "inference" } });
+    const canonical = buildWorkspaceSearch(selected);
+    expect(canonical).toContain('"inferenceId":"old-bookmark-run"');
+    expect(canonical).toContain('"kind":"inference"');
+    expect(canonical).not.toContain('"runId"');
+    expect(canonical).not.toContain('"kind":"run"');
+  });
+  it("decodes a legacy run focus into the canonical Inference focus", () => {
+    const legacyFocus = encodeURIComponent(JSON.stringify({ kind: "run" }));
+    const selected = readWorkspaceUrlSnapshot(`?center=work&connection=remote&context=owner&inference=old-run&page=records&item=${legacyFocus}`);
+    expect(selected).toMatchObject({ contextTarget: { inferenceId: "old-run" }, contextFocus: { kind: "inference" } });
+    expect(buildWorkspaceSearch(selected)).toContain('"kind":"inference"');
   });
   it("selects the catalog in unified Settings and keeps global Results ownerless", () => {
     const catalog = readWorkspaceUrlSnapshot("?center=settings&section=plugins&plugin=research");
@@ -55,8 +71,11 @@ describe("product URL boundary", () => {
     expect(readWorkspaceUrlSnapshot("?center=search&q=note")).toMatchObject({ center: "home", searchOpen: true, searchQuery: "note" });
     const source = "?center=work&connection=remote&context=owner&run=run&page=conversation&item=" + encodeURIComponent(JSON.stringify({ kind: "message", channelId: "channel", messageId: "message" })) + "&search=1&q=note";
     const selection = readWorkspaceUrlSnapshot(source);
-    expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selection))).toEqual(selection);
-    expect(selection).toMatchObject({ searchOpen: true, contextTarget: { connectionId: "remote", contextId: "owner", runId: "run" }, contextFocus: { kind: "message", channelId: "channel", messageId: "message" } });
+    const canonical = buildWorkspaceSearch(selection);
+    expect(canonical).toContain("inference=run");
+    expect(canonical).not.toContain("&run=");
+    expect(readWorkspaceUrlSnapshot(canonical)).toEqual(selection);
+    expect(selection).toMatchObject({ searchOpen: true, contextTarget: { connectionId: "remote", contextId: "owner", inferenceId: "run" }, contextFocus: { kind: "message", channelId: "channel", messageId: "message" } });
   });
   it("uses browser history for a pushed selection and preserves its state on canonical replacement", () => {
     window.history.replaceState(null, "", "/dashboard/");
@@ -66,10 +85,14 @@ describe("product URL boundary", () => {
     expect(readWorkspaceHistoryState()).toEqual({ hadPriorFocus: true });
     expect(readWorkspaceUrlSnapshot(window.location.search)).toEqual(selected);
   });
+  it("reads the retired browser-history marker and exposes the canonical Inference marker", () => {
+    window.history.replaceState({ hadPriorFocus: true, runPageFromPreview: true }, "", "/dashboard/");
+    expect(readWorkspaceHistoryState()).toEqual({ hadPriorFocus: true, inferencePageFromPreview: true });
+  });
 });
 
 it("round-trips a receipt preview and canonicalizes the previous Results center", () => {
-  const preview = { target: { connectionId: "remote", contextId: "owner", runId: null }, focus: { kind: "receipt", workItemId: "exact-work" } };
+  const preview = { target: { connectionId: "remote", contextId: "owner", inferenceId: null }, focus: { kind: "receipt", workItemId: "exact-work" } };
   const selected = readWorkspaceUrlSnapshot(`?center=results&preview=${encodeURIComponent(JSON.stringify(preview))}`);
   expect(selected).toMatchObject({ center: "receipts", preview });
   expect(new URLSearchParams(buildWorkspaceSearch(selected)).get("center")).toBe("receipts");

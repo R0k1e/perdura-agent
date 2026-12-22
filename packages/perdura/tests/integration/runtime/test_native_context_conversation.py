@@ -89,7 +89,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -187,7 +187,7 @@ class _Artifacts:
         commands = CommandDefinitionRegistry()
         for definition in (
             *context_command_definitions(
-                StepExecutionConfig(runtime_operation_timeout_seconds=5),
+                ExecutionConfig(runtime_operation_timeout_seconds=5),
                 message_definitions=definitions,
                 skill_is_effective=no_effective_skills,
                 delivery_policies=fixture_delivery_policy,

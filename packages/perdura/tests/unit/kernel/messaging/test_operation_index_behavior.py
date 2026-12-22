@@ -383,9 +383,9 @@ def test_the_index_is_neither_serialized_nor_compared() -> None:
     assert set(queried.model_dump()) == {"operations"}
 
 
-@given(st.lists(st.sampled_from(_RUNS), min_size=1, max_size=12))
+@given(st.lists(st.one_of(st.sampled_from(_RUNS), st.none()), min_size=1, max_size=12))
 def test_operation_references_follow_context_order_across_executions(
-    readers: list[str],
+    readers: list[str | None],
 ) -> None:
     state = OperationState()
     expected = []
@@ -393,7 +393,13 @@ def test_operation_references_follow_context_order_across_executions(
         record = _record(
             OperationId(f"read-{ordinal}"),
             run_id=reader,
-            origin=StepOperationOrigin(step_id=StepId(f"read-step-{ordinal}")),
+            origin=(
+                CodeRunOperationOrigin(
+                    claim_message_id=MessageId(f"read-claim-{ordinal}")
+                )
+                if reader is None
+                else StepOperationOrigin(step_id=StepId(f"read-step-{ordinal}"))
+            ),
             name="operation.result.read",
         )
         record = record.model_copy(

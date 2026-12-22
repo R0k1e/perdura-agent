@@ -27,11 +27,12 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunRecord,
     CodeRunSettlement,
+    code_run_public_execution_id,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.derived_index import DerivedIndex
-from perdura.primitive.identities import RunId, WorkItemId
+from perdura.primitive.identities import InferenceAddress, RunId, WorkItemId
 
 type CodeRunSource = StepProjection | CodeRunRecord
 
@@ -97,15 +98,26 @@ def require_code_run(state: ContextState, code_run_id: str) -> CodeRunFact:
     return fact
 
 
-def inference_code_runs(state: ContextState, run_id: RunId) -> tuple[CodeRunFact, ...]:
+def inference_code_runs(
+    state: ContextState, inference_id: InferenceAddress | RunId
+) -> tuple[CodeRunFact, ...]:
     """The CodeRuns one Inference submitted, by number."""
 
-    run = state.run(run_id)
-    if run.step_ids:
-        return tuple(step_fact(state, step) for step in state.steps_of(run_id))
-    return tuple(
-        _recorded_fact(state, record) for record in state.code_runs.records_of(run_id)
+    admission = state.code_runs.inference_for_public_id(inference_id)
+    if admission is None or admission.lifecycle is None:
+        run = state.run(RunId(str(inference_id)))
+    else:
+        run = None
+    if run is not None and run.step_ids:
+        return tuple(
+            step_fact(state, step) for step in state.steps_of(RunId(str(inference_id)))
+        )
+    records = (
+        state.code_runs.records_of(inference_id)
+        if admission is None
+        else state.code_runs.records_for_inference(admission.origin.operation_id)
     )
+    return tuple(_recorded_fact(state, record) for record in records)
 
 
 def current_code_runs(state: ContextState) -> tuple[CodeRunFact, ...]:
@@ -174,7 +186,7 @@ def _recorded_fact(state: ContextState, record: CodeRunRecord) -> CodeRunFact:
         context_id=state.record.context_id,
         code_run_id=DashboardCodeRunId(str(record.code_run_id)),
         number=record.seq,
-        run_id=record.run_id,
+        inference_id=code_run_public_execution_id(record),
         origin=DashboardCodeRunOrigin(record.origin.value),
         title=record.title,
         status=status,

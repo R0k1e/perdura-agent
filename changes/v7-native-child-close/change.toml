@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-child-close"
+
+[change.source]
+kind = "human_direction"
+summary = "Restore the approved owned-descendant close capability at the native AgentHandle surface. The migrated real Host closure scenario retained a child Handle across CodeRuns and received AttributeError for close because the catalog incorrectly limited it to Personal. Archive, retention and restore architecture explicitly permits Workspace and child Agents to close a Context below their own."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized repairing the stale AgentHandle close availability to match the already accepted owned-descendant control contract, retaining all existing target authority checks."
+
+[change.contract]
+version = 1
+approved_base = "e20bd5147e860b2881917f0595822724406d60b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Workspace or child Agent can request close on an authorized strict descendant through a retained AgentHandle."
+acceptance = ["Prove through a native real Host that a Workspace retains its child Handle across two CodeRuns and closes that child, while self and unrelated target closes fail without altering their lifecycle.", "Keep the existing strict-descendant and lineage checks, the already available reopen capability, and Personal-only rename, revise and delete unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Correct only close availability to the existing Agent owner contract, clarify that documented distinction and add a focused native Host regression."]
+requires_confirmation = ["Changing target ownership, adding unrelated role capabilities, or changing lifecycle or closure decisions."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Align the catalog method availability with the existing ContextAgentLifecycle authority; verify retained native close and target refusals."

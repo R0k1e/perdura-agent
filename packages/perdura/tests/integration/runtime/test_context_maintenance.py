@@ -1,7 +1,8 @@
 """Maintenance uses the durable history and idle deadline of a Context."""
 
+import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from re import fullmatch
 from time import time
@@ -15,6 +16,7 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
+from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -25,13 +27,13 @@ from helpers.queued_inference import (
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -54,9 +56,11 @@ from perdura.app.context_conversation_dispatch import ContextConversationDispatc
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
+from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.infra.runtime.context_execution import ContextRunLoop, ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
@@ -69,7 +73,11 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    CodeRunSubmission,
+    InferencePhase,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
@@ -98,7 +106,6 @@ from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -233,7 +240,11 @@ async def test_short_executions_share_the_maintenance_round_after_restart(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("paused", [False, True])
-async def test_idle_schedule_uses_outstanding_steps_once(
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed CodeRun sends an ordinary dashboard Message and evaluates a literal; it acquires no external process or dependency.",
+)
+async def test_native_idle_schedule_maintains_the_context_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused: bool
 ) -> None:
     armed = anyio.Event()
@@ -257,7 +268,11 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
     monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
     monkeypatch.setattr(SystemScheduleClock, "now", schedule_time)
-    async with scripted_inference(tmp_path, monkeypatch, (_NORMAL,)) as inference:
+    normal = execute_python_turn(
+        "Answering the incoming message.",
+        'await me.dashboard.send("done")\n' + return_expression(),
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (normal,)) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
             state = host_server_state(host.app)
@@ -266,17 +281,21 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             context = ContextId(context_id)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
-            assert not runtime.resident_state(context).runs
+            assert not runtime.resident_state(context).code_runs.admissions
+            assert runtime.resident_state(context).runs == ()
             await converse(host, context_id, "Leave some names to maintain")
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
-            waiting = runtime.resident_state(context)
-            assert [step.mode for step in waiting.steps] == [StepMode.NORMAL]
-            settled_at = waiting.runs[-1].settled_at
+            waiting = await runtime.snapshot(context)
+            assert waiting.steps == ()
+            (normal_admission,) = waiting.code_runs.admissions
+            assert normal_admission.lifecycle is not None
+            assert normal_admission.lifecycle.phase is InferencePhase.SUCCEEDED
+            settled_at = normal_admission.lifecycle.settled_at
             assert settled_at is not None
             assert deadline == settled_at + 1800
             if paused:
@@ -293,23 +312,23 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 ).unwrap()
                 assert (
                     await runtime.conversations.reconcile_idle_maintenance(
-                        context, OccurredAt(time() + 3600), lambda *_: True
+                        context, OccurredAt(time() + 3600)
                     )
                     is None
                 )
-                assert len(runtime.resident_state(context).runs) == 1
+                assert len(runtime.resident_state(context).code_runs.admissions) == 1
                 return
 
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: False
+                    context, OccurredAt(settled_at + 1799)
                 )
-                is None
+                == deadline
             )
-            assert len(runtime.resident_state(context).runs) == 1
+            assert len(runtime.resident_state(context).code_runs.admissions) == 1
             owner = PublicContextId(context_id)
             before = (await host.sdk.contexts.state(owner)).unwrap()
-            inference.load((_MAINTAIN,))
+            inference.load(("Maintained.",))
             inference.hold_first_response()
             try:
                 advance.set()
@@ -347,8 +366,8 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 2
+                and snapshot.code_runs.active_inference() is None,
                 what="the idle Maintenance execution to settle",
             )
             assert settled.communication.posted_message(boundary.message_id) == boundary
@@ -357,21 +376,23 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             ).content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Arrived during Maintenance"
             )
-            assert [step.mode for step in settled.steps] == [
-                StepMode.NORMAL,
-                StepMode.MAINTENANCE,
-            ]
+            assert (await runtime.snapshot(context)).steps == ()
+            assert settled.runs == ()
+            maintenance_admission = settled.code_runs.admissions[-1]
+            assert maintenance_admission.maintenance
+            assert maintenance_admission.lifecycle is not None
+            assert maintenance_admission.lifecycle.phase is InferencePhase.SUCCEEDED
             after = (await host.sdk.contexts.state(owner)).unwrap()
             assert after.status is before.status
             # The Agent's own message is no input, whenever it is looked at.
             await runtime.conversations.dispatch_pending_context_conversation(context)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
-            assert len(runtime.resident_state(context).runs) == 2
+            assert len(runtime.resident_state(context).code_runs.admissions) == 2
 
 
 @pytest.mark.anyio
@@ -408,7 +429,7 @@ async def test_a_returned_workspace_runs_no_idle_maintenance(
             context = ContextId(context_id)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
@@ -422,7 +443,6 @@ async def test_a_returned_workspace_runs_no_idle_maintenance(
 async def test_a_message_behind_a_queued_native_maintenance_follows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
@@ -434,36 +454,44 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                and snapshot.code_runs.active_inference() is None,
                 what="the conversation to finish before Maintenance",
             )
             inference.load(("Maintained.", "The answer."))
             inference.hold_first_response()
             try:
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True, native=True
+                    context, OccurredAt(time() + 3600)
                 )
                 await post_directed_message(host, context_id, "Are you there?")
                 await runtime.conversations.dispatch_pending_context_conversation(
                     context
                 )
-                queued = [
-                    run
-                    for run in runtime.resident_state(context).runs
-                    if run.phase is RunPhase.QUEUED
-                ]
-                assert len(queued) == 1
+                resident = runtime.resident_state(context)
+                queued = resident.code_runs.active_inference()
+                assert queued is not None and queued.maintenance
+                assert queued.origin.run_id is None
+                staged = resident.context_sections.head.maintenance
+                assert staged is not None
+                assert staged.inference_id == queued.origin.operation_id
+                assert staged.run_id is None
+                assert (
+                    queued.lifecycle is not None
+                    and queued.lifecycle.phase is InferencePhase.QUEUED
+                )
             finally:
                 inference.release_first_response()
             answered = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 3
-                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 3
+                and snapshot.code_runs.active_inference() is None,
                 what="the message to be answered after Maintenance",
             )
-            assert answered.runs[-1].phase is RunPhase.SUCCEEDED
+            assert answered.runs == ()
+            terminal = answered.code_runs.admissions[-1].lifecycle
+            assert terminal is not None and terminal.phase is InferencePhase.SUCCEEDED
 
 
 @pytest.mark.anyio
@@ -636,9 +664,9 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     for msg in history.json()["messages"]
                     if msg["message_id"] == anchor
                 )
-                (delivery,) = original["run_inbox_deliveries"]
+                (delivery,) = original["inference_inbox_deliveries"]
                 assert delivery["phase"] == "consumed"
-                assert delivery["run_failed"] is False
+                assert delivery["inference_failed"] is False
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )
@@ -1410,12 +1438,10 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 )
                 context = ContextId(personal)
                 due_at = await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time()), lambda *_: True, native=True
+                    context, OccurredAt(time())
                 )
                 assert due_at is not None
-                await runtime.conversations.reconcile_idle_maintenance(
-                    context, due_at, lambda *_: True, native=True
-                )
+                await runtime.conversations.reconcile_idle_maintenance(context, due_at)
                 maintained = await wait_for_context_state(
                     server,
                     context_id=personal,
@@ -1950,7 +1976,6 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
 async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coalesced: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     starting = anyio.Event()
     release = anyio.Event()
     open_residency = ContextCodeRuntimeFactory.__call__
@@ -2012,6 +2037,8 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 ),
                 what="the active CodeRun before Context control",
             )
+            cancelled_inference = running.code_runs.active_inference()
+            assert cancelled_inference is not None
             owner = PublicContextId(context)
             try:
                 cancelled = (
@@ -2053,6 +2080,20 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             (stopped_code,) = stopped.code_runs.settled
             assert stopped_code.outcome is CodeRunOutcome.CANCELLED
             assert stopped_code.claim == running.code_runs.running[0]
+            stopped_inference = stopped.code_runs.inference_admission(
+                cancelled_inference.origin.operation_id
+            )
+            assert (
+                stopped_inference is not None
+                and stopped_inference.lifecycle is not None
+            )
+            assert stopped_inference.lifecycle.phase is InferencePhase.CANCELLED
+            assert (
+                stopped_inference.model_copy(
+                    update={"lifecycle": cancelled_inference.lifecycle}
+                )
+                == cancelled_inference
+            )
 
             await post_directed_message(host, context, "Multiply 6 by 7")
             completed = await wait_for_context_state(
@@ -2063,6 +2104,7 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             )
             assert completed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert completed.code_runs.settled[-1].value_excerpt == "42"
+            assert completed.runs == ()
             assert not completed.steps
 
 
@@ -2271,17 +2313,21 @@ async def _start_runtime_work_item(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
+@pytest.mark.parametrize(
+    "upgrade_from_v5", (False, True), ids=("current", "upgrade-v5")
+)
 async def test_native_event_code_checks_its_instructions_before_dispatch_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revise_goal: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revise_goal: bool,
+    upgrade_from_v5: bool,
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     inspected_revised_goal = anyio.Event()
     enqueue_event_code = ContextRunLoop.enqueue_event_code
 
-    async def observe_dispatch(
-        loop: ContextRunLoop, state: ContextState, *, after: LogPosition
-    ) -> LogPosition:
-        result = await enqueue_event_code(loop, state, after=after)
+    async def observe_dispatch(loop: ContextRunLoop, state: ContextState) -> bool:
+        result = await enqueue_event_code(loop, state)
         if state.code_runs.goal_revision.value == 1 and not state.record.paused:
             inspected_revised_goal.set()
         return result
@@ -2354,7 +2400,16 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
                     fire,
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-            assert not runtime.resident_state(owner).code_runs.pending
+            queued = runtime.resident_state(owner)
+            assert not queued.code_runs.pending
+            (queued_firing,) = queued.pending_event_firings
+            assert queued_firing.subscription_id == event.subscription.subscription_id
+            assert (
+                queued_firing.message_id
+                == queued.events.require(
+                    queued_firing.subscription_id
+                ).last_fired_message_id
+            )
             if revise_goal:
                 previous = runtime.resident_state(owner)
                 await runtime.commands.submit(
@@ -2378,10 +2433,28 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
                 assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
+                assert not runtime.resident_state(owner).pending_event_firings
 
+        database = context_store_path(tmp_path, owner)
+        if upgrade_from_v5:
+            with closing(sqlite3.connect(database)) as connection, connection:
+                remove_pending_event_projection(connection)
+                connection.execute("PRAGMA user_version = 5")
+            assert read_store_generation(database) == 5
         if revise_goal:
             inference.enqueue_response("I can calculate the replacement invoice.")
         async with open_lane_host(tmp_path) as host:
+            restored = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.record.paused,
+                what="the paused Context and outstanding firing to reopen",
+            )
+            assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
+            assert restored.pending_event_firings == (
+                () if revise_goal else (queued_firing,)
+            )
+            assert not restored.code_runs.pending
             (
                 await host.sdk.contexts.resume(
                     PublicContextId(context),
@@ -2427,6 +2500,7 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
             assert original == registration
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "42"
+            assert not observed.pending_event_firings
             assert not observed.steps
             assert inference.request_count == 4
             activity = await host.http.get(

@@ -348,7 +348,7 @@ def test_every_surface_is_presented_under_its_own_package(
 
     assert applications.context_id == owner
     assert all(application.context_id == owner for application in applications.items)
-    assert all(application.run_id is None for application in applications.items)
+    assert all(application.inference_id is None for application in applications.items)
     assert all(application.plugin_name for application in applications.items), (
         "a mounted UI is attributed to the package that ships it, never listed on "
         f"its own: {applications.items}"

@@ -7,7 +7,7 @@ from enum import StrEnum, unique
 from perdura.abi.context import ContextRevision
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import BaseModel, ConfigDict
 
 
@@ -141,7 +141,7 @@ class DashboardScopedSettingsDocumentView(BaseModel):
 
     scope: OwnerScopeKind
     context_id: ContextId | None = None
-    run_id: RunId | None = None
+    inference_id: InferenceAddress | None = None
     lineage: tuple[ContextRevision, ...] = ()
     revision: int | None = None
     read_only: bool = False

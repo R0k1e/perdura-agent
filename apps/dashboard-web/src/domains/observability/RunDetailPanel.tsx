@@ -66,22 +66,22 @@ function OperationStatistics({ run }: { run: InferenceObservabilityViewOutput })
 
 export function RunDetailPanel({
   contextId,
-  runId,
+  inferenceId,
   runName,
   onSelectAttention,
 }: {
   contextId: string;
-  runId: string;
+  inferenceId: string;
   runName: string;
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
   const { api } = useAppServices();
   const { openContext } = useWorkspaceNavigation();
-  const target = { connectionId: useObservabilityConnectionId(), contextId, runId };
+  const target = { connectionId: useObservabilityConnectionId(), contextId, inferenceId };
   const codeRunsQuery = useCodeRuns(api, target);
-  const runQuery = useRunObservabilityQuery(contextId, runId);
-  const attentionQuery = useAttentionQuery({ contextId, runId });
-  const runLabels = new Map([[runId, runName]]);
+  const runQuery = useRunObservabilityQuery(contextId, inferenceId);
+  const attentionQuery = useAttentionQuery({ contextId, inferenceId });
+  const runLabels = new Map([[inferenceId, runName]]);
 
   return (
     <>

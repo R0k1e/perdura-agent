@@ -47,13 +47,21 @@ def subscription_row(subscription: EventSubscription) -> JsonObject:
     }
 
 
-def subscription_list_row(record: EventSubscriptionRecord) -> JsonObject:
-    """One row of ``events.list_subscriptions()``."""
+def subscription_handle_row(record: EventSubscriptionRecord) -> JsonObject:
+    """The current state of the retained subscription, through its owning snapshot."""
 
     return {
         **subscription_row(record.subscription),
         "status": record.status.value,
         "fire_count": record.fire_count,
+    }
+
+
+def subscription_list_row(record: EventSubscriptionRecord) -> JsonObject:
+    """One row of ``events.list_subscriptions()``."""
+
+    return {
+        **subscription_handle_row(record),
         "origin": record.subscription.origin.value,
         "name": record.subscription.name,
     }
@@ -117,6 +125,7 @@ __all__ = [
     "action_program",
     "cancelled_commands_program",
     "refuse_personal_source",
+    "subscription_handle_row",
     "subscription_list_row",
     "subscription_row",
 ]

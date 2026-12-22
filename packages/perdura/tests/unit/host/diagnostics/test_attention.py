@@ -49,6 +49,7 @@ from perdura.kernel.run.models import RunNameEntry, RunNameRecord, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -320,8 +321,8 @@ async def test_a_failed_step_becomes_one_group_stating_its_own_error() -> None:
             "kind": "code_run_error",
             "severity": "error",
             "context_id": "long-context",
-            "run_id": "run-0",
-            "run_name": _RUN_NAMES[_RUN_ID],
+            "inference_id": "run-0",
+            "inference_name": _RUN_NAMES[_RUN_ID],
             "subject": "boom",
             "summary": "boom",
             "occurrence_count": 1,
@@ -599,10 +600,10 @@ async def test_a_run_level_diagnostic_is_stated_without_a_step() -> None:
 
     assert len(view) == 1
     assert view[0].latest_code_run_number is None
-    assert view[0].run_id == _RUN_ID
+    assert view[0].inference_id == _RUN_ID
     # The group names the Run, so a reader deciding what to handle reads a
     # name rather than an opaque identity.
-    assert view[0].run_name == _RUN_NAMES[_RUN_ID]
+    assert view[0].inference_name == _RUN_NAMES[_RUN_ID]
 
 
 @pytest.mark.anyio
@@ -644,7 +645,7 @@ async def test_a_diagnostic_owned_by_no_known_run_is_still_stated() -> None:
 
     assert len(view) == 1
     assert view[0].context_id is None
-    assert view[0].run_id is None
+    assert view[0].inference_id is None
 
 
 @pytest.mark.anyio
@@ -705,7 +706,7 @@ async def test_narrowing_to_a_run_returns_only_that_runs_groups() -> None:
         host_runtime_id=_HOST_RUN,
         diagnostics=(),
         limit=50,
-        run_id=_RUN_ID,
+        inference_id=InferenceAddress(str(_RUN_ID)),
     )
 
     assert [group.subject for group in view] == ["mine"]

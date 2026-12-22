@@ -21,7 +21,7 @@ from perdura.infra.runtime.execution.run_communication_operations import (
 from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -103,7 +103,7 @@ class FamilyContext:
 
     async def submit(self, command: Command):
         definitions = context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
+            ExecutionConfig(runtime_operation_timeout_seconds=30)
         )
         definition = next(item for item in definitions if item.name == command.name)
         assert definition.authorizer(command.data, self.state)

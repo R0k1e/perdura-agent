@@ -13,7 +13,7 @@ import { FailureNote } from "@/infra/platform/failurePresentation";
 export function PendingDecision({ connectionId, contextId, channelId, messageId }: { connectionId: string; contextId: string; channelId: string; messageId: string }) {
   const { api } = useConnectionApi(connectionId);
   const query = useChannelMessagesQuery(api, connectionId, contextId, channelId);
-  const events = useChannelChatEvents(flattenChannelMessagePages(query.data?.pages).messages, api === null ? null : { apiRootUrl: api.rootUrl(), target: { connectionId, contextId, runId: null } });
+  const events = useChannelChatEvents(flattenChannelMessagePages(query.data?.pages).messages, api === null ? null : { apiRootUrl: api.rootUrl(), target: { connectionId, contextId, inferenceId: null } });
   // A request that joined an earlier unanswered one of its Run is decided on that card.
   const { approvalChecklists } = buildThreadRowIndex(events);
   const headId = approvalChecklists.joined.has(messageId)

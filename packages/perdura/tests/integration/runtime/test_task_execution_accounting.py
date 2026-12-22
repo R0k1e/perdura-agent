@@ -46,7 +46,7 @@ from perdura.app.code_run_facts import inference_code_runs
 from perdura.app.code_run_views import code_run_view
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.contracts.public.context_creation import ContextCreated
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.models import ContextDeclarations
@@ -591,10 +591,10 @@ async def test_each_context_counts_only_its_own_token_totals(
         view_groups = [await _steps(opened, run) for run in runs]
         views = tuple(view for group in view_groups for view in group)
         identities = tuple(
-            (view.context_id, view.run_id, view.code_run_id) for view in views
+            (view.context_id, view.inference_id, view.code_run_id) for view in views
         )
         assert len(identities) == len(set(identities))
-        assert {(view.context_id, view.run_id) for view in views} == {
+        assert {(view.context_id, view.inference_id) for view in views} == {
             (run.context_id, run.run_id) for run in runs
         }
         assert (await _result(opened, root)).step_count == 1
@@ -704,7 +704,7 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
 ) -> None:
     async with native_external_runs(
         tmp_path,
-        execution_config=StepExecutionConfig(
+        execution_config=ExecutionConfig(
             runtime_operation_timeout_seconds=5, max_system_recovery_restarts=0
         ),
     ) as opened:

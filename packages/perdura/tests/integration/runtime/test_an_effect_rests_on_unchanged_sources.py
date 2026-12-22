@@ -214,7 +214,6 @@ def _texts(state: ContextState) -> list[str]:
 async def test_a_message_resting_on_an_updated_file_is_not_sent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -264,7 +263,6 @@ async def test_a_message_resting_on_an_updated_file_is_not_sent(
 async def test_an_unchanged_file_lets_one_effect_commit_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (code_tool_turn("Read.", _READ_BILL), "Read.")
     ) as inference:
@@ -293,7 +291,6 @@ async def test_an_unchanged_file_lets_one_effect_commit_after_a_restart(
 async def test_a_file_changed_while_the_host_was_down_stops_the_effect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (code_tool_turn("Read.", _READ_BILL), "Read.")
     ) as inference:
@@ -321,7 +318,6 @@ async def test_a_file_changed_while_the_host_was_down_stops_the_effect(
 async def test_a_changed_instruction_stops_what_rested_on_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     complete = (
         "judged = [e for e in me.context.tail if e['kind'] == 'settlement'][0]\n"
         "try:\n"
@@ -376,7 +372,6 @@ async def test_a_changed_instruction_stops_what_rested_on_it(
 async def test_a_replaced_template_stops_the_delivery_built_from_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     deliver = (
         "try:\n"
         "    await item.complete(files=['letter.txt'], based_on=['bill.txt'])\n"
@@ -439,7 +434,6 @@ async def test_a_replaced_template_stops_the_delivery_built_from_it(
 async def test_code_that_rewrote_its_own_source_may_act_on_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -462,7 +456,6 @@ async def test_code_that_rewrote_its_own_source_may_act_on_it(
 async def test_concurrent_code_is_held_to_the_version_it_read_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -511,7 +504,6 @@ async def test_concurrent_code_is_held_to_the_version_it_read_itself(
 async def test_a_page_is_compared_by_the_version_it_states(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with VersionedOrigin() as origin:
         dated = "Mon, 01 Dec 2025 10:00:00 GMT"
         origin.pages["/tagged"] = Page(b"rate 1", {"ETag": '"one"'})
@@ -574,7 +566,6 @@ async def test_a_page_is_compared_by_the_version_it_states(
 async def test_a_page_that_cannot_be_compared_stops_the_effect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with VersionedOrigin() as origin:
         names = ("removed", "silent")
         for name in names:
@@ -612,7 +603,6 @@ async def test_a_page_that_cannot_be_compared_stops_the_effect(
 async def test_code_that_read_more_than_is_recorded_cannot_be_cited_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -659,7 +649,6 @@ async def test_a_read_is_recorded_while_another_thread_resolves_a_path(
     Only the thread that resolves it is exempt from the record.
     """
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -722,7 +711,6 @@ def _send_and_ask() -> str:
 async def test_a_file_message_and_a_card_rest_on_their_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -789,7 +777,6 @@ def _open_folder(folder: Path) -> str:
 async def test_a_source_that_changes_while_a_person_decides_stops_the_opening(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     folder = tmp_path / "project"
     folder.mkdir()
     instance = tmp_path / "instance"

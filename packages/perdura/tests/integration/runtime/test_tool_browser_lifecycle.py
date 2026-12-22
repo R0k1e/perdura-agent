@@ -1588,9 +1588,7 @@ def _set_step_deadline(store_root: Path, seconds: int) -> None:
         else None
     ) or {}
     runtime = overlay.setdefault("runtime", {})
-    runtime.setdefault("step_execution", {})["runtime_operation_timeout_seconds"] = (
-        seconds
-    )
+    runtime.setdefault("execution", {})["runtime_operation_timeout_seconds"] = seconds
     config_path.write_text(yaml.safe_dump(overlay, sort_keys=True), encoding="utf-8")
 
 

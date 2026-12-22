@@ -35,6 +35,7 @@ from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     OperationId,
     PluginName,
     PluginVersion,
@@ -277,7 +278,7 @@ async def test_context_plugin_http_routes_preserve_revision_and_atomic_credentia
         assert changed.status_code == 200, changed.text
         assert changed.json()["revision"] == 1
         assert changed.json()["context_id"] == "leaf"
-        assert changed.json()["run_id"] is None
+        assert changed.json()["inference_id"] is None
         assert len(runtime.commands) == 1
         replay = await client.patch(
             "/ui-api/v1/contexts/leaf/plugins/sample/config",
@@ -336,16 +337,18 @@ async def test_run_document_retains_frozen_plugin_values_and_exact_lineage(tmp_p
         }
     )
     live = await service.read(_call().call, leaf, PluginName("sample"))
-    frozen = await service.read(_call().call, leaf, PluginName("sample"), run_id)
+    frozen = await service.read(
+        _call().call, leaf, PluginName("sample"), InferenceAddress(str(run_id))
+    )
     assert isinstance(live, Success)
     assert isinstance(frozen, Success), frozen
     assert live.unwrap().config.values["region"] == "new-parent"
     assert live.unwrap().config.read_only
     assert frozen.unwrap().config.values["region"] == "parent-region"
     assert frozen.unwrap().config.read_only
-    assert frozen.unwrap().run_id == run_id
+    assert frozen.unwrap().inference_id == InferenceAddress(str(run_id))
     assert frozen.unwrap().lineage[0].revision == 3
-    listing = await service.list(_call().call, leaf, run_id)
+    listing = await service.list(_call().call, leaf, InferenceAddress(str(run_id)))
     assert isinstance(listing, Success)
     assert listing.unwrap().read_only
     assert listing.unwrap().bindings[0].origin.revision == 3

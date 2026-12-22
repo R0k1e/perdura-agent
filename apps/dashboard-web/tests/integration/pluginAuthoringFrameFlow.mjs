@@ -3,8 +3,8 @@ import { FLOW_OBSERVATION_BACKSTOP_MS, underObservationBackstop } from "./observ
 import assert from "node:assert/strict";
 import { authenticateDashboard } from "./dashboardAuthentication.mjs";
 
-const [baseUrl, contextId, runId, applicationId] = process.argv.slice(2);
-if ([baseUrl, contextId, runId, applicationId].some((value) => value === undefined)) {
+const [baseUrl, contextId, inferenceId, applicationId] = process.argv.slice(2);
+if ([baseUrl, contextId, inferenceId, applicationId].some((value) => value === undefined)) {
   throw new Error("pluginAuthoringFrameFlow: expected exact application ownership");
 }
 
@@ -15,7 +15,7 @@ try {
   url.searchParams.set("center", "work");
   url.searchParams.set("connection", "local");
   url.searchParams.set("context", contextId);
-  url.searchParams.set("run", runId);
+  url.searchParams.set("inference", inferenceId);
   url.searchParams.set("page", "applications");
   url.searchParams.set("item", JSON.stringify({ kind: "application", applicationId }));
   const frame = page.frameLocator("iframe.dashboard-frame");
@@ -53,7 +53,7 @@ try {
   );
   const previewUrl = new URL("/dashboard/ui", baseUrl);
   previewUrl.searchParams.set("center", "receipts");
-  previewUrl.searchParams.set("preview", JSON.stringify({ target: { connectionId: "local", contextId, runId }, focus: { kind: "application", applicationId } }));
+  previewUrl.searchParams.set("preview", JSON.stringify({ target: { connectionId: "local", contextId, inferenceId }, focus: { kind: "application", applicationId } }));
   const receiptsBundle = /\/assets\/GlobalReceiptsRoute-[^/]+\.js$/;
   let releaseReceipts;
   const receiptsGate = new Promise((resolve) => { releaseReceipts = resolve; });
@@ -98,7 +98,7 @@ try {
       window.parent.postMessage({ type: "perdura.context.get" }, location.origin);
     }), FLOW_OBSERVATION_BACKSTOP_MS);
     assert.equal(owner.context_id, contextId);
-    assert.equal(owner.run_id, runId);
+    assert.equal(owner.inference_id, inferenceId);
     assert.equal(owner.ui_id, applicationId);
     const retainedHistory = await applicationFrame.locator("body").evaluate(() => window.perdura.plugin.call("calculator.history", { action: "get" }));
     assert.deepEqual(retainedHistory.history, reopenedHistory);
@@ -136,7 +136,7 @@ try {
   await page.goBack({ waitUntil: "domcontentloaded" });
   await verifyOwnedApplication(frame, "12 * 12", "144");
   assert.equal(new URL(page.url()).searchParams.get("context"), contextId);
-  assert.equal(new URL(page.url()).searchParams.get("run"), runId);
+  assert.equal(new URL(page.url()).searchParams.get("inference"), inferenceId);
   const refusal = await frame.locator("body").evaluate(async () => {
     try {
       await window.perdura.plugin.call("calculator.calculate", { expression: "1 / 0" });

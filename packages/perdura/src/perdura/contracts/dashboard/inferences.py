@@ -1,15 +1,12 @@
 """Inferences as the Dashboard reads them.
 
-An Inference is recorded as one Run; `run_id` identifies it.
+An opaque execution address names a recorded Inference or retained historical execution.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
 
-from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.run_name import RunNameSource
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunRef,
@@ -23,11 +20,36 @@ from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class DashboardInferencePhase(StrEnum):
+    """Lifecycle shown for native Inferences and retained executions."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    PAUSING = "pausing"
+    PAUSED = "paused"
+    CANCELLING = "cancelling"
+    WAITING = "waiting"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class DashboardInferenceNameSource(StrEnum):
+    AUTO = "auto"
+
+
+class DashboardInferenceLimit(StrEnum):
+    NO_PROGRESS = "no_progress"
+    COMPUTE_CEILING = "compute_ceiling"
+    STEP_COMPUTE_DEADLINE = "step_compute_deadline"
+    CONTEXT_WINDOW = "context_window"
 
 
 class DashboardInferenceFailureCause(StrEnum):
@@ -50,25 +72,25 @@ class DashboardInferenceSummaryView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
     # The display name: a recorded name, else the caller's, else the
     # trigger excerpt. `name_source` is set only for a recorded name.
     name: str
-    name_source: RunNameSource | None = None
-    # An excerpt of the Message a conversation Run answers.
+    name_source: DashboardInferenceNameSource | None = None
+    # An excerpt of the Message a conversation Inference answers.
     trigger_excerpt: str | None = None
-    phase: RunPhase
+    phase: DashboardInferencePhase
     admitted_at: OccurredAt
     started_at: OccurredAt | None = None
     settled_at: OccurredAt | None = None
     wait_reason: str | None = None
     # The Agent's reported reason or a redacted, bounded diagnostic line.
     failure: str | None = None
-    # None for a run that did not fail, or failed with no recorded origin.
+    # None for an Inference that did not fail, or failed with no recorded origin.
     failure_cause: DashboardInferenceFailureCause | None = None
-    # The declared limit a `limit_reached` run reached, as its failure records it.
-    failure_limit: RunLimit | None = None
-    # Set when a failed model request ended the run.
+    # The declared limit a `limit_reached` Inference reached, as its failure records it.
+    failure_limit: DashboardInferenceLimit | None = None
+    # Set when a failed model request ended the Inference.
     model_failure: DashboardModelFailureView | None = None
 
     @model_validator(mode="after")
@@ -77,7 +99,7 @@ class DashboardInferenceSummaryView(BaseModel):
             self.failure_limit is not None
             and self.failure_cause is not DashboardInferenceFailureCause.LIMIT_REACHED
         ):
-            raise ValueError("Only a run that reached a limit names one")
+            raise ValueError("Only an Inference that reached a limit names one")
         return self
 
 
@@ -93,7 +115,7 @@ class DashboardInferenceListView(BaseModel):
     @model_validator(mode="after")
     def valid_owners(self) -> DashboardInferenceListView:
         if any(item.context_id != self.context_id for item in self.items):
-            raise ValueError("Run list contains a foreign Context")
+            raise ValueError("Inference list contains a foreign Context")
         return self
 
 
@@ -113,10 +135,10 @@ class DashboardInferenceDetailView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
     cursor: MessageLogCursor
     observed_at: OccurredAt
-    run: DashboardInferenceSummaryView
+    inference: DashboardInferenceSummaryView
     turn_count: int = Field(ge=0)
     code_run_count: int = Field(ge=0)
     # CodeRuns that failed or were interrupted.
@@ -128,10 +150,10 @@ class DashboardInferenceDetailView(BaseModel):
     @model_validator(mode="after")
     def valid_evidence_owner(self) -> DashboardInferenceDetailView:
         if self.configuration.lineage[-1].context_id != self.context_id:
-            raise ValueError("Run configuration belongs to another Context")
-        expected = (self.context_id, self.run_id)
-        if (self.run.context_id, self.run.run_id) != expected:
-            raise ValueError("Run detail summary has a different owner")
+            raise ValueError("Inference configuration belongs to another Context")
+        expected = (self.context_id, self.inference_id)
+        if (self.inference.context_id, self.inference.inference_id) != expected:
+            raise ValueError("Inference detail summary has a different owner")
         return self
 
 
@@ -176,7 +198,7 @@ class DashboardInferenceRequestPage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
     items: tuple[DashboardInferenceRequestRef, ...]
     next_before: MessageId | None
 
@@ -185,7 +207,7 @@ class DashboardInferenceRequestView(DashboardInferenceRequestRef):
     """One request as the model received it, with secrets masked."""
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
     messages: tuple[DashboardProviderMessageView, ...]
     tools: tuple[JsonObject, ...]
 
@@ -196,7 +218,7 @@ class DashboardInferenceTurnPage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
     cursor: MessageLogCursor
     observed_at: OccurredAt
     items: tuple[DashboardInferenceTurnView, ...]

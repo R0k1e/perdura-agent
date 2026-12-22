@@ -23,25 +23,25 @@ vi.mock("./PendingDecision", () => ({
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 afterEach(() => { vi.restoreAllMocks(); });
 
-const target = { connectionId: "remote", contextId: "w", runId: null };
-const run = { context_id: "w", run_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
-const progress = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "w", observed_at: 9, cursor: "c", continuation_conditions: [], waits_only_for_reply: false, runs: [run], work_items: [], pending_requests: [], plan_counts: null, attention_run_id: null, ...overrides });
+const target = { connectionId: "remote", contextId: "w", inferenceId: null };
+const run = { context_id: "w", inference_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
+const progress = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "w", observed_at: 9, cursor: "c", continuation_conditions: [], waits_only_for_reply: false, inferences: [run], work_items: [], pending_requests: [], plan_counts: null, attention_inference_id: null, ...overrides });
 const summary = (overrides: Partial<DashboardContextSummaryViewOutput> = {}): DashboardContextSummaryViewOutput => ({ context_id: "w", cursor: "c", observed_at: 9, created_at: 100, originating_requests: [], outcome_at: 4000, elapsed_seconds: 3900, active_seconds: 600, waiting_on_person_seconds: 300, code_run_count: 9, request_count: 1, open_request_count: 0, input_tokens: 48_000, output_tokens: 6_000, cost_basis: "estimated", cost: 0.41, ...overrides });
-const result = { unseen: false, context_id: "w", source_context_id: "w", source_run_id: "run", result_id: "res", title: "Mismatches", resources: [{ resource_id: "r", name: "q3.md", media_type: "text/markdown" }], primary_resource_id: "r", work_item_id: null, version: 2, committed_at: 50 };
+const result = { unseen: false, context_id: "w", source_context_id: "w", source_inference_id: "run", result_id: "res", title: "Mismatches", resources: [{ resource_id: "r", name: "q3.md", media_type: "text/markdown" }], primary_resource_id: "r", work_item_id: null, version: 2, committed_at: 50 };
 const delivery = (entry: DashboardContextResultViewOutput) => item("result_submission", {
   title: entry.title, version: entry.version, result: entry, work_item_id: entry.work_item_id,
   detail: { kind: "result", context_id: entry.context_id, result_id: entry.result_id },
 });
 let seq = 0;
-const item = (kind: string, extra: Record<string, unknown>) => ({ kind, context_id: "w", message_id: `m${++seq}`, source_seq: seq, recorded_at: 1000 + seq, detail: { kind: "code_run", context_id: "w", run_id: "run", code_run_id: "s", observation: "current" }, ...extra });
-const activity = () => { seq = 0; return [item("interaction_request", { title: "Skip rows?", permissions: [], current_handling: "answered" }), item("code_run", { run_id: "run", code_run_id: "s" }), delivery(result)]; };
+const item = (kind: string, extra: Record<string, unknown>) => ({ kind, context_id: "w", message_id: `m${++seq}`, source_seq: seq, recorded_at: 1000 + seq, detail: { kind: "code_run", context_id: "w", inference_id: "run", code_run_id: "s", observation: "current" }, ...extra });
+const activity = () => { seq = 0; return [item("interaction_request", { title: "Skip rows?", permissions: [], current_handling: "answered" }), item("code_run", { inference_id: "run", code_run_id: "s" }), delivery(result)]; };
 
 async function open({ prog = progress(), sum = summary(), status = "idle", rows = activity(), results = [result], goal = "Check the export against the statement", onNavigate = vi.fn<ComponentProps<typeof ReceiptDialog>["onNavigate"]>(), onClose = vi.fn() }: { prog?: DashboardContextProgressViewOutput; sum?: DashboardContextSummaryViewOutput; status?: string; rows?: unknown[]; results?: DashboardContextResultViewOutput[]; goal?: string; onNavigate?: ComponentProps<typeof ReceiptDialog>["onNavigate"]; onClose?: () => void } = {}) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.itemReceipt("remote", "w", "work"), {
     workspace_title: "Q3 reconciliation", activity: rows, code_run_counts: {},
-    stopped_run: prog.runs.find(candidate => candidate.run_id === prog.attention_run_id) ?? null,
+    stopped_run: prog.inferences.find(candidate => candidate.inference_id === prog.attention_inference_id) ?? null,
     item: {
       context_id: "w", work_item_id: "work", goal, summary: sum, results,
       outcome: prog.pending_requests.length > 0 || sum.open_request_count > 0 ? "needs_you"
@@ -112,12 +112,12 @@ it("starts with requests, answers, unique consecutive deliveries and the final s
   const request = item("interaction_request", { title: "Skip rows?", permissions: [], current_handling: "answered" });
   const answer = item("interaction_response", { request_title: "Skip rows?", request_permissions: [], summary: { intent: "choose_one", selected_label: "Skip", custom_text: "" } });
   const rows = [request, ...Array.from({ length: 15 }, (_, index) => [
-    item("code_run", { run_id: "run", code_run_id: `s-${index}` }),
+    item("code_run", { inference_id: "run", code_run_id: `s-${index}` }),
     item("event_fired", { event_id: `timer-${index}`, source_kind: "timer", action_kind: "wake" }),
   ]).flat(), answer, delivery(result),
-  delivery(result), item("code_run_outcome", { run_id: "run", code_run_id: "stop", terminal: { status: "failed" } })];
+  delivery(result), item("code_run_outcome", { inference_id: "run", code_run_id: "stop", terminal: { status: "failed" } })];
   const failed = { ...run, phase: "failed" as const, failure: "x", failure_cause: "environment_failed" as const };
-  const view = await open({ rows, results: [result, result], status: "failed", prog: progress({ runs: [failed], attention_run_id: "run" }) });
+  const view = await open({ rows, results: [result, result], status: "failed", prog: progress({ inferences: [failed], attention_inference_id: "run" }) });
   const record = view.container.querySelector("ol");
   expect(record?.querySelectorAll('li[data-record-kind="fact"]')).toHaveLength(4);
   expect(record?.querySelectorAll('li:not([data-record-kind="fact"])')).toHaveLength(0);
@@ -154,10 +154,10 @@ it("keeps each series at its latest version and expands the latest five to the c
 it("shows ten scheduled wakes and their span in one row before delivery", async () => {
   seq = 0;
   const rows = Array.from({ length: 10 }, (_, index) => {
-    const runId = `timer-${index}`;
+    const inferenceId = `timer-${index}`;
     const at = 1000 + index * 60;
     const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "wake" });
-    const codeRun = item("code_run", { recorded_at: at + 1, run_id: runId, code_run_id: runId, run_wake_message_id: firing.message_id });
+    const codeRun = item("code_run", { recorded_at: at + 1, inference_id: inferenceId, code_run_id: inferenceId, inference_wake_message_id: firing.message_id });
     return [firing, codeRun];
   }).flat();
   rows.push(item("result_submission", { recorded_at: 1600, title: "Mismatches", version: 2 }));
@@ -178,7 +178,7 @@ function timerWakes(count: number, { start = 1000, every = 60 } = {}) {
   for (let index = 0; index < count; index++) {
     const at = start + index * every;
     const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "wake" });
-    rows.push(firing, item("code_run", { recorded_at: at + 1, run_id: `r${index}`, code_run_id: `s${index}`, run_wake_message_id: firing.message_id }));
+    rows.push(firing, item("code_run", { recorded_at: at + 1, inference_id: `r${index}`, code_run_id: `s${index}`, inference_wake_message_id: firing.message_id }));
   }
   return rows;
 }
@@ -275,7 +275,7 @@ it("says a job no CodeRun measured is not measured and its cost unknown instead 
 
 it("states a finally failed job as not finished with its cause", async () => {
   const failed = { ...run, phase: "failed" as const, failure: "x", failure_cause: "environment_failed" as const };
-  const view = await open({ prog: progress({ runs: [failed], attention_run_id: "run" }), sum: summary({ outcome_at: 4000 }), status: "failed" });
+  const view = await open({ prog: progress({ inferences: [failed], attention_inference_id: "run" }), sum: summary({ outcome_at: 4000 }), status: "failed" });
   expect(stamp(view)).toBe("bad");
   expect(view.container.querySelector(".receipt-why")?.textContent).toBe(t("personal.runFailure.cause.environment_failed"));
   await view.done();
@@ -342,12 +342,12 @@ it("keeps every word of a long workspace name on the image", () => {
 });
 
 it("announces a ticket only for a job that stopped working on a result, a question or a failure", () => {
-  const entry = (state: "working" | "idle", overrides: Record<string, unknown> = {}) => ({ context_id: "w", layer: "workspace", lifecycle: "open", availability: "available", result_head_count: 0, pending_request_count: 0, failed_run_count: 0, waits_only_for_reply: false, latest_run: state === "working" ? { ...run, phase: "running" as const } : { ...run }, ...overrides }) as never;
+  const entry = (state: "working" | "idle", overrides: Record<string, unknown> = {}) => ({ context_id: "w", layer: "workspace", lifecycle: "open", availability: "available", result_head_count: 0, pending_request_count: 0, failed_inference_count: 0, waits_only_for_reply: false, latest_inference: state === "working" ? { ...run, phase: "running" as const } : { ...run }, ...overrides }) as never;
   const seen = new Map([["w", { state: "working" as const, results: 0 }]]);
   expect(arrivals("remote", [entry("idle")], seen)).toHaveLength(0);
   expect(arrivals("remote", [entry("idle", { result_head_count: 1 })], seen)).toHaveLength(1);
   expect(arrivals("remote", [entry("idle", { pending_request_count: 1 })], seen)).toHaveLength(1);
-  expect(arrivals("remote", [entry("idle", { failed_run_count: 1, latest_run: { ...run, phase: "failed" } })], seen)).toHaveLength(1);
+  expect(arrivals("remote", [entry("idle", { failed_inference_count: 1, latest_inference: { ...run, phase: "failed" } })], seen)).toHaveLength(1);
   expect(arrivals("remote", [entry("working")], seen)).toHaveLength(0);
   // A job archived the moment it finished still announces its result.
   expect(arrivals("remote", [entry("idle", { result_head_count: 1, lifecycle: "closed" })], seen)).toHaveLength(1);

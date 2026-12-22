@@ -36,7 +36,7 @@ from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import (
@@ -208,8 +208,9 @@ def _apply(state: ContextState, name: str, data) -> ContextState:
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+            ExecutionConfig(
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             )
         )
         if str(item.name) == name
@@ -461,6 +462,8 @@ def test_step_read_capture_commits_to_the_same_context_operation_authority() -> 
     assert operation.phase is OperationPhase.SETTLED
     assert operation.outcome is OperationOutcome.SUCCEEDED
     assert settled.step(StepId("step")).terminal is not None
+    assert operation.request.arguments["content_hash"] == "recorded-content-hash"
+    assert settled.grounded_write_versions == ()
 
 
 def test_carrying_pending_input_does_not_advance_control_revision() -> None:
@@ -1021,7 +1024,7 @@ def test_system_failure_command_refuses_an_agent_claim() -> None:
 def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -> None:
     registry = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         registry.register(definition)
     registry.close()
@@ -1043,7 +1046,7 @@ def _execution_decision(name: str, data, state: ContextState):
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )
@@ -1139,7 +1142,7 @@ def test_native_failure_fingerprint_distinguishes_only_an_explicit_step_requirem
 ):
     registry = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         registry.register(definition)
     registry.close()

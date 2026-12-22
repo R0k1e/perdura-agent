@@ -1,4 +1,8 @@
-"""Context owner faults and cancellation fence replaceable Python execution."""
+"""Context owner faults and cancellation fence native Inferences and their code.
+
+Each test drives a native Host with a scripted provider: an Inference asks the
+model, its code runs as a CodeRun, and what the Context committed is read back.
+"""
 
 import json
 from collections.abc import AsyncIterator
@@ -10,50 +14,77 @@ from zipfile import ZipFile
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
-from helpers.native_run_execution import build_native_execution_supervisor
-from helpers.python_values import python_value_ref
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    personal_context_id,
+    post_directed_message,
+)
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.infra.diagnostics.bundle import write_run_diagnostic_bundle
-from perdura.infra.persistence.context.layout import context_store_path
+from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
+from perdura.infra.diagnostics.bundle import write_inference_diagnostic_bundle
+from perdura.infra.persistence.context.layout import (
+    context_store_path,
+    context_workspace_root,
+)
+from perdura.infra.runtime.context_execution import ExecuteCodeRun
+from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.execution.directives import (
-    ExecuteCommittedStep,
-    RunActivation,
-    StepExecutionReport,
+from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
+    END_INFERENCE,
+    CancelCodeRun,
+    CodeRunCancelRequested,
+    EndInference,
+    InferenceEnded,
 )
-from perdura.kernel.execution.models import (
-    CancellationMode,
-    StepCompletedExit,
-    StepExitKind,
-    StepOutput,
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    CodeRunSubmission,
+    InferencePhase,
+    inference_public_id,
 )
-from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
-from perdura.kernel.execution.step_interruption import StepFailureOrigin
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.run.commands import CancelRun, RunContinue, StartStep
-from perdura.kernel.run.definitions import CANCEL_RUN, START_STEP
-from perdura.kernel.run.interrupted_step_recovery import plan_interrupted_step_recovery
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
-    RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
+)
+from perdura.sdk import ContextId as PublicContextId
+from perdura.sdk import IdempotencyKey, PublicContextControlRequest
+
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.contract_family("runtime.context"),
+    pytest.mark.no_dashboard_release_input,
+]
+
+# The code waits until the test lets it end, inside the Context's Workspace.
+_WAIT_FOR_RELEASE = (
+    "import asyncio\n"
+    "from pathlib import Path\n"
+    "while not Path('release').exists():\n"
+    "    await asyncio.sleep(0.05)\n"
+    "'released'"
 )
 
 
@@ -65,275 +96,260 @@ def _source() -> RuntimeMessageSource:
     )
 
 
-async def _admit(opened: NativeExternalRuns) -> tuple[ContextId, RunId]:
-    response = await opened.client.post(
-        "/api/v1/contexts",
-        headers={"Idempotency-Key": "owner-recovery"},
-        json={
-            "instructions": "Recover execution",
-            "spec": {
-                "model_id": "model",
-                "mcp_servers": [],
-                "sandbox": "workspace-write",
-            },
-        },
-    )
-    assert response.status_code == 200, response.text
-    owner = ContextId(response.json()["context_id"])
-    await opened.conversation.dispatch_pending_context_conversation(owner)
-    state = await opened.contexts.snapshot(owner)
-    (execution,) = state.runs
-    assert execution.phase is RunPhase.QUEUED
-    assert state.record.instructions == "Recover execution"
-    return owner, execution.invocation.run_id
+def _phase(state: ContextState) -> InferencePhase | None:
+    (admission,) = state.code_runs.admissions
+    assert admission.lifecycle is not None
+    return admission.lifecycle.phase
 
 
-class _Executor:
-    def __init__(self, failure: Exception | None = None) -> None:
-        self.failure = failure
-        self.calls: list[ExecuteCommittedStep] = []
-        self.started = anyio.Event()
-        self.release = anyio.Event()
-        self.closed = anyio.Event()
-        self.close_calls = 0
-
-    async def execute(
-        self, directive: ExecuteCommittedStep, *, execution_deadline: LocalDeadline
-    ) -> StepExecutionReport:
-        self.calls.append(directive)
-        self.started.set()
-        await self.release.wait()
-        if self.failure is not None:
-            raise self.failure
-        return StepExecutionReport(
-            exit=StepCompletedExit(
-                kind=StepExitKind.COMPLETED,
-                output=StepOutput(value=python_value_ref("recovered")),
-            ),
-            transition=RunContinue(),
-        )
-
-    async def close(self) -> None:
-        self.close_calls += 1
-        self.closed.set()
+def _runtime(host: LaneHost) -> ContextHostRuntime:
+    runtime = host_server_state(host.app).services.runtime
+    assert isinstance(runtime, ContextHostRuntime)
+    return runtime
 
 
-class _Factory:
-    def __init__(self, executor: _Executor) -> None:
-        self.executor = executor
-        self.activations: list[RunActivation] = []
+async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model answers an Inference the person cancelled while it asked."""
+
+    script = (code_tool_turn("Add.", "total = 3\ntotal"), "Three.")
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        inference.hold_first_response()
+        try:
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                owner = ContextId(context)
+                server = host_server_state(host.app)
+                runtime = _runtime(host)
+                await post_directed_message(host, context, "Add one and two")
+                assert await anyio.to_thread.run_sync(
+                    inference.first_response_requested.wait, 60.0
+                )
+                asking = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: snapshot.code_runs.active_inference()
+                    is not None,
+                    what="the Inference to ask the model",
+                )
+                admission = asking.code_runs.active_inference()
+                assert admission is not None
+                (
+                    await host.sdk.contexts.cancel(
+                        PublicContextId(context),
+                        PublicContextControlRequest(
+                            expected_revision=asking.record.control_revision
+                        ),
+                        idempotency_key=IdempotencyKey("cancel-the-asking-inference"),
+                    )
+                ).unwrap()
+                cancelled = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: _phase(snapshot)
+                    is InferencePhase.CANCELLED,
+                    what="the Inference to be cancelled",
+                )
+                inference.release_first_response()
+                # The reply the cancelled Inference asked for is a stale
+                # continuation: it cannot end, or go on with, that Inference.
+                stale = Command(
+                    command_id=CommandId("stale-inference-reply"),
+                    name=END_INFERENCE,
+                    data=EndInference(
+                        ended=InferenceEnded(
+                            context_id=owner,
+                            inference_id=admission.origin.operation_id,
+                            goal_revision=cancelled.code_runs.goal_revision.value,
+                            inference_origin=admission.origin,
+                            provider_completion=ModelCompletion(
+                                content="Three.",
+                                finish_reason="stop",
+                                usage=UsageMetrics(),
+                            ).model_dump(mode="json"),
+                            inference_turn=0,
+                        ),
+                        message_id=MessageId("stale-inference-reply"),
+                        occurred_at=OccurredAt(time()),
+                        source=_source(),
+                    ),
+                )
+                with pytest.raises(ContextCommandRefused):
+                    await runtime.commands.submit(
+                        owner, stale, deadline=actor_test_deadline()
+                    )
+                assert (
+                    await runtime.read_command_receipt(owner, stale.command_id) is None
+                )
+                after = await runtime.current(owner)
+                assert after.code_runs == cancelled.code_runs
+        finally:
+            inference.release_first_response()
+        assert after.runs == ()
+        assert not after.code_runs.turns
+        assert not after.code_runs.pending
+        assert not after.code_runs.settled
+        assert len(inference.received_payloads) == 1
+
+
+async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[ContextId] = []
+    entered = anyio.Event()
+    closed = anyio.Event()
+    open_residency = ContextCodeRuntimeFactory.__call__
 
     @asynccontextmanager
-    async def __call__(
-        self, *, activation: RunActivation, filesystem: ContextFilesystemProjection
-    ) -> AsyncIterator[PythonRuntimeActor]:
-        self.activations.append(activation)
-        async with PythonRuntimeActor.running(
-            executor=self.executor, mailbox_capacity=1, clock=lambda: OccurredAt(time())
-        ) as actor:
-            yield actor
+    async def observed_residency(
+        self: ContextCodeRuntimeFactory,
+        submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        opened.append(submission.context_id)
+        try:
+            async with open_residency(
+                self, submission, file_policy=file_policy
+            ) as execute:
+                entered.set()
+                yield execute
+        finally:
+            closed.set()
 
-
-async def _completed(run: RunRecord) -> None:
-    return None
-
-
-def _cancel(owner: ContextId, run_id: RunId) -> Command:
-    return Command(
-        command_id=CommandId("cancel-run"),
-        name=CANCEL_RUN,
-        data=CancelRun(
-            context_id=owner,
-            run_id=run_id,
-            mode=CancellationMode.HARD,
-            message_id=MessageId("cancel-run"),
-            occurred_at=OccurredAt(time()),
-            source=_source(),
-        ),
-    )
-
-
-@pytest.mark.anyio
-async def test_stale_step_continuation_after_hard_cancel_is_ignored(
-    tmp_path: Path,
-) -> None:
-    async with native_external_runs(tmp_path) as opened:
-        owner, run_id = await _admit(opened)
-        executor = _Executor()
-        factory = _Factory(executor)
-        async with build_native_execution_supervisor(
-            opened.contexts, tmp_path, factory, _completed, owner=owner
-        ) as execution:
-            await execution.start(owner)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await executor.started.wait()
-            directive = executor.calls[0]
-            stale = Command(
-                command_id=CommandId("stale-continuation"),
-                name=START_STEP,
-                data=StartStep(
-                    context_id=owner,
-                    run_id=run_id,
-                    step_id=StepId("stale-step"),
-                    seq=StepSeq(1),
-                    attempt=directive.attempt,
-                    inbox_message_ids=(),
-                    message_id=MessageId("stale-step-started"),
-                    occurred_at=directive.occurred_at,
-                    source=_source(),
-                ),
+    monkeypatch.setattr(ContextCodeRuntimeFactory, "__call__", observed_residency)
+    cancel_id = CommandId("cancel-the-waiting-code")
+    async with scripted_inference(
+        tmp_path, monkeypatch, (code_tool_turn("Wait.", _WAIT_FOR_RELEASE),)
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            owner = ContextId(context)
+            runtime = _runtime(host)
+            await post_directed_message(host, context, "Wait for the release")
+            before = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.running),
+                what="the code to run",
             )
-            await opened.commands.submit(
-                owner, _cancel(owner, run_id), deadline=actor_test_deadline()
-            )
+            (claim,) = before.code_runs.running
+            # The code runs in its residency before the owner faults.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await executor.closed.wait()
-            cancelled = await opened.contexts.snapshot(owner)
-            assert cancelled.run(run_id).phase is RunPhase.CANCELLED
-            with pytest.raises(ValueError):
-                await opened.commands.submit(
-                    owner, stale, deadline=actor_test_deadline()
-                )
-            assert await opened.contexts.snapshot(owner) == cancelled
-            assert len(executor.calls) == 1
-            assert executor.close_calls == 1
-
-
-@pytest.mark.anyio
-async def test_job_fault_closes_children_then_recovery_waits_for_a_committed_step(
-    tmp_path: Path,
-) -> None:
-    async with native_external_runs(tmp_path) as opened:
-        owner, run_id = await _admit(opened)
-        executor = _Executor()
-        factory = _Factory(executor)
-        async with build_native_execution_supervisor(
-            opened.contexts, tmp_path, factory, _completed, owner=owner
-        ) as execution:
-            await execution.start(owner)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await executor.started.wait()
-            before = await opened.contexts.snapshot(owner)
-            step_id = executor.calls[0].step_id
+                await entered.wait()
             with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
                 connection.execute(
                     "CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END"
                 )
             with pytest.raises(ActorFaultedError):
-                await opened.commands.submit(
-                    owner, _cancel(owner, run_id), deadline=actor_test_deadline()
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=cancel_id,
+                        name=CANCEL_CODE_RUN,
+                        data=CancelCodeRun(
+                            cancellation=CodeRunCancelRequested(
+                                code_run_id=claim.code_run_id,
+                                context_id=owner,
+                                reason="The owner faults before this commits.",
+                            ),
+                            message_id=MessageId("cancel-the-waiting-code"),
+                            occurred_at=OccurredAt(time()),
+                            source=_source(),
+                        ),
+                    ),
+                    deadline=actor_test_deadline(),
                 )
             with pytest.raises(ContextRuntimeUnavailableError):
-                await opened.contexts.snapshot(owner)
-            executor.release.set()
+                await runtime.snapshot(owner)
+            # The code ends after the fault; its result has no owner to commit
+            # to, and the owner's code residency is closed.
+            (context_workspace_root(tmp_path, owner) / "release").touch()
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await executor.closed.wait()
-            assert len(executor.calls) == 1
-            assert executor.close_calls == 1
-            with pytest.raises(RuntimeError, match="Context execution failed"):
-                await execution.stop(owner)
-            with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-                connection.execute("DROP TRIGGER reject_actor_state_root")
-    async with native_external_runs(tmp_path, recover=True) as reopened:
-        recovered = await reopened.contexts.snapshot(owner)
-        assert recovered == before
-        commands = plan_interrupted_step_recovery(
-            recovered,
-            recovered_by=RuntimeComponentId("test:recovery"),
-            occurred_at=OccurredAt(time()),
-        )
-        assert len(commands) == 1
-        recovery_command = commands[0]
-        receipt = await reopened.commands.submit(
-            owner, recovery_command, deadline=actor_test_deadline()
-        )
-        settled = await reopened.contexts.snapshot(owner)
-        recovered_step = settled.step(step_id)
-        terminal = recovered_step.terminal
-        assert terminal is not None
-        assert terminal.failure_origin is StepFailureOrigin.RUNTIME_INTERRUPTED
-        assert receipt.first_position == before.log_position + 1
-        assert receipt.last_position == settled.log_position
-        assert receipt.message_ids == (recovered_step.terminal_message_id,)
-        # The faulted Step's code never began, so its execution continues
-        # with a fresh Step rather than failing.
-        assert terminal.interrupted_before_code
-        recovered_execution = settled.run(run_id)
-        assert recovered_execution.phase is RunPhase.RUNNING
-        assert recovered_execution.failure_claim_origin is None
-        assert recovered_execution.error is None
-        assert (
-            await reopened.commands.submit(
-                owner, recovery_command, deadline=actor_test_deadline()
+                await closed.wait()
+            assert opened == [owner]
+        with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
+            connection.execute("DROP TRIGGER reject_actor_state_root")
+
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("The wait was interrupted.",)
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            runtime = _runtime(host)
+            await runtime.snapshot(owner)
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: _phase(snapshot) is InferencePhase.SUCCEEDED,
+                what="the recovered Inference to end",
             )
-            == receipt
-        )
-        assert await reopened.contexts.snapshot(owner) == settled
-        assert (
-            plan_interrupted_step_recovery(
-                settled,
-                recovered_by=RuntimeComponentId("test:second-recovery"),
-                occurred_at=OccurredAt(time()),
-            )
-            == ()
-        )
-        assert len(factory.activations) == 1
-        assert len(executor.calls) == 1
-    async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert await reopened.contexts.snapshot(owner) == settled
+            assert await runtime.read_command_receipt(owner, cancel_id) is None
+        assert len(inference.received_payloads) == 1
+    # Recovery settles the code from what the owner committed: the code
+    # was running, and its uncommitted result is not taken as its outcome.
+    (settlement,) = settled.code_runs.settled
+    assert settlement.claim == claim
+    assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+    assert not settled.code_runs.running
+    assert not settled.code_runs.pending
+    (admission,) = settled.code_runs.admissions
+    assert admission.origin == before.code_runs.admissions[0].origin
+    assert settled.runs == ()
+    # The code did not run again.
+    assert opened == [owner]
+
+    async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
+        async with open_lane_host(tmp_path) as host:
+            reopened = await _runtime(host).current(owner)
+            assert reopened.code_runs == settled.code_runs
+        assert inference.request_count == 0
 
 
-@pytest.mark.anyio
 async def test_diagnosis_archive_contains_the_recorded_internal_failure(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settled = anyio.Event()
-    completed: list[RunRecord] = []
+    reason = "The test inference could not record its prompt"
 
-    reason = "The test executor could not deserialize its input"
-    async with native_external_runs(tmp_path) as opened:
-        owner, run_id = await _admit(opened)
+    async def failing_record(*_args: object, **_request: object) -> None:
+        raise ValueError(reason)
 
-        async def on_completed(run: RunRecord) -> None:
-            if run.invocation.run_id == run_id and not settled.is_set():
-                completed.append(run)
-                settled.set()
+    monkeypatch.setattr(code_inference, "record_inference_prompt", failing_record)
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("Never asked.",)
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Add one and two")
+            state = await _runtime(host).current(ContextId(context))
+        assert inference.received_payloads == []
 
-        executor = _Executor(ValueError(reason))
-        executor.release.set()
-        async with build_native_execution_supervisor(
-            opened.contexts, tmp_path, _Factory(executor), on_completed, owner=owner
-        ) as execution:
-            await execution.start(owner)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await settled.wait()
-
-    (failed_run,) = completed
-    assert failed_run.phase is RunPhase.FAILED
-    assert failed_run.error is not None
-    summary = failed_run.error.developer.summary
-    assert "ValueError" in summary and reason in summary
+    (admission,) = state.code_runs.admissions
+    assert admission.lifecycle is not None
+    assert admission.lifecycle.phase is InferencePhase.FAILED
+    failure = admission.lifecycle.failure
+    assert failure is not None
+    summary = failure.developer.summary
+    assert reason in summary
+    inference_id = inference_public_id(admission.origin)
     archive = tmp_path / "diagnosis.zip"
     await anyio.to_thread.run_sync(
-        write_run_diagnostic_bundle, tmp_path, owner, run_id, archive
+        write_inference_diagnostic_bundle,
+        tmp_path,
+        ContextId(context),
+        InferenceAddress(inference_id),
+        archive,
     )
     with ZipFile(archive) as export:
         manifest = json.loads(export.read("manifest.json"))
         messages = [
             json.loads(line) for line in export.read("messages.jsonl").splitlines()
         ]
-    assert manifest["context_id"] == owner
-    assert manifest["run_id"] == run_id
-    failure_records = (
-        transition["error"]["developer"]["summary"]
+    assert manifest["context_id"] == context
+    assert manifest["run_id"] == str(inference_id)
+    failure_records = [
+        recorded["developer"]["summary"]
         for message in messages
-        if (transition := message["message"]["data"].get("transition"))
-        and transition.get("error")
-    )
+        if (recorded := message["message"]["data"].get("failure"))
+    ]
     assert summary in failure_records
-
-
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]

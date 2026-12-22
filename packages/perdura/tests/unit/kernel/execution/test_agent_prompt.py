@@ -85,7 +85,6 @@ from perdura.kernel.execution.step_prompt_record import recorded_definition_segm
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     RuntimeComponentId,
     StepId,
     StepSeq,
@@ -202,7 +201,6 @@ def _recorded_front(context: AgentContext | None = None) -> RetainedDefinitionSe
         context=_context("recorded-front") if context is None else context,
         run=_run(),
         namespace=_namespace(),
-        run_started_at=OccurredAt(100.0),
     )
 
 
@@ -588,7 +586,6 @@ def test_prompt_snapshot_records_the_window_it_was_assembled_against() -> None:
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(0),
@@ -609,7 +606,6 @@ def test_each_step_reports_the_window_it_ran_under_not_the_latest_one() -> None:
     )
 
     earlier = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(0),
@@ -618,7 +614,6 @@ def test_each_step_reports_the_window_it_ran_under_not_the_latest_one() -> None:
         namespace=_namespace(),
     )
     later = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-2"),
         run=_run(),
         step_index=StepSeq(0),
@@ -633,7 +628,6 @@ def test_each_step_reports_the_window_it_ran_under_not_the_latest_one() -> None:
 
 def test_a_current_snapshot_requires_its_recorded_window_field() -> None:
     recorded = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(0),
@@ -658,7 +652,6 @@ def test_a_retained_floor_requires_its_resolved_recorded_definition() -> None:
 
     with pytest.raises(ValueError, match=r"floor.*definition"):
         render_agent_prompt(
-            run_started_at=OccurredAt(100.0),
             context=_context("message-1"),
             run=_run(),
             step_index=StepSeq(1),
@@ -672,7 +665,6 @@ def test_prompt_snapshot_records_the_exact_namespace_observation() -> None:
     namespace = _namespace()
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(0),
@@ -686,7 +678,6 @@ def test_prompt_snapshot_records_the_exact_namespace_observation() -> None:
 
 def test_mailbox_uses_the_effective_agent_timezone() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1", user_timezone="Asia/Shanghai"),
         run=_run(),
         step_index=StepSeq(0),
@@ -722,7 +713,6 @@ def test_stdout_is_one_observation_and_show_is_a_separate_observation() -> None:
         update={"visible_messages": observations}
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -753,7 +743,6 @@ def test_text_only_provider_messages_render_the_exact_pre_media_strings() -> Non
     Provider projection used before media support existed."""
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -794,7 +783,6 @@ def test_two_shown_images_sit_beside_their_own_mailbox_text() -> None:
         update={"visible_messages": (first_item, second_item)}
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -824,7 +812,6 @@ def test_mailbox_media_collapses_the_current_user_message_into_text_and_media() 
     block = _media_block()
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0", media=(block,)),
         run=_run(),
         step_index=StepSeq(0),
@@ -835,7 +822,6 @@ def test_mailbox_media_collapses_the_current_user_message_into_text_and_media() 
 
     assert snapshot.current_mailbox_media == (block,)
     text_only = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -884,7 +870,6 @@ def test_media_in_an_omitted_mailbox_row_does_not_enter_the_request() -> None:
         for index in range(200)
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context.model_copy(update={"visible_messages": rows}),
         run=_run(),
         step_index=StepSeq(0),
@@ -909,7 +894,6 @@ def test_a_retained_media_turn_requires_its_recorded_segments() -> None:
     )
     with pytest.raises(ValueError, match="segments"):
         snapshot = render_agent_prompt(
-            run_started_at=OccurredAt(100.0),
             context=_context("message-1"),
             run=_run(),
             step_index=StepSeq(1),
@@ -924,7 +908,6 @@ def test_retained_turn_media_collapses_only_that_turns_own_user_message() -> Non
     block = _media_block()
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -963,7 +946,6 @@ def test_cache_prefix_is_unaffected_by_current_step_media() -> None:
     a Step with media produces is identical to the same Step with none."""
 
     without_media = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -972,7 +954,6 @@ def test_cache_prefix_is_unaffected_by_current_step_media() -> None:
         namespace=_namespace(),
     )
     with_media = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0", media=(_media_block(),)),
         run=_run(),
         step_index=StepSeq(0),
@@ -1055,7 +1036,6 @@ def test_each_mailbox_item_is_headed_by_the_expression_that_reads_it() -> None:
     """
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-3"),
         run=_run(),
         step_index=StepSeq(3),
@@ -1070,7 +1050,6 @@ def test_each_mailbox_item_is_headed_by_the_expression_that_reads_it() -> None:
 
 def test_later_steps_keep_exact_mailbox_and_completion_turns() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1112,7 +1091,6 @@ def test_completion_reasoning_is_not_replayed_on_its_provider_message() -> None:
     ).model_copy(update={"reasoning_continuity": continuity})
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1147,7 +1125,6 @@ def test_completion_reasoning_is_not_replayed_on_its_provider_message() -> None:
 
 def test_missing_completion_produces_consecutive_user_messages() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("step-failed-message"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1174,7 +1151,6 @@ def test_missing_completion_produces_consecutive_user_messages() -> None:
 
 def test_data_plane_includes_persisted_code_history_in_canonical_order() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-2", code_history="[step index=0]\nvalue = 1"),
         run=_run(),
         step_index=StepSeq(2),
@@ -1210,7 +1186,6 @@ def test_window_eviction_moves_code_to_data_plane_and_retains_newest_turns() -> 
         for index in range(3)
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(3),
@@ -1268,7 +1243,6 @@ def test_no_code_failure_stays_as_retained_mailbox_without_code_history() -> Non
         ),
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("mailbox-3"),
         run=_run(),
         step_index=StepSeq(3),
@@ -1422,7 +1396,6 @@ def test_one_assignment_renders_changes_with_no_index() -> None:
         variable_memory_total_bytes=40 * 8,
     )
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1448,7 +1421,6 @@ def test_one_assignment_renders_changes_with_no_index() -> None:
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1498,7 +1470,6 @@ def test_removed_and_externally_changed_rows_are_caught_without_agent_code() -> 
         variable_memory_total_bytes=8 * (len(kept_variables) + 1),
     )
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1526,7 +1497,6 @@ def test_removed_and_externally_changed_rows_are_caught_without_agent_code() -> 
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1578,7 +1548,6 @@ def test_unchanged_function_emits_no_functions_change_section() -> None:
         variable_memory_total_bytes=8 * (len(kept_variables) + 1),
     )
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1603,7 +1572,6 @@ def test_unchanged_function_emits_no_functions_change_section() -> None:
         }
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1647,7 +1615,6 @@ def test_admission_full_required_overrides_the_renderers_own_choice(
         variable_memory_total_bytes=8 * (len(kept_variables) + 1),
     )
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1674,7 +1641,6 @@ def test_admission_full_required_overrides_the_renderers_own_choice(
     # Absent full_required, this Step's own anchor would render CHANGES --
     # confirm that first, so the override below is a real override.
     baseline = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1687,7 +1653,6 @@ def test_admission_full_required_overrides_the_renderers_own_choice(
     assert baseline_state.form is StateSegmentForm.CHANGES
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1727,7 +1692,6 @@ def test_a_single_tiny_change_still_renders_changes_not_full() -> None:
         variable_memory_total_bytes=8,
     )
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1752,7 +1716,6 @@ def test_a_single_tiny_change_still_renders_changes_not_full() -> None:
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1783,7 +1746,6 @@ def test_jump_evicts_the_anchor_from_the_window_and_forces_full_again() -> None:
         variable_memory_total_bytes=8,
     )
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1809,7 +1771,6 @@ def test_jump_evicts_the_anchor_from_the_window_and_forces_full_again() -> None:
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-2"),
         run=_run(),
         step_index=StepSeq(2),
@@ -1895,7 +1856,6 @@ def test_raw_history_projects_the_same_provider_request_as_live_admission(
         for index in range(4)
     )
     live = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-4"),
         run=_run(),
         step_index=StepSeq(4),
@@ -1930,7 +1890,6 @@ def test_a_changes_turn_newer_than_a_full_turn_is_never_the_anchor() -> None:
     changes_turn = _hand_turn(4, form=StateSegmentForm.CHANGES, excerpt="4")
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-5"),
         run=_run(),
         step_index=StepSeq(5),
@@ -2004,7 +1963,6 @@ def test_a_mid_cycle_full_becomes_the_new_anchor() -> None:
     # x is unchanged since Step 25: the segment is genuinely CHANGES, always
     # the live outcome now that build_current_state performs no comparison.
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-26"),
         run=_run(),
         step_index=StepSeq(26),
@@ -2051,7 +2009,6 @@ def test_clearing_persists_across_a_later_step_with_no_new_jump() -> None:
         replay_retained_calls=False,
     )
     step_26_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-26"),
         run=_run(),
         step_index=StepSeq(26),
@@ -2066,7 +2023,6 @@ def test_clearing_persists_across_a_later_step_with_no_new_jump() -> None:
 
     # Step 27: one further ordinary Step, no jump, appended after Step 26.
     later_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-27"),
         run=_run(),
         step_index=StepSeq(27),
@@ -2115,7 +2071,6 @@ def test_every_retained_turns_own_segment_renders_verbatim_whatever_its_form() -
         variable_memory_total_bytes=8 * (len(kept_variables) + 1),
     )
     full_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-0"),
         run=_run(),
         step_index=StepSeq(0),
@@ -2140,7 +2095,6 @@ def test_every_retained_turns_own_segment_renders_verbatim_whatever_its_form() -
         }
     )
     step_one_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-1"),
         run=_run(),
         step_index=StepSeq(1),
@@ -2159,7 +2113,6 @@ def test_every_retained_turns_own_segment_renders_verbatim_whatever_its_form() -
     changes_turn = _changes_generation_turn(step_one_snapshot)
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-2"),
         run=_run(),
         step_index=StepSeq(2),
@@ -2248,7 +2201,6 @@ def test_a_capability_activated_mid_cycle_does_not_move_the_front() -> None:
     namespace = _namespace_with_one_variable()
     baseline_context = _context("message-12")
     step_12 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=baseline_context,
         run=_run(),
         step_index=StepSeq(12),
@@ -2280,7 +2232,6 @@ def test_a_capability_activated_mid_cycle_does_not_move_the_front() -> None:
         }
     )
     step_13 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=activated_context,
         run=_run(),
         step_index=StepSeq(13),
@@ -2361,7 +2312,6 @@ def test_a_dropped_signed_contract_leaves_the_capabilities_block() -> None:
         }
     )
     shown = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=shown_context,
         run=_run(),
         step_index=StepSeq(12),
@@ -2382,7 +2332,6 @@ def test_a_dropped_signed_contract_leaves_the_capabilities_block() -> None:
         }
     )
     hidden = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=hidden_context,
         run=_run(),
         step_index=StepSeq(13),
@@ -2410,7 +2359,6 @@ def test_the_front_absorbs_a_mid_cycle_change_only_at_the_jump() -> None:
     namespace = _namespace_with_one_variable()
     baseline_context = _context("message-12")
     step_12 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=baseline_context,
         run=_run(),
         step_index=StepSeq(12),
@@ -2441,7 +2389,6 @@ def test_the_front_absorbs_a_mid_cycle_change_only_at_the_jump() -> None:
         }
     )
     step_13 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=activated_context,
         run=_run(),
         step_index=StepSeq(13),
@@ -2464,7 +2411,6 @@ def test_the_front_absorbs_a_mid_cycle_change_only_at_the_jump() -> None:
     # Step 20: a jump. No prior turns survive, so the front rebuilds fresh
     # from the now-live capability set and absorbs it.
     step_20 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=activated_context,
         run=_run(),
         step_index=StepSeq(20),
@@ -2493,7 +2439,6 @@ def test_an_unchanged_front_posts_no_pending_notice() -> None:
     namespace = _namespace_with_one_variable()
     context = _context("message-12")
     step_12 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(12),
@@ -2509,7 +2454,6 @@ def test_an_unchanged_front_posts_no_pending_notice() -> None:
     turn_12 = _definition_generation_turn(step_12)
 
     step_13 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-13"),
         run=_run(),
         step_index=StepSeq(13),
@@ -2533,7 +2477,6 @@ def test_a_model_change_is_not_repeated_or_reported_as_removed() -> None:
     namespace = _namespace_with_one_variable()
     context = _context("message-12")
     step_12 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(12),
@@ -2554,7 +2497,6 @@ def test_a_model_change_is_not_repeated_or_reported_as_removed() -> None:
     turn_12 = _definition_generation_turn(step_12)
 
     step_13 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context("message-13"),
         run=_run(),
         step_index=StepSeq(13),
@@ -2589,7 +2531,6 @@ def test_a_pending_notice_repeats_while_the_drift_persists() -> None:
     namespace = _namespace_with_one_variable()
     baseline_context = _context("message-12")
     step_12 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=baseline_context,
         run=_run(),
         step_index=StepSeq(12),
@@ -2626,7 +2567,6 @@ def test_a_pending_notice_repeats_while_the_drift_persists() -> None:
         replay_retained_calls=False,
     )
     step_13 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=activated_context,
         run=_run(),
         step_index=StepSeq(13),
@@ -2638,7 +2578,6 @@ def test_a_pending_notice_repeats_while_the_drift_persists() -> None:
     turn_13 = _definition_generation_turn(step_13)
 
     step_14 = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=activated_context,
         run=_run(),
         step_index=StepSeq(14),

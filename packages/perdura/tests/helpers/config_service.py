@@ -17,7 +17,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import RuntimeConfig, StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig, RuntimeConfig
 
 from helpers.instance_state import build_empty_instance_state
 
@@ -27,7 +27,7 @@ TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS = 30.0
 def build_test_bootstrap_config() -> FinalBootstrapConfig:
     return FinalBootstrapConfig(
         runtime=FinalRuntimeBootstrapConfig(
-            step_execution=StepExecutionConfig(
+            execution=ExecutionConfig(
                 runtime_operation_timeout_seconds=(
                     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
                 )
@@ -38,7 +38,7 @@ def build_test_bootstrap_config() -> FinalBootstrapConfig:
 
 def build_test_runtime_config() -> RuntimeConfig:
     return RuntimeConfig(
-        step_execution=StepExecutionConfig(
+        execution=ExecutionConfig(
             runtime_operation_timeout_seconds=TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS
         )
     )

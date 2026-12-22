@@ -67,7 +67,7 @@ export function GlobalReceiptsRoute() {
     ...workspaces.map(item => ({
       id: item.context_id, title: viewWorkspaceTitle(item), closed: item.lifecycle === "closed", available: item.availability === "available",
       contextIds: [item.context_id, ...(item.descendant_context_ids ?? [])],
-      failed: (item.failed_run_count ?? 0) > 0 ? failedInPeriod(item.latest_run) : null,
+      failed: (item.failed_inference_count ?? 0) > 0 ? failedInPeriod(item.latest_inference) : null,
     })),
   ];
   const visibleOwners = owners.filter(owner => includeArchived || !owner.closed);
@@ -75,7 +75,7 @@ export function GlobalReceiptsRoute() {
   const workspaceOptions = [{ value: "all", label: t("personal.allWork") }, ...visibleOwners.map(owner => ({ value: owner.id, label: owner.title }))];
   const sources = owners.filter(owner => owner.available).flatMap(owner => owner.contextIds.map(id => ({ id, group: { id: owner.id, title: owner.title }, failed: id === owner.id ? owner.failed : null })));
   const receiptQuery = (id: string, bounds?: { since: number; until: number; include_open: boolean }) =>
-    workspaceReceiptOptions(api, connectionId === null ? null : { connectionId, contextId: id, runId: null }, bounds);
+    workspaceReceiptOptions(api, connectionId === null ? null : { connectionId, contextId: id, inferenceId: null }, bounds);
   const bounds = dates === null ? undefined : { ...window, include_open: false };
   const receipts = useQueries({ queries: sources.map(source => receiptQuery(source.id, bounds)) });
   const periodItems = receipts.flatMap((read, index) => read.data === undefined ? [] : listEntries(read.data, sources[index].group, sources[index].failed));

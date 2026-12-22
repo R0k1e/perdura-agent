@@ -40,7 +40,7 @@ from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.received_message import RECEIVE_CONTEXT_MESSAGE
 from perdura.kernel.context.state import ContextState
@@ -220,7 +220,6 @@ async def test_the_sandbox_of_a_request_bounds_its_code(
     refused: bool,
     later_refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -265,7 +264,6 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
     requested: SandboxMode,
     refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -343,7 +341,6 @@ async def test_a_background_result_continues_under_the_flags_that_started_it(
     requested: SandboxMode,
     refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -375,7 +372,6 @@ async def test_a_timer_works_under_the_flags_of_the_request_that_set_it(
     requested: SandboxMode,
     refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -400,7 +396,6 @@ async def test_a_timer_works_under_the_flags_of_the_request_that_set_it(
 async def test_a_question_is_answered_while_narrower_code_runs(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -443,7 +438,6 @@ async def test_a_question_is_answered_while_narrower_code_runs(
 async def test_narrower_code_stays_narrow_beside_wider_code(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -478,7 +472,6 @@ async def test_narrower_code_stays_narrow_beside_wider_code(
 async def test_a_child_agent_works_under_the_flags_of_the_work_that_asks(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     attempt = _write(str(folder / "child.txt"))
     with DelegatedWorkInference(
@@ -523,7 +516,6 @@ async def test_a_message_of_a_child_stays_within_the_work_that_sent_it(
 ) -> None:
     """The child speaks unasked, after its read-only work is done and wider work came."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     release = str(folder / "release")
     with DelegatedWorkInference(
@@ -591,7 +583,6 @@ async def test_code_of_a_request_from_before_flags_were_recorded(
     have their own flags.
     """
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(
         root,
@@ -662,7 +653,6 @@ async def test_a_message_from_before_flags_were_recorded_still_arrives(
 ) -> None:
     """A child's message waits while the Host stops, and its Run states no flags."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     submit_held = ContextCommandAdmission.submit_held
 
@@ -744,3 +734,152 @@ async def test_a_message_from_before_flags_were_recorded_still_arrives(
             )
             assert arrived.request_flags is not None
             assert arrived.request_flags.sandbox is SandboxMode.READ_ONLY
+
+
+async def test_native_background_result_restores_its_narrow_request_after_new_input(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn("Count.", _HELD, background=True),
+                "It runs.",
+                "Still counting.",
+                code_tool_turn("Write it.", _write("continued.txt")),
+                "Noted.",
+            ),
+        ) as inference,
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(
+            host, folder, "workspace-write", SandboxMode.READ_ONLY
+        )
+
+        async def finished(count: int) -> ContextState:
+            return await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) >= count
+                and snapshot.code_runs.active_inference() is None,
+                what=f"{count} native Inferences to settle",
+            )
+
+        first = await finished(1)
+        assert first.runs == ()
+        assert (
+            first.code_runs.admissions[0].request_flags.sandbox is SandboxMode.READ_ONLY
+        )
+        assert first.code_runs.running
+        asked = await post_directed_message(host, context_id, "Are you there?")
+        second = await finished(2)
+        first_admission, ordinary = second.code_runs.admissions
+        assert ordinary.origin.input_message_id == asked
+        assert ordinary.request_flags.sandbox is None
+        assert (
+            second.inference_configuration(
+                ordinary.configuration_ref.sha256
+            ).settings.sandbox
+            is SandboxMode.WORKSPACE_WRITE
+        )
+        assert first_admission.lifecycle is not None
+        assert first_admission.lifecycle.phase is InferencePhase.SUCCEEDED
+
+        (folder / "release").touch()
+        ended = await finished(3)
+        assert ended.runs == ()
+        continued = ended.code_runs.admissions[-1]
+        assert continued.request_flags.sandbox is SandboxMode.READ_ONLY
+        assert len(ended.code_runs.settled) == 2
+        assert all(
+            item.outcome is CodeRunOutcome.SUCCEEDED for item in ended.code_runs.settled
+        )
+        assert ended.code_runs.settled[-1].value_excerpt == "True"
+        assert not (folder / "continued.txt").exists()
+        assert _states_refused(inference.received_payloads[-2])
+
+
+async def test_native_timer_registers_direct_request_flags_without_a_run(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn(
+                    "Set a timer.",
+                    "await events.subscribe(events.source.timer.after(1.0), name='Check')",
+                ),
+                "Timer set.",
+                code_tool_turn("Write after the timer.", _write("timer.txt")),
+                "Noted.",
+            ),
+        ),
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(
+            host, folder, "workspace-write", SandboxMode.READ_ONLY
+        )
+        finished = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda current: len(current.code_runs.admissions) >= 2
+            and current.code_runs.active_inference() is None,
+            what="the native timer's request and its following inference to end",
+        )
+        assert finished.runs == ()
+        _, wake = finished.code_runs.admissions
+        assert all(item.origin.run_id is None for item in finished.code_runs.admissions)
+        (timer,) = [
+            item.subscription
+            for item in finished.events.subscriptions
+            if item.subscription.name == "Check"
+        ]
+        assert timer.registered_by_run_id is None
+        assert timer.request_flags is not None
+        assert timer.request_flags.sandbox is SandboxMode.READ_ONLY
+        assert wake.request_flags.sandbox is SandboxMode.READ_ONLY
+        assert finished.code_runs.records[-1].run_id is None
+        assert finished.code_runs.records[-1].inference_id == wake.origin.operation_id
+        assert finished.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+        assert finished.code_runs.settled[-1].value_excerpt == "True"
+        assert not (folder / "timer.txt").exists()
+        address = str(wake.origin.operation_id)
+        for resource in ("settings", "permissions"):
+            observed = await host.http.get(
+                f"/ui-api/v1/contexts/{context_id}/inferences/{address}/{resource}"
+            )
+            assert observed.status_code == 200, observed.text
+            assert observed.json()["read_only"] is True
+            assert observed.json()["inference_id"] == address
+        roots = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/inferences/{address}/files/roots"
+        )
+        assert roots.status_code == 200, roots.text
+        assert roots.json()["inference_id"] == address
+        assert roots.json()["roots"]
+        plugins = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"inference_id": address},
+        )
+        assert plugins.status_code == 200, plugins.text
+        assert plugins.json()["inference_id"] == address
+        assert plugins.json()["read_only"] is True
+        legacy_plugins = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"run_id": address},
+        )
+        assert legacy_plugins.status_code == 200, legacy_plugins.text
+        assert legacy_plugins.json()["inference_id"] == address
+        assert legacy_plugins.json()["bindings"] == plugins.json()["bindings"]
+        conflicting = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"inference_id": address, "run_id": "different"},
+        )
+        assert conflicting.status_code == 422, conflicting.text

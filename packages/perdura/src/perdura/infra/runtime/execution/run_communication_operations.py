@@ -72,6 +72,10 @@ from perdura.kernel.communication.channel_commands import (
     AddChannelMember,
     RemoveChannelMember,
 )
+from perdura.kernel.communication.command_support import (
+    activation_owned_message_command_id,
+    setup_person_greeting_identity,
+)
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     RegisterEndpoint,
@@ -737,6 +741,11 @@ class RunCommunicationOperations:
         MessageId and none needs the Channel's history to find the Message.
         """
 
+        source = self.operation_origin
+        if isinstance(source, CodeRunOperationSource):
+            return activation_owned_message_command_id(
+                self.context.context_id, source.operation_id, channel_id, identity
+            )
         return owned_message_command_id(
             self.context.context_id, self.context.run_id, channel_id, identity
         )
@@ -756,11 +765,15 @@ class RunCommunicationOperations:
         posted = message_by_id(snapshot.communication, message_id)
         if posted is None:
             return None
-        if posted.origin is None or (
-            posted.origin.context_id,
-            posted.origin.run_id,
-        ) != (self.context.context_id, self.context.run_id):
-            raise PermissionError("Owned Message belongs to another Context or Run")
+        if self.from_code:
+            owns = posted.code_run_id == self.code_run_id and posted.origin is None
+        else:
+            owns = posted.origin is not None and (
+                posted.origin.context_id,
+                posted.origin.run_id,
+            ) == (self.context.context_id, self.context.run_id)
+        if not owns:
+            raise PermissionError("Owned Message belongs to another execution")
         self.require_member(ChannelId(channel_id))
         return sent_message_delivery(snapshot.delivery, message_id)
 
@@ -843,19 +856,20 @@ class RunCommunicationOperations:
             member_endpoint_id=self.sender_endpoint_id,
         )
         generation = 0
-        identity = f"im-setup-person-verification:{generation}"
+        identity = setup_person_greeting_identity(generation)
         existing = self.owned_message_delivery(
             channel_id=str(channel_id), identity=identity
         )
         while (
-            existing is not None
+            not self.from_code
+            and existing is not None
             and existing.state is SentMessageDeliveryState.FAILED
             and not existing.possibly_delivered
             and existing.error_category
             != DeliveryErrorCategory.UNSUPPORTED_CAPABILITY.value
         ):
             generation += 1
-            identity = f"im-setup-person-verification:{generation}"
+            identity = setup_person_greeting_identity(generation)
             existing = self.owned_message_delivery(
                 channel_id=str(channel_id), identity=identity
             )
@@ -981,9 +995,11 @@ class RunCommunicationOperations:
         execution = intent.route.execution
         if (execution.context_id, execution.run_id) != (
             self.context.context_id,
-            self.context.run_id,
+            self.asking_run_id,
         ):
-            raise ValueError("Outbound Email route must belong to its submitting Run")
+            raise ValueError(
+                "Outbound Email route must belong to its submitting execution"
+            )
         state_before = self.context.snapshot()
         communication = state_before.communication
         channel = context_operator_channel(

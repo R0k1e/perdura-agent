@@ -17,6 +17,11 @@ from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.profile_config import OTelConfig
 from pydantic import BaseModel
 
+_EXECUTION_KEY_RENAMES = (
+    ("max_steps_without_progress", "max_code_runs_without_progress"),
+    ("step_settlement_timeout_seconds", "settlement_timeout_seconds"),
+)
+
 
 def _string_mapping(value: object, *, path: Path) -> dict[str, object]:
     if value is None:
@@ -49,7 +54,7 @@ def read_final_bootstrap_config(
             "bootstrap_reader.py:read_final_bootstrap_config: required runtime "
             "configuration file does not exist; "
             f"path={str(path)!r} required_field="
-            "'runtime.step_execution.runtime_operation_timeout_seconds'"
+            "'runtime.execution.runtime_operation_timeout_seconds'"
         )
     unresolved = _unresolved_mapping(path)
     _validate_unresolved_shape(unresolved, providers=providers)
@@ -59,12 +64,91 @@ def read_final_bootstrap_config(
 
 def _unresolved_mapping(path: Path) -> dict[str, object]:
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return _string_mapping(loaded, path=path)
+    mapping = _string_mapping(loaded, path=path)
+    _normalize_execution_keys(mapping, path=path)
+    return mapping
+
+
+def _rename_key(
+    mapping: dict[str, object], *, old: str, new: str, prefix: str, path: Path
+) -> None:
+    if old not in mapping:
+        return
+    if new in mapping:
+        raise ValueError(
+            "read_final_bootstrap_config: conflicting configuration spellings; "
+            f"path={str(path)!r} keys={prefix + '.' + old!r}, {prefix + '.' + new!r}"
+        )
+    mapping[new] = mapping.pop(old)
+
+
+def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None:
+    """Translate historical execution keys in each source before overlay merge."""
+    runtime = mapping.get("runtime")
+    if not isinstance(runtime, Mapping):
+        return
+    config = _string_mapping(runtime, path=path)
+    _rename_key(
+        config, old="step_execution", new="execution", prefix="runtime", path=path
+    )
+    execution = config.get("execution")
+    if isinstance(execution, Mapping):
+        settings = _string_mapping(execution, path=path)
+        for old, new in _EXECUTION_KEY_RENAMES:
+            _rename_key(
+                settings, old=old, new=new, prefix="runtime.execution", path=path
+            )
+        config["execution"] = settings
+    mapping["runtime"] = config
+
+
+def _references_old_execution_key(value: object) -> bool:
+    if isinstance(value, str):
+        return "${" in value and (
+            "step_execution" in value
+            or any(old in value for old, _ in _EXECUTION_KEY_RENAMES)
+        )
+    if isinstance(value, Mapping):
+        return any(_references_old_execution_key(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_references_old_execution_key(item) for item in value)
+    return False
 
 
 def _resolve_mapping(value: Mapping[str, object], *, path: Path) -> dict[str, object]:
-    resolved = OmegaConf.to_container(OmegaConf.create(dict(value)), resolve=True)
-    return _string_mapping(resolved, path=path)
+    source = dict(value)
+    runtime = source.get("runtime")
+    if not _references_old_execution_key(source) or not isinstance(runtime, Mapping):
+        resolved = OmegaConf.to_container(OmegaConf.create(source), resolve=True)
+        return _string_mapping(resolved, path=path)
+
+    # The keys themselves have already been normalized and shape-checked. Let
+    # OmegaConf resolve old path references against the same canonical values,
+    # including relative and bracketed references, only in this read view.
+    runtime_view = _string_mapping(runtime, path=path)
+    execution = runtime_view.get("execution")
+    if isinstance(execution, Mapping):
+        execution_view = _string_mapping(execution, path=path)
+        for old, new in _EXECUTION_KEY_RENAMES:
+            if new in execution_view:
+                execution_view[old] = f"${{runtime.execution.{new}}}"
+        runtime_view["execution"] = execution_view
+    if "execution" in runtime_view:
+        runtime_view["step_execution"] = "${runtime.execution}"
+    source["runtime"] = runtime_view
+
+    resolved = OmegaConf.to_container(OmegaConf.create(source), resolve=True)
+    mapping = _string_mapping(resolved, path=path)
+    runtime_config = _string_mapping(mapping["runtime"], path=path)
+    runtime_config.pop("step_execution", None)
+    execution_config = runtime_config.get("execution")
+    if isinstance(execution_config, Mapping):
+        canonical = _string_mapping(execution_config, path=path)
+        for old, _ in _EXECUTION_KEY_RENAMES:
+            canonical.pop(old, None)
+        runtime_config["execution"] = canonical
+    mapping["runtime"] = runtime_config
+    return mapping
 
 
 def _validate_unresolved_shape(

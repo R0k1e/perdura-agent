@@ -5,7 +5,7 @@ import { jobRecord, recordRowParts, shortRecord, RECORD_ROWS } from "./jobRecord
 
 let seq = 0;
 const fact = (kind: string, extra: Record<string, unknown> = {}) => ({ kind, context_id: "w", message_id: `m${++seq}`, source_seq: seq, recorded_at: 1000 + seq, ...extra }) as unknown as ActivityItem;
-const codeRun = (id: string) => fact("code_run", { run_id: "run", code_run_id: id });
+const codeRun = (id: string) => fact("code_run", { inference_id: "run", code_run_id: id });
 const fired = (event: string) => fact("event_fired", { event_id: event, source_kind: "file", source: null, action_kind: "wake" });
 const asked = () => fact("interaction_request", { title: "Q", permissions: [] });
 const never = () => null;
@@ -32,10 +32,10 @@ describe("the record of a job", () => {
 
   it("leaves a recovered failed CodeRun as an ordinary CodeRun and keeps the one the execution stopped on", () => {
     seq = 0;
-    const slip = [asked(), codeRun("s1"), fact("code_run_outcome", { run_id: "run", code_run_id: "s1", terminal: { status: "failed", error: null } }), codeRun("s2"), asked()];
+    const slip = [asked(), codeRun("s1"), fact("code_run_outcome", { inference_id: "run", code_run_id: "s1", terminal: { status: "failed", error: null } }), codeRun("s2"), asked()];
     expect(kinds(slip)).toEqual(["interaction_request", "code_runs:2", "interaction_request"]);
     seq = 0;
-    const stop = [codeRun("s1"), codeRun("s2"), fact("code_run_outcome", { run_id: "run", code_run_id: "s2", terminal: { status: "failed", error: null } })];
+    const stop = [codeRun("s1"), codeRun("s2"), fact("code_run_outcome", { inference_id: "run", code_run_id: "s2", terminal: { status: "failed", error: null } })];
     expect(kinds(stop, () => "run")).toEqual(["code_run_outcome:stop"]);
     expect(kinds(stop)).toEqual([]);
   });

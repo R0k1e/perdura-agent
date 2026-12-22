@@ -85,11 +85,11 @@ from perdura.abi.tool.directory import ToolDirectoryNode
 from perdura.abi.tool.specification import HandleSpec, ToolSpec
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 
@@ -165,13 +165,13 @@ class PluginRemovalBuiltinRefusal(BaseModel):
     kind: Literal[PluginRemovalRefusalKind.BUILTIN] = PluginRemovalRefusalKind.BUILTIN
 
 
-class PluginRunReference(BaseModel):
-    """One nonterminal Run whose frozen configuration uses the package."""
+class PluginInferenceReference(BaseModel):
+    """One nonterminal Inference whose frozen configuration uses the package."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
 
 
 class PluginRemovalBoundRefusal(BaseModel):
@@ -181,7 +181,7 @@ class PluginRemovalBoundRefusal(BaseModel):
     references: tuple[PluginOwnerReference, ...]
     # Production constructors pass the scanned tuple, including when it is empty.
     # Omitting the JSON Schema default keeps generated UI output types optional.
-    runs: tuple[PluginRunReference, ...] = Field(
+    inferences: tuple[PluginInferenceReference, ...] = Field(
         default_factory=tuple,
         json_schema_extra=lambda schema: schema.pop("default", None),
     )
@@ -1074,6 +1074,7 @@ __all__ = [
     "PluginFamilyRemovalRefusal",
     "PluginFamilyRemovalRefusalKind",
     "PluginFamilyRemovalResultView",
+    "PluginInferenceReference",
     "PluginMutationState",
     "PluginOwnerReference",
     "PluginPackageReference",
@@ -1085,7 +1086,6 @@ __all__ = [
     "PluginRemovalRefusalKind",
     "PluginRemovalResultView",
     "PluginRemovalSkillPinnedRefusal",
-    "PluginRunReference",
     "PluginSkillReference",
     "dashboard_im_setup_contract_view",
     "dashboard_im_setup_session_status_view",

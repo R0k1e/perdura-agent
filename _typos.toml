@@ -23,6 +23,9 @@ toi = "toi"
 extend-ignore-re = [
   "\\b[0-9a-f]*[0-9][0-9a-f]*\\b",
   "\\bresp_[0-9a-f]+\\b",
+  # A Perdura entity id — a Message, an entry, a CodeRun, a Context — is a
+  # one-letter kind, an underscore and twelve random base-32 characters.
+  "\\b[a-z]_[a-z2-7]{12}\\b",
 ]
 
 [default.extend-identifiers]

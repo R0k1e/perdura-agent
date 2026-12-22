@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -41,7 +41,9 @@ except OperationFailed as failure:
     }
 """,
 )
-_RETURN_REPORT = execute_python_turn("Return the install report.", "return report")
+_RETURN_REPORT = execute_python_turn(
+    "Return the install report.", return_expression("report")
+)
 
 
 def _installer_answering(result: ShellResult):

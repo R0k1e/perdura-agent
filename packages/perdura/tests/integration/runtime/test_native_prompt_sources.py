@@ -39,9 +39,8 @@ from perdura.infra.persistence.context.layout import (
     context_workspace_root,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from PIL import Image
@@ -99,7 +98,12 @@ async def _run_code(host: LaneHost, context: str, text: str) -> ContextState:
         server,
         context_id=context,
         predicate=lambda state: len(state.code_runs.settled) > before
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        and bool(state.code_runs.admissions)
+        and all(
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is not InferencePhase.QUEUED
+            for admission in state.code_runs.admissions
+        ),
         what=f"the code answering {text!r}",
     )
 
@@ -206,16 +210,18 @@ found = [name for name in names["tools"] if resolved(name)]
 _EVERY_ACCOUNT = """\
 documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
 said = {}
-for name in ("suspend", "comms.email"):
-    first, *rest = name.split(".")
-    try:
-        target = globals()[first]
-        for part in rest:
-            target = getattr(target, part)
-        target()
-    except Exception as error:
-        said[name] = str(error)
-(me.workspace / "asked.json").write_text(json.dumps([me.tools, documented, said]))
+try:
+    suspend()
+except Exception as error:
+    said["suspend"] = str(error)
+modules = {name: (await man(name)).kind for name in (
+    "comms.email", "comms.email.setup", "comms.feishu", "comms.feishu.setup"
+)}
+listed = await me.packages.list()
+packages = ["me.packages" in str(await man("me")), sorted(listed)]
+(me.workspace / "asked.json").write_text(json.dumps(
+    [me.tools, documented, said, modules, packages]
+))
 """
 
 
@@ -267,14 +273,25 @@ async def test_the_catalog_names_exactly_what_code_can_call(
                 (code_tool_turn("Ask every account.", _EVERY_ACCOUNT), "Asked.")
             )
             await _run_code(host, context, "Ask them")
-            named, documented, said = json.loads((workspace / "asked.json").read_text())
+            named, documented, said, modules, packages = json.loads(
+                (workspace / "asked.json").read_text()
+            )
             assert named == found
             assert set(found) <= set(documented)
             assert "suspend" not in documented
             assert said["suspend"].startswith("suspend is not available to code.")
-            assert said["comms.email"].startswith(
-                "comms.email is not available to code."
-            )
+            assert modules == {
+                "comms.email": "module",
+                "comms.email.setup": "module",
+                "comms.feishu": "module",
+                "comms.feishu.setup": "module",
+            }
+            assert {
+                "comms.email.connect",
+                "comms.email.setup.begin",
+                "comms.feishu.setup.begin",
+            } <= set(found)
+            assert packages == [True, ["stderr", "stdout", "warning"]]
 
 
 async def test_a_changing_clock_leaves_the_cached_context_unchanged(
@@ -588,7 +605,12 @@ async def test_an_attached_image_reaches_a_model_that_reads_images(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda current: bool(current.code_runs.settled)
-                and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                and bool(current.code_runs.admissions)
+                and all(
+                    admission.lifecycle is not None
+                    and admission.lifecycle.phase is not InferencePhase.QUEUED
+                    for admission in current.code_runs.admissions
+                ),
                 what="the code that opened the attachments",
             )
             opened = _value(state)
@@ -771,6 +793,12 @@ async def test_code_opens_the_content_a_reference_names(
                 headers=headers("attach", "attach"),
             )
             assert attached.status_code == 200, attached.text
+            reference = attached.json()
+            assert reference["origin_inference_id"] is None
+            assert "origin_run_id" not in reference
+            listed = await host.http.get(f"/ui-api/v1/contexts/{reader}/exports")
+            assert listed.status_code == 200, listed.text
+            assert reference in listed.json()["references"]
 
             inference.load((code_tool_turn("Read the list.", _READ_DELIVERED), "Read."))
             assert _value(await _run_code(host, reader, "Read it")) == ["apples 4"]

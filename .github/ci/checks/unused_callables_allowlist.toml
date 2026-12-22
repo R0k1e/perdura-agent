@@ -103,7 +103,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolve_pending_write_before",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_file_reads",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_workdir_delta",
   "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py:install_python_file_io",
 ]

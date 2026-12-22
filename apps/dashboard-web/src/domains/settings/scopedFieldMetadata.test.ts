@@ -35,7 +35,7 @@ function buildDocument(fields: readonly DashboardScopedSettingsFieldView[]): Das
   return {
     scope: "context",
     context_id: "context-123",
-    run_id: null,
+    inference_id: null,
     revision: 7,
     lineage: [],
     read_only: false,
@@ -66,11 +66,11 @@ describe("findScopedField", () => {
 
 describe("fieldEditableAtTarget", () => {
   it("uses backend-declared supported scopes instead of assuming Instance-only editability", () => {
-    const contextTarget: ScopedSettingsTarget = { scope: "context", contextId: "context-123", runId: null };
+    const contextTarget: ScopedSettingsTarget = { scope: "context", contextId: "context-123", inferenceId: null };
     const frozenRunTarget: ScopedSettingsTarget = {
       scope: "context",
       contextId: "context-123",
-      runId: "run-123",
+      inferenceId: "run-123",
     };
     const defaultField = buildField({
       key: "models.default_model_id",

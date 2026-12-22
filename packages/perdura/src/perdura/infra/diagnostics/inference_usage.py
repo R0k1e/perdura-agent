@@ -20,6 +20,7 @@ from perdura.abi.observability import (
 )
 from perdura.abi.plugin.provider import UsageMetrics
 from perdura.abi.temporal import render_iso_timestamp
+from perdura.kernel.context.code_run_state import inference_turn_public_id
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
     ModelPriceLookup,
@@ -30,7 +31,7 @@ from perdura.kernel.execution.usage import (
     total_usage,
     turn_spend_usages,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 type ModelIdentityResolver = Callable[[str], tuple[str, str]]
 
@@ -46,7 +47,7 @@ class ContextHistoryPort(Protocol):
 @dataclass(frozen=True)
 class InferenceObservation:
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
     timestamp: float
     provider: str
     model_name: str
@@ -89,7 +90,7 @@ async def build_usage_view(
     resolve_price: ModelPriceLookup = lambda _model_id: None,
     subscriptions: frozenset[str] = frozenset(),
     context_id: ContextId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
 ) -> UsageView:
     """Derive every prompt-cache view from one pass over the recorded usage.
 
@@ -108,7 +109,7 @@ async def build_usage_view(
         resolve_price,
         subscriptions,
         context_id=context_id,
-        run_id=run_id,
+        inference_id=inference_id,
     )
     return UsageView(
         summary=_build_usage_summary_view(
@@ -279,7 +280,7 @@ async def _load_inference_observations(
     subscriptions: frozenset[str],
     *,
     context_id: ContextId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
 ) -> tuple[
     list[InferenceObservation], tuple[UsageMetrics, ...], tuple[UsageMetrics, ...], bool
 ]:
@@ -293,11 +294,25 @@ async def _load_inference_observations(
     )
     for selected_context_id in selected_context_ids:
         state = await runtime.snapshot(selected_context_id)
-        naming.extend(run_naming_spend_usages(state, resolve_price, run_id=run_id))
-        includes_subscription |= run_naming_uses_subscription(
-            state, subscriptions, run_id=run_id
+        if inference_id is not None and context_id == selected_context_id:
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
+        naming.extend(
+            run_naming_spend_usages(
+                state,
+                resolve_price,
+                run_id=None if inference_id is None else RunId(str(inference_id)),
+            )
         )
-        for record in iter_inference_usage(state, selected_context_id, run_id=run_id):
+        includes_subscription |= run_naming_uses_subscription(
+            state,
+            subscriptions,
+            run_id=None if inference_id is None else RunId(str(inference_id)),
+        )
+        for record in iter_inference_usage(
+            state,
+            selected_context_id,
+            run_id=None if inference_id is None else RunId(str(inference_id)),
+        ):
             spend_usages = record.spend_usages(resolve_price)
             requests.extend(spend_usages)
             subscription = bool(spend_usages) and record.model_id in subscriptions
@@ -306,16 +321,19 @@ async def _load_inference_observations(
                 _observation(
                     record.usage,
                     context_id=selected_context_id,
-                    run_id=record.run_id,
+                    inference_id=InferenceAddress(str(record.run_id)),
                     completed_at=record.terminal_at,
                     identity=resolve_model_identity(str(record.model_id)),
                     spend_usages=spend_usages,
                     includes_subscription=subscription,
                 )
             )
-        for turn in state.code_runs.turns:
-            if run_id is not None and turn.run_id != run_id:
-                continue
+        turns = (
+            state.code_runs.turns
+            if inference_id is None
+            else state.code_runs.turns_of(inference_id)
+        )
+        for turn in turns:
             spend_usages = turn_spend_usages(turn, resolve_price)
             requests.extend(spend_usages)
             subscription = turn.model_id in subscriptions
@@ -324,7 +342,7 @@ async def _load_inference_observations(
                 _observation(
                     turn.usage or UsageMetrics(),
                     context_id=selected_context_id,
-                    run_id=turn.run_id,
+                    inference_id=inference_turn_public_id(turn),
                     completed_at=turn.completed_at,
                     identity=("", "")
                     if turn.model_id is None
@@ -336,7 +354,7 @@ async def _load_inference_observations(
     return (
         sorted(
             observations,
-            key=lambda item: (item.timestamp, item.context_id, item.run_id),
+            key=lambda item: (item.timestamp, item.context_id, item.inference_id),
         ),
         tuple(naming),
         (*requests, *naming),
@@ -348,7 +366,7 @@ def _observation(
     usage: UsageMetrics,
     *,
     context_id: ContextId,
-    run_id: RunId,
+    inference_id: InferenceAddress,
     completed_at: float,
     identity: tuple[str, str],
     spend_usages: tuple[UsageMetrics, ...],
@@ -359,7 +377,7 @@ def _observation(
     provider, model_name = identity
     return InferenceObservation(
         context_id=context_id,
-        run_id=run_id,
+        inference_id=inference_id,
         timestamp=completed_at,
         provider=provider,
         model_name=model_name,

@@ -4,7 +4,7 @@ import { FilesystemRoot } from "@/generated/ui/schemas";
 export type ContextTarget = Readonly<{
   connectionId: string;
   contextId: string;
-  runId: string | null;
+  inferenceId: string | null;
 }>;
 
 // "conversation" names a conversation intent: it opens the chat column and is never a page body.
@@ -36,7 +36,7 @@ const contextFocusSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("memory_index") }),
   z.object({ kind: z.literal("memory"), path: z.string().min(1) }),
   z.object({ kind: z.literal("event"), eventId: z.string().min(1), activityId: z.string().nullable() }),
-  z.object({ kind: z.literal("run") }),
+  z.object({ kind: z.literal("inference") }),
   z.object({ kind: z.literal("code_run"), codeRunId: z.string().min(1), returnTo: historySelectionSchema.optional() }),
   z.object({ kind: z.literal("receipt"), workItemId: z.string().min(1) }),
   z.object({ kind: z.literal("submission"), submissionId: z.string().min(1) }),
@@ -53,10 +53,10 @@ const contextFocusSchema = z.discriminatedUnion("kind", [
 export type ContextFocus = z.infer<typeof contextFocusSchema>;
 
 export type ContextPreview = Readonly<{ target: ContextTarget; focus: ContextFocus }>;
-const contextPreviewSchema = z.object({ target: z.object({ connectionId: z.string().min(1), contextId: z.string().min(1), runId: z.string().min(1).nullable() }), focus: z.unknown() });
+const contextPreviewSchema = z.object({ target: z.object({ connectionId: z.string().min(1), contextId: z.string().min(1), inferenceId: z.string().min(1).nullable().optional(), runId: z.string().min(1).nullable().optional() }).refine((target) => target.inferenceId !== undefined || target.runId !== undefined), focus: z.unknown() });
 
 export function isContextPreviewFocus(target: ContextTarget | null, focus: ContextFocus | null): boolean {
-  return target !== null && (hasContextDetailOverlay(target, focus) || focus?.kind === "application" || (focus?.kind === "run" && target.runId !== null));
+  return target !== null && (hasContextDetailOverlay(target, focus) || focus?.kind === "application" || (focus?.kind === "inference" && target.inferenceId !== null));
 }
 
 export function readContextPreview(raw: string | null): ContextPreview | null {
@@ -64,16 +64,17 @@ export function readContextPreview(raw: string | null): ContextPreview | null {
   try {
     const parsed = contextPreviewSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return null;
-    const focus = readContextFocus(JSON.stringify(parsed.data.focus), parsed.data.target);
-    return focus !== null && isContextPreviewFocus(parsed.data.target, focus) ? { target: parsed.data.target, focus } : null;
+    const target = { connectionId: parsed.data.target.connectionId, contextId: parsed.data.target.contextId, inferenceId: parsed.data.target.inferenceId !== undefined ? parsed.data.target.inferenceId : parsed.data.target.runId ?? null };
+    const focus = readContextFocus(JSON.stringify(parsed.data.focus), target);
+    return focus !== null && isContextPreviewFocus(target, focus) ? { target, focus } : null;
   } catch { return null; }
 }
 
 export function hasContextDetailOverlay(target: ContextTarget | null, focus: ContextFocus | null): boolean {
   if (target === null || focus === null) return false;
   switch (focus.kind) {
-    case "memory": return target.runId === null;
-    case "receipt": return target.runId === null;
+    case "memory": return target.inferenceId === null;
+    case "receipt": return target.inferenceId === null;
     // Code of a subscription runs without an Inference.
     case "code_run":
     case "event":
@@ -87,9 +88,17 @@ export function hasContextDetailOverlay(target: ContextTarget | null, focus: Con
 export function readContextFocus(raw: string | null, target: ContextTarget | null): ContextFocus | null {
   if (raw === null) return null;
   try {
-    const parsed = contextFocusSchema.safeParse(JSON.parse(raw));
+    const value: unknown = JSON.parse(raw);
+    let normalized = typeof value === "object" && value !== null && "kind" in value && value.kind === "run" ? { ...value, kind: "inference" } : value;
+    if (typeof normalized === "object" && normalized !== null && "kind" in normalized && normalized.kind === "history" && "recordKey" in normalized && typeof normalized.recordKey === "string" && normalized.recordKey.startsWith("run:")) {
+      normalized = { ...normalized, recordKey: `inference:${normalized.recordKey.slice(4)}` };
+    }
+    if (typeof normalized === "object" && normalized !== null && "kind" in normalized && normalized.kind === "code_run" && "returnTo" in normalized && typeof normalized.returnTo === "object" && normalized.returnTo !== null && "recordKey" in normalized.returnTo && typeof normalized.returnTo.recordKey === "string" && normalized.returnTo.recordKey.startsWith("run:")) {
+      normalized = { ...normalized, returnTo: { ...normalized.returnTo, recordKey: `inference:${normalized.returnTo.recordKey.slice(4)}` } };
+    }
+    const parsed = contextFocusSchema.safeParse(normalized);
     if (target === null) return parsed.success && parsed.data.kind === "history" && parsed.data.workItemId === null && parsed.data.eventId === null ? parsed.data : null;
-    if (!parsed.success || (parsed.data.kind === "history" && !historySelectionSchema.safeParse(parsed.data).success) || ((parsed.data.kind === "memory" || parsed.data.kind === "memory_index") && target.runId !== null) || (parsed.data.kind === "run" && target.runId === null)) return null;
+    if (!parsed.success || (parsed.data.kind === "history" && !historySelectionSchema.safeParse(parsed.data).success) || ((parsed.data.kind === "memory" || parsed.data.kind === "memory_index") && target.inferenceId !== null) || (parsed.data.kind === "inference" && target.inferenceId === null)) return null;
     return parsed.data;
   } catch { return null; }
 }

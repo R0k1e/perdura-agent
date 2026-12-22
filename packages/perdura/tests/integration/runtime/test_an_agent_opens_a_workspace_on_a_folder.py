@@ -346,7 +346,7 @@ def _shorten_steps(store_root: Path) -> None:
     document = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     assert isinstance(document, dict)
     runtime = document.setdefault("runtime", {})
-    runtime["step_execution"] = {
+    runtime["execution"] = {
         "runtime_operation_timeout_seconds": _COMPUTE_DEADLINE_SECONDS,
         "compute_stop_grace_seconds": 5.0,
         "decision_phase_timeout_seconds": 60.0,

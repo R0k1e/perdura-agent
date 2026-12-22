@@ -48,8 +48,6 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 from perdura.kernel.execution.agent_prompt_sections import me_binding, section_notation
 from perdura.kernel.execution.invocation_boundary import InvocationBoundary
 from perdura.kernel.execution.transcript_presentation import present_sections
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt
 
 
 def render_data_plane_sections(
@@ -67,12 +65,24 @@ def render_data_plane_sections(
     )
 
 
+def model_change_section(
+    previous_model: str | None, model: str | None
+) -> AgentDataPlaneSection | None:
+    """A conversation's actual model change, absent on its unchanged turns."""
+    if previous_model is None or model is None or previous_model == model:
+        return None
+    return AgentDataPlaneSection(
+        kind="model_change",
+        title="Model Change",
+        body=f"# model: {previous_model} → {model}",
+        placement=SectionPlacement.STATE,
+    )
+
+
 def build_data_plane_sections(
     *,
     plane: AgentDataPlane,
-    run: RunRecord,
     namespace: AgentDataPlaneNamespaceObservation,
-    run_started_at: OccurredAt,
     namespace_recovery: AgentDataPlaneNamespaceRecovery | None = None,
     invocation: InvocationBoundary | None = None,
     presentation: TranscriptPresentation = TranscriptPresentation.STATE_PROJECTING,
@@ -172,17 +182,12 @@ def build_data_plane_sections(
             ),
             SectionPlacement.STATE,
         )
-    if (
-        invocation is not None
-        and invocation.model is not None
-        and invocation.previous_model is not None
-    ):
-        append(
-            "model_change",
-            "Model Change",
-            f"# model: {invocation.previous_model} → {invocation.model}",
-            SectionPlacement.STATE,
+    if invocation is not None:
+        changed_model = model_change_section(
+            invocation.previous_model, invocation.model
         )
+        if changed_model is not None:
+            state.append(changed_model)
     for contribution in remaining_contributions:
         if contribution.kind == "execution_boundary":
             continue
@@ -444,5 +449,6 @@ def _agent_path(path: str, plane: AgentDataPlane) -> str:
 __all__ = [
     "build_data_plane_sections",
     "me_binding_lines",
+    "model_change_section",
     "render_data_plane_sections",
 ]

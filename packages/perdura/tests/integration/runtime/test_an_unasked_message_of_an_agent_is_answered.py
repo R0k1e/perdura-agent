@@ -56,7 +56,6 @@ def _parent_inputs(inference: DelegatedWorkInference) -> list[str]:
 async def test_the_parent_answers_its_child_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, while_answering: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     release = str(tmp_path / "release")
     waits = f"""import asyncio

@@ -1368,7 +1368,9 @@ async def test_codex_call_cut_at_the_output_limit_keeps_its_streamed_code() -> N
     completion = result.unwrap()
     assert completion.finish_reason == "length"
     assert completion.tool_calls == ()
-    assert salvage_output_limit_code(completion).startswith('body = """\nfirst line\n')
+    assert salvage_output_limit_code(completion, tool_name="execute_python").startswith(
+        'body = """\nfirst line\n'
+    )
 
 
 @pytest.mark.asyncio

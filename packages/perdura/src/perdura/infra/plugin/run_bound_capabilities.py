@@ -1,4 +1,4 @@
-"""Frozen Run Plugin capabilities from the canonical package and runtime view."""
+"""Plugin capabilities from the exact canonical package and runtime view."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,14 +34,16 @@ from perdura.infra.plugin.artifact_materializer import (
 )
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.capability_listing import (
     CAPABILITY_LIST_LIMIT,
     BoundMcpServer,
     BoundSkill,
     RunBoundCapabilityListing,
 )
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import PluginName
+from perdura.primitive.identities import ContextId, PluginName
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ class RunBoundCapabilities:
     runtime: PluginCatalogRuntime
     configurations: ContextRuntimeQueries
     secret_backend: SecretOperationPort
-    plugin_data_root: Callable[[RunRecord, PluginName], Path]
+    plugin_data_root: Callable[[ContextId, PluginName], Path]
 
     async def __call__(self, *, run: RunRecord) -> RunBoundCapabilityListing:
         await self.configurations.plugin_configuration(
@@ -97,9 +99,17 @@ class RunBoundCapabilities:
         )
 
     def package_servers(self, *, run: RunRecord) -> tuple[PackageMcpServer, ...]:
-        view = self.configurations.runtime_for(run.configuration)
+        return self.package_servers_for(run.configuration)
+
+    def package_servers_for(
+        self, configuration: ResolvedContext
+    ) -> tuple[PackageMcpServer, ...]:
+        """The immutable package launch facts of this Context's configuration."""
+
+        view = self.configurations.runtime_for(configuration)
+        context_id = configuration.lineage[-1].context_id
         servers: list[PackageMcpServer] = []
-        for selection in run.configuration.plugins:
+        for selection in configuration.plugins:
             binding = selection.binding
             if binding is None:
                 continue
@@ -111,7 +121,7 @@ class RunBoundCapabilities:
             apps = package.manifest.perdura_extension.codex_apps
             if declarations:
                 root = view.package_root(binding)
-                data_root = self.plugin_data_root(run, binding.name)
+                data_root = self.plugin_data_root(context_id, binding.name)
                 servers.extend(
                     McpPackageServer(
                         plugin_name=str(binding.name),
@@ -137,23 +147,36 @@ class RunBoundCapabilities:
     ) -> tuple[AgentDataPlaneSkill, ...]:
         """Each active Skill's body, teaching only calls ``tool_docs`` offers."""
 
+        return self.skills_for_configuration(
+            configuration=run.configuration,
+            pins=run.execution_skills,
+            tool_docs=tool_docs,
+        )
+
+    def skills_for_configuration(
+        self,
+        *,
+        configuration: ResolvedContext,
+        pins: tuple[ExecutionSkillPin, ...],
+        tool_docs: ToolDocsSnapshot | None = None,
+    ) -> tuple[AgentDataPlaneSkill, ...]:
+        """Read the pinned Skill bodies from an admitted configuration."""
+
         effective = {
             item.declaration.name: item
             for item in self.use_cases.effective_skills(
                 self.runtime,
-                configuration=run.configuration,
+                configuration=configuration,
             )
         }
-        registry = self.configurations.runtime_for(run.configuration).registry
-        snapshot = tool_docs or registry.build_context_tool_docs_snapshot(
-            run.configuration
-        )
+        registry = self.configurations.runtime_for(configuration).registry
+        snapshot = tool_docs or registry.build_context_tool_docs_snapshot(configuration)
         skills: list[AgentDataPlaneSkill] = []
-        for pin in run.execution_skills:
+        for pin in pins:
             selected = effective.get(pin.name)
             if selected is None or selected.plugin_name != pin.plugin_name:
                 raise ValueError(
-                    "Run Skill pin does not match its frozen Plugin package"
+                    "Admitted Skill pin does not match its frozen Plugin package"
                 )
             contents = read_plugin_package_contents(
                 selected.content, expected_digest=selected.content_digest

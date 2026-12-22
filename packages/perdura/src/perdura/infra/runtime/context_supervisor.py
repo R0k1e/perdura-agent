@@ -107,6 +107,7 @@ from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -166,6 +167,7 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
     StepId,
+    WorkItemId,
 )
 from pydantic import ValidationError
 from returns.result import Failure
@@ -474,6 +476,12 @@ class ContextSupervisor:
     async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
         """One Run with its configuration, which an ended Run holds unread."""
         return await (await self._owner(self._entry(context_id))).read_run(run_id)
+
+    async def read_inference_configuration(
+        self, context_id: ContextId, inference_id: OperationId
+    ) -> ResolvedContext:
+        actor = await self._owner(self._entry(context_id))
+        return await actor.read_inference_configuration(inference_id)
 
     async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
         """Read the recorded lifecycle for startup reconciliation without opening an owner."""
@@ -950,6 +958,40 @@ class ContextSupervisor:
     ) -> MessageLogPage:
         await self._owner(self._entry(context_id))
         return await self._logs[context_id].read_after(position, limit=limit)
+
+    async def first_work_terminal_after(
+        self,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        *,
+        after: LogPosition,
+        through: LogPosition,
+    ) -> WorkTerminal | None:
+        await self._owner(self._entry(context_id))
+        return await self._logs[context_id].first_work_terminal_after(
+            work_item_id, after=after, through=through
+        )
+
+    async def read_work_terminal(
+        self,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        terminal_message_id: MessageId,
+        *,
+        through: LogPosition,
+    ) -> WorkTerminal | None:
+        await self._owner(self._entry(context_id))
+        return await self._logs[context_id].read_work_terminal(
+            work_item_id, terminal_message_id, through=through
+        )
+
+    async def latest_work_terminal(
+        self, context_id: ContextId, work_item_id: WorkItemId, *, through: LogPosition
+    ) -> WorkTerminal | None:
+        await self._owner(self._entry(context_id))
+        return await self._logs[context_id].latest_work_terminal(
+            work_item_id, through=through
+        )
 
     async def read_by_name(
         self,

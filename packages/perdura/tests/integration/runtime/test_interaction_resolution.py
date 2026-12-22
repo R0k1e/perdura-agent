@@ -137,7 +137,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
     reduce_communication,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.permissions import (
@@ -429,7 +429,7 @@ class _ContextAccess:
         if replay is not None:
             return replay
         definitions = context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
+            ExecutionConfig(runtime_operation_timeout_seconds=30)
         )
         definition = next(item for item in definitions if item.name == command.name)
         if not definition.authorizer(command.data, self.state):
@@ -1333,11 +1333,11 @@ def test_approval_and_confirmation_requests_preserve_canonical_data() -> None:
 
     assert isinstance(authorization.data, ChannelInteractionRequestData)
     assert isinstance(access.data, ChannelInteractionRequestData)
-    assert (authorization.data.context_id, authorization.data.run_id) == (
+    assert (authorization.data.context_id, authorization.data.inference_id) == (
         _CONTEXT,
         _RUN,
     )
-    assert (access.data.context_id, access.data.run_id) == (_CONTEXT, _RUN)
+    assert (access.data.context_id, access.data.inference_id) == (_CONTEXT, _RUN)
     assert authorization.data.request == _APPROVAL
     assert access.data.request == _CONFIRMATION
 

@@ -525,6 +525,7 @@ class RunEventOperations:
                     state,
                     None if origin is None else origin.run_id,
                     submission.subscription_id,
+                    inference_id=None if origin is None else origin.operation_id,
                 )
             data: object = RegisterEventSubscription(
                 subscription=EventSubscription(

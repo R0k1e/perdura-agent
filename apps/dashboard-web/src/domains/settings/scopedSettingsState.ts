@@ -28,7 +28,7 @@ export function setByPath(source: DraftRecord, path: string, value: unknown): Dr
 
 export function scopedSettingsDocumentMatchesTarget(document: DashboardScopedSettingsDocumentView, target: ScopedSettingsTarget): boolean {
   if (document.scope !== target.scope) return false;
-  return target.scope === "instance" ? document.context_id == null && document.run_id == null : document.context_id === target.contextId && (document.run_id ?? null) === target.runId;
+  return target.scope === "instance" ? document.context_id == null && document.inference_id == null : document.context_id === target.contextId && (document.inference_id ?? null) === target.inferenceId;
 }
 
 export function buildScopedSettingsDraft(

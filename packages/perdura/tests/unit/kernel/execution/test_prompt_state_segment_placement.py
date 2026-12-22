@@ -264,7 +264,6 @@ def _render(
         context=context,
         run=selected_run,
         namespace=namespace,
-        run_started_at=OccurredAt(100.0),
     )
     candidates = (
         prior_turns
@@ -272,7 +271,6 @@ def _render(
         else tuple(_turn(index) for index in range(step_index))
     )
     return render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(data_plane if data_plane is not None else _data_plane()),
         run=run if run is not None else _run(),
         step_index=StepSeq(step_index),
@@ -441,7 +439,6 @@ def test_an_unchanged_step_keeps_subscriptions_in_the_retained_state(
     data_plane = _data_plane().model_copy(update={"active_subscriptions": rows})
     namespace = _namespace()
     anchor_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(data_plane),
         run=_run(),
         step_index=StepSeq(0),
@@ -467,7 +464,6 @@ def test_an_unchanged_step_keeps_subscriptions_in_the_retained_state(
 
     # Nothing changed: same data plane, same namespace, one Step later.
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(data_plane),
         run=_run(),
         step_index=StepSeq(1),
@@ -575,7 +571,6 @@ def test_retention_and_code_history_coverage_stay_functions_of_the_window(
     every window rather than for one."""
     current_step_index = 12
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(_data_plane()),
         run=_run(),
         step_index=StepSeq(current_step_index),
@@ -586,7 +581,6 @@ def test_retention_and_code_history_coverage_stay_functions_of_the_window(
                         context=_context(_data_plane()),
                         run=_run(),
                         namespace=_namespace(),
-                        run_started_at=OccurredAt(100.0),
                     )
                 }
             )
@@ -813,7 +807,6 @@ def test_recovery_reports_loss_once_and_preserves_actual_value_changes() -> None
         prior_turns=(),
         window_policy=_window(),
         namespace=before,
-        run_started_at=OccurredAt(100),
     )
     assert first.current_state is not None
     prior = AgentGenerationTurn(
@@ -849,7 +842,6 @@ def test_recovery_reports_loss_once_and_preserves_actual_value_changes() -> None
         prior_turns=(prior,),
         window_policy=_window(),
         namespace=after,
-        run_started_at=OccurredAt(100),
         namespace_recovery=recovery,
     )
     assert restored.current_state is not None
@@ -874,7 +866,6 @@ def test_recovery_reports_loss_once_and_preserves_actual_value_changes() -> None
                 )
             }
         ),
-        run_started_at=OccurredAt(100),
         namespace_recovery=recovery,
     )
     assert changed.current_state is not None
@@ -921,7 +912,6 @@ def _render_after_anchor(
         prior_turns=(),
         window_policy=_window(),
         namespace=before,
-        run_started_at=OccurredAt(100),
     )
     assert first.current_state is not None
     prior = AgentGenerationTurn(
@@ -944,7 +934,6 @@ def _render_after_anchor(
         prior_turns=(prior,),
         window_policy=_window(),
         namespace=before,
-        run_started_at=OccurredAt(100),
         namespace_recovery=recovery,
     )
 

@@ -76,7 +76,7 @@ class ProductionPythonRuntimeFactoryBuilder:
     decision_completion_is_streaming: Callable[[CommittedStepExecution], bool]
 
     def __call__(self) -> PythonRuntimeFactory:
-        execution = self.bootstrap.runtime.step_execution
+        execution = self.bootstrap.runtime.execution
 
         async def provision(
             *, environment_root: Path, shared_dir: Path, context_id: ContextId
@@ -101,7 +101,7 @@ class ProductionPythonRuntimeFactoryBuilder:
 
         live = RecordedLiveStepExecutionFactory(
             approval_grants=self.approval_grants,
-            settlement_timeout_seconds=execution.step_settlement_timeout_seconds,
+            settlement_timeout_seconds=execution.settlement_timeout_seconds,
             access=self.access,
             configurations=self.configurations,
             input_provider_factory=self.input_provider_factory,

@@ -88,7 +88,7 @@ function toggleNote(container: ParentNode) {
 function buildEvent(
   overrides: Partial<ChannelChatEventViewModel> = {},
 ): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     id: "request-1",
@@ -661,7 +661,7 @@ describe("InteractionCard", () => {
       root.render(
         <InteractionReplyCard
           duplicateResponseIds={["response-msg-1"]}
-          event={buildEvent({ interactionOwner: { context_id: "job-1", run_id: "run-1" },
+          event={buildEvent({ interactionOwner: { context_id: "job-1", inference_id: "run-1" },
             id: "response-1",
             interactionRequest: null,
             interactionResponse: { intent: "choose_one", selected_value: null, custom_text: typed },
@@ -1678,7 +1678,7 @@ describe("transient exact-request response drafts", () => {
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);
     await show({ ...event, channel: "another-channel" });
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);
-    await show({ ...event, interactionOwner: { context_id: "another-owner", run_id: "run-1" } }, { ...owner, contextId: "another-owner" });
+    await show({ ...event, interactionOwner: { context_id: "another-owner", inference_id: "run-1" } }, { ...owner, contextId: "another-owner" });
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);
     await show(event, { ...owner, api: { ...owner.api } });
     expect(container.querySelector<HTMLInputElement>('input[type="radio"]')?.checked).toBe(false);

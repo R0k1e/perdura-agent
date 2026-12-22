@@ -7,6 +7,8 @@ call is too late to be run and reported at all.
 
 from __future__ import annotations
 
+import math
+
 import anyio
 import pytest
 from hypothesis import given
@@ -17,7 +19,9 @@ from perdura.abi.execution.syscall_budget import (
     RESERVE_SECONDS,
     SyscallBudget,
     SyscallCeiling,
+    operation_limit_seconds,
     outside_the_syscall_ceiling,
+    outside_the_syscall_ceiling_for_a_person,
     syscall_ceiling,
 )
 
@@ -34,6 +38,31 @@ def test_every_class_states_its_own_ceiling_and_step_states_none() -> None:
     assert SyscallCeiling.SETTLE.seconds == 5.0
     assert SyscallCeiling.EXTERNAL.seconds == 20.0
     assert SyscallCeiling.STEP.seconds is None
+
+
+def test_a_call_ends_at_the_first_stated_of_its_three_limits() -> None:
+    settle = SyscallCeiling.SETTLE
+    assert operation_limit_seconds(settle) == 5.0
+    assert operation_limit_seconds(settle, setting=30.0) == 30.0
+    assert operation_limit_seconds(settle, setting=2.0) == 2.0
+    assert operation_limit_seconds(settle, stated=8.0, setting=30.0) == 8.0
+    assert operation_limit_seconds(settle, stated=0.1) == MIN_SECONDS
+    assert operation_limit_seconds(settle, setting=0.1) == MIN_SECONDS
+
+
+def test_the_setting_never_bounds_a_call_that_carries_no_wall_clock() -> None:
+    for ceiling in (SyscallCeiling.LOCAL, SyscallCeiling.STEP):
+        assert operation_limit_seconds(ceiling, setting=2.0) is None
+        assert operation_limit_seconds(ceiling, stated=3.0) == 3.0
+
+
+def test_the_budget_states_the_limit_it_was_given() -> None:
+    idle = LocalDeadline.idle_only()
+    budget = SyscallBudget.at(idle, SyscallCeiling.SETTLE, _NOW, setting=2.0)
+    assert (budget.allowed_seconds, budget.limit_seconds) == (2.0, 2.0)
+    assert budget.stated_ceiling_seconds == 2
+    default = SyscallBudget.at(idle, SyscallCeiling.SETTLE, _NOW)
+    assert (default.allowed_seconds, default.limit_seconds) == (5.0, None)
 
 
 def test_a_class_ceiling_bounds_a_step_that_has_more_time_than_it() -> None:
@@ -152,6 +181,25 @@ async def test_a_runtime_record_restores_only_the_provider_time(
         _CEILING_SECONDS - (record_started_at - entered_at)
     )
     assert resumed_deadline <= entered_at + _AVAILABLE_SECONDS
+
+
+@pytest.mark.anyio
+async def test_a_persons_wait_bounds_nothing_and_is_given_back_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = entered_at = _NOW
+    monkeypatch.setattr(anyio, "current_time", lambda: now)
+    scope = anyio.CancelScope(deadline=entered_at + _CEILING_SECONDS)
+    with syscall_ceiling(scope, _guarded_budget(), entered_at=entered_at):
+        ceiling_deadline = scope.deadline
+        with outside_the_syscall_ceiling_for_a_person():
+            assert scope.deadline == math.inf
+            now += 10 * _AVAILABLE_SECONDS
+            with outside_the_syscall_ceiling():
+                assert scope.deadline == math.inf
+                now += _RECORD_SECONDS
+        waited = now - entered_at
+        assert scope.deadline == ceiling_deadline + waited
 
 
 @pytest.mark.anyio

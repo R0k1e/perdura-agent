@@ -186,7 +186,7 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
 
 // Cost is real and is not a health signal, so it opens on demand rather than
 // occupying the answer to "is anything wrong".
-export function UsagePanel({ scope }: { scope: { contextId: string | null; runId: string | null } }) {
+export function UsagePanel({ scope }: { scope: { contextId: string | null; inferenceId: string | null } }) {
   const query = useUsageQuery(scope);
   return (
     <DisclosurePanel

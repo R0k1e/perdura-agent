@@ -55,19 +55,19 @@ export function CodeRunDetailDialog({ target, codeRunId, onNavigate, onClose, on
   codeRunId: string;
   onNavigate: (target: ContextTarget, page?: ContextPage, focus?: ContextFocus | null) => void;
   onClose: () => void;
-  onSelectCodeRun: (codeRunId: string, runId: string | null) => void;
+  onSelectCodeRun: (codeRunId: string, inferenceId: string | null) => void;
   headerActions?: ReactNode;
 }) {
   const { api } = useConnectionApi(target.connectionId);
   const detail = useCodeRun(api, target, codeRunId);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pane, setPane] = useState<CodeRunDetailPaneKey>("output");
-  const codeRuns = useCodeRuns(api, { ...target, runId: null }, pickerOpen);
+  const codeRuns = useCodeRuns(api, { ...target, inferenceId: null }, pickerOpen);
   const records = useMemo(() => codeRuns.data?.pages.flatMap((page) => page.items) ?? [], [codeRuns.data?.pages]);
   const rows = useMemo(() => codeRunListRows(records), [records]);
 
   const known = detail.data?.code_run ?? records.find((item) => item.code_run_id === codeRunId) ?? null;
-  const inference = useContextRunQuery(api, { ...target, runId: known?.run_id ?? target.runId });
+  const inference = useContextRunQuery(api, { ...target, inferenceId: known?.inference_id ?? target.inferenceId });
   const number = known?.number ?? null;
   const around = useCodeRunNeighbours(api, target, number);
   const previous = number === null ? undefined : around.data?.items.find((item) => item.number === number - 1);
@@ -77,10 +77,10 @@ export function CodeRunDetailDialog({ target, codeRunId, onNavigate, onClose, on
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
-  const select = useCallback((owned: Pick<DashboardCodeRunViewOutput, "code_run_id" | "run_id"> | undefined) => {
+  const select = useCallback((owned: Pick<DashboardCodeRunViewOutput, "code_run_id" | "inference_id"> | undefined) => {
     if (owned === undefined) return;
     setPickerOpen(false);
-    onSelectCodeRun(owned.code_run_id, owned.run_id);
+    onSelectCodeRun(owned.code_run_id, owned.inference_id);
   }, [onSelectCodeRun]);
   const closePicker = useCallback(() => setPickerOpen(false), []);
   const fetchNextCodeRunPage = useCallback(() => { void codeRuns.fetchNextPage(); }, [codeRuns.fetchNextPage]);
@@ -137,7 +137,7 @@ export function CodeRunDetailDialog({ target, codeRunId, onNavigate, onClose, on
       open
       title={title}
     >
-      <ContextCodeRunDetail codeRunId={codeRunId} inferenceName={inference.data === undefined ? null : interactionTitle(inference.data.run.name)} key={codeRunId} onNavigate={onNavigate} onPaneChange={setPane} pane={pane} target={target} />
+      <ContextCodeRunDetail codeRunId={codeRunId} inferenceName={inference.data === undefined ? null : interactionTitle(inference.data.inference.name)} key={codeRunId} onNavigate={onNavigate} onPaneChange={setPane} pane={pane} target={target} />
     </AppDialog>
   );
 }

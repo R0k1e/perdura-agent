@@ -40,8 +40,8 @@ class _Reads:
         self.requested_owners = []
         self.spans = ()
 
-    async def usage(self, *, context_id, run_id):
-        self.requested_owners.append((context_id, run_id))
+    async def usage(self, *, context_id, inference_id):
+        self.requested_owners.append((context_id, inference_id))
         return UsageView(summary=UsageSummaryView())
 
     async def current(self, context_id):
@@ -59,22 +59,24 @@ class _Reads:
     async def system_stats(self):
         raise AssertionError("A Context grant does not expose system statistics")
 
-    async def attention(self, *, context_id, run_id, limit):
+    async def attention(self, *, context_id, inference_id, limit):
         raise AssertionError("This query does not read attention")
 
-    async def traces(self, *, context_id, run_id, limit):
+    async def traces(self, *, context_id, inference_id, limit):
         raise AssertionError("This query does not read traces")
 
     async def trace_detail(self, trace_id):
         return self.spans
 
-    async def run_spans(self, *, context_id, run_id):
+    async def inference_spans(self, *, context_id, inference_id):
         raise AssertionError("This query does not read spans")
 
-    async def diagnostics(self, *, context_id, run_id):
+    async def diagnostics(self, *, context_id, inference_id):
         raise AssertionError("This query does not read diagnostics")
 
-    async def run_diagnostics(self, *, context_id, run_ids):
+    async def inference_diagnostics(
+        self, *, context_id, inference_ids, native_inferences=()
+    ):
         raise AssertionError("This query does not read Run diagnostics")
 
 
@@ -95,7 +97,7 @@ class _SystemPortProvider:
         return _SystemPortResult(
             owner_id=context.instance_key.owner_id,
             context_id=None if context.context_id is None else str(context.context_id),
-            run_id=None if context.run_id is None else str(context.run_id),
+            run_id=None if context.inference_id is None else str(context.inference_id),
         )
 
 

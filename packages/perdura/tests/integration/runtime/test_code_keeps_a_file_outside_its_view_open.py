@@ -62,7 +62,6 @@ def _programs(log: Path) -> dict[str, str]:
 async def test_a_file_outside_the_view_outlives_its_code_but_not_its_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     log = outside / "log.txt"
     with QueuedInferenceServer(["Done."] * 8) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)

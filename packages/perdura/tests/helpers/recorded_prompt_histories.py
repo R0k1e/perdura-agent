@@ -30,7 +30,6 @@ from perdura.primitive.identities import (
     CommandId,
     CommandName,
     LogPosition,
-    OccurredAt,
     RunId,
     SchemaVersion,
     StepId,
@@ -47,7 +46,6 @@ def capture_definition(
     context: AgentContext,
     run: RunRecord,
     namespace: AgentDataPlaneNamespaceObservation,
-    run_started_at: OccurredAt,
 ) -> RetainedDefinitionSegment:
     """Capture the actual rendered front for a synthetic current history."""
     snapshot = render_agent_prompt(
@@ -59,7 +57,6 @@ def capture_definition(
             RetainedTurnWindow.unbounded(), replay_retained_calls=False
         ),
         namespace=namespace,
-        run_started_at=run_started_at,
     )
     return recorded_definition_segment(snapshot)
 

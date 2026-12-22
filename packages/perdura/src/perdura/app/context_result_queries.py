@@ -26,6 +26,7 @@ from perdura.kernel.context.work.results import result_from_completion
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     ResourceId,
@@ -75,7 +76,9 @@ def recorded_result_view(
         context_id=context_id,
         result_id=message_id,
         source_context_id=context_id if payload.run_id is not None else None,
-        source_run_id=payload.run_id,
+        source_inference_id=None
+        if payload.run_id is None
+        else InferenceAddress(str(payload.run_id)),
         title=result.title,
         resources=tuple(resources),
         primary_resource_id=primary_resource_id(tuple(records)),
@@ -98,7 +101,9 @@ def published_result_view(
     return DashboardContextResultView(
         context_id=ref.context_id,
         source_context_id=ref.context_id,
-        source_run_id=version.run_id,
+        source_inference_id=None
+        if version.run_id is None
+        else InferenceAddress(str(version.run_id)),
         result_id=ref.version_id,
         series_id=ref.result_id,
         version=ref.version,

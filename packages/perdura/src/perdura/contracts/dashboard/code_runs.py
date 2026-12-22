@@ -21,9 +21,9 @@ from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
-    RunId,
     SubscriptionId,
     WorkItemId,
 )
@@ -60,7 +60,7 @@ class DashboardCodeRunOrigin(StrEnum):
 class DashboardCodeRunRef(_CodeRunView):
     context_id: ContextId
     # The Inference that submitted it; absent for subscription code.
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     code_run_id: DashboardCodeRunId
 
 
@@ -114,7 +114,7 @@ class DashboardCodeRunView(_CodeRunView):
     code_run_id: DashboardCodeRunId
     # Its number in its Context: what every surface orders and names it by.
     number: int = Field(ge=0)
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     subscription_id: SubscriptionId | None = None
     origin: DashboardCodeRunOrigin
     title: str | None
@@ -135,7 +135,7 @@ class DashboardCodeRunPage(_CodeRunView):
     """A Context's CodeRuns by number, or one Inference's."""
 
     context_id: ContextId
-    run_id: RunId | None = None
+    inference_id: InferenceAddress | None = None
     items: tuple[DashboardCodeRunView, ...]
     total: int = Field(ge=0)
     next_after: int | None

@@ -8,9 +8,9 @@ import { queryIsContextOwned } from "./keys";
 export const FAMILY_READS: Readonly<Record<string, readonly string[]>> = {
   contexts: ["directory", "personal", "personal-delegations", "receipt-period"],
   context_detail: ["detail", "state", "lifecycle", "events", "summary", "receipts"],
-  inferences: ["runs"],
-  inference_detail: ["run"],
-  code_runs: ["receipt-period", "run", "code-runs", "code-run", "namespace", "summary", "receipts", "observability:usage", "observability:traces"],
+  inferences: ["inferences"],
+  inference_detail: ["inference"],
+  code_runs: ["receipt-period", "inference", "code-runs", "code-run", "namespace", "summary", "receipts", "observability:usage", "observability:traces"],
   conversation: ["receipt-period", "conversation", "summary", "receipts", "channels", "channel-messages", "channel-reply-thread", "history", "personal", "personal-delegations", "observability:message-history"],
   attention: ["attention"],
   results: ["receipt-period", "results", "workspace-results", "result", "resource", "receipts"],

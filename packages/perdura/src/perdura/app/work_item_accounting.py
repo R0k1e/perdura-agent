@@ -16,7 +16,7 @@ from perdura.kernel.execution.usage import (
     ModelPriceLookup,
     summarize_spend,
 )
-from perdura.primitive.identities import LogPosition, RunId, WorkItemId
+from perdura.primitive.identities import InferenceAddress, LogPosition, WorkItemId
 
 type WorkScope = tuple[WorkItemId, ...]
 
@@ -81,13 +81,13 @@ def project_work_item_accounting(
         return () if exclusive_only and len(scope) > 1 else scope
 
     buckets: defaultdict[WorkScope, _Totals] = defaultdict(_Totals)
-    scopes_by_run: defaultdict[RunId, set[WorkScope]] = defaultdict(set)
+    scopes_by_run: defaultdict[InferenceAddress, set[WorkScope]] = defaultdict(set)
     through = start
     previous_scope: WorkScope = ()
     for fact in receipt_code_run_facts(state):
         scope = scope_of(fact.work_item_ids)
-        if fact.run_id is not None:
-            scopes_by_run[fact.run_id].add(scope)
+        if fact.inference_id is not None:
+            scopes_by_run[fact.inference_id].add(scope)
         own_start = min(end, max(through, float(fact.started_at)))
         own_end = max(own_start, min(end, float(fact.terminal_at or end)))
         gap = own_start - through
@@ -110,7 +110,7 @@ def project_work_item_accounting(
     for entry in state.run_names:
         if entry.record.usage is None:
             continue
-        scopes = scopes_by_run[entry.run_id]
+        scopes = scopes_by_run[InferenceAddress(str(entry.run_id))]
         scope = next(iter(scopes)) if len(scopes) == 1 else ()
         bucket = buckets[bucket_scope(scope)]
         bucket.inputs.add(entry.record.model_id, (entry.record.usage,))

@@ -28,7 +28,7 @@ export function MessageProvenanceFooter({
   copyText: string | null;
   event: ChannelChatEventViewModel;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, runId: string) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   // The whole event, not its id: whoever binds it needs the sender and body to
@@ -68,7 +68,7 @@ export function MessageProvenanceFooter({
         delivery.phase === "pending" ? (
           <Inline as="span" align="center" justify="center"
             className="chat-bubble-delivery is-pending"
-            key={JSON.stringify([delivery.contextId, delivery.runId])}
+            key={JSON.stringify([delivery.contextId, delivery.inferenceId])}
             {...tooltip(t("chat.channelThread.deliveryPending"), "top")}
           >
             <HourglassMedium size={13} weight="bold" />
@@ -77,8 +77,8 @@ export function MessageProvenanceFooter({
           <Button
             className="chat-bubble-nav"
             disabled={onOpenReceivingInference === undefined}
-            key={JSON.stringify([delivery.contextId, delivery.runId])}
-            onClick={() => onOpenReceivingInference?.(delivery.contextId, delivery.runId)}
+            key={JSON.stringify([delivery.contextId, delivery.inferenceId])}
+            onClick={() => onOpenReceivingInference?.(delivery.contextId, delivery.inferenceId)}
             variant="row"
             {...tooltip(t("chat.channelThread.openReceivingInference"), "top")}
           >

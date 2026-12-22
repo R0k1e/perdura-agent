@@ -17,9 +17,9 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
-    RunId,
     SubscriptionId,
     WorkItemId,
 )
@@ -32,7 +32,7 @@ class CodeRunFact:
     context_id: ContextId
     code_run_id: DashboardCodeRunId
     number: int
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     origin: DashboardCodeRunOrigin
     title: str | None
     status: DashboardCodeRunStatus
@@ -55,7 +55,7 @@ class CodeRunFact:
     def ref(self) -> DashboardCodeRunRef:
         return DashboardCodeRunRef(
             context_id=self.context_id,
-            run_id=self.run_id,
+            inference_id=self.inference_id,
             code_run_id=self.code_run_id,
         )
 

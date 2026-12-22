@@ -57,6 +57,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_CODE_RUN_RECORD = "context.code_run_record"
     CONTEXT_INFERENCE_NOTE = "context.inference_note"
     CONTEXT_INFERENCE_TURN = "context.inference_turn"
+    CONTEXT_INFERENCE_ADMISSION = "context.inference_admission"
     CONTEXT_NAMESPACE_VIEW = "context.namespace_view"
     CONTEXT_RECLAIM_ARCHIVE = "context.reclaim_archive"
     CONTEXT_DELEGATION = "context.delegation"
@@ -65,10 +66,12 @@ class ActorStatePartition(StrEnum):
     CONTEXT_SECTION_ENTRY = "context.section_entry"
     CONTEXT_WORK_ITEM = "context.work_item"
     CONTEXT_SCHEDULE = "context.schedule"
+    CONTEXT_GROUNDED_WRITE_VERSION = "context.grounded_write_version"
     CONTEXT_OPERATION = "context.operation"
     CONTEXT_CURRENT_OPERATION = "context.current_operation"
     CONTEXT_HISTORY_BLOB = "context.history_blob"
     CONTEXT_EVENT_SUBSCRIPTION = "context.event_subscription"
+    CONTEXT_PENDING_EVENT_FIRING = "context.pending_event_firing"
     CONTEXT_STEP_PROMPT = "context.step_prompt"
     CONTEXT_PROMPT_DEFINITION = "context.prompt_definition"
     CONTEXT_REFERENCE = "context.reference"
@@ -124,6 +127,7 @@ def accepts_partition_catalog(
         ActorStatePartition.CONTEXT_CODE_RUN_RECORD,
         ActorStatePartition.CONTEXT_INFERENCE_NOTE,
         ActorStatePartition.CONTEXT_INFERENCE_TURN,
+        ActorStatePartition.CONTEXT_INFERENCE_ADMISSION,
         ActorStatePartition.CONTEXT_NAMESPACE_VIEW,
         ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE,
         ActorStatePartition.CONTEXT_DELEGATION,

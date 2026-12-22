@@ -32,7 +32,7 @@ from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    run_gateway_session_admission,
 )
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
@@ -180,7 +180,7 @@ async def test_activation_uses_recorded_external_operation_before_internal_attac
         executor,
         services=replace(
             executor.services,
-            im_admission=RunGatewaySessionAdmission(
+            im_admission=run_gateway_session_admission(
                 RunActivation(
                     file_policy=CurrentFilePolicy(
                         instance_id=boundary.family.instance_id,

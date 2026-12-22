@@ -207,7 +207,12 @@ WorkItems, subscriptions, communication, results and resources in the closed
 records; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
 that execution. Admission, lifecycle history, and the execution partition refer
-to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The
+to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The native Inference's keyed record stores its immutable admission and
+its lifecycle projection. The admission Message carries the configuration
+reference, and a transaction records the body in the same content-addressed
+configuration store. An input claim names the Inference's own identity;
+CodeRuns keep their separate claims and terminals. No new native execution
+emits a Run admission or Run terminal Message. The
 owning Context stores each configuration once under that digest in the keyed
 `context.run_configuration` partition: the revisions of its lineage, its short
 fields, and the content digest of each longer field. Each such field is kept
@@ -305,7 +310,7 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 4 is the current one, reached by three
+format and the upgrade baseline. Revision 7 is the current one, reached by six
 adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
 to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
@@ -334,7 +339,38 @@ which the Context tells its Agent once. An Inbox
 frame takes the current shape of its Message; a frame about a removed wait goes
 with its deliveries, and the settlement of an event `spawn` command is no longer
 a conversation input. The step reads each payload unpacked and writes it back
-packed, and the log is again untouched. Earlier development revisions were
+packed, and the log is again untouched. The fourth
+(`grounded_write_upgrade`, revision 5) derives each Context's known canonical
+file path and byte digest versions from successful Operation records, with the
+measured size needed for the write capture bound. It materializes the version
+projection as part of store admission and reseals the current-state root without
+rewriting the log. The fifth (`pending_event_firings_upgrade`, revision 6)
+materializes outstanding eligible callback occurrences from committed fire
+facts, excluding those already admitted as CodeRuns under either retained ID
+form. Held occurrences remain available for resume. The migration writes the
+keyed current-state projection and reseals the root on the unpublished copy;
+the fire facts keep their original bytes. Dispatch reads the current projection.
+The sixth (`work_terminal_upgrade`, revision 7) indexes every retained
+WorkItem terminal fact by its actual owner-local log position and terminal
+Message identity. It also records the actual request position of retained
+native WorkItem waits. New Context commits write the terminal projection in
+the same transaction as the fact, with immutable result publication references
+and the exact returned value or cancellation. The owner checks the required
+table and index at admission, and checks each returned record's identity and
+payload digest. A reader selects the first terminal after its owner-local
+cursor through the Context snapshot's position or reads one known terminal ID.
+Opening the Context does not assemble the historical terminals, and native
+waits and delegation settlement do not page the raw log to locate them.
+The migration preserves the source Message bytes and materializes the index
+on the unpublished copy.
+The seventh (`inference_admission_upgrade`, revision 8)
+materializes keyed authority for historical native requests whose original
+Run admission and first non-naming provider request prove their identity,
+configuration reference and explicit request flags. The current lifecycle is
+materialized only from the matching stored execution and its actual terminal
+Message. The original log is unchanged. Incomplete source histories retain
+their original read contract.
+Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
 rewriting its source bytes. A fresh
