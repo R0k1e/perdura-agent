@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-retained-store-settings-origin"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member lets retained stores open after the settings added by the admitted members."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "8e196fb85434c45f1e12f788db9d1f18e6dc11a3" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Stores written by earlier releases open on the test branch with every resolved setting carrying exactly one origin."
+acceptance = ["test_object_permission_store_baseline.py passes without changing its retained fixtures."]
+
+[change.contract.autonomy]
+allowed = ["Change how stored configurations are read or upgraded, and their tests"]
+requires_confirmation = ["Changing a retained fixture"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Find the setting without an origin in old stores and give it the origin the plan names on read or upgrade."
