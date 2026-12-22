@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     owned_context_permissions,
@@ -30,7 +30,9 @@ else:
     report = {"refused": False, "exit_code": answer["exit_code"]}
 """,
         ),
-        execute_python_turn("Return the observed command outcome.", "return report"),
+        execute_python_turn(
+            "Return the observed command outcome.", return_expression("report")
+        ),
     )
     async with scripted_agent_host(
         store_root=tmp_path / "instance",

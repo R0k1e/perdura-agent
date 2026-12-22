@@ -16,6 +16,9 @@ from pathlib import Path
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.infra.persistence.message_log.partition_rewrite import (
+    reseal_partition_root,
+)
 from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
@@ -115,6 +118,18 @@ def _first_record(
     }
 
 
+def remove_grounded_write_projection(connection: sqlite3.Connection) -> None:
+    """Stores through revision four did not yet contain this derived partition."""
+    partition = ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION.value
+    connection.execute(
+        "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
+    )
+    connection.execute(
+        "DELETE FROM actor_state_partition WHERE partition = ?", (partition,)
+    )
+    reseal_partition_root(connection)
+
+
 def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject]) -> int:
     """Give one Context store its first Message versions; return the rows changed.
 
@@ -155,8 +170,9 @@ def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject])
                         key,
                     ),
                 )
+        remove_grounded_write_projection(connection)
         connection.execute("PRAGMA user_version = 3")
     return changed
 
 
-__all__ = ["write_as_first_version"]
+__all__ = ["remove_grounded_write_projection", "write_as_first_version"]

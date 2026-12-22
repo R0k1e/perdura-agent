@@ -72,3 +72,52 @@ async def test_a_text_only_inference_reads_idle_after_it_finishes(
             progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
             assert progress.status_code == 200, progress.text
             assert [run["phase"] for run in progress.json()["runs"]] == ["succeeded"]
+
+
+async def test_a_finished_inference_awaiting_nothing_reads_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    answer = "Ready for the next message."
+    async with scripted_inference(root, monkeypatch, (answer,)) as inference:
+        async with open_lane_host(root) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Answer and wait",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+                ),
+                idempotency_key=IdempotencyKey("a-finished-inference-awaiting-nothing"),
+            )
+            assert isinstance(created, Success), created
+            context_id = str(created.unwrap().context_id)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: any(
+                    note.text == answer for note in state.code_runs.notes
+                ),
+                what="the inference to finish without submitting work",
+            )
+            progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
+            directory = await host.http.get("/ui-api/v1/workspaces")
+            assert progress.status_code == 200, progress.text
+            assert directory.status_code == 200, directory.text
+            (listed,) = (
+                item
+                for item in directory.json()["items"]
+                if item["context_id"] == context_id
+            )
+            detailed = progress.json()
+            # A completed native inference reads idle on both surfaces. A
+            # legacy parked Run needs the special waits_only_for_reply flag.
+            assert [run["phase"] for run in detailed["runs"]] == ["succeeded"]
+            assert listed["latest_run"]["phase"] == "succeeded"
+            assert detailed["continuation_conditions"] == []
+            assert detailed["pending_requests"] == []
+            assert detailed["work_items"] == []
+            assert detailed["attention_run_id"] is None
+            assert detailed["code_execution"] is None
+            assert listed["pending_request_count"] == 0
+            assert listed["failed_run_count"] == 0
+            assert listed["code_execution"] is None
+            assert inference.request_count == 1

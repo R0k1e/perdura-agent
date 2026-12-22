@@ -32,11 +32,11 @@ from perdura.infra.runtime.execution.recorded_runtime_factory import (
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     SandboxSyscallExecutor,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxStepProcess
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     NativeExecutionContextBuilder,
 )
+from perdura.infra.runtime.sandbox.process_contract import SandboxStepProcess
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
