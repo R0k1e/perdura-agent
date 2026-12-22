@@ -148,7 +148,9 @@ class _Origin:
         self.allow_idle_wait = threading.Event()
         self.hold_failed_startup_gap = False
         self.failed_startup_thread: threading.Thread | None = None
+        self.startup_join_started = threading.Event()
         self.startup_join_entered = asyncio.Event()
+        self.failed_startup_gap_entered = asyncio.Event()
         self.failed_reconnect_entered = asyncio.Event()
 
     async def connect(self, url: str, **options: object) -> _Socket:
@@ -190,6 +192,10 @@ async def origin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Origin]:
 
             def start(self) -> None:
                 loop = module.loop
+                if origin.hold_failed_startup_gap:
+                    # Publish the exact SDK thread before the handshake can
+                    # report failure and the Host can enter its join.
+                    origin.failed_startup_thread = threading.current_thread()
                 run = loop.run_until_complete
                 first = True
 
@@ -201,7 +207,20 @@ async def origin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Origin]:
                         result = run(awaitable)
                     except OSError:
                         if initial and origin.hold_failed_startup_gap:
-                            origin.failed_startup_thread = threading.current_thread()
+                            # The failure hook can wake Host cleanup before
+                            # run_until_complete returns. Hold the SDK here
+                            # until that cleanup has entered its actual join,
+                            # then acknowledge the gap from the running loop.
+                            if not origin.startup_join_started.wait(
+                                timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+                            ):
+                                raise TimeoutError(
+                                    "startup join was not entered"
+                                ) from None
+                            loop.call_soon(
+                                origin.host_loop.call_soon_threadsafe,
+                                origin.failed_startup_gap_entered.set,
+                            )
                             loop.run_forever()
                         raise
                     if initial and origin.defer_idle_wait:
@@ -235,6 +254,7 @@ async def origin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Origin]:
         thread: threading.Thread, timeout: float | None = None
     ) -> None:
         if thread is origin.failed_startup_thread:
+            origin.startup_join_started.set()
             origin.host_loop.call_soon_threadsafe(origin.startup_join_entered.set)
         join(thread, timeout)
 
@@ -255,6 +275,7 @@ async def origin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Origin]:
             loop.call_soon_threadsafe(cancel_tasks)
     origin.lookup_release.set()
     origin.allow_idle_wait.set()
+    origin.startup_join_started.set()
     await asyncio.gather(
         *(
             connection.dispatch
@@ -386,13 +407,13 @@ async def test_failed_startup_cannot_restart_after_stop_was_delivered(
     reconnecting = asyncio.create_task(origin.failed_reconnect_entered.wait())
     gap_released = False
     try:
-        await asyncio.wait_for(
-            origin.startup_join_entered.wait(),
-            timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
-        )
+        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await origin.startup_join_entered.wait()
+            await origin.failed_startup_gap_entered.wait()
         loop = origin.connections[0].module.loop
-        # stop's callback precedes this callback in the SDK loop's queue.
-        # The next SDK task is created only after both have been consumed.
+        # Host stop was queued before entering the join. The SDK loop
+        # acknowledged the gap after that callback, so releasing the gap
+        # makes the SDK create its next task only after stop was delivered.
         loop.call_soon_threadsafe(loop.stop)
         gap_released = True
         completed, _ = await asyncio.wait(
@@ -404,10 +425,12 @@ async def test_failed_startup_cannot_restart_after_stop_was_delivered(
         ):
             await connecting
         assert loop.is_closed()
+        assert not origin.failed_reconnect_entered.is_set()
     finally:
         if not connecting.done():
             loop = origin.connections[0].module.loop
             if not gap_released:
+                origin.startup_join_started.set()
                 loop.call_soon_threadsafe(loop.stop)
             await asyncio.wait(
                 (connecting, reconnecting),

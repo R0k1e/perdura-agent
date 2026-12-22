@@ -26,17 +26,17 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.app.step_code_runs import step_error
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxContinueOutcome,
-    SandboxFailedOutcome,
-    SandboxFinishOutcome,
-    SandboxWaitOutcome,
-)
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.infra.runtime.sandbox.blob_store import (
     BlobPurpose,
     SharedBlobStore,
     write_python_value_shm,
+)
+from perdura.infra.runtime.sandbox.process_contract import (
+    SandboxContinueOutcome,
+    SandboxFailedOutcome,
+    SandboxFinishOutcome,
+    SandboxWaitOutcome,
 )
 from perdura.infra.runtime.sandbox.process_ipc import (
     deserialize_result,

@@ -48,6 +48,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_context_completion,
 )
+from helpers.execution_path import NoNativeEquivalent, native_execution
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_steps,
@@ -55,6 +56,7 @@ from helpers.http_app import (
     test_operator_http,
 )
 from helpers.queued_inference import (
+    NATIVE_REPORT_FILE_NAME,
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     ScriptedTurn,
@@ -331,19 +333,32 @@ async def read_written_json_object(
     """Read the JSON object a Step wrote with `written_report_return`.
 
     The Context's last Step by default, named by its number in the conversation.
-    The file is read through the public files API of a Host on the store.
+    The file is read through the public files API of a Host on the store. On the
+    native path the latest report replaces the one before, and a report is
+    not addressed by number.
     """
-    if step_index is None:
-        steps = await read_test_context_steps(store_root, context_id)
-        index = int(steps[-1].step_seq)
+    index: int | None
+    if native_execution():
+        if step_index is not None:
+            raise NoNativeEquivalent(
+                f"The report of Step {step_index}",
+                instead="only the latest report is kept; read it without a number",
+            )
+        index = None
+        name = NATIVE_REPORT_FILE_NAME
     else:
-        index = step_index
-    name = step_report_file_name(index)
+        if step_index is None:
+            steps = await read_test_context_steps(store_root, context_id)
+            index = int(steps[-1].step_seq)
+        else:
+            index = step_index
+        name = step_report_file_name(index)
     try:
         content = await read_test_contextdir_file(store_root, context_id, name)
     except httpx.HTTPStatusError as error:
         raise AssertionError(
-            f"{context}: Step {index} wrote no report file {name!r}; "
+            f"{context}: {'the latest CodeRun' if index is None else f'Step {index}'} "
+            f"wrote no report file {name!r}; "
             f"status={error.response.status_code} response={error.response.text}"
         ) from error
     try:

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.context import StepKernelCtx, originating_run
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.held_grant import HeldObservation, grant_held_resource
 from perdura.abi.execution.operation_identity import OperationId
@@ -152,7 +152,7 @@ class _Round:
     operation: str
     kind: SetupRoundKind
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operations: RunOwnedOperationPort
     bound: asyncio.Task[None] | None = None
     after_operation_id: OperationId | None = None
@@ -189,7 +189,7 @@ class _Session:
 
     session_id: str
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operations: IMOperationPort
     lifecycle_operation_id: OperationId
     lifecycle_operations: RunOwnedOperationPort
@@ -275,8 +275,48 @@ class IMSetupDriver:
 
     async def shutdown(self) -> None:
         for session_id in tuple(self._sessions):
-            await self._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+            await self._release_session(session_id)
         await self._completions.shutdown()
+
+    async def _release_session(self, session_id: str) -> None:
+        """Let go of one session as its Host or Context stops.
+
+        A setup code started stays open while its Context does: its records
+        wait for the next start of the Context, which ends them. Every other
+        session is cancelled.
+        """
+
+        session = self._sessions.get(session_id)
+        if session is None:
+            return
+        try:
+            outlives = await session.lifecycle_operations.im_setup_outlives_release()
+        except Exception as error:
+            # The Context is already going; its stop settles what is left.
+            logger.warning(
+                "IM setup release could not read its Context; session_id={} "
+                "exception_type={}",
+                session_id,
+                type(error).__name__,
+            )
+            outlives = False
+        if not outlives:
+            await self._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+            return
+        watcher = session.watcher
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+            await asyncio.wait({watcher})
+        try:
+            await session.operations.cancel_setup_session_and_wait(session_id)
+        except Exception as error:
+            logger.warning(
+                "Failed to stop IM setup provider worker; session_id={} "
+                "exception_type={}",
+                session_id,
+                type(error).__name__,
+            )
+        self._forget(session)
 
     # ── Kernel operations ────────────────────────────────────────────────────
 
@@ -603,7 +643,7 @@ class IMSetupDriver:
                 operation=IMOperation.SETUP_SETTLE.value,
                 kind=SetupRoundKind.SETTLEMENT,
                 context_id=ctx.context_id,
-                run_id=originating_run(ctx),
+                run_id=ctx.run_id,
                 operations=run_operations,
             ),
             status,
@@ -695,7 +735,7 @@ class IMSetupDriver:
             name=status.name,
         )
         context_id = ctx.context_id
-        run_id = originating_run(ctx)
+        run_id = ctx.run_id
         operation_id = OperationId(
             f"handle:im-setup:{context_id}:{secrets.token_hex(_OPERATION_ID_BYTES)}"
         )
@@ -857,7 +897,7 @@ class IMSetupDriver:
             operation=IMOperation.SETUP_SETTLE.value,
             kind=SetupRoundKind.SETTLEMENT,
             context_id=ctx.context_id,
-            run_id=originating_run(ctx),
+            run_id=ctx.run_id,
             operations=run_operations,
             after_operation_id=after_operation_id,
         )
@@ -1190,7 +1230,7 @@ def _session_closer(
     session_id: str,
 ) -> Callable[[], Awaitable[None]]:
     async def close() -> None:
-        await driver._stop_session(session_id, outcome=OperationOutcome.CANCELLED)
+        await driver._release_session(session_id)
 
     return close
 

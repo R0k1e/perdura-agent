@@ -156,6 +156,35 @@ class ProfileResolver:
             media_inputs_root=media_inputs_root,
         )
 
+    def compile_for_owner(
+        self,
+        *,
+        policy: CurrentFilePolicy,
+        configuration: ResolvedContext,
+        projection: ContextFilesystemProjection,
+        runtime_root: Path,
+        environment_root: Path,
+        media_inputs_root: Path,
+        constructor_private_tmp: bool,
+        runtime_ipc_root: Path | None,
+        isolation_released: bool,
+        publication_only: bool,
+        constructs_process_home: bool,
+    ) -> CompiledRunSandboxProfile:
+        return self._resolver().compile_for_owner(
+            policy=policy,
+            configuration=configuration,
+            projection=projection,
+            runtime_root=runtime_root,
+            environment_root=environment_root,
+            media_inputs_root=media_inputs_root,
+            constructor_private_tmp=constructor_private_tmp,
+            runtime_ipc_root=runtime_ipc_root,
+            isolation_released=isolation_released,
+            publication_only=publication_only,
+            constructs_process_home=constructs_process_home,
+        )
+
 
 class SurfaceResolver:
     def __call__(
