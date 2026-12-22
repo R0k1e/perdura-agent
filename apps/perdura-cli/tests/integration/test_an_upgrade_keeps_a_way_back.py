@@ -69,6 +69,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("cli.public")
 
 _OBSERVATION_WINDOW_CEILING = 40
+# The revision the grounded write upgrade starts from.
+_BEFORE_GROUNDED_WRITES = 4
 _GIT_IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
 
 _INSTALLER = """#!/usr/bin/env bash
@@ -486,11 +488,15 @@ def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
 
 
 def _previous_format(store: Path) -> None:
-    """A store the update upgrades: the last step rewrites what it reads."""
+    """A store the update upgrades: its steps rewrite what they read.
+
+    It is marked before grounded write versions, whose step rebuilds the
+    projection removed here.
+    """
 
     with closing(sqlite3.connect(store)) as connection, connection:
         remove_grounded_write_projection(connection)
-        connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
+        connection.execute(f"PRAGMA user_version = {_BEFORE_GROUNDED_WRITES}")
 
 
 # The last upgrade step of the new build fails on every Context store.
