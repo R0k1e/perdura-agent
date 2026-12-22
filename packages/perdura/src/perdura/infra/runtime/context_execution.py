@@ -2894,7 +2894,8 @@ class ContextExecutionSupervisor:
         and is replaced after the restart policy's doubling delay;
         reconciliation is idempotent from committed state, so the new loop
         recovers what the old one left. A failure before the first start, a
-        stop requested meanwhile, or failures past the bound leave the
+        stop requested meanwhile, a replacement that cannot be built, or
+        failures past the bound leave the
         Context's execution isolated as unavailable, which the last diagnostic
         states. Other Contexts are never affected.
         """
@@ -2931,7 +2932,19 @@ class ContextExecutionSupervisor:
                 await anyio.sleep(delay)
                 if loop._stopping or self._loops.get(context_id) is not loop:
                     break
-                loop = self._new_loop(context_id)
+                try:
+                    replacement = self._new_loop(context_id)
+                except Exception as error:
+                    # The Context cannot be opened again, as when its owner
+                    # failed: its execution stays unavailable with that cause.
+                    logger.exception(
+                        "Context execution could not restart: context_id={}",
+                        context_id,
+                    )
+                    self._publish_execution_failure(context_id, error, delay=None)
+                    self._faults[context_id] = error
+                    break
+                loop = replacement
         finally:
             if self._loops.get(context_id) is loop:
                 self._loops.pop(context_id)
