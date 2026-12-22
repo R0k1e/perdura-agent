@@ -22,10 +22,12 @@ from dataclasses import dataclass, replace
 
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, InferenceAdmission
+from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.run.models import RunNameRecord, RunRecord
+from perdura.primitive.identities import MessageId
 
 # An absolute path of at least two segments; a Message another Context sent
 # often cites the file it wrote by its place on the Host.
@@ -48,9 +50,17 @@ class RunDisplay:
 def _own_text(state: ContextState, run: RunRecord) -> str | None:
     """The Message a Run answers, or the action text that woke it."""
 
-    origin = run.invocation.communication_origin
+    return _input_text(
+        state, run.invocation.wake_message_id, run.invocation.communication_origin
+    )
+
+
+def _input_text(
+    state: ContextState,
+    wake_id: MessageId | None,
+    origin: RunCommunicationOrigin | None,
+) -> str | None:
     if origin is None:
-        wake_id = run.invocation.wake_message_id
         if wake_id is None or not state.inbox.has_frame(wake_id):
             return None
         payload = state.inbox.frame(wake_id).payload
@@ -69,10 +79,11 @@ def _own_text(state: ContextState, run: RunRecord) -> str | None:
     )
 
 
-def _answered_code_run_title(state: ContextState, run: RunRecord) -> str | None:
+def _answered_code_run_title(
+    state: ContextState, wake_id: MessageId | None
+) -> str | None:
     """The title of the CodeRun whose end opened this Inference."""
 
-    wake_id = run.invocation.wake_message_id
     if wake_id is None or not state.inbox.has_frame(wake_id):
         return None
     payload = state.inbox.frame(wake_id).payload
@@ -89,7 +100,7 @@ def _named_by_its_code_run(
 ) -> RunDisplay:
     if display.recorded is not None:
         return display
-    title = _answered_code_run_title(state, run)
+    title = _answered_code_run_title(state, run.invocation.wake_message_id)
     return display if title is None else replace(display, name=title)
 
 
@@ -195,6 +206,44 @@ def run_displays(state: ContextState) -> Iterator[tuple[RunRecord, RunDisplay]]:
         yield run, _named_by_its_code_run(state, run, display)
 
 
+def inference_displays(
+    state: ContextState,
+) -> Iterator[tuple[InferenceAdmission, RunDisplay]]:
+    earlier: RunDisplay | None = None
+    for admission in state.code_runs.admissions:
+        if admission.lifecycle is None:
+            continue
+        origin = admission.communication_origin
+        own = _input_text(
+            state, state.inbox_id(admission.origin.input_message_id), origin
+        )
+        recorded = (
+            None
+            if admission.origin.run_id is None
+            else state.recorded_name(admission.origin.run_id)
+        )
+        follows = (
+            own is None and origin is None and state.record.layer is AgentRole.PERSONAL
+        )
+        excerpt = earlier.excerpt if follows and earlier is not None else own
+        if excerpt is None and not follows and origin is None:
+            excerpt = state.record.instructions or None
+        display = _display(
+            state.record.instructions,
+            recorded,
+            excerpt,
+            earlier.name if follows and earlier is not None else None,
+        )
+        if own is not None:
+            earlier = display
+        title = _answered_code_run_title(
+            state, state.inbox_id(admission.origin.input_message_id)
+        )
+        if recorded is None and title is not None:
+            display = replace(display, name=title)
+        yield admission, display
+
+
 def run_trigger_excerpt(state: ContextState, run: RunRecord) -> str | None:
     """An excerpt of the request a Run serves, if it has one."""
 
@@ -211,6 +260,7 @@ def run_display_name(state: ContextState, run: RunRecord) -> str:
 
 __all__ = [
     "RunDisplay",
+    "inference_displays",
     "run_display",
     "run_display_name",
     "run_displays",

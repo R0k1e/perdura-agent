@@ -1,5 +1,7 @@
 """Serialized Context scheduling controls."""
 
+from __future__ import annotations
+
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
@@ -10,12 +12,30 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_TERMINATED,
+    TERMINATE_INFERENCE,
+    InferenceTerminated,
+)
+from perdura.kernel.context.inference_reading import (
+    controlled_inference,
+    historical_runs,
+)
+from perdura.kernel.context.run_attention import (
+    inference_needing_attention,
+    latest_inference,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
+)
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_message_id,
 )
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import run_finally_failed
@@ -25,10 +45,11 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTROL_CONTEXT = CommandName("context.control")
 CONTEXT_CONTROLLED = parse_message_name("context.controlled")
@@ -49,7 +70,18 @@ class ContextControlled(BaseModel):
     context_id: ContextId
     expected_revision: int = Field(ge=0)
     action: ContextControlAction
-    execution_id: RunId | None
+    execution_id: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _one_execution(self) -> ContextControlled:
+        if self.execution_id is not None and self.inference_id is not None:
+            raise ValueError("Context control names one execution identity")
+        return self
 
 
 def _state(state: BaseModel) -> ContextState:
@@ -84,14 +116,62 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     current = next(
         (
             run
-            for run in context.runs
+            for run in historical_runs(context)
             if run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
         ),
         None,
     )
+    active = context.code_runs.active_inference()
     if request.action is ContextControlAction.RETRY:
+        if active is not None:
+            raise ContextCommandRefused("The Context is already working")
+        failed = inference_needing_attention(context)
+        if failed is not None and not context.record.paused and current is None:
+            return (
+                _controlled(request, context, inference_id=failed.origin.operation_id),
+            )
         return (_controlled(request, context, _retried_execution(context, current)),)
+    if active is not None:
+        controlled = _controlled(
+            request, context, inference_id=active.origin.operation_id
+        )
+        if request.action in {ContextControlAction.PAUSE, ContextControlAction.CANCEL}:
+            phase = (
+                InferencePhase.PAUSED
+                if request.action is ContextControlAction.PAUSE
+                else InferencePhase.CANCELLED
+            )
+            # A later control must not supersede this terminal decision before
+            # the execution supervisor sees it.
+            command_id = derive_downstream_command_id(
+                request.message_id, TERMINATE_INFERENCE
+            )
+            return (
+                controlled,
+                Message(
+                    meta=MessageMeta(
+                        id=derive_message_id(command_id, 0),
+                        name=INFERENCE_TERMINATED,
+                        source=request.source,
+                        at=request.occurred_at,
+                    ),
+                    data=InferenceTerminated(
+                        context_id=context.record.context_id,
+                        inference_id=active.origin.operation_id,
+                        phase=phase,
+                    ),
+                ),
+            )
+        return (controlled,)
     if request.action is ContextControlAction.RESUME and current is None:
+        admission = controlled_inference(context)
+        if admission is not None and admission.lifecycle is not None:
+            inference_id = (
+                admission.origin.operation_id
+                if admission.lifecycle.phase is InferencePhase.PAUSED
+                else None
+            )
+            return (_controlled(request, context, inference_id=inference_id),)
         previous_id = context.record.control_execution_id
         if previous_id is not None:
             previous = context.run(previous_id)
@@ -115,7 +195,15 @@ def _retried_execution(context: ContextState, current: RunRecord | None) -> RunI
         raise ContextCommandRefused("A paused Context resumes instead")
     if current is not None:
         raise ContextCommandRefused("The Context is already working")
-    latest = context.runs[-1] if context.runs else None
+    runs = historical_runs(context)
+    latest = runs[-1] if runs else None
+    native = latest_inference(context)
+    if native is not None and (
+        latest is None
+        or latest.admitted_at is None
+        or native.admitted_at > latest.admitted_at
+    ):
+        raise ContextCommandRefused("Only a Context whose latest work failed retries")
     if latest is None or not run_finally_failed(latest):
         raise ContextCommandRefused("Only a Context whose latest work failed retries")
     if latest.failure_claim_origin is RunFailureClaimOrigin.AGENT_CLAIMED:
@@ -126,7 +214,11 @@ def _retried_execution(context: ContextState, current: RunRecord | None) -> RunI
 
 
 def _controlled(
-    request: ControlContext, context: ContextState, execution_id: RunId | None
+    request: ControlContext,
+    context: ContextState,
+    execution_id: RunId | None = None,
+    *,
+    inference_id: OperationId | None = None,
 ) -> Message:
     return Message(
         meta=MessageMeta(
@@ -140,6 +232,7 @@ def _controlled(
             expected_revision=context.record.control_revision,
             action=request.action,
             execution_id=execution_id,
+            inference_id=inference_id,
         ),
     )
 
@@ -160,9 +253,13 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                 update={
                     "control_action": fact.action,
                     "control_execution_id": fact.execution_id,
+                    "control_inference_id": fact.inference_id,
                     "control_message_id": message.meta.id,
                     "control_occurred_at": message.meta.at,
                     "control_revision": context.record.control_revision + 1,
+                    "last_cancel_revision": context.record.control_revision + 1
+                    if fact.action is ContextControlAction.CANCEL
+                    else context.record.last_cancel_revision,
                     "paused": True
                     if fact.action is ContextControlAction.PAUSE
                     else False
@@ -183,7 +280,7 @@ def context_control_commands() -> tuple[CommandDefinition, ...]:
             fingerprint_projector=default_fingerprint_projector(ControlContext),
             authorizer=_authorize,
             decision=_decide,
-            emitted_message_names=(CONTEXT_CONTROLLED,),
+            emitted_message_names=(CONTEXT_CONTROLLED, INFERENCE_TERMINATED),
         ),
     )
 

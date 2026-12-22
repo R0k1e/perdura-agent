@@ -67,7 +67,7 @@ function message(messageId: string, createdAt: number): ChannelMessageViewOutput
     },
     data: { kind: "text", text: "ready" },
     attachments: [],
-    run_inbox_deliveries: [],
+    inference_inbox_deliveries: [],
     created_at: createdAt,
   };
 }

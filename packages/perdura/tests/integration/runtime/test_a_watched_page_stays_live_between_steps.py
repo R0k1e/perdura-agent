@@ -1,10 +1,10 @@
-"""A page the browser holds keeps talking to its origin while the Agent is parked.
+"""A page the browser holds keeps talking to its origin while the Agent is idle.
 
 A real Host runs a scripted Agent that opens a page whose script polls its origin
-and then suspends. The page is the session's, so it keeps polling at its own
-rate between Steps under the Context's current network permission, and what it
-fetched while the Agent was away is on the page at the next Step. A permission
-revoked while the Agent is parked stops the page's traffic.
+and then ends its inference. The page is the session's, so it keeps polling at
+its own rate between requests under the Context's current network permission,
+and what it fetched while the Agent was away is on the page at the next
+CodeRun. A permission revoked while the Agent is idle stops the page's traffic.
 """
 
 from __future__ import annotations
@@ -14,19 +14,21 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.conversation_runs import post_directed_message
+from helpers.conversation_runs import answered, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.polling_origin import PollingOrigin
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -52,24 +54,18 @@ _CHANGED = "arrived while the Agent was parked"
     reason="Builds one fixed provider program that drives a headless browser against one local fixture origin; no dependency or launch environment is changed.",
 )
 def _open_and_park(port: int):
-    return execute_python_turn(
+    return code_tool_turn(
         "Opening the watched page, then waiting.",
         f"""session = await browser.create()
 page = await session.new_page()
-await page.goto("http://0.0.0.0:{port}/")
-await events.subscribe(source=events.source.timer.after(3600.0))
-await suspend()""",
+await page.goto("http://0.0.0.0:{port}/")""",
     )
 
 
-_READ_THE_PAGE = execute_python_turn(
+_READ_THE_PAGE = code_tool_turn(
     "Reading what the page shows now.",
-    """shown = await page.locator("#message").inner_text()""",
-)
-
-_RETURN_IT = execute_python_turn(
-    "Returning it.",
-    "return shown",
+    """shown = await page.locator("#message").inner_text()
+shown""",
 )
 
 
@@ -83,22 +79,25 @@ async def _park(host: LaneHost, key: str) -> str:
     )
     assert isinstance(created, Success), created
     context_id = str(created.unwrap().context_id)
-    await wait_for_context_state(
+    idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: bool(state.runs)
-        and state.runs[0].phase is RunPhase.WAITING,
-        what="the Agent to park with its page open",
+        predicate=lambda state: any(
+            fact.phase is RunPhase.SUCCEEDED for fact in inference_read_facts(state)
+        ),
+        what="the first inference to end with its page open",
     )
+    (opened,) = idle.code_runs.settled
+    assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
     return context_id
 
 
-async def _completion(host: LaneHost, context_id: str) -> dict:
+async def _completion(host: LaneHost, context_id: str, message_id: str) -> dict:
     ended = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: run_outcome(state).status
-        is not RunOutcomeStatus.PENDING,
+        predicate=lambda state: answered(state, message_id)
+        and run_outcome(state).status is not RunOutcomeStatus.PENDING,
         what="the Agent's Run to end",
     )
     outcome = run_outcome(ended)
@@ -109,8 +108,9 @@ async def _completion(host: LaneHost, context_id: str) -> dict:
 async def test_a_page_keeps_polling_while_the_agent_is_parked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with PollingOrigin() as origin:
-        turns = (_open_and_park(origin.port), _READ_THE_PAGE, _RETURN_IT)
+        turns = (_open_and_park(origin.port), "Watching.", _READ_THE_PAGE, "Read.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
             async with open_lane_host(tmp_path) as host:
                 context_id = await _park(host, "watched-page-polls")
@@ -119,8 +119,10 @@ async def test_a_page_keeps_polling_while_the_agent_is_parked(
                     origin.wait_for_rendered, _CHANGED, 60
                 )
 
-                await post_directed_message(host, context_id, "Read the page.")
-                report = await _completion(host, context_id)
+                message_id = await post_directed_message(
+                    host, context_id, "Read the page."
+                )
+                report = await _completion(host, context_id, message_id)
 
     assert (report["status"], report["output"]) == ("returned", _CHANGED)
 
@@ -129,8 +131,9 @@ async def test_a_page_keeps_polling_while_the_agent_is_parked(
 async def test_a_revoked_network_permission_stops_a_parked_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with PollingOrigin() as origin:
-        turns = (_open_and_park(origin.port),)
+        turns = (_open_and_park(origin.port), "Watching.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
             async with open_lane_host(tmp_path) as host:
                 await _park(host, "watched-page-revoked")
@@ -152,15 +155,15 @@ async def test_a_revoked_network_permission_stops_a_parked_page(
     assert after == settled
 
 
-_FAIL_OWN_WAY = execute_python_turn(
+_FAIL_OWN_WAY = code_tool_turn(
     "Running a page script that fails by itself.",
     """try:
     await page.evaluate("() => { throw new Error('page-script-boom') }")
     failure = "no failure"
 except Exception as error:
-    failure = str(error)""",
+    failure = str(error)
+failure""",
 )
-_RETURN_FAILURE = execute_python_turn("Returning the failure.", "return failure")
 
 
 @local_launch_effect(
@@ -171,8 +174,9 @@ _RETURN_FAILURE = execute_python_turn("Returning the failure.", "return failure"
 async def test_a_paused_contexts_page_keeps_its_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with PollingOrigin() as origin:
-        turns = (_open_and_park(origin.port),)
+        turns = (_open_and_park(origin.port), "Watching.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
             async with open_lane_host(tmp_path) as host:
                 context_id = await _park(host, "watched-page-paused")
@@ -202,12 +206,13 @@ async def test_a_paused_contexts_page_keeps_its_network(
 async def test_a_refused_background_request_is_not_the_next_actions_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     # The page asks a host nothing granted, after the call that opened it has
     # returned, so the Agent is away when the request is refused.
     with PollingOrigin(
         polls="http://ungranted.example.test", start_after_ms=1500
     ) as origin:
-        turns = (_open_and_park(origin.port), _FAIL_OWN_WAY, _RETURN_FAILURE)
+        turns = (_open_and_park(origin.port), "Watching.", _FAIL_OWN_WAY, "Read.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
             async with open_lane_host(tmp_path) as host:
                 context_id = await _park(host, "watched-page-own-failure")
@@ -221,8 +226,10 @@ async def test_a_refused_background_request_is_not_the_next_actions_failure(
                     if isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                 ]
-                await post_directed_message(host, context_id, "Run the script.")
-                report = await _completion(host, context_id)
+                message_id = await post_directed_message(
+                    host, context_id, "Run the script."
+                )
+                report = await _completion(host, context_id, message_id)
 
     assert asked == []
     assert report["status"] == "returned"

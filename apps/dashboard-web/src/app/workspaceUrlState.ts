@@ -2,7 +2,7 @@ import { canonicalContextPage, normalizeContextPage, readContextFocus, readConte
 import type { WorkspaceCenterKind } from "./workspaceStore";
 
 export type HistoryMode = "push" | "replace";
-export type WorkspaceHistoryState = Readonly<{ hadPriorFocus: boolean; searchOverlayEntry?: boolean; previewOverlayEntry?: boolean; runPageFromPreview?: boolean }>;
+export type WorkspaceHistoryState = Readonly<{ hadPriorFocus: boolean; searchOverlayEntry?: boolean; previewOverlayEntry?: boolean; inferencePageFromPreview?: boolean }>;
 
 export type WorkspaceUrlSnapshot = Readonly<{
   center: WorkspaceCenterKind;
@@ -35,13 +35,13 @@ export function normalizeWorkspaceSnapshot(snapshot: WorkspaceUrlSnapshot): Work
   const searchOpen = snapshot.searchOpen === true;
   // An app page is one workspace's app, read on its own.
   if (snapshot.center === "app") {
-    const target = snapshot.contextTarget === null ? null : { ...snapshot.contextTarget, runId: null };
+    const target = snapshot.contextTarget === null ? null : { ...snapshot.contextTarget, inferenceId: null };
     const focus = target !== null && snapshot.contextFocus?.kind === "application" ? snapshot.contextFocus : null;
     if (focus === null) return normalizeWorkspaceSnapshot({ ...snapshot, center: "apps", contextTarget: null, contextFocus: null });
     return { ...snapshot, preview: snapshot.preview ?? null, searchOpen, receiptDates: null, contextTarget: target, contextPage: "progress", contextFocus: focus, searchQuery: searchOpen ? snapshot.searchQuery : "", settingsSection: null, pluginTarget: null };
   }
   const target = snapshot.center === "work" ? snapshot.contextTarget : null;
-  const focus = snapshot.center === "history" && snapshot.contextFocus?.kind === "history" && snapshot.contextFocus.workItemId === null && snapshot.contextFocus.eventId === null ? snapshot.contextFocus : target === null || ((snapshot.contextFocus?.kind === "memory" || snapshot.contextFocus?.kind === "memory_index") && target.runId !== null) || (snapshot.contextFocus?.kind === "run" && target.runId === null) ? null : snapshot.contextFocus;
+  const focus = snapshot.center === "history" && snapshot.contextFocus?.kind === "history" && snapshot.contextFocus.workItemId === null && snapshot.contextFocus.eventId === null ? snapshot.contextFocus : target === null || ((snapshot.contextFocus?.kind === "memory" || snapshot.contextFocus?.kind === "memory_index") && target.inferenceId !== null) || (snapshot.contextFocus?.kind === "inference" && target.inferenceId === null) ? null : snapshot.contextFocus;
   return {
     ...snapshot,
     preview: snapshot.preview ?? null,
@@ -67,7 +67,7 @@ export function readWorkspaceUrlSnapshot(search: string, defaultCenter: Workspac
     : CENTERS.find(candidate => candidate === requestedCenter) ?? defaultCenter;
   const connectionId = query.get("connection");
   const contextId = query.get("context");
-  const target = (center === "work" || center === "app") && connectionId && contextId ? { connectionId, contextId, runId: query.get("run") || null } : null;
+  const target = (center === "work" || center === "app") && connectionId && contextId ? { connectionId, contextId, inferenceId: query.get("inference") || query.get("run") || null } : null;
   const contextFocus = readContextFocus(query.get("item"), target);
   const historyDates = contextFocus?.kind === "history" ? contextFocus.dates : null;
   const receiptDates = center === "receipts"
@@ -94,7 +94,7 @@ export function buildWorkspaceSearch(snapshot: WorkspaceUrlSnapshot): string {
   if (selection.contextTarget !== null) {
     query.set("connection", selection.contextTarget.connectionId);
     query.set("context", selection.contextTarget.contextId);
-    if (selection.contextTarget.runId !== null) query.set("run", selection.contextTarget.runId);
+    if (selection.contextTarget.inferenceId !== null) query.set("inference", selection.contextTarget.inferenceId);
     if (selection.contextPage !== "progress") query.set("page", selection.contextPage);
     if (selection.contextFocus !== null) query.set("item", JSON.stringify(selection.contextFocus));
   }
@@ -117,7 +117,7 @@ export function buildWorkspaceSearch(snapshot: WorkspaceUrlSnapshot): string {
 
 export function readWorkspaceHistoryState(): WorkspaceHistoryState | null {
   const state: unknown = window.history.state;
-  return typeof state === "object" && state !== null && "hadPriorFocus" in state && typeof state.hadPriorFocus === "boolean" ? { hadPriorFocus: state.hadPriorFocus, ...("searchOverlayEntry" in state && state.searchOverlayEntry === true ? { searchOverlayEntry: true } : {}), ...("previewOverlayEntry" in state && state.previewOverlayEntry === true ? { previewOverlayEntry: true } : {}), ...("runPageFromPreview" in state && state.runPageFromPreview === true ? { runPageFromPreview: true } : {}) } : null;
+  return typeof state === "object" && state !== null && "hadPriorFocus" in state && typeof state.hadPriorFocus === "boolean" ? { hadPriorFocus: state.hadPriorFocus, ...("searchOverlayEntry" in state && state.searchOverlayEntry === true ? { searchOverlayEntry: true } : {}), ...("previewOverlayEntry" in state && state.previewOverlayEntry === true ? { previewOverlayEntry: true } : {}), ...(("inferencePageFromPreview" in state && state.inferencePageFromPreview === true) || ("runPageFromPreview" in state && state.runPageFromPreview === true) ? { inferencePageFromPreview: true } : {}) } : null;
 }
 
 export function writeWorkspaceUrl(snapshot: WorkspaceUrlSnapshot, mode: HistoryMode, historyState?: WorkspaceHistoryState): void {

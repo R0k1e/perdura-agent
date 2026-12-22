@@ -16,7 +16,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
     SQLiteRuntimeDiagnosticStore,
 )
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 
 # Historical Task-scoped schemas remain as rejection fixtures. The accepted
 # native storage contract does not migrate or alias them into Context/Run rows.
@@ -438,7 +438,11 @@ def test_the_latest_inference_record_is_one_of_the_running_host(tmp_path: Path) 
         context_id=ContextId("context-1"),
         run_id=RunId("run-1"),
     )
+    native_retry = retry.model_copy(
+        update={"run_id": None, "operation_id": OperationId("inference-1")}
+    )
     latest: list[bool] = []
+    latest_native: list[bool] = []
     for at, host, publishes in (
         (1.0, "host-1", True),
         (2.0, "host-2", False),
@@ -455,8 +459,29 @@ def test_the_latest_inference_record_is_one_of_the_running_host(tmp_path: Path) 
             sink.bind(store, reads=store)
             if publishes:
                 sink.publish(retry.model_copy(update={"occurred_at": at}))
+                sink.publish(native_retry.model_copy(update={"occurred_at": at}))
+                sink.publish(
+                    native_retry.model_copy(
+                        update={
+                            "occurred_at": at + 0.1,
+                            "context_id": ContextId("foreign-owner"),
+                        }
+                    )
+                )
+            native_record = sink.latest_native_inference_record(
+                ContextId("context-1"), OperationId("inference-1")
+            )
+            latest_native.append(native_record is not None)
+            if native_record is not None:
+                assert native_record.run_id is None
+                assert native_record.operation_id == OperationId("inference-1")
+                assert native_record.occurred_at == at
+                assert store.list_operation_records(
+                    ContextId("context-1"), (OperationId("inference-1"),), limit=1
+                ) == {OperationId("inference-1"): (native_record,)}
             record = sink.latest_inference_record(
                 ContextId("context-1"), RunId("run-1")
             )
             latest.append(record is not None)
     assert latest == [True, False, True]
+    assert latest_native == [True, False, True]

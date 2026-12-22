@@ -42,7 +42,7 @@ export function WorkContextLayoutRoute({ target, page, onNavigate, children }: {
     head={api !== null && detailQuery.data !== undefined ? <PresentedFailureScope value={held.isError ? failureScope(held.error) : null}><WorkHead api={api} target={target} directory={directory.data?.items ?? []} context={detailQuery.data} unavailable={held.isError} stoppedReason={owner?.availability === "unavailable" ? owner.unavailable_reason ?? undefined : undefined} /></PresentedFailureScope> : <header className="personal-work-pending-head"><h2>{owner === undefined ? t("personal.navigation.work") : viewWorkspaceTitle(owner)}</h2></header>}
     labels={labels}
     marks={marks}
-    navigationLabel={t("personal.navigation.workPages")} onNavigate={(destination) => onNavigate({ ...target, runId: null }, destination)}
+    navigationLabel={t("personal.navigation.workPages")} onNavigate={(destination) => onNavigate({ ...target, inferenceId: null }, destination)}
   >
     {api === null ? <SourceUnavailable /> : <ContextQueryView connectionId={target.connectionId} query={detailQuery} reportFailure={page === "progress"} unavailableContent={page === "progress" ? children : undefined} pendingContent={<WorkPageLoading title={pageLabel} />}>{() => children}</ContextQueryView>}
   </WorkPageLayout>;
@@ -98,7 +98,7 @@ function WorkHead({ api, target, context, directory, unavailable, stoppedReason 
     title={<WorkMetadataText field="title" heading text={title} />}
     status={status}
     actions={<div ref={actionsAnchor}><WorkspaceActionMenu target={target} title={title} lifecycle={context.lifecycle}
-      before={close => open && !personal && target.runId === null ? <Grid columns="implicit" gap="tight" className="personal-work-action-list">
+      before={close => open && !personal && target.inferenceId === null ? <Grid columns="implicit" gap="tight" className="personal-work-action-list">
         <Button role="menuitem" variant="row" onClick={() => openEditor("title", close)}><PencilSimple size={16} aria-hidden="true" />{t("personal.renameWork")}</Button>
         <Button role="menuitem" variant="row" onClick={() => openEditor("instructions", close)}><NotePencil size={16} aria-hidden="true" />{t("personal.editInstructions")}</Button>
       </Grid> : null}

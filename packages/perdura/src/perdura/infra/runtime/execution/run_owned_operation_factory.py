@@ -45,7 +45,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.directives import RunActivation
@@ -67,15 +66,6 @@ class RunOperationFactoryContexts(
 
 def _never_open() -> bool:
     return False
-
-
-class CodeRunIMAdmission:
-    """Attaching a chat needs a Run's own session projection."""
-
-    def session_descriptor(
-        self, *, platform: str, name: str, chat_id: str
-    ) -> ImEndpointDescriptor:
-        raise PermissionError("IM attachment requires its exact Run session projection")
 
 
 @dataclass(frozen=True)
@@ -128,7 +118,7 @@ class NativeRunOwnedOperationBuilderFactory:
     secret_backend: SecretOperationPort
     plugin_agent: PluginAgentUseCasesPort
     resources: Callable[[ContextId], ResourceRegistrarPort]
-    submission_files: SubmissionFileReader
+    submission_files: SubmissionFileReader | None
     file_sources: FileWatchAuthority
     interaction_support: InteractionSupportPort
     im_admission: RunIMAdmission

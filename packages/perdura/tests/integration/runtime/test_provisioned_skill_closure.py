@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -22,21 +27,13 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
-from helpers.recorded_step import RecordedStepPrompt
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import json_object, read_written_json_object
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneSectionKind,
-    SectionPlacement,
-    data_plane_sections_at,
-)
-from perdura.kernel.execution.agent_prompt_instruction_entries import ACTIVATED_MARKER
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId as RuntimeContextId
-from perdura.primitive.identities import RunId as RuntimeRunId
-from perdura.primitive.identities import StepId as RuntimeStepId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
     ChannelId,
@@ -70,11 +67,11 @@ email profile.
 
 _SKILL_BODY_SENTENCE = "Use the provisioned `himalaya` CLI through the shell"
 
-# Step 1: the naive call the closure exists to make succeed -- no plugin.*
-# call, no path lookup, no access request. Unchanged from Phase 0 except that
-# it no longer returns, so a second Step can observe the [Skills] prompt.
+# The first CodeRun: the naive call the closure exists to make succeed -- no
+# plugin.* call, no path lookup, no access request. It does not report, so
+# the request after it can carry the activated Skill.
 _NAIVE_ACTIVATE_PROGRAM = execute_python_turn(
-    "Activating the provisioned Skill in the first Step.",
+    "Activating the provisioned Skill.",
     """try:
     activated = await skill.activate("vendor-onboarding")
     activation_error = None
@@ -83,11 +80,10 @@ except OperationFailed as failure:
     activation_error = str(failure)""",
 )
 
-# Step 2: report the first Step's outcome and prove a declared package is not
-# a Task filesystem capability. It is also the Step whose prompt the
-# [Instructions] assertion below reads.
+# The second CodeRun reports the first one's outcome; the request that asked
+# for it is the one the Skill assertions below read.
 _REPORT_ACTIVATION_PROGRAM = execute_python_turn(
-    "Reporting the Step 1 activation outcome.",
+    "Reporting the activation outcome.",
     """report = {
     "activated": activated,
     "activation_error": activation_error,
@@ -114,8 +110,8 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
         write_runtime_overlay(
             store_root,
             {
-                "step_execution": {
-                    "max_steps_without_progress": 1,
+                "execution": {
+                    "max_code_runs_without_progress": 1,
                     "max_system_recovery_restarts": 1,
                 }
             },
@@ -124,8 +120,7 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
         "Activate the admitted Skill and retain a pending confirmation.",
         'await skill.activate("vendor-onboarding")\n'
         "confirmation = me.dashboard.request_confirmation(\n"
-        '    title="Proceed?", body="Use the admitted package.")\n'
-        "await suspend()",
+        '    title="Proceed?", body="Use the admitted package.")\n' + PARK_PROGRAM,
     )
     finish = execute_python_turn(
         "Read the original confirmation after system recovery.",
@@ -137,12 +132,15 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
         "import os\nimport signal\nos.kill(os.getpid(), signal.SIGKILL)",
     )
     park = execute_python_turn(
-        "Keep the recovered confirmation pending for the operator.", "await suspend()"
+        "Keep the recovered confirmation pending for the operator.", PARK_PROGRAM
     )
     # The first death follows the wake message, so it is progress; the second
     # repeats it without new input and, at a limit of one, ends the attempt,
-    # which system recovery then replaces.
-    turns = (ask, death, death, park, finish) if sandbox_death else (ask, finish)
+    # which closes the code tool and asks once more for a plain answer.
+    stopped = "The sandbox stopped twice."
+    turns = (
+        (ask, death, death, stopped, park, finish) if sandbox_death else (ask, finish)
+    )
     async with scripted_inference(store_root, monkeypatch, turns) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -169,11 +167,13 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                 initial = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[0].phase is RunPhase.WAITING,
-                    what="the first execution waiting for confirmation",
+                    predicate=lambda snapshot: parked(snapshot)
+                    and len(snapshot.code_runs.settled) == 1,
+                    what="the first inference to park with its confirmation pending",
                 )
-                initial_execution = initial.runs[0].invocation.run_id
+                (asked,) = initial.code_runs.settled
+                assert asked.outcome is CodeRunOutcome.SUCCEEDED, asked
+                admitted = initial.code_runs.admissions[0]
                 requests = await client.channels.list_messages(
                     ContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -185,10 +185,8 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     store_root, ContextId(started.context_id)
                 )
                 assert len(first_steps) == 1
-                assert inference.request_count == 1
-                admitted = state.services.runtime.resident_state(
-                    RuntimeContextId(started.context_id)
-                ).run(RuntimeRunId(initial_execution))
+                # The request that asked and the one its settlement answered.
+                assert inference.request_count == 2
 
         entrypoint.write_text(
             admitted_source.replace("# Vendor Onboarding", "# Changed after admission"),
@@ -215,11 +213,11 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     ended = await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: len(snapshot.steps) >= 3
-                        and snapshot.runs[-1].phase is RunPhase.FAILED,
-                        what="the execution ending after repeated sandbox loss",
+                        predicate=lambda snapshot: len(snapshot.code_runs.settled) >= 3
+                        and parked(snapshot),
+                        what="the inference ending after repeated sandbox loss",
                     )
-                    failed_execution = ended.runs[-1]
+                    failed_execution = inference_read_facts(ended)[-1]
                     recovery_input = await client.channels.send_message(
                         ContextId(started.context_id),
                         ChannelId(started.channel_id),
@@ -232,14 +230,14 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     recovered = await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: len(snapshot.steps) == 4
-                        and snapshot.runs[-1].phase is RunPhase.WAITING,
-                        what="a fresh execution retaining the unanswered confirmation",
+                        predicate=lambda snapshot: parked(snapshot)
+                        and len(inference_read_facts(snapshot))
+                        > len(inference_read_facts(ended))
+                        and inference_read_facts(snapshot)[-1].phase
+                        is RunPhase.SUCCEEDED,
+                        what="a fresh inference retaining the unanswered confirmation",
                     )
-                    assert (
-                        recovered.run(failed_execution.invocation.run_id)
-                        == failed_execution
-                    )
+                    assert failed_execution in inference_read_facts(recovered)
                 retained_requests = await client.channels.list_messages(
                     ContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -266,52 +264,41 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     idempotency_key=IdempotencyKey("skill-recovery:confirm"),
                 )
                 assert isinstance(response, Success), response
-                completed = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
+                # An answer to code that has ended wakes nobody; the person
+                # says it was answered, and that inference reads it.
+                answered = await client.channels.send_message(
+                    ContextId(started.context_id),
+                    ChannelId(started.channel_id),
+                    MessageRequest(message="The confirmation is answered."),
+                    idempotency_key=IdempotencyKey("skill-recovery:answered"),
                 )
-                assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is RunOutcomeStatus.RETURNED, completed
+                assert isinstance(answered, Success), answered
+                code_runs = len(recovered.code_runs.settled) + 1 if sandbox_death else 2
+                completed = await wait_for_context_state(
+                    state,
+                    context_id=started.context_id,
+                    predicate=lambda snapshot: parked(snapshot)
+                    and len(snapshot.code_runs.settled) == code_runs,
+                    what="the inference that read the answer to end",
+                )
+                assert (
+                    inference_read_facts(completed)[-1].phase is RunPhase.SUCCEEDED
+                ), inference_read_facts(completed)[-1]
                 steps = await read_test_context_steps(
                     store_root, ContextId(started.context_id)
                 )
-                assert len(steps) == (5 if sandbox_death else 2)
+                assert len(steps) == code_runs
                 replacement = await read_test_context_step_context(
                     store_root,
                     ContextId(started.context_id),
-                    steps[3 if sandbox_death else 1].step_id,
+                    steps[-1].step_id,
                 )
-                assert replacement.data_plane_sections is not None
-                snapshot = state.services.runtime.resident_state(
-                    RuntimeContextId(started.context_id)
+                # The CodeRun that read the answer was decided with exactly the
+                # instructions admitted before the source changed.
+                assert any(
+                    "# skill: vendor-onboarding\n" + admitted_source in message.content
+                    for message in replacement.full_context
                 )
-                prompt = assemble_recorded_prompt(
-                    RuntimeStepId(steps[3 if sandbox_death else 1].step_id), snapshot
-                )
-                assert prompt is not None
-                assert prompt.current_state is not None
-                instructions = tuple(
-                    section.body
-                    for section in prompt.current_state.full_sections
-                    if section.kind is AgentDataPlaneSectionKind.INSTRUCTIONS
-                )
-                assert instructions == (
-                    "# skill: vendor-onboarding\n" + admitted_source,
-                )
-                # Recovery deliberately re-emits FULL state; each typed snapshot
-                # must still contain exactly the originally admitted instructions.
-                for record in snapshot.step_prompts.records:
-                    segment = record.turn.state_segment
-                    if segment is None:
-                        continue
-                    historical_instructions = tuple(
-                        section.body
-                        for section in segment.sections
-                        if section.kind is AgentDataPlaneSectionKind.INSTRUCTIONS
-                    )
-                    if historical_instructions:
-                        assert historical_instructions == (
-                            "# skill: vendor-onboarding\n" + admitted_source,
-                        )
                 assert all(
                     message.content.count(admitted_source) == 1
                     for message in replacement.full_context
@@ -327,20 +314,29 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     context="recovered confirmation report",
                 )
                 assert report == {"confirmed": True}
-                assert inference.request_count == (5 if sandbox_death else 2)
-                settled = state.services.runtime.resident_state(
+                snapshot = state.services.runtime.resident_state(
                     RuntimeContextId(started.context_id)
-                ).run(RuntimeRunId(initial_execution))
-                assert settled.invocation == admitted.invocation
-                assert settled.configuration.plugins == admitted.configuration.plugins
-                assert settled.execution_skills == admitted.execution_skills
+                )
+                first = snapshot.code_runs.inference_admission(
+                    admitted.origin.operation_id
+                )
+                assert first is not None
+                assert first.origin == admitted.origin
+                assert first.configuration_ref == admitted.configuration_ref
+                assert first.execution_skills == admitted.execution_skills
+                # The inference that read the answer carries the Skill the first
+                # one activated.
+                answering = snapshot.code_runs.admissions[-1]
+                assert [pin.name for pin in answering.effective_skills] == [
+                    "vendor-onboarding"
+                ], answering.effective_skills
 
 
 @pytest.mark.anyio
 async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Package admission and actual owned binding reach the next Step.
+    """Package admission and actual owned binding reach the next request.
 
     A second Job then reuses the package already admitted in the Instance. This
     is the public boundary regression for the Cat4 failure: the two runs have
@@ -359,7 +355,7 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
         store_root,
         monkeypatch,
         (_NAIVE_ACTIVATE_PROGRAM, _REPORT_ACTIVATION_PROGRAM) * 2,
-    ):
+    ) as inference:
         async with open_test_http_client(store_root) as client:
             spec = ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
@@ -390,7 +386,7 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
 
             activation_error = report.get("activation_error")
             assert activation_error is None, (
-                "skill.activate('vendor-onboarding') must succeed in the first Step "
+                "skill.activate('vendor-onboarding') must succeed in the first CodeRun "
                 "with no prior plugin.* call once ContextCreateSpec.plugins admits and binds "
                 f"the declared package; production refusal: {activation_error}"
             )
@@ -403,47 +399,21 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
             # A declared package is not a Task filesystem capability: this run
             # declares no mounts, and none was fabricated to carry the package.
 
-            steps = await read_test_context_steps(store_root, context_id)
-            step_one = await read_test_context_step_context(
-                store_root, context_id, steps[0].step_id
-            )
-            step_two = await read_test_context_step_context(
-                store_root, context_id, steps[1].step_id
-            )
-            assert step_one.data_plane_sections is not None
-            assert step_two.data_plane_sections is not None
-
-            # Step 1 activated the Skill mid-cycle. Step 2's state segment carries its
-            # complete body as one added Instructions entry marked active: the Skill is
-            # readable on the Step after the activation, not at the next floor advance.
-            instructions_section = next(
-                (
-                    section
-                    for section in step_two.data_plane_sections
-                    if section.kind is AgentDataPlaneSectionKind.INSTRUCTIONS
-                ),
-                None,
-            )
-            assert instructions_section is not None, (
-                "Step 2's state segment must carry the Skill the previous Step "
-                f"activated; sections={[s.kind for s in step_two.data_plane_sections]!r}"
-            )
-            assert instructions_section.placement is SectionPlacement.STATE
-            assert instructions_section.body.startswith(
-                f"# skill: vendor-onboarding{ACTIVATED_MARKER}\n"
-            )
-            assert _SKILL_BODY_SENTENCE in instructions_section.body
-
-            # The front is not rewritten for it: the system message and the definition
-            # segment Step 2 sends are exactly what Step 1 sent, and nothing about the
-            # activation is deferred behind a notice.
-            assert step_two.full_context[0] == step_one.full_context[0]
-            assert data_plane_sections_at(
-                step_two.data_plane_sections, SectionPlacement.DEFINITION
-            ) == data_plane_sections_at(
-                step_one.data_plane_sections, SectionPlacement.DEFINITION
-            )
-            assert _full_text(step_two).count(_SKILL_BODY_SENTENCE) == 1
+            # The activation's CodeRun result carries the Skill's complete body
+            # once: it is readable on the next request, not at the next
+            # inference. The front is not rewritten for it: the next request
+            # keeps every message the first one sent.
+            opening, after_activation = inference.received_payloads[:2]
+            sent = opening["messages"]
+            assert after_activation["messages"][: len(sent)] == sent
+            added = json.dumps(after_activation["messages"][len(sent) :])
+            assert "# skill: vendor-onboarding" in added, added
+            assert (
+                json.dumps(after_activation["messages"]).count(
+                    json.dumps(_SKILL_BODY_SENTENCE)[1:-1]
+                )
+                == 1
+            ), added
 
             second_result_created = await client.contexts.create(
                 ContextCreateRequest(
@@ -461,14 +431,7 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
             assert second.status is RunOutcomeStatus.RETURNED, ("reuse", second.error)
 
     assert second.context_id != run.context_id
-    assert second.step_count == run.step_count, "reuse takes the same Steps"
-
-
-def _full_text(context: RecordedStepPrompt) -> str:
-    return "\n".join(
-        message.content if isinstance(message.content, str) else ""
-        for message in context.full_context
-    )
+    assert second.step_count == run.step_count, "reuse runs the same CodeRuns"
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

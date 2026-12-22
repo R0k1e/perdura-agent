@@ -8,10 +8,12 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
+from helpers.aging_context import CONTEXT_ID, open_aging_context
 from helpers.context_definitions import context_message_registry
 from helpers.dated_receipt_history import WORKSPACES, dated_workspace
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.long_context_history import long_context
+from helpers.native_aging_context import native_code_wake
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -65,6 +67,41 @@ def _aged() -> ContextState:
     # Four settled Runs of 60 Steps each, as the generated instance keeps them.
     fixture = long_context(runs=5, steps_per_run=60, messages_per_run=7)
     return dated_workspace(fixture, WORKSPACES[0], 60)[0]
+
+
+@pytest.mark.anyio
+async def test_native_history_opens_at_its_current_state(tmp_path: Path) -> None:
+    async with open_aging_context(tmp_path) as context:
+        for number in range(12):
+            await native_code_wake(context, f"wake-{number}")
+        live = await context.actor.complete_state()
+        definitions = context.definitions
+        assert len(live.code_runs.records) == 12
+        assert len(live.code_runs.turns) == 24
+        assert not live.steps
+
+    store = await SQLiteMessageLog.open(
+        tmp_path / "domain.db",
+        definitions=definitions,
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
+    )
+    try:
+        current_read = await store.read_current_state()
+        current = assemble_current_context_state(current_read)
+        complete = assemble_context_state(await store.read_complete_state())
+    finally:
+        await store.close()
+
+    assert not any(
+        record.partition in CONTEXT_HISTORY_PARTITIONS
+        for record in current_read.records
+    )
+    assert current == complete.current_view()
+    assert complete.code_runs == live.code_runs
+    assert complete.context_sections == live.context_sections
+    assert complete.inbox == live.inbox
+    assert not complete.steps
 
 
 def _fact(state: ContextState, name: str) -> Message:

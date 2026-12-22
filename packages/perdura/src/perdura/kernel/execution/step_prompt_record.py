@@ -417,7 +417,7 @@ def recorded_state_segment(
     Filled for a CHANGES segment exactly as for a FULL one (APPEND-001),
     independent of window membership or of any other Step -- this per-Step
     filling never itself decides whether the segment is shown; the visibility
-    rule `render_agent_prompt` applies on every admission (APPEND-002) does
+    rule a recorded prompt applied on every admission (APPEND-002) does
     that once the window and the anchor are known.
 
     Display-only query snapshots may omit a state or namespace, and their

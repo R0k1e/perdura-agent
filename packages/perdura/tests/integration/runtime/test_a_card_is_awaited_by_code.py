@@ -56,7 +56,6 @@ def _awaiting_card(state: ContextState) -> bool:
 async def test_code_awaits_the_card_it_asked_and_the_work_item_wait_clears(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -124,7 +123,6 @@ async def test_code_awaits_the_card_it_asked_and_the_work_item_wait_clears(
 async def test_a_channel_without_a_person_refuses_a_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

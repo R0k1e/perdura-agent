@@ -56,9 +56,9 @@ class RecordedStep(BaseModel, frozen=True):
 
     @property
     def run_id(self) -> RunId:
-        run_id = self.code_run.run_id
+        run_id = self.code_run.inference_id
         assert run_id is not None, self.code_run
-        return run_id
+        return RunId(str(run_id))
 
     @property
     def step_seq(self) -> int:

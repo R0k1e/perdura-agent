@@ -253,7 +253,10 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                     )
                     assert dashboard_request["data"]["request"] == request_data
                     assert dashboard_request["data"]["context_id"] == started.context_id
-                    assert dashboard_request["data"]["run_id"] == request_execution_id
+                    assert (
+                        dashboard_request["data"]["inference_id"]
+                        == request_execution_id
+                    )
 
                 if respond:
                     await inference.await_script_consumed()

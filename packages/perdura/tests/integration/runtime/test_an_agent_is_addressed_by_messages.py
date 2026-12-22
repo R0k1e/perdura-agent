@@ -17,12 +17,17 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
+from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
-    execute_python_turn,
+    ExecutePythonTurn,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    code_tool_turn,
+    configure_local_provider,
     scripted_inference,
 )
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
@@ -49,7 +54,10 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import ChannelId as RemoteChannelId
@@ -72,27 +80,46 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The generated script writes a temporary report, submits it and settles Work; opaque pieces are fixed reporting fragments.",
+    reason="Insert a committed opening Message id and the fixed optional None expression into a CodeRun that publishes a report.",
 )
+def _deliver_report(opening_id: str, ending: str) -> ExecutePythonTurn:
+    return code_tool_turn(
+        "Delivering the work and ending the inference.",
+        f"""report_item = await work.create("Report", refs=[{opening_id!r}], done_when="The report is published.")
+await report_item.start()
+(me.agentdir / "report.md").write_text("The work is done.")
+await report_item.complete(title="Finished report", files=[str(me.agentdir / "report.md")])
+sent = await me.dashboard.send("Delivered")
+{ending}""",
+    )
+
+
+class _OpeningReportServer(QueuedInferenceServer):
+    """Hold only the initial prompt until the fixture can cite its actual opening."""
+
+    def __init__(self, ending: str) -> None:
+        super().__init__(("Opening pending.", "The report is delivered.", "Thank you."))
+        self.opening_id: str | None = None
+        self.ending = ending
+        self.hold_first_response()
+
+    def _select_response(self) -> ScriptedTurn:
+        turn = super()._select_response()
+        if turn != "Opening pending.":
+            return turn
+        assert self.opening_id is not None
+        return _deliver_report(self.opening_id, self.ending)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("ending", ("return", "return None"))
+@pytest.mark.parametrize("ending", ("", "None"), ids=("no-value", "none-expression"))
 async def test_dashboard_work_returns_and_answers_a_follow_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "dashboard-work"
-    turns = (
-        execute_python_turn(
-            "Delivering the work and ending the Run.",
-            'report_item = await work.create("Report", refs=[me.context], done_when="The report is published.")\n'
-            "await report_item.start()\n"
-            '(me.agentdir / "report.md").write_text("The work is done.")\n'
-            'await report_item.complete(title="Finished report", files=[str(me.agentdir / "report.md")])\n'
-            ""
-            'await me.dashboard.send("Delivered")\n' + ending,
-        ),
-        execute_python_turn("Answering a follow-up.", "return"),
-    )
-    async with scripted_inference(root, monkeypatch, turns):
+    with _OpeningReportServer(ending) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
             await permitted_personal_context(host)
             created = await host.http.post(
@@ -102,44 +129,62 @@ async def test_dashboard_work_returns_and_answers_a_follow_up(
             )
             assert created.status_code == 200, created.text
             context_id = created.json()["context_id"]
+            server = host_server_state(host.app)
+            opening = await wait_for_context_state(
+                server,
+                context_id=context_id,
+                predicate=lambda state: state.record.opened_message_id is not None,
+                what="the committed report opening Message",
+            )
+            inference.opening_id = str(opening.record.opened_message_id)
+            inference.release_first_response()
             opened = await wait_for_context_state(
-                host_server_state(host.app),
+                server,
                 context_id=context_id,
                 predicate=lambda snapshot: run_outcome(snapshot).status
                 is not RunOutcomeStatus.PENDING,
-                what="the opening Run to return",
+                what="the report completion and opening inference to settle",
             )
+            (code,) = opened.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            (report,) = opened.work.items
+            assert report.phase.value == "completed"
+            assert [str(ref.message_id) for ref in report.refs] == [
+                inference.opening_id
+            ]
             outcome = run_outcome(opened)
             assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             assert outcome.output is None
             assert outcome.error is None
             follow_up = await converse(host, context_id, "Thank you")
-            followed = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
+            followed = server.services.runtime.resident_state(ContextId(context_id))
             assert len(followed.runs) == 2
             assert str(followed.runs[-1].invocation.run_id) == follow_up
             assert run_outcome(followed).status is RunOutcomeStatus.RETURNED
+            assert len(followed.code_runs.settled) == 1
         async with open_lane_host(root) as restarted:
             retained = await wait_for_store_completion(
                 restarted.store_root, RemoteContextId(context_id)
             )
             assert retained.unwrap().status is RunOutcomeStatus.RETURNED
             assert retained.unwrap().output is None
+            assert inference.request_count == 3
 
 
 @pytest.mark.anyio
 async def test_public_creation_is_an_idempotent_context_with_its_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "public-context"
     turns = (
-        execute_python_turn(
+        code_tool_turn(
             "Observing the Context instructions.",
             'assert me.instructions == "Return two paths."\n'
             'value = {"paths": ["a.md", "b.md"]}\nprint(value)',
         ),
-        execute_python_turn("Returning the JSON value.", "return value"),
+        code_tool_turn("Reading the JSON value.", "value"),
+        "The value is recorded.",
     )
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
@@ -159,13 +204,14 @@ async def test_public_creation_is_an_idempotent_context_with_its_instructions(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: (
-                    len(state.steps) >= 2
-                    or any(run.error is not None for run in state.runs)
-                )
-                and state.steps[-1].terminal is not None,
-                what="the Public Context to return its JSON value",
+                predicate=lambda state: len(state.code_runs.settled) == 2
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the Public Context's JSON value and inference to settle",
             )
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in settled.code_runs.settled
+            ), settled.code_runs.settled
             assert run_outcome(settled).status is not RunOutcomeStatus.PENDING, settled
             result = await wait_for_store_completion(
                 host.store_root, RemoteContextId(context_id)
@@ -202,10 +248,12 @@ async def test_public_creation_is_an_idempotent_context_with_its_instructions(
 async def test_public_creation_recovers_preparation_before_its_first_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "creation-preparation-recovery"
     turns = (
-        execute_python_turn("Observing the result.", "answer = 4\nprint(answer)"),
-        execute_python_turn("Returning the result.", "return answer"),
+        code_tool_turn("Observing the result.", "answer = 4\nprint(answer)"),
+        code_tool_turn("Reading the result.", "answer"),
+        "The result is recorded.",
     )
 
     async def unavailable_preparation(self, call, request, context_id, *, im_profile):
@@ -267,29 +315,40 @@ def _agent_directory(host: LaneHost) -> list[JsonObject]:
     ]
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only fixed fixture message strings are inserted into a canonical channel reply program.",
+)
+def _reply_code(incoming: str, reply: str) -> str:
+    return f"""page = await me.dashboard.messages()
+request = next(row for row in page["messages"] if row["data"].get("text") == {incoming!r})
+await me.get(request["message_id"]).reply({reply!r})"""
+
+
 @pytest.mark.anyio
 async def test_a_personal_agent_replies_then_returns_in_one_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "reply-return"
-    turn = execute_python_turn(
+    turn = code_tool_turn(
         "Answering the message and ending current work.",
-        'await me.mailbox[me.step][0].reply("answered")\nreturn',
+        _reply_code("Answer once", "answered"),
     )
-    async with scripted_inference(root, monkeypatch, (turn,)):
+    async with scripted_inference(root, monkeypatch, (turn, "Answered.")):
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             request_id = await post_directed_message(host, context_id, "Answer once")
             snapshot = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the reply and return Step to settle",
+                predicate=lambda state: bool(state.code_runs.settled)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the reply CodeRun and its inference to settle",
             )
-            terminal = snapshot.steps[0].terminal
-            assert terminal is not None
-            assert terminal.kind is StepTerminalKind.COMPLETED, terminal
+            (code,) = snapshot.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            assert not snapshot.steps
             channel = operator_channel_id(ContextId(context_id))
             messages = await host.http.get(
                 f"/api/v1/contexts/{context_id}/channels/{channel}/messages"
@@ -315,38 +374,50 @@ async def test_a_personal_agent_replies_then_returns_in_one_block(
 async def test_unread_local_output_still_holds_a_valueless_return(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "unread-output"
-    turn = execute_python_turn(
-        "Replying while leaving local output unread.",
-        f'{output}\nawait me.mailbox[me.step][0].reply("answered")\nreturn',
+    turn = code_tool_turn(
+        "Replying and observing local output.",
+        f"{output}\n" + _reply_code("Answer once", "answered"),
     )
-    finish = execute_python_turn("Ending after observing local output.", "return")
-    async with scripted_inference(root, monkeypatch, (turn, finish)):
+    async with scripted_inference(
+        root, monkeypatch, (turn, "Answered after observing it.")
+    ) as inference:
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             await post_directed_message(host, context_id, "Answer once")
             snapshot = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.steps) >= 2
-                and state.steps[1].terminal is not None,
-                what="the return after reading local output",
+                predicate=lambda state: bool(state.code_runs.settled)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the model to read local output and end its inference",
             )
-            assert [
-                step.terminal.kind for step in snapshot.steps[:2] if step.terminal
-            ] == [StepTerminalKind.FAILED, StepTerminalKind.COMPLETED]
+            (code,) = snapshot.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            assert not snapshot.steps
+            assert inference.request_count == 2
+            payload = inference.received_payloads[-1]
+            assert isinstance(payload, dict)
+            results = [
+                message["content"]
+                for message in payload["messages"]
+                if message["role"] == "tool"
+            ]
+            assert any("unread" in str(result) for result in results), results
 
 
 @pytest.mark.anyio
 async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "sdk-context"
-    turn = execute_python_turn(
+    turn = code_tool_turn(
         "Answering the queued SDK message.",
-        'await me.mailbox[me.step][0].reply("SDK reply")\nreturn',
+        _reply_code("Answer through the SDK", "SDK reply"),
     )
-    async with scripted_inference(root, monkeypatch, (turn,)):
+    async with scripted_inference(root, monkeypatch, (turn, "Answered.")):
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             owner = RemoteContextId(context_id)
@@ -390,12 +461,13 @@ async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
+                predicate=lambda state: bool(state.code_runs.settled)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the resumed Context to answer the SDK message",
             )
-            assert settled.steps[0].terminal is not None
-            assert settled.steps[0].terminal.kind is StepTerminalKind.COMPLETED
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            assert not settled.steps
             stale = await host.sdk.contexts.cancel(
                 owner,
                 PublicContextControlRequest(expected_revision=initial.control_revision),
@@ -438,12 +510,13 @@ async def test_no_calling_surface_creates_or_returns_an_execution(
 async def test_paused_inputs_queue_through_restart_until_context_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "paused-input"
-    turn = execute_python_turn(
+    turn = code_tool_turn(
         "Answering queued input after resume.",
-        'await me.mailbox[me.step][0].reply("resumed")\nreturn',
+        _reply_code("Queue this until resume", "resumed"),
     )
-    async with scripted_inference(root, monkeypatch, (turn,)):
+    async with scripted_inference(root, monkeypatch, (turn, "Answered.")):
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             state = await host.http.get(f"/api/v1/contexts/{context_id}/state")
@@ -479,14 +552,13 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.steps)
-                and snapshot.steps[0].terminal is not None,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and run_outcome(snapshot).status is not RunOutcomeStatus.PENDING,
                 what="the resumed Context to answer queued input",
             )
-            assert settled.steps[0].terminal is not None
-            assert settled.steps[0].terminal.kind is StepTerminalKind.COMPLETED, (
-                settled.steps[0].terminal
-            )
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            assert not settled.steps
             assert settled.runs[0].settled_at is not None
             stale = await host.http.post(
                 f"/api/v1/contexts/{context_id}:cancel",
@@ -562,34 +634,24 @@ async def test_local_creation_recovers_its_secret_preparation_from_the_instance_
 async def test_a_parent_reads_child_setup_and_refreshes_frozen_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "child-observation"
-    turns = (
-        execute_python_turn(
-            "Creating continuing work.",
-            'child = await workspace.open("Keep the field log")\nawait suspend()',
-        ),
-        execute_python_turn(
-            "Setting up the child and submitting its first result.",
-            """timer = await events.subscribe(
-    source=events.source.timer.every(86400.0, max_fires=3),
-)
-ended = await events.subscribe(
-    source=events.source.timer.every(172800.0, max_fires=3),
-)
-await events.unsubscribe(ended.subscription_id)
-result_item = await work.create("Publish field log", refs=[me.context], done_when="The field log is available for review.")
-await result_item.start()
-(me.agentdir / "setup.md").write_text("Field log ready")
-(me.agentdir / "other.md").write_text("A separate result")
-first = await result_item.complete(title="Initial setup", files=[str(me.agentdir / "setup.md")])
-other_item = await work.create("Publish another result", done_when="The other result exists.")
-await other_item.start()
-other = await other_item.complete(title="Other result", files=[str(me.agentdir / "other.md")])
-await suspend()""",
-        ),
-        execute_python_turn(
-            "Reading the child's canonical setup.",
-            """import json
+    child_route = "instructions]\\nKeep the field log"
+    with GoalRoutedInferenceServer(
+        (
+            code_tool_turn(
+                "Create the continuing workspace.",
+                'child = await workspace.open("Keep the field log")',
+            ),
+            "The field log workspace exists.",
+            code_tool_turn(
+                "Delegate the first setup.",
+                'setup = await child.delegate("Initialize field log", done_when="Two files are available for review.")',
+            ),
+            "Setup has been delegated.",
+            code_tool_turn(
+                "Reading the child's canonical setup.",
+                """import json
 frozen = await child.state()
 assert frozen["instructions"] == "Keep the field log"
 assert frozen["lifecycle"] == "open"
@@ -605,23 +667,117 @@ await me.dashboard.send(json.dumps({
     "subscription_id": active["subscription_id"],
     "next_fire_at": active["next_fire_at"],
     "latest_title": frozen["latest_result"]["title"],
-}))
-return""",
-        ),
-        execute_python_turn(
-            "Replacing an earlier result and ending its timer.",
-            """await events.unsubscribe(timer.subscription_id)
+}))""",
+            ),
+            "The setup is recorded.",
+        )
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.enqueue_for(child_route, "Ready for assigned work.")
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            parent_id = await permitted_personal_context(host)
+            await converse(host, parent_id, "Open the field log")
+            opened = await server.services.runtime.context_snapshot(
+                ContextId(parent_id)
+            )
+            assert opened.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                opened.code_runs.settled[0].traceback
+            )
+            (child_id,) = [
+                row["context_id"]
+                for row in _agent_directory(host)
+                if row["parent_context_id"] == parent_id
+            ]
+            opening = await wait_for_context_state(
+                server,
+                context_id=child_id,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the child's opening observation to settle before assigning work",
+            )
+            assert not opening.work.items
+            assert not opening.code_runs.records
+            inference.enqueue_for(
+                child_route,
+                code_tool_turn(
+                    "Set up the child and submit the first self-work and delegated results.",
+                    """setup_entry = next(row for row in me.context.state if row["kind"] == "work_item" and "Initialize field log" in row["text"])
+setup = me.get(setup_entry["sources"][0])
+timer = await events.subscribe(source=events.source.timer.every(86400.0, max_fires=3))
+ended = await events.subscribe(source=events.source.timer.every(172800.0, max_fires=3))
+await events.unsubscribe(ended.subscription_id)
+request = next(row for row in (await me.parent.messages())["messages"] if row["data"].get("text") == "Initialize field log")
+result_item = await work.create("Publish field log", refs=[request["message_id"]], done_when="The field log is available for review.")
+await result_item.start()
+(me.agentdir / "setup.md").write_text("Field log ready")
+(me.agentdir / "other.md").write_text("A separate result")
+first = await result_item.complete(title="Initial setup", files=[str(me.agentdir / "setup.md")])
+await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")])""",
+                ),
+            )
+            inference.enqueue_for(child_route, "The setup files are complete.")
+            await post_directed_message(host, parent_id, "Initialize the field log")
+            child = await wait_for_context_state(
+                server,
+                context_id=child_id,
+                predicate=lambda state: len(inference_read_facts(state)) == 2
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the child to register its timer and submit setup",
+            )
+            assert len(child.code_runs.settled) == 1
+            assert child.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                child.code_runs.settled[0].traceback
+            )
+            assert len(child.results.versions) == 2
+            parent = await wait_for_context_state(
+                server,
+                context_id=parent_id,
+                predicate=lambda state: len(inference_read_facts(state)) == 3
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the parent to delegate and read precisely one setup result notification",
+            )
+            assert len(parent.code_runs.settled) == 3
+            for code in parent.code_runs.settled:
+                assert code.outcome is CodeRunOutcome.SUCCEEDED, (
+                    code.traceback or code.detail
+                )
+            assert len(parent.inbox.frames_named(DELEGATION_SETTLED)) == 1
+            assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            setup_events = (
+                await host.http.get(f"/ui-api/v1/contexts/{child_id}/events")
+            ).json()
+            (active_event,) = [
+                row
+                for row in setup_events
+                if row["origin"] == "agent" and row["status"] == "active"
+            ]
+            inference.enqueue_response(
+                code_tool_turn(
+                    "Delegate a revision of the field log.",
+                    'revision = await child.delegate("Revise field log", done_when="The earlier result and timer are updated.")',
+                )
+            )
+            inference.enqueue_response("The revision is delegated.")
+            inference.enqueue_for(
+                child_route,
+                code_tool_turn(
+                    "Replace the earlier result and end its timer.",
+                    """revision_entry = next(row for row in me.context.state if row["kind"] == "work_item" and "Revise field log" in row["text"])
+revision = me.get(revision_entry["sources"][0])
+await events.unsubscribe(timer.subscription_id)
 assert result_item.result["version"] == 1
 await result_item.start()
 (me.agentdir / "revised.md").write_text("Field log revised")
-replacement = await result_item.complete(
-    title="Updated setup", files=[str(me.agentdir / "revised.md")],
-)
-await suspend()""",
-        ),
-        execute_python_turn(
-            "Refreshing the child while preserving the earlier observation.",
-            """fresh = await child.state()
+replacement = await result_item.complete(title="Updated setup", files=[str(me.agentdir / "revised.md")])
+await revision.complete(result="revised")""",
+                ),
+            )
+            inference.enqueue_for(child_route, "The revision is complete.")
+            inference.enqueue_response(
+                code_tool_turn(
+                    "Refreshing the child while preserving the earlier observation.",
+                    """fresh = await child.state()
 assert len(tuple(row for row in frozen["active_subscriptions"] if row["origin"] == "agent")) == 1
 assert frozen["latest_result"]["title"] == "Other result"
 assert tuple(row for row in fresh["active_subscriptions"] if row["origin"] == "agent") == ()
@@ -631,75 +787,50 @@ assert fresh["latest_result"]["ref"]["context_id"] == child.context_id
 listed = await workspace.list()
 assert listed[0].context_id == child.context_id
 assert (await listed[0].state())["latest_result"] == fresh["latest_result"]
-await me.dashboard.send("Updated setup observed")
-return""",
-        ),
-    )
-    async with scripted_inference(root, monkeypatch, turns):
-        async with open_lane_host(root) as host:
-            parent_id = await permitted_personal_context(host)
-            await post_directed_message(host, parent_id, "Open the field log")
-            parent = await wait_for_context_state(
-                host_server_state(host.app),
+await me.dashboard.send("Updated setup observed")""",
+                )
+            )
+            inference.enqueue_response("The revised setup is recorded.")
+            await post_directed_message(host, parent_id, "Revise the setup")
+            observed = await wait_for_context_state(
+                server,
                 context_id=parent_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the parent to create the field log",
+                predicate=lambda state: len(inference_read_facts(state)) == 5
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="exactly two delegation result notifications among the parent's five inferences",
             )
-            assert parent.steps[0].terminal.kind is StepTerminalKind.COMPLETED, (
-                parent.steps[0].terminal.model_dump_json()
-            )
-            directory = _agent_directory(host)
-            (child_id,) = [
-                row["context_id"]
-                for row in directory
-                if row["parent_context_id"] == parent_id
-            ]
-            child = await wait_for_context_state(
-                host_server_state(host.app),
+            assert len(observed.code_runs.settled) == 5
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in observed.code_runs.settled
+            ), observed.code_runs.settled
+            assert len(observed.inbox.frames_named(DELEGATION_SETTLED)) == 2
+            assert not observed.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            revised = await wait_for_context_state(
+                server,
                 context_id=child_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the child to register its timer and submit setup",
+                predicate=lambda state: len(inference_read_facts(state)) == 3
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the child to finish both delegated tasks",
             )
-            assert child.steps[0].terminal.kind is StepTerminalKind.COMPLETED
-            setup_events = (
-                await host.http.get(f"/ui-api/v1/contexts/{child_id}/events")
-            ).json()
-            (active_event,) = [
-                row
-                for row in setup_events
-                if row["origin"] == "agent" and row["status"] == "active"
-            ]
-            # A result the child delivers is told to the parent, and that notice
-            # wakes the parent; a message posted beside it would wake a second
-            # parent execution, which the script does not answer.
-            for target, text, count in (
-                (parent_id, None, 2),
-                (child_id, "Revise the setup", 2),
-                (parent_id, None, 3),
-            ):
-                if text is not None:
-                    await post_directed_message(host, target, text)
-                state = await wait_for_context_state(
-                    host_server_state(host.app),
-                    context_id=target,
-                    predicate=lambda state, count=count: len(state.steps) >= count
-                    and state.steps[count - 1].terminal is not None,
-                    what=f"step {count} of {target}",
-                )
-                assert (
-                    state.steps[count - 1].terminal.kind is StepTerminalKind.COMPLETED
-                )
+            assert len(revised.code_runs.settled) == 2
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in revised.code_runs.settled
+            ), revised.code_runs.settled
+            assert len(revised.results.versions) == 3
             messages = (
                 await host.http.get(
                     f"/api/v1/contexts/{parent_id}/channels/{operator_channel_id(ContextId(parent_id))}/messages"
                 )
             ).json()["messages"]
-            (setup_reply, updated_reply) = [
+            agent_texts = [
                 row["data"]["text"]
-                for row in reversed(messages)
+                for row in messages
                 if not row["meta"]["sender_is_user"]
+            ]
+            (setup_reply,) = [
+                text for text in agent_texts if text.startswith('{"context_id":')
             ]
             assert json.loads(setup_reply) == {
                 "context_id": child_id,
@@ -707,7 +838,7 @@ return""",
                 "next_fire_at": active_event["next_fire_at"],
                 "latest_title": "Other result",
             }
-            assert updated_reply == "Updated setup observed"
+            assert agent_texts.count("Updated setup observed") == 1
             events = (
                 await host.http.get(f"/ui-api/v1/contexts/{child_id}/events")
             ).json()
@@ -723,11 +854,15 @@ async def test_roles_share_catalog_admission_and_the_workspace_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "role-boundaries"
-    turns = (
-        execute_python_turn(
-            "Opening work from Personal.",
-            """catalog = await me.capabilities()
+    workspace_route = "instructions]\\nCoordinate shared-file work"
+    worker_route = "instructions]\\nCheck the shared workspace "
+    with GoalRoutedInferenceServer(
+        (
+            code_tool_turn(
+                "Opening the Workspace from Personal.",
+                """catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 assert {'workspace.open', 'workspace.list'} <= names
 masked = {'agents.create', 'browser.create', 'shell.new_session'}
@@ -737,12 +872,27 @@ assert hasattr(workspace.settings, 'configure')
 assert hasattr(workspace.secrets, 'store')
 child = await workspace.open('Coordinate shared-file work')
 assert not hasattr(child, 'settings')
-assert not hasattr(child, 'submit')
-await suspend()""",
-        ),
-        execute_python_turn(
-            "Creating a worker in the workspace.",
-            """from pathlib import Path
+assert not hasattr(child, 'submit')""",
+            ),
+            "The Workspace exists.",
+            code_tool_turn(
+                "Delegate the workspace task.",
+                "coordination = await child.delegate('Coordinate the checks', done_when='The shared directory and role boundaries are verified.')",
+            ),
+            "The workspace check is delegated.",
+            code_tool_turn(
+                "Observe the delivered Workspace result.",
+                "assert (await child.state())['latest_result']['title'] == 'Workspace check'",
+            ),
+            "The workspace role boundaries are verified.",
+        )
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.enqueue_for(
+            workspace_route,
+            code_tool_turn(
+                "Create a worker in the workspace.",
+                """from pathlib import Path
 catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 expected = {'agents.create', 'events.subscribe', 'events.source.file.watch', 'shell.new_session'}
@@ -754,58 +904,102 @@ secret = await workspace.secrets.store('workspace_token', 'example-test-value')
 Path('shared.txt').write_text('workspace')
 child = await agents.create(f'Check the shared workspace {me.workspace}')
 assert not hasattr(child, 'configure')
-assert not hasattr(child, 'store_secret')
-await suspend()""",
-        ),
-        execute_python_turn(
-            "Using inherited reads in the child.",
-            """from pathlib import Path
+assert not hasattr(child, 'store_secret')""",
+            ),
+        )
+        inference.enqueue_for(workspace_route, "The worker exists.")
+        inference.enqueue_for(
+            workspace_route,
+            code_tool_turn(
+                "Delegate the worker's part of the assignment.",
+                """entry = next(row for row in me.context.state if row['kind'] == 'work_item' and 'Coordinate the checks' in row['text'])
+coordination = me.get(entry['sources'][0])
+checks = await child.delegate('Check shared files', done_when='The shared files have been checked.', parent=coordination)""",
+            ),
+        )
+        inference.enqueue_for(workspace_route, "The worker has its check.")
+        # The Workspace idles while its worker checks, still owning the
+        # coordination WorkItem; it answers the one reminder by waiting on.
+        inference.answer_when("work.idle_reminded", "Waiting for the worker's check.")
+        inference.enqueue_for(
+            workspace_route,
+            code_tool_turn(
+                "Check the worker result and deliver the workspace result.",
+                """assert Path('child.txt').read_text() == 'child'
+assert await checks == 'checked'
+(me.agentdir / 'workspace-check.md').write_text('Shared directory and role boundaries checked')
+await coordination.complete(title='Workspace check', files=[str(me.agentdir / 'workspace-check.md')])""",
+            ),
+        )
+        inference.enqueue_for(workspace_route, "Workspace result delivered.")
+        inference.enqueue_for(worker_route, "Ready for assigned work.")
+        inference.enqueue_for(
+            worker_route,
+            code_tool_turn(
+                "Use inherited reads and deliver the delegated check.",
+                """from pathlib import Path
+entry = next(row for row in me.context.state if row['kind'] == 'work_item' and 'Check shared files' in row['text'])
+checks = me.get(entry['sources'][0])
 assert me.instructions == f'Check the shared workspace {me.workspace}'
 assert Path('shared.txt').read_text() == 'workspace'
 Path('child.txt').write_text('child')
-assert not hasattr(me.context, 'configure')
-assert not hasattr(me.context, 'enable_plugin')
-assert not hasattr(me.context, 'configure_plugin')
-assert not hasattr(me.context, 'disable_plugin')
-assert not hasattr(me.context, 'store_secret')
+self_agent = me.get(me.context_id)
+assert not hasattr(self_agent, 'configure')
+assert not hasattr(self_agent, 'enable_plugin')
+assert not hasattr(self_agent, 'configure_plugin')
+assert not hasattr(self_agent, 'disable_plugin')
+assert not hasattr(self_agent, 'store_secret')
 settings = await workspace.settings.read()
 secrets = await workspace.secrets.list()
 assert any(row['name'] == 'workspace_token' and row['reference'] is not None for row in secrets)
-result_item = await work.create('Check shared files', refs=[me.context], done_when='The shared files have been checked.')
-await result_item.start()
 (me.agentdir / 'check.md').write_text('The child read and updated the workspace file.')
-submission = await result_item.complete(title='Shared-file check', files=[str(me.agentdir / 'check.md')])
-return 'checked'""",
-        ),
-        execute_python_turn(
-            "Checking the shared child result.",
-            """assert Path('child.txt').read_text() == 'child'
-result_item = await work.create('Check workspace', refs=[me.context], done_when='The workspace checks are recorded.')
-await result_item.start()
-(me.agentdir / 'workspace-check.md').write_text('Shared directory and role boundaries checked')
-await result_item.complete(title='Workspace check', files=[str(me.agentdir / 'workspace-check.md')])
-return""",
-        ),
-        execute_python_turn(
-            "Finishing Personal coordination.",
-            """assert (await child.state())['latest_result']['title'] == 'Workspace check'
-return""",
-        ),
-    )
-    async with scripted_inference(root, monkeypatch, turns):
+await checks.complete(result='checked', title='Shared-file check', files=[str(me.agentdir / 'check.md')])""",
+            ),
+        )
+        inference.enqueue_for(worker_route, "The shared-file check is delivered.")
         async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
             personal = await permitted_personal_context(host)
+            await converse(host, personal, "Open the Workspace to coordinate checks")
+            runtime = server.services.runtime
+            (workspace_id,) = [
+                entry.intent.context_id
+                for entry in runtime.state.contexts.entries
+                if entry.intent.parent_context_id == ContextId(personal)
+            ]
+            workspace_opening = await wait_for_context_state(
+                server,
+                context_id=str(workspace_id),
+                predicate=lambda state: bool(inference_read_facts(state))
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the Workspace's opening observation to create its worker",
+            )
+            assert not workspace_opening.work.items
+            (worker_id,) = runtime.state.contexts.descendant_context_ids(workspace_id)
+            worker_opening = await wait_for_context_state(
+                server,
+                context_id=str(worker_id),
+                predicate=lambda state: bool(inference_read_facts(state))
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="the worker's opening observation to settle before assignment",
+            )
+            assert not worker_opening.work.items
+            assert not worker_opening.code_runs.records
             await post_directed_message(host, personal, "Check role boundaries")
             final = await wait_for_context_state(
-                host_server_state(host.app),
+                server,
                 context_id=personal,
-                predicate=lambda state: len(state.steps) >= 2
-                and state.steps[-1].terminal is not None,
-                what="Personal to observe completed workspace work",
+                predicate=lambda state: len(inference_read_facts(state)) == 3
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="Personal to observe precisely one delegated workspace result notification",
             )
-            assert final.steps[-1].terminal.kind is StepTerminalKind.COMPLETED, (
-                final.steps[-1].terminal.model_dump_json()
-            )
+            assert len(final.code_runs.settled) == 3
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in final.code_runs.settled
+            ), final.code_runs.settled
+            assert len(final.inbox.frames_named(DELEGATION_SETTLED)) == 1
+            assert not final.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
             directory = _agent_directory(host)
             (workspace_row,) = [
                 row for row in directory if row["parent_context_id"] == personal
@@ -815,10 +1009,28 @@ return""",
                 for row in directory
                 if row["parent_context_id"] == workspace_row["context_id"]
             ]
-            runtime = host_server_state(host.app).services.runtime
-            for row in (workspace_row, worker_row):
-                state = runtime.resident_state(ContextId(row["context_id"]))
+            workspace_state = await wait_for_context_state(
+                server,
+                context_id=str(workspace_row["context_id"]),
+                # Opening, the delegated task, the idle reminder and the result.
+                predicate=lambda state: len(inference_read_facts(state)) == 4
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="Workspace to observe precisely one delegated worker result notification",
+            )
+            worker = await wait_for_context_state(
+                server,
+                context_id=str(worker_row["context_id"]),
+                predicate=lambda state: len(inference_read_facts(state)) == 2
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                what="worker to deliver its delegated check",
+            )
+            assert len(workspace_state.inbox.frames_named(DELEGATION_SETTLED)) == 1
+            assert not workspace_state.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
+            for state, count in ((workspace_state, 3), (worker, 1)):
+                assert len(state.code_runs.settled) == count
                 assert all(
-                    step.terminal.kind is StepTerminalKind.COMPLETED
-                    for step in state.steps
-                ), state.steps
+                    code.outcome is CodeRunOutcome.SUCCEEDED
+                    for code in state.code_runs.settled
+                ), state.code_runs.settled
+                assert not state.steps
+            assert inference.request_count == 16

@@ -11,7 +11,7 @@ import { SystemPathsInHealthCards } from "./SystemSection";
 const documentView: DashboardScopedSettingsDocumentView = {
   scope: "instance",
   context_id: null,
-  run_id: null,
+  inference_id: null,
   revision: null,
   lineage: [],
   read_only: false,

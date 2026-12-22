@@ -39,9 +39,12 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    InferencePhase,
+    inference_public_id,
+)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from PIL import Image
 
@@ -199,7 +202,7 @@ async def test_each_request_reads_back_as_sent_after_everything_changed(
             assert _RULE not in str(after[0]["messages"])
 
             runs = await _get(
-                host, f"/ui-api/v1/contexts/{context}/code-runs?run_id={first}"
+                host, f"/ui-api/v1/contexts/{context}/code-runs?inference_id={first}"
             )
             for request, code_run in zip(
                 loop, map(_dict, _list(runs["items"])), strict=False
@@ -259,9 +262,24 @@ async def _all_replies(
 ) -> list[dict[str, object]]:
     return [
         request
-        for run in state.runs
-        for request in await _replies(host, context, str(run.invocation.run_id))
+        for admission in state.code_runs.admissions
+        for request in await _replies(
+            host, context, str(inference_public_id(admission.origin))
+        )
     ]
+
+
+def _ended_phase(admission: InferenceAdmission) -> bool:
+    return (
+        admission.lifecycle is not None
+        and admission.lifecycle.phase is not InferencePhase.QUEUED
+    )
+
+
+def _all_ended(state: ContextState) -> bool:
+    return bool(state.code_runs.admissions) and all(
+        _ended_phase(admission) for admission in state.code_runs.admissions
+    )
 
 
 async def _ended(host: LaneHost, context: str) -> ContextState:
@@ -272,8 +290,7 @@ async def _ended(host: LaneHost, context: str) -> ContextState:
     return await wait_for_context_state(
         server,
         context_id=context,
-        predicate=lambda state: bool(state.runs)
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+        predicate=lambda state: _all_ended(state)
         and not any(item.urgent for item in state.context_sections.head.requests),
         what="every inference to end",
     )
@@ -293,7 +310,7 @@ async def test_a_corrected_answer_has_its_own_request(
             run_id = await converse(host, context, "Add one and two")
             records = await _replies(host, context, run_id)
             runs = await _get(
-                host, f"/ui-api/v1/contexts/{context}/code-runs?run_id={run_id}"
+                host, f"/ui-api/v1/contexts/{context}/code-runs?inference_id={run_id}"
             )
             (code_run,) = map(_dict, _list(runs["items"]))
             prompt = await _get(
@@ -334,7 +351,7 @@ async def test_a_stopped_request_and_the_one_asked_again_each_have_a_record(
         async with open_lane_host(tmp_path) as host:
             state = await _ended(host, context)
             records = await _all_replies(host, context, state)
-    assert len(state.runs) == 1
+    assert len(state.code_runs.admissions) == 1
     assert [_read(request) for request in records] == [
         _sent(payload) for payload in inference.received_payloads
     ]
@@ -390,17 +407,18 @@ async def test_a_maintenance_request_is_recorded_as_one(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda snapshot: any(
-                    is_idle_maintenance(run.invocation)
-                    and run.phase in SETTLED_RUN_PHASES
-                    for run in snapshot.runs
+                    admission.maintenance and _ended_phase(admission)
+                    for admission in snapshot.code_runs.admissions
                 ),
                 what="Maintenance to end",
             )
             (maintained,) = [
-                run for run in state.runs if is_idle_maintenance(run.invocation)
+                admission
+                for admission in state.code_runs.admissions
+                if admission.maintenance
             ]
             (request,) = await _requests(
-                host, context, str(maintained.invocation.run_id)
+                host, context, str(inference_public_id(maintained.origin))
             )
             assert request["purpose"] == "maintenance"
             assert _read(request) == _sent(inference.received_payloads[-1])
@@ -465,12 +483,13 @@ async def test_an_image_is_recorded_by_reference(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                predicate=_all_ended,
                 what="the reply about the image",
             )
             (request,) = await _replies(
-                host, context, str(state.runs[-1].invocation.run_id)
+                host,
+                context,
+                str(inference_public_id(state.code_runs.admissions[-1].origin)),
             )
     encoded = base64.b64encode(image).decode("ascii")
     assert encoded in json.dumps(inference.received_payloads[0])

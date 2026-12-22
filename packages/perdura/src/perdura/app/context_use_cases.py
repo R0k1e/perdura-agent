@@ -93,9 +93,9 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OperationId,
-    RunId,
     RuntimeComponentId,
     WorkItemId,
 )
@@ -234,13 +234,16 @@ class ContextApplicationService(Protocol):
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextApplicationListView, BoundaryError]: ...
-    async def runs(
+    async def inferences(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> Result[DashboardInferenceListView, BoundaryError]: ...
-    async def run(
-        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
+    async def inference(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        inference_id: InferenceAddress,
     ) -> Result[DashboardInferenceDetailView, BoundaryError]: ...
     async def results(
         self, call: BoundaryCallContext, context_id: ContextId
@@ -675,22 +678,29 @@ class ContextUseCases:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextApplicationListView, BoundaryError]:
         return await _read(
-            call, lambda native: self._queries.applications(native, context_id, run_id)
+            call,
+            lambda native: self._queries.applications(native, context_id, inference_id),
         )
 
-    async def runs(
+    async def inferences(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> Result[DashboardInferenceListView, BoundaryError]:
-        return await _read(call, lambda native: self._queries.runs(native, context_id))
+        return await _read(
+            call, lambda native: self._queries.inferences(native, context_id)
+        )
 
-    async def run(
-        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
+    async def inference(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        inference_id: InferenceAddress,
     ) -> Result[DashboardInferenceDetailView, BoundaryError]:
         return await _read(
-            call, lambda native: self._queries.run(native, context_id, run_id)
+            call,
+            lambda native: self._queries.inference(native, context_id, inference_id),
         )
 
     async def results(

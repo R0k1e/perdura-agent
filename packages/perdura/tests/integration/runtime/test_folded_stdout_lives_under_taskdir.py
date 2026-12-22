@@ -30,11 +30,9 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from perdura.abi.json import JsonObject
-from perdura.infra.runtime.execution.step_text_output import folded_stdout_agent_place
 from perdura.primitive.identities import ContextId
 from perdura.primitive.text import (
     OBSERVATION_TEXT_CHAR_LIMIT,
-    RecoveryKind,
     read_omission,
 )
 
@@ -159,30 +157,6 @@ def _step(observation: JsonObject, name: str) -> dict[str, object]:
     step = observation[name]
     assert isinstance(step, dict), name
     return dict(step)
-
-
-@pytest.mark.anyio
-async def test_a_long_print_leaves_the_file_and_the_agent_reads_the_whole(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observation = await _observation(module_temp_root, monkeypatch)
-    long = _step(observation, "long")
-
-    assert long["step_seq"] == _LONG_PRINT_STEP
-    assert long["stdout_file"] == {"status": 200, "body": _LONG_BODY}
-    display = long["display"]
-    assert isinstance(display, str)
-    omission = _omission_of(display)
-    assert omission.recovery is RecoveryKind.PLACE
-    assert omission.target == folded_stdout_agent_place(_LONG_PRINT_STEP)
-    assert long["recorded_in_run"] is True
-    assert long["executed"] is True
-    assert long["body_ref_recorded"] is True
-    report = observation["report"]
-    assert isinstance(report, dict)
-    assert report["pathlib"] == _LONG_BODY
-    assert report["shown_total"] == len(_LONG_BODY)
 
 
 @pytest.mark.anyio

@@ -82,7 +82,6 @@ async def _personal_when(
 async def test_each_result_reaches_its_own_request_once_across_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with DelegatedWorkInference(
         *([""] * 12),
         tasks={

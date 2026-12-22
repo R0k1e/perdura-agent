@@ -9,6 +9,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
@@ -308,20 +309,22 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed program only attempts directory creation inside the temporary test parent and then suspends.",
+    reason="The fixed program only attempts directory creation inside the temporary test parent and concludes after refusal.",
 )
 def never_turns(destination: Path):
     return (
-        execute_python_turn(
-            "Try the unapproved directory and suspend after refusal.",
-            f"from pathlib import Path\ntry:\n    Path({str(destination)!r}).mkdir()\nexcept PermissionError:\n    pass\nawait suspend()",
+        code_tool_turn(
+            "Try the unapproved directory.",
+            f"from pathlib import Path\ntry:\n    Path({str(destination)!r}).mkdir()\nexcept PermissionError:\n    pass\n",
         ),
+        "The refused attempt ended.",
     )
 
 
 async def test_never_explains_without_waiting_and_explicit_review_does_not_restart(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with tempfile.TemporaryDirectory(
         prefix="perdura-never-card-", dir="/var/tmp"
     ) as parent:
@@ -349,6 +352,10 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                         op.request.name == "file.python_io"
                         and op.phase is OperationPhase.SETTLED
                         for op in state.operations.operations
+                    )
+                    and any(
+                        note.text == "The refused attempt ended."
+                        for note in state.code_runs.notes
                     ),
                     what="the refused operation and explanatory card",
                 )
@@ -413,6 +420,8 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                 assert stopped.outcome is OperationOutcome.FAILED
                 assert stopped.request == operation.request
                 assert stopped.terminal_message_id == operation.terminal_message_id
+                assert after.code_runs.settled == snapshot.code_runs.settled
+                assert not after.code_runs.pending
                 assert (
                     interaction_response_for(after.communication, card.message_id)
                     is None

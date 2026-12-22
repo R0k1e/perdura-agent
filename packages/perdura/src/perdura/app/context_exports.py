@@ -20,6 +20,7 @@ from perdura.app.context_export_reads import ContextExportReads
 from perdura.contracts.dashboard.context_exports import (
     AttachContextReferenceRequest,
     DashboardContextExportsView,
+    DashboardContextReferenceView,
     PublishContextExportRequest,
 )
 from perdura.kernel.context.export_commands import (
@@ -40,11 +41,28 @@ from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitRec
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
 )
 from returns.result import Result
+
+
+def _reference_view(reference: ReferenceRecord) -> DashboardContextReferenceView:
+    return DashboardContextReferenceView(
+        reference_id=reference.reference_id,
+        owner_context_id=reference.owner_context_id,
+        source_context_id=reference.source_context_id,
+        export_id=reference.export_id,
+        mode=reference.mode,
+        version=reference.version,
+        label=reference.label,
+        origin_context_id=reference.origin_context_id,
+        origin_inference_id=None
+        if reference.origin_run_id is None
+        else InferenceAddress(str(reference.origin_run_id)),
+    )
 
 
 class ContextExportsRuntime(Protocol):
@@ -80,7 +98,7 @@ class ContextExportsApplicationService(Protocol):
         call: MutationCallContext,
         context_id: ContextId,
         request: AttachContextReferenceRequest,
-    ) -> Result[ReferenceRecord, BoundaryError]: ...
+    ) -> Result[DashboardContextReferenceView, BoundaryError]: ...
     async def unlink(
         self, call: MutationCallContext, context_id: ContextId, reference_id: MessageId
     ) -> Result[DashboardContextExportsView, BoundaryError]: ...
@@ -111,7 +129,11 @@ class ContextExports:
                     ]
                 )
                 return DashboardContextExportsView(
-                    context_id=context_id, exports=exports, references=state.references
+                    context_id=context_id,
+                    exports=exports,
+                    references=tuple(
+                        _reference_view(reference) for reference in state.references
+                    ),
                 )
 
         return await boundary_result(operation)
@@ -152,8 +174,8 @@ class ContextExports:
         call: MutationCallContext,
         context_id: ContextId,
         request: AttachContextReferenceRequest,
-    ) -> Result[ReferenceRecord, BoundaryError]:
-        async def operation() -> ReferenceRecord:
+    ) -> Result[DashboardContextReferenceView, BoundaryError]:
+        async def operation() -> DashboardContextReferenceView:
             command_id = derive_ingress_command_id(
                 call.idempotency_key, ATTACH_CONTEXT_REFERENCE
             )
@@ -186,7 +208,7 @@ class ContextExports:
                         ),
                     ),
                 )
-            return reference
+            return _reference_view(reference)
 
         return await boundary_result(operation)
 

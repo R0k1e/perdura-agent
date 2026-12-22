@@ -12,12 +12,13 @@ text was last set, which is what a later edit is checked against.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Self
 
 from perdura.abi.execution.source_version import SourceRead, bounded_reads, latest_reads
 from perdura.primitive.hash import sha256_hex
-from perdura.primitive.identities import MessageId, OccurredAt, RunId
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId, RunId
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # The kind of the standing context's read-only head: the Context's
 # instructions, which only the creator revises.
@@ -130,13 +131,29 @@ class StagedMaintenance(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
+    inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     requests: tuple[MaintenanceRequest, ...] = ()
     frozen_version: int = Field(ge=0)
     frozen_tail: tuple[str, ...] = ()
     standing: tuple[ContextEntry, ...] = ()
     history: tuple[ContextEntry, ...] = ()
     tail: tuple[ContextEntry, ...] = ()
+
+    @model_validator(mode="after")
+    def _one_owner(self) -> Self:
+        if (self.run_id is None) == (self.inference_id is None):
+            raise ValueError("Maintenance requires one execution identity")
+        return self
+
+    def matches(
+        self, run_id: RunId | None = None, *, inference_id: OperationId | None = None
+    ) -> bool:
+        if self.inference_id is not None:
+            return self.inference_id == inference_id
+        return self.run_id is not None and self.run_id == run_id
 
 
 class ContextSectionsHead(BaseModel):
@@ -222,11 +239,13 @@ class ContextSections(BaseModel):
             update["budget_requested_for"] = self.head.published_version
         return self.model_copy(update={"head": self.head.model_copy(update=update)})
 
-    def staged_edits_of(self, run_id: RunId) -> bool:
+    def staged_edits_of(
+        self, run_id: RunId | None = None, *, inference_id: OperationId | None = None
+    ) -> bool:
         """Whether this Maintenance inference already staged an edit."""
 
         staged = self.head.maintenance
-        if staged is None or staged.run_id != run_id:
+        if staged is None or not staged.matches(run_id, inference_id=inference_id):
             return False
         return (
             staged.standing != self.standing

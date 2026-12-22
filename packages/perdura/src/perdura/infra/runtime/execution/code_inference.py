@@ -9,7 +9,6 @@ from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.provider import (
     ModelCompletion,
@@ -51,7 +50,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     to_llm_message,
 )
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -62,13 +61,13 @@ from perdura.kernel.execution.agent_provider_message import (
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.profile_config import RetryConfig
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
 )
 from returns.result import Failure, Result, Success
 
@@ -132,6 +131,10 @@ class RegistryCodeInference:
     # the inference.
     state_access: CodeRunStateAccess | None = None
     max_turns: int = CODE_TOOL_MAX_TURNS
+    skill_update: (
+        Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
+        | None
+    ) = None
 
     async def complete(
         self,
@@ -148,7 +151,9 @@ class RegistryCodeInference:
         budget_chars: int | None = None,
         progress_limit: int = 5,
         continues: bool = False,
+        skill_pins: tuple[ExecutionSkillPin, ...] = (),
         progress_limited: bool = False,
+        progress_reminder: float | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         looping = self.state_access is not None
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
@@ -175,13 +180,16 @@ class RegistryCodeInference:
             if recorded is None:
                 if turn and inference_origin is not None and self.state_access:
                     current = await self.state_access.current(self.context_id)
+                    admission = current.code_runs.inference_admission(
+                        inference_origin.operation_id
+                    )
                     if (
-                        current.run(inference_origin.run_id).phase
-                        is not RunPhase.QUEUED
+                        admission is None
+                        or admission.lifecycle is None
+                        or admission.lifecycle.phase is not InferencePhase.QUEUED
                     ):
-                        # Cancelled or paused while a CodeRun ran: the result
-                        # reaches the model as an Inbox input instead.
-                        raise InferenceRunEnded(inference_origin.run_id)
+                        # A cancelled or paused Inference cannot read another code result inline.
+                        raise InferenceRunEnded(inference_origin.operation_id)
                 if (
                     turn
                     and full_origin is not None
@@ -226,9 +234,9 @@ class RegistryCodeInference:
                             tool_options={**code_options} if offered else {},
                         ),
                         context_id=self.context_id,
-                        run_id=None
+                        inference_id=None
                         if inference_origin is None
-                        else inference_origin.run_id,
+                        else inference_origin.operation_id,
                     )
                 except ProviderRequestStopped as stopped:
                     if looping and inference_origin is not None:
@@ -259,6 +267,7 @@ class RegistryCodeInference:
                             requested_at=requested_at,
                             admission_deadline=admission_deadline(),
                             turn=turn_key,
+                            progress_reminder=progress_reminder,
                         )
                         recorded = RecordedInference(completion, receipt)
                     except ModelAnswerRejected as rejected:
@@ -364,6 +373,12 @@ class RegistryCodeInference:
                     self.state_access, self.context_id, settlement
                 )
             )
+            skill_update = ""
+            if settlement is not None and settlement.inference_skill_pins is not None:
+                pins = settlement.inference_skill_pins
+                if pins != skill_pins and self.skill_update is not None:
+                    skill_update = self.skill_update(skill_pins, pins)
+                skill_pins = pins
             told = answer_messages(
                 completion,
                 render_code_tool_result(
@@ -372,6 +387,7 @@ class RegistryCodeInference:
                     collisions,
                     calls_not_run(completion),
                     shown,
+                    skill_update,
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)
@@ -393,6 +409,7 @@ class RegistryCodeInference:
         requested_at: OccurredAt,
         admission_deadline: LocalDeadline,
         turn: int | None,
+        progress_reminder: float | None,
     ) -> CodeSubmissionReceipt | None:
         """Commit the answer's code, or the end of an inference that calls none."""
 
@@ -414,6 +431,7 @@ class RegistryCodeInference:
                 occurred_at=self.clock(),
                 admission_deadline=admission_deadline,
                 turn=turn,
+                progress_reminder=progress_reminder,
             )
         await record_inference_end(
             self.writer,
@@ -534,11 +552,11 @@ def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
 
 
 class InferenceRunEnded(Exception):
-    """The Run an inference answers ended before its next turn."""
+    """The admitted Inference ended before its next turn."""
 
-    def __init__(self, run_id: RunId) -> None:
-        super().__init__(f"The Run ended before the inference's next turn: {run_id}")
-        self.run_id = run_id
+    def __init__(self, inference_id: OperationId) -> None:
+        super().__init__(f"The Inference ended before its next turn: {inference_id}")
+        self.inference_id = inference_id
 
 
 __all__ = [

@@ -20,7 +20,7 @@ if (root === null) throw new Error("Fixture root is missing");
 const app = <AppProviders><AppShell /></AppProviders>;
 function FailedCodeRunReady() {
   // Render the failed workspace with its Inference's CodeRuns already available to See details.
-  const codeRuns = useCodeRuns(fixtureApi, { connectionId: "local", contextId: "reports", runId: "reports-run" });
+  const codeRuns = useCodeRuns(fixtureApi, { connectionId: "local", contextId: "reports", inferenceId: "reports-run" });
   if (codeRuns.isError) throw codeRuns.error;
   return codeRuns.isSuccess ? app : null;
 }

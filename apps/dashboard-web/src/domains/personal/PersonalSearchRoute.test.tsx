@@ -14,7 +14,7 @@ vi.mock("@/app/useConnectionApi", async () => {
 });
 it("closes Search after a workspace message result and opens that workspace with the message in the chat column", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const target = { connectionId: "native", contextId: "body-owner", runId: null };
+  const target = { connectionId: "native", contextId: "body-owner", inferenceId: null };
   useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: "progress", contextFocus: null, searchOpen: true, searchQuery: "needle" });
   window.history.replaceState(null, "", "/dashboard/?center=work&connection=native&context=body-owner&search=1&q=needle");
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
@@ -36,8 +36,8 @@ it("closes Search after a workspace message result and opens that workspace with
     expect([...document.querySelectorAll("button")].some((button) => button.textContent === "Refresh search")).toBe(false);
     await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Found the needle message"))?.click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(JSON.parse(container.querySelector("aside")?.textContent ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "found-owner", runId: null }, focus: { kind: "message", channelId: "exact-channel", messageId: "exact-message" } });
-    expect(useWorkspaceStore.getState()).toMatchObject({ selectedContextTarget: { connectionId: "remote", contextId: "found-owner", runId: null }, selectedContextPage: "progress", contextFocus: null });
+    expect(JSON.parse(container.querySelector("aside")?.textContent ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "found-owner", inferenceId: null }, focus: { kind: "message", channelId: "exact-channel", messageId: "exact-message" } });
+    expect(useWorkspaceStore.getState()).toMatchObject({ selectedContextTarget: { connectionId: "remote", contextId: "found-owner", inferenceId: null }, selectedContextPage: "progress", contextFocus: null });
     expect(new URL(window.location.href).searchParams.has("search")).toBe(false);
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); vi.restoreAllMocks(); }
 });
@@ -58,7 +58,7 @@ it("shows a file's workspace, root and directory and opens its exact Files owner
     await act(async () => { await vi.waitFor(() => expect(document.querySelector(".personal-search-result-meta")?.textContent).toBe("Quarterly review · Agent directory · reports/"), untilObserved); });
     expect(document.querySelector(".personal-search-delivered")).toBeNull();
     await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("final-report.md"))?.click());
-    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "file-owner", runId: null });
+    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "file-owner", inferenceId: null });
     expect(useWorkspaceStore.getState().selectedContextPage).toBe("files");
     expect(useWorkspaceStore.getState().contextFocus).toEqual({ kind: "file", root: "agent", path: "reports/final-report.md" });
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); vi.restoreAllMocks(); }
@@ -162,7 +162,7 @@ it("shows four groups in the order received, highlights the query and reveals th
     const rows = [...document.querySelectorAll<HTMLElement>(".personal-search-group")[1]!.querySelectorAll<HTMLElement>(".personal-record-row")];
     expect(rows).toHaveLength(2);
     await act(async () => rows[1]!.click());
-    expect(useWorkspaceStore.getState().preview).toMatchObject({ target: { connectionId: "remote", contextId: "hn", runId: null }, focus: { kind: "work_item", workItemId: "build" } });
+    expect(useWorkspaceStore.getState().preview).toMatchObject({ target: { connectionId: "remote", contextId: "hn", inferenceId: null }, focus: { kind: "work_item", workItemId: "build" } });
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); vi.restoreAllMocks(); }
 });
 

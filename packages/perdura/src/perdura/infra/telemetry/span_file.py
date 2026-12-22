@@ -23,7 +23,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from perdura.abi.json import JsonObject
 from perdura.abi.observability import SpanRecord, TraceSummary
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import TypeAdapter, ValidationError
 
 SPAN_FILE_NAME = "spans.jsonl"
@@ -31,7 +31,8 @@ ROTATED_SPAN_FILE_NAME = "spans.1.jsonl"
 SPAN_FILE_MAX_BYTES = 16 * 1024 * 1024
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
-_RUN_ID_KEY = "perdura.run_id"
+_INFERENCE_ID_KEY = "perdura.inference_id"
+_LEGACY_RUN_ID_KEY = "perdura.run_id"
 _CONTEXT_ID_KEY = "perdura.context_id"
 
 
@@ -98,7 +99,9 @@ def _span_record(span: ReadableSpan) -> SpanRecord | None:
     start_ns = int(span.start_time or 0)
     end_ns = int(span.end_time or 0)
     context_id = str(attributes.get(_CONTEXT_ID_KEY, ""))
-    run_id = str(attributes.get(_RUN_ID_KEY, ""))
+    inference_id = str(
+        attributes.get(_INFERENCE_ID_KEY, attributes.get(_LEGACY_RUN_ID_KEY, ""))
+    )
     return SpanRecord(
         span_id=format(context.span_id, "016x"),
         trace_id=format(context.trace_id, "032x"),
@@ -111,7 +114,7 @@ def _span_record(span: ReadableSpan) -> SpanRecord | None:
         status_message=span.status.description or "",
         service_name=str(resource.get(SERVICE_NAME, "")),
         context_id=ContextId(context_id) if context_id else None,
-        run_id=RunId(run_id) if run_id else None,
+        inference_id=InferenceAddress(inference_id) if inference_id else None,
         attributes=_json_attributes(attributes),
     )
 
@@ -154,28 +157,35 @@ class SpanFileReader:
         limit: int = 50,
         *,
         context_id: ContextId | None = None,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
+        inference_aliases: tuple[InferenceAddress, ...] = (),
     ) -> list[TraceSummary]:
         if limit < 1:
             raise ValueError(
                 f"SpanFileReader.list_recent_traces: limit must be >= 1; got {limit}"
             )
         spans = await to_thread.run_sync(self.read_all)
-        return _summaries(spans, limit, context_id=context_id, run_id=run_id)
+        return _summaries(
+            spans,
+            limit,
+            context_id=context_id,
+            inference_id=inference_id,
+            inference_aliases=inference_aliases,
+        )
 
     async def get_trace_spans(self, trace_id: str) -> list[SpanRecord]:
         spans = await to_thread.run_sync(self.read_all)
         return _in_order(span for span in spans if span.trace_id == trace_id)
 
-    async def list_run_spans(
-        self, *, context_id: ContextId, run_id: RunId
+    async def list_inference_spans(
+        self, *, context_id: ContextId, inference_id: InferenceAddress
     ) -> list[SpanRecord]:
-        """Every retained span of the traces one Run opened."""
+        """Every retained span of the traces one Inference opened."""
         spans = await to_thread.run_sync(self.read_all)
         owned = {
             span.trace_id
             for span in spans
-            if span.context_id == context_id and span.run_id == run_id
+            if span.context_id == context_id and span.inference_id == inference_id
         }
         return _in_order(span for span in spans if span.trace_id in owned)
 
@@ -232,14 +242,14 @@ def _with_effective_identity(
     projected: list[SpanRecord] = []
     for span in spans:
         root = roots.get(span.trace_id)
-        if root is None or (span.context_id and span.run_id):
+        if root is None or (span.context_id and span.inference_id):
             projected.append(span)
             continue
         projected.append(
             span.model_copy(
                 update={
                     "context_id": span.context_id or root.context_id,
-                    "run_id": span.run_id or root.run_id,
+                    "inference_id": span.inference_id or root.inference_id,
                 }
             )
         )
@@ -270,7 +280,8 @@ def _summaries(
     limit: int,
     *,
     context_id: ContextId | None,
-    run_id: RunId | None,
+    inference_id: InferenceAddress | None,
+    inference_aliases: tuple[InferenceAddress, ...] = (),
 ) -> list[TraceSummary]:
     by_trace: dict[str, list[SpanRecord]] = {}
     for span in spans:
@@ -282,7 +293,10 @@ def _summaries(
             continue
         if context_id is not None and root.context_id != context_id:
             continue
-        if run_id is not None and root.run_id != run_id:
+        if inference_id is not None and root.inference_id not in (
+            inference_id,
+            *inference_aliases,
+        ):
             continue
         start_ns = min(span.start_ns for span in members)
         summaries.append(
@@ -290,7 +304,9 @@ def _summaries(
                 trace_id=trace_id,
                 root_name=root.name,
                 context_id=root.context_id,
-                run_id=root.run_id,
+                inference_id=root.inference_id
+                if inference_id is None
+                else inference_id,
                 status=root.status_code,
                 start_ns=start_ns,
                 duration_ns=max(span.end_ns for span in members) - start_ns,

@@ -637,6 +637,29 @@
             ],
             "title": "First Occurred At"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
+          "inference_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Name"
+          },
           "kind": {
             "$ref": "#/components/schemas/AttentionKind"
           },
@@ -702,29 +725,6 @@
                 "type": "null"
               }
             ]
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
-          "run_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Name"
           },
           "severity": {
             "$ref": "#/components/schemas/RuntimeDiagnosticSeverity"
@@ -1508,6 +1508,67 @@
         "title": "ChannelAttachmentView",
         "type": "object"
       },
+      "ChannelInferenceInboxDeliveryPhase": {
+        "enum": [
+          "pending",
+          "reserved",
+          "consumed"
+        ],
+        "title": "ChannelInferenceInboxDeliveryPhase",
+        "type": "string"
+      },
+      "ChannelInferenceInboxDeliveryView": {
+        "description": "One Inference's delivery of a Message, and what took the Message in.\n\nA consumed delivery names exactly one receiver: the Inference that read\nthe Message, or the claim of awaiting code, a subscription or the router.",
+        "properties": {
+          "claimed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputClaim"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "inference_failed": {
+            "title": "Inference Failed",
+            "type": "boolean"
+          },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/ChannelInferenceInboxDeliveryPhase"
+          },
+          "read_by_inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read By Inference Id"
+          }
+        },
+        "required": [
+          "context_id",
+          "inference_id",
+          "phase",
+          "inference_failed"
+        ],
+        "title": "ChannelInferenceInboxDeliveryView",
+        "type": "object"
+      },
       "ChannelInteractionDecisionData": {
         "description": "A response as the Dashboard reads it: the answer and what the decision did.",
         "properties": {
@@ -1570,6 +1631,18 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "kind": {
             "const": "interaction_request",
             "default": "interaction_request",
@@ -1613,18 +1686,6 @@
             ],
             "title": "Request"
           },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
           "subscription_id": {
             "anyOf": [
               {
@@ -1640,7 +1701,7 @@
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "request",
           "lifecycle"
         ],
@@ -1773,7 +1834,7 @@
             "title": "Context Id",
             "type": "string"
           },
-          "run_id": {
+          "inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -1783,12 +1844,12 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
+            "title": "Inference Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "code_run_id"
         ],
         "title": "ChannelMessageOriginView",
@@ -1880,6 +1941,13 @@
             ],
             "title": "Data"
           },
+          "inference_inbox_deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelInferenceInboxDeliveryView"
+            },
+            "title": "Inference Inbox Deliveries",
+            "type": "array"
+          },
           "message_id": {
             "minLength": 1,
             "title": "Message Id",
@@ -1893,13 +1961,6 @@
             "minimum": 0.0,
             "title": "Observation Position",
             "type": "integer"
-          },
-          "run_inbox_deliveries": {
-            "items": {
-              "$ref": "#/components/schemas/ChannelRunInboxDeliveryView"
-            },
-            "title": "Run Inbox Deliveries",
-            "type": "array"
           }
         },
         "required": [
@@ -1907,7 +1968,7 @@
           "channel",
           "meta",
           "data",
-          "run_inbox_deliveries",
+          "inference_inbox_deliveries",
           "created_at"
         ],
         "title": "ChannelMessageView",
@@ -1944,58 +2005,6 @@
           "channel_id"
         ],
         "title": "ChannelPermissionObject",
-        "type": "object"
-      },
-      "ChannelRunInboxDeliveryView": {
-        "description": "One Inference's delivery of a Message, and what took the Message in.\n\nA consumed delivery names exactly one receiver: the Inference that read\nthe Message, or the claim of awaiting code, a subscription or the router.",
-        "properties": {
-          "claimed_by": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/InputClaim"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "phase": {
-            "$ref": "#/components/schemas/RunInboxDeliveryPhase"
-          },
-          "read_by_run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Read By Run Id"
-          },
-          "run_failed": {
-            "title": "Run Failed",
-            "type": "boolean"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "context_id",
-          "run_id",
-          "phase",
-          "run_failed"
-        ],
-        "title": "ChannelRunInboxDeliveryView",
         "type": "object"
       },
       "ChannelSenderIdentity": {
@@ -3310,11 +3319,11 @@
             "title": "Alerts",
             "type": "array"
           },
-          "failed_runs": {
+          "failed_inferences": {
             "items": {
               "$ref": "#/components/schemas/DashboardInferenceSummaryView"
             },
-            "title": "Failed Runs",
+            "title": "Failed Inferences",
             "type": "array"
           },
           "observed_at": {
@@ -3348,7 +3357,7 @@
           "observed_at",
           "pending_requests",
           "alerts",
-          "failed_runs",
+          "failed_inferences",
           "submissions",
           "sources"
         ],
@@ -4177,6 +4186,18 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/DashboardCodeRunView"
@@ -4194,18 +4215,6 @@
               }
             ],
             "title": "Next After"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           },
           "total": {
             "minimum": 0.0,
@@ -4270,7 +4279,7 @@
             "title": "Context Id",
             "type": "string"
           },
-          "run_id": {
+          "inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -4280,12 +4289,12 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
+            "title": "Inference Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "code_run_id"
         ],
         "title": "DashboardCodeRunRef",
@@ -4380,6 +4389,18 @@
             ],
             "title": "Execution Ms"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "inference_ms": {
             "anyOf": [
               {
@@ -4407,18 +4428,6 @@
           },
           "origin": {
             "$ref": "#/components/schemas/DashboardCodeRunOrigin"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           },
           "settled_at": {
             "anyOf": [
@@ -4498,7 +4507,7 @@
           "context_id",
           "code_run_id",
           "number",
-          "run_id",
+          "inference_id",
           "origin",
           "title",
           "status",
@@ -4665,15 +4674,7 @@
             "title": "Id",
             "type": "string"
           },
-          "plugin_name": {
-            "title": "Plugin Name",
-            "type": "string"
-          },
-          "plugin_version": {
-            "title": "Plugin Version",
-            "type": "string"
-          },
-          "run_id": {
+          "inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -4683,7 +4684,15 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
+            "title": "Inference Id"
+          },
+          "plugin_name": {
+            "title": "Plugin Name",
+            "type": "string"
+          },
+          "plugin_version": {
+            "title": "Plugin Version",
+            "type": "string"
           },
           "src": {
             "title": "Src",
@@ -4712,7 +4721,7 @@
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "id",
           "title",
           "src",
@@ -5056,7 +5065,7 @@
             ],
             "title": "Descendant Context Ids"
           },
-          "failed_run_count": {
+          "failed_inference_count": {
             "anyOf": [
               {
                 "minimum": 0.0,
@@ -5066,7 +5075,7 @@
                 "type": "null"
               }
             ],
-            "title": "Failed Run Count"
+            "title": "Failed Inference Count"
           },
           "first_unread": {
             "anyOf": [
@@ -5101,7 +5110,7 @@
             ],
             "title": "Latest Activity At"
           },
-          "latest_run": {
+          "latest_inference": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DashboardInferenceSummaryView"
@@ -5531,7 +5540,7 @@
           },
           "references": {
             "items": {
-              "$ref": "#/components/schemas/ReferenceRecord"
+              "$ref": "#/components/schemas/DashboardContextReferenceView"
             },
             "title": "References",
             "type": "array"
@@ -5777,6 +5786,18 @@
             "title": "Effective Scopes",
             "type": "array"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "lineage": {
             "items": {
               "$ref": "#/components/schemas/ContextRevision"
@@ -5795,23 +5816,11 @@
             "minimum": 0.0,
             "title": "Revision",
             "type": "integer"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "revision",
           "read_only",
           "lineage",
@@ -5925,6 +5934,18 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "lineage": {
             "items": {
               "$ref": "#/components/schemas/ContextRevision"
@@ -5936,23 +5957,11 @@
             "minimum": 0.0,
             "title": "Revision",
             "type": "integer"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "revision",
           "lineage",
           "config"
@@ -5975,6 +5984,18 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "lineage": {
             "items": {
               "$ref": "#/components/schemas/ContextRevision"
@@ -5990,23 +6011,11 @@
             "minimum": 0.0,
             "title": "Revision",
             "type": "integer"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "revision",
           "lineage",
           "read_only",
@@ -6018,7 +6027,7 @@
       "DashboardContextProgressView": {
         "additionalProperties": false,
         "properties": {
-          "attention_run_id": {
+          "attention_inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -6028,7 +6037,7 @@
                 "type": "null"
               }
             ],
-            "title": "Attention Run Id"
+            "title": "Attention Inference Id"
           },
           "code_execution": {
             "anyOf": [
@@ -6055,6 +6064,13 @@
           "cursor": {
             "title": "Cursor",
             "type": "string"
+          },
+          "inferences": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardInferenceSummaryView"
+            },
+            "title": "Inferences",
+            "type": "array"
           },
           "observed_at": {
             "minimum": 0.0,
@@ -6099,13 +6115,6 @@
               }
             ]
           },
-          "runs": {
-            "items": {
-              "$ref": "#/components/schemas/DashboardInferenceSummaryView"
-            },
-            "title": "Runs",
-            "type": "array"
-          },
           "waits_only_for_reply": {
             "default": false,
             "title": "Waits Only For Reply",
@@ -6126,11 +6135,91 @@
           "work_items",
           "plan_counts",
           "pending_requests",
-          "runs",
+          "inferences",
           "continuation_conditions",
-          "attention_run_id"
+          "attention_inference_id"
         ],
         "title": "DashboardContextProgressView",
+        "type": "object"
+      },
+      "DashboardContextReferenceView": {
+        "additionalProperties": false,
+        "properties": {
+          "export_id": {
+            "minLength": 1,
+            "title": "Export Id",
+            "type": "string"
+          },
+          "label": {
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ReferenceMode"
+          },
+          "origin_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Context Id"
+          },
+          "origin_inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Inference Id"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          },
+          "reference_id": {
+            "minLength": 1,
+            "title": "Reference Id",
+            "type": "string"
+          },
+          "source_context_id": {
+            "minLength": 1,
+            "title": "Source Context Id",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "reference_id",
+          "owner_context_id",
+          "source_context_id",
+          "export_id",
+          "mode",
+          "version",
+          "label"
+        ],
+        "title": "DashboardContextReferenceView",
         "type": "object"
       },
       "DashboardContextRequestView": {
@@ -6411,7 +6500,7 @@
             ],
             "title": "Source Context Id"
           },
-          "source_run_id": {
+          "source_inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -6421,7 +6510,7 @@
                 "type": "null"
               }
             ],
-            "title": "Source Run Id"
+            "title": "Source Inference Id"
           },
           "title": {
             "title": "Title",
@@ -6454,7 +6543,7 @@
           "context_id",
           "result_id",
           "source_context_id",
-          "source_run_id",
+          "source_inference_id",
           "title",
           "resources",
           "primary_resource_id",
@@ -6647,7 +6736,7 @@
             "title": "Context Id",
             "type": "string"
           },
-          "created_by_run_id": {
+          "created_by_inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -6657,7 +6746,7 @@
                 "type": "null"
               }
             ],
-            "title": "Created By Run Id"
+            "title": "Created By Inference Id"
           },
           "created_from": {
             "anyOf": [
@@ -6742,7 +6831,7 @@
           "result_ids",
           "refs",
           "origin",
-          "created_by_run_id",
+          "created_by_inference_id",
           "created_from",
           "cancellation_outcome",
           "evidence",
@@ -7598,6 +7687,18 @@
             "title": "Cursor",
             "type": "string"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "observed_at": {
             "minimum": 0.0,
             "title": "Observed At",
@@ -7609,23 +7710,11 @@
             },
             "title": "Roots",
             "type": "array"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "cursor",
           "observed_at",
           "roots"
@@ -7645,6 +7734,18 @@
             "title": "Cursor",
             "type": "string"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "nodes": {
             "items": {
               "$ref": "#/components/schemas/DashboardFileTreeNodeView"
@@ -7656,23 +7757,11 @@
             "minimum": 0.0,
             "title": "Observed At",
             "type": "number"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "cursor",
           "observed_at",
           "nodes"
@@ -8993,6 +9082,14 @@
             "title": "Failed Code Run Count",
             "type": "integer"
           },
+          "inference": {
+            "$ref": "#/components/schemas/DashboardInferenceSummaryView"
+          },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          },
           "naming_usage": {
             "anyOf": [
               {
@@ -9008,14 +9105,6 @@
             "title": "Observed At",
             "type": "number"
           },
-          "run": {
-            "$ref": "#/components/schemas/DashboardInferenceSummaryView"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          },
           "turn_count": {
             "minimum": 0.0,
             "title": "Turn Count",
@@ -9024,10 +9113,10 @@
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "cursor",
           "observed_at",
-          "run",
+          "inference",
           "turn_count",
           "code_run_count",
           "failed_code_run_count",
@@ -9048,6 +9137,16 @@
           "workspace_folder_missing"
         ],
         "title": "DashboardInferenceFailureCause",
+        "type": "string"
+      },
+      "DashboardInferenceLimit": {
+        "enum": [
+          "no_progress",
+          "compute_ceiling",
+          "step_compute_deadline",
+          "context_window"
+        ],
+        "title": "DashboardInferenceLimit",
         "type": "string"
       },
       "DashboardInferenceListView": {
@@ -9094,6 +9193,13 @@
         ],
         "title": "DashboardInferenceListView",
         "type": "object"
+      },
+      "DashboardInferenceNameSource": {
+        "enum": [
+          "auto"
+        ],
+        "title": "DashboardInferenceNameSource",
+        "type": "string"
       },
       "DashboardInferenceNamingUsageView": {
         "additionalProperties": false,
@@ -9169,6 +9275,22 @@
         "title": "DashboardInferencePermissionSnapshotView",
         "type": "object"
       },
+      "DashboardInferencePhase": {
+        "description": "Lifecycle shown for native Inferences and retained executions.",
+        "enum": [
+          "queued",
+          "running",
+          "pausing",
+          "paused",
+          "cancelling",
+          "waiting",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ],
+        "title": "DashboardInferencePhase",
+        "type": "string"
+      },
       "DashboardInferencePluginSnapshotView": {
         "additionalProperties": false,
         "properties": {
@@ -9207,6 +9329,11 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/DashboardInferenceRequestRef"
@@ -9225,16 +9352,11 @@
               }
             ],
             "title": "Next Before"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "items",
           "next_before"
         ],
@@ -9296,6 +9418,11 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/DashboardProviderMessageView"
@@ -9320,11 +9447,6 @@
             "title": "Requested At",
             "type": "number"
           },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/JsonObject-Output"
@@ -9345,7 +9467,7 @@
           "model_id",
           "requested_at",
           "context_id",
-          "run_id",
+          "inference_id",
           "messages",
           "tools"
         ],
@@ -9456,12 +9578,17 @@
           "failure_limit": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/RunLimit"
+                "$ref": "#/components/schemas/DashboardInferenceLimit"
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
           },
           "model_failure": {
             "anyOf": [
@@ -9480,7 +9607,7 @@
           "name_source": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/RunNameSource"
+                "$ref": "#/components/schemas/DashboardInferenceNameSource"
               },
               {
                 "type": "null"
@@ -9488,12 +9615,7 @@
             ]
           },
           "phase": {
-            "$ref": "#/components/schemas/RunPhase"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
+            "$ref": "#/components/schemas/DashboardInferencePhase"
           },
           "settled_at": {
             "anyOf": [
@@ -9544,7 +9666,7 @@
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "name",
           "phase",
           "admitted_at"
@@ -9563,6 +9685,11 @@
           },
           "cursor": {
             "title": "Cursor",
+            "type": "string"
+          },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
             "type": "string"
           },
           "items": {
@@ -9587,16 +9714,11 @@
             "minimum": 0.0,
             "title": "Observed At",
             "type": "number"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "cursor",
           "observed_at",
           "items",
@@ -9793,6 +9915,18 @@
             ],
             "title": "Decision"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "message_id": {
             "minLength": 1,
             "title": "Message Id",
@@ -9808,18 +9942,6 @@
               }
             ],
             "title": "Name"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           },
           "selected_value": {
             "anyOf": [
@@ -9840,7 +9962,7 @@
         "required": [
           "status",
           "context_id",
-          "run_id",
+          "inference_id",
           "message_id"
         ],
         "title": "DashboardInteractionResult",
@@ -12052,10 +12174,7 @@
             "title": "Families",
             "type": "array"
           },
-          "kind": {
-            "$ref": "#/components/schemas/DashboardProjectionEventKind"
-          },
-          "run_id": {
+          "inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -12065,7 +12184,10 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
+            "title": "Inference Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DashboardProjectionEventKind"
           }
         },
         "required": [
@@ -12387,7 +12509,7 @@
             "title": "Goal",
             "type": "string"
           },
-          "latest_run": {
+          "latest_inference": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DashboardInferenceSummaryView"
@@ -12901,6 +13023,18 @@
             "title": "Fields",
             "type": "array"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "lineage": {
             "default": [],
             "items": {
@@ -12924,18 +13058,6 @@
               }
             ],
             "title": "Revision"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           },
           "scope": {
             "$ref": "#/components/schemas/OwnerScopeKind"
@@ -13794,6 +13916,30 @@
           "detail": {
             "$ref": "#/components/schemas/DashboardWorkActivityCodeRunDetail"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
+          "inference_wake_message_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Wake Message Id"
+          },
           "kind": {
             "const": "code_run",
             "default": "code_run",
@@ -13817,30 +13963,6 @@
             "minimum": 0.0,
             "title": "Recorded At",
             "type": "number"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
-          "run_wake_message_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Wake Message Id"
           },
           "source_seq": {
             "minimum": 1.0,
@@ -13896,7 +14018,7 @@
           "message_id",
           "source_seq",
           "recorded_at",
-          "run_id",
+          "inference_id",
           "code_run_id",
           "number",
           "origin",
@@ -13917,17 +14039,7 @@
             "title": "Context Id",
             "type": "string"
           },
-          "kind": {
-            "const": "code_run",
-            "default": "code_run",
-            "title": "Kind",
-            "type": "string"
-          },
-          "observation": {
-            "$ref": "#/components/schemas/DashboardWorkActivityDetailObservation",
-            "default": "current"
-          },
-          "run_id": {
+          "inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -13937,12 +14049,22 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
+            "title": "Inference Id"
+          },
+          "kind": {
+            "const": "code_run",
+            "default": "code_run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/DashboardWorkActivityDetailObservation",
+            "default": "current"
           }
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "code_run_id"
         ],
         "title": "DashboardWorkActivityCodeRunDetail",
@@ -13972,6 +14094,18 @@
           "detail": {
             "$ref": "#/components/schemas/DashboardWorkActivityCodeRunDetail"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "kind": {
             "const": "code_run_outcome",
             "default": "code_run_outcome",
@@ -13995,18 +14129,6 @@
             "minimum": 0.0,
             "title": "Recorded At",
             "type": "number"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           },
           "source_seq": {
             "minimum": 1.0,
@@ -14055,7 +14177,7 @@
           "message_id",
           "source_seq",
           "recorded_at",
-          "run_id",
+          "inference_id",
           "code_run_id",
           "number",
           "origin",
@@ -14445,6 +14567,11 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          },
           "kind": {
             "const": "inference",
             "default": "inference",
@@ -14454,16 +14581,11 @@
           "observation": {
             "$ref": "#/components/schemas/DashboardWorkActivityDetailObservation",
             "default": "current"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
           }
         },
         "required": [
           "context_id",
-          "run_id"
+          "inference_id"
         ],
         "title": "DashboardWorkActivityInferenceDetail",
         "type": "object"
@@ -14488,6 +14610,11 @@
           },
           "detail": {
             "$ref": "#/components/schemas/DashboardWorkActivityInferenceDetail"
+          },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
           },
           "inference_title": {
             "title": "Inference Title",
@@ -14517,11 +14644,6 @@
             "minimum": 0.0,
             "title": "Result Count",
             "type": "integer"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
           },
           "source_seq": {
             "minimum": 1.0,
@@ -14554,7 +14676,7 @@
           "trigger",
           "produced",
           "result_count",
-          "run_id",
+          "inference_id",
           "detail"
         ],
         "title": "DashboardWorkActivityInferenceReturned",
@@ -15238,7 +15360,7 @@
             ],
             "title": "Source Context Id"
           },
-          "source_run_id": {
+          "source_inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -15248,7 +15370,7 @@
                 "type": "null"
               }
             ],
-            "title": "Source Run Id"
+            "title": "Source Inference Id"
           },
           "source_seq": {
             "minimum": 1.0,
@@ -15300,7 +15422,7 @@
           "version",
           "work_item_id",
           "source_context_id",
-          "source_run_id",
+          "source_inference_id",
           "detail"
         ],
         "title": "DashboardWorkActivityResultSubmission",
@@ -16272,6 +16394,30 @@
               }
             ],
             "title": "Network"
+          },
+          "operation_timeout": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Timeout"
+          },
+          "progress_reminder": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Reminder"
           },
           "sandbox": {
             "anyOf": [
@@ -17806,16 +17952,16 @@
             "title": "Failed Code Run Count",
             "type": "integer"
           },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          },
           "operations": {
             "$ref": "#/components/schemas/OperationTotalsView"
           },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          },
           "status": {
-            "$ref": "#/components/schemas/ObservedRunPhase"
+            "$ref": "#/components/schemas/ObservedInferencePhase"
           },
           "usage": {
             "$ref": "#/components/schemas/UsageTotalsView"
@@ -17828,7 +17974,7 @@
         },
         "required": [
           "context_id",
-          "run_id",
+          "inference_id",
           "status",
           "usage",
           "operations",
@@ -17883,7 +18029,7 @@
       },
       "InputClaim": {
         "additionalProperties": false,
-        "description": "The one consumer that claimed an input, recorded with the claim.\n\n``consumer_id`` is the awaiting Operation, the subscription, or the Agent\nthe input was routed to.",
+        "description": "The one consumer that claimed an input, recorded with the claim.\n\n``consumer_id`` is the awaiting Operation, the subscription, or the Agent\nthe input was routed to, or the admitted Inference identity.",
         "properties": {
           "consumer_id": {
             "minLength": 1,
@@ -17906,7 +18052,8 @@
         "enum": [
           "code",
           "subscription",
-          "routed"
+          "routed",
+          "inference"
         ],
         "title": "InputClaimKind",
         "type": "string"
@@ -19821,7 +19968,7 @@
         "title": "ObservableProtocol",
         "type": "object"
       },
-      "ObservedRunPhase": {
+      "ObservedInferencePhase": {
         "enum": [
           "queued",
           "running",
@@ -19831,7 +19978,7 @@
           "failed",
           "cancelled"
         ],
-        "title": "ObservedRunPhase",
+        "title": "ObservedInferencePhase",
         "type": "string"
       },
       "OpaqueSecretRef": {
@@ -21313,6 +21460,28 @@
         "title": "PluginFilesystemPlaneSpec",
         "type": "object"
       },
+      "PluginInferenceReference": {
+        "additionalProperties": false,
+        "description": "One nonterminal Inference whose frozen configuration uses the package.",
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "inference_id": {
+            "minLength": 1,
+            "title": "Inference Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "inference_id"
+        ],
+        "title": "PluginInferenceReference",
+        "type": "object"
+      },
       "PluginMutationState": {
         "enum": [
           "active",
@@ -21438,6 +21607,13 @@
       "PluginRemovalBoundRefusal": {
         "additionalProperties": false,
         "properties": {
+          "inferences": {
+            "items": {
+              "$ref": "#/components/schemas/PluginInferenceReference"
+            },
+            "title": "Inferences",
+            "type": "array"
+          },
           "kind": {
             "const": "bound",
             "default": "bound",
@@ -21449,13 +21625,6 @@
               "$ref": "#/components/schemas/PluginOwnerReference"
             },
             "title": "References",
-            "type": "array"
-          },
-          "runs": {
-            "items": {
-              "$ref": "#/components/schemas/PluginRunReference"
-            },
-            "title": "Runs",
             "type": "array"
           }
         },
@@ -21651,28 +21820,6 @@
         ],
         "title": "PluginRequestSource",
         "type": "string"
-      },
-      "PluginRunReference": {
-        "additionalProperties": false,
-        "description": "One nonterminal Run whose frozen configuration uses the package.",
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "context_id",
-          "run_id"
-        ],
-        "title": "PluginRunReference",
-        "type": "object"
       },
       "PluginSkillDeclaration": {
         "additionalProperties": false,
@@ -22315,86 +22462,6 @@
         "title": "ReferenceMode",
         "type": "string"
       },
-      "ReferenceRecord": {
-        "additionalProperties": false,
-        "properties": {
-          "export_id": {
-            "minLength": 1,
-            "title": "Export Id",
-            "type": "string"
-          },
-          "label": {
-            "minLength": 1,
-            "title": "Label",
-            "type": "string"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/ReferenceMode"
-          },
-          "origin_context_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Context Id"
-          },
-          "origin_run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Run Id"
-          },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
-            "type": "string"
-          },
-          "reference_id": {
-            "minLength": 1,
-            "title": "Reference Id",
-            "type": "string"
-          },
-          "source_context_id": {
-            "minLength": 1,
-            "title": "Source Context Id",
-            "type": "string"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "reference_id",
-          "owner_context_id",
-          "source_context_id",
-          "export_id",
-          "mode",
-          "version",
-          "label"
-        ],
-        "title": "ReferenceRecord",
-        "type": "object"
-      },
       "RemoteAccessReason": {
         "additionalProperties": false,
         "description": "Why remote access sits in its current phase.\n\n``kind`` is the enumerable conclusion every surface renders in its own\nlanguage. ``detail`` is machine-produced evidence, so it is carried and\ndisplayed exactly as the external tool emitted it.",
@@ -22689,16 +22756,6 @@
         "title": "RetryConfig",
         "type": "object"
       },
-      "RunInboxDeliveryPhase": {
-        "description": "How far one Message has travelled into its owner Task's inbox.\n\nOne vocabulary for every surface that names a delivery: the Job reducer that\nadvances it, the channel view an Agent reads back, and the public Event\nactivity view that reports whether a msg action reached its owner.",
-        "enum": [
-          "pending",
-          "reserved",
-          "consumed"
-        ],
-        "title": "RunInboxDeliveryPhase",
-        "type": "string"
-      },
       "RunInteractionMode": {
         "description": "Whether a one-shot Run may wait for a human interaction.",
         "enum": [
@@ -22706,39 +22763,6 @@
           "non_interactive"
         ],
         "title": "RunInteractionMode",
-        "type": "string"
-      },
-      "RunLimit": {
-        "description": "Which limit the configuration declares ended a Run.\n\nA Run the runtime ended at a declared limit records one member on its\nfailure, so a reader names the limit without reading the failure text.",
-        "enum": [
-          "no_progress",
-          "compute_ceiling",
-          "step_compute_deadline",
-          "context_window"
-        ],
-        "title": "RunLimit",
-        "type": "string"
-      },
-      "RunNameSource": {
-        "enum": [
-          "auto"
-        ],
-        "title": "RunNameSource",
-        "type": "string"
-      },
-      "RunPhase": {
-        "enum": [
-          "queued",
-          "running",
-          "pausing",
-          "paused",
-          "cancelling",
-          "waiting",
-          "succeeded",
-          "failed",
-          "cancelled"
-        ],
-        "title": "RunPhase",
         "type": "string"
       },
       "RuntimeCodeRunCountersView": {
@@ -23813,6 +23837,18 @@
             "title": "End Ns",
             "type": "integer"
           },
+          "inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Id"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -23827,18 +23863,6 @@
               }
             ],
             "title": "Parent Span Id"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
           },
           "service_name": {
             "title": "Service Name",
@@ -23877,7 +23901,7 @@
           "status_message",
           "service_name",
           "context_id",
-          "run_id",
+          "inference_id",
           "attributes"
         ],
         "title": "SpanRecord",
@@ -24373,11 +24397,7 @@
             "title": "Duration Ns",
             "type": "integer"
           },
-          "root_name": {
-            "title": "Root Name",
-            "type": "string"
-          },
-          "run_id": {
+          "inference_id": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -24387,7 +24407,11 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
+            "title": "Inference Id"
+          },
+          "root_name": {
+            "title": "Root Name",
+            "type": "string"
           },
           "span_count": {
             "title": "Span Count",
@@ -24410,7 +24434,7 @@
           "trace_id",
           "root_name",
           "context_id",
-          "run_id",
+          "inference_id",
           "start_ns",
           "duration_ns",
           "span_count",
@@ -28256,18 +28280,19 @@
           },
           {
             "in": "query",
-            "name": "run_id",
+            "name": "inference_id",
             "required": false,
             "schema": {
               "anyOf": [
                 {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "title": "Run Id"
+              "title": "Inference Id"
             }
           }
         ],
@@ -29981,22 +30006,6 @@
           },
           {
             "in": "query",
-            "name": "run_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Run Id"
-            }
-          },
-          {
-            "in": "query",
             "name": "after",
             "required": false,
             "schema": {
@@ -30022,6 +30031,23 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "inference_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Inference Id"
             }
           }
         ],
@@ -31745,18 +31771,19 @@
           },
           {
             "in": "query",
-            "name": "run_id",
+            "name": "inference_id",
             "required": false,
             "schema": {
               "anyOf": [
                 {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "title": "Run Id"
+              "title": "Inference Id"
             }
           }
         ],
@@ -32320,7 +32347,7 @@
     },
     "/ui-api/v1/contexts/{context_id}/inferences": {
       "get": {
-        "operationId": "dashboard_context_runs_ui_api_v1_contexts__context_id__inferences_get",
+        "operationId": "dashboard_context_inferences_ui_api_v1_contexts__context_id__inferences_get",
         "parameters": [
           {
             "in": "path",
@@ -32444,12 +32471,12 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Dashboard Context Runs"
+        "summary": "Dashboard Context Inferences"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}": {
       "get": {
-        "operationId": "dashboard_context_run_ui_api_v1_contexts__context_id__inferences__run_id__get",
+        "operationId": "dashboard_context_inference_ui_api_v1_contexts__context_id__inferences__inference_id__get",
         "parameters": [
           {
             "in": "path",
@@ -32462,10 +32489,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           }
@@ -32582,10 +32609,10 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Dashboard Context Run"
+        "summary": "Dashboard Context Inference"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/diagnosis": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/diagnosis": {
       "get": {
         "operationId": "dashboard.inference_diagnosis",
         "parameters": [
@@ -32600,10 +32627,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           }
@@ -32618,7 +32645,7 @@
                 }
               }
             },
-            "description": "Redacted diagnostic archive for the Run.",
+            "description": "Redacted diagnostic archive for the Inference.",
             "headers": {
               "Content-Disposition": {
                 "description": "Download filename.",
@@ -32729,12 +32756,12 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Run Diagnosis"
+        "summary": "Inference Diagnosis"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/files/content": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/files/content": {
       "get": {
-        "operationId": "run_content_ui_api_v1_contexts__context_id__inferences__run_id__files_content_get",
+        "operationId": "inference_content_ui_api_v1_contexts__context_id__inferences__inference_id__files_content_get",
         "parameters": [
           {
             "in": "path",
@@ -32747,10 +32774,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           },
@@ -32886,12 +32913,12 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Run Content"
+        "summary": "Inference Content"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/files/roots": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/files/roots": {
       "get": {
-        "operationId": "run_roots_ui_api_v1_contexts__context_id__inferences__run_id__files_roots_get",
+        "operationId": "inference_roots_ui_api_v1_contexts__context_id__inferences__inference_id__files_roots_get",
         "parameters": [
           {
             "in": "path",
@@ -32904,10 +32931,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           }
@@ -33024,12 +33051,12 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Run Roots"
+        "summary": "Inference Roots"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/files/tree": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/files/tree": {
       "get": {
-        "operationId": "run_tree_ui_api_v1_contexts__context_id__inferences__run_id__files_tree_get",
+        "operationId": "inference_tree_ui_api_v1_contexts__context_id__inferences__inference_id__files_tree_get",
         "parameters": [
           {
             "in": "path",
@@ -33042,10 +33069,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           },
@@ -33181,10 +33208,10 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Run Tree"
+        "summary": "Inference Tree"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/observability": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/observability": {
       "get": {
         "operationId": "dashboard.inference_observability",
         "parameters": [
@@ -33199,10 +33226,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           }
@@ -33322,9 +33349,9 @@
         "summary": "Run"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/permissions": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/permissions": {
       "get": {
-        "operationId": "read_run_permissions_endpoint_ui_api_v1_contexts__context_id__inferences__run_id__permissions_get",
+        "operationId": "read_inference_permissions_endpoint_ui_api_v1_contexts__context_id__inferences__inference_id__permissions_get",
         "parameters": [
           {
             "in": "path",
@@ -33337,10 +33364,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           }
@@ -33457,10 +33484,10 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Read Run Permissions Endpoint"
+        "summary": "Read Inference Permissions Endpoint"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/requests": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/requests": {
       "get": {
         "description": "The requests one Inference sent to its model, read from the raw records.",
         "operationId": "dashboard.inference_requests",
@@ -33476,10 +33503,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           },
@@ -33627,7 +33654,7 @@
         "summary": "Inference Requests"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/requests/{request_id}": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/requests/{request_id}": {
       "get": {
         "description": "What the model received in one request.",
         "operationId": "dashboard.inference_request",
@@ -33643,10 +33670,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           },
@@ -33775,9 +33802,9 @@
         "summary": "Inference Request"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/settings": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/settings": {
       "get": {
-        "operationId": "read_run_scoped_settings_endpoint_ui_api_v1_contexts__context_id__inferences__run_id__settings_get",
+        "operationId": "read_inference_scoped_settings_endpoint_ui_api_v1_contexts__context_id__inferences__inference_id__settings_get",
         "parameters": [
           {
             "in": "path",
@@ -33790,10 +33817,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           }
@@ -33910,10 +33937,10 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Read Run Scoped Settings Endpoint"
+        "summary": "Read Inference Scoped Settings Endpoint"
       }
     },
-    "/ui-api/v1/contexts/{context_id}/inferences/{run_id}/turns": {
+    "/ui-api/v1/contexts/{context_id}/inferences/{inference_id}/turns": {
       "get": {
         "operationId": "dashboard.inference_turns",
         "parameters": [
@@ -33928,10 +33955,10 @@
           },
           {
             "in": "path",
-            "name": "run_id",
+            "name": "inference_id",
             "required": true,
             "schema": {
-              "title": "Run Id",
+              "title": "Inference Id",
               "type": "string"
             }
           },
@@ -35026,7 +35053,7 @@
           },
           {
             "in": "query",
-            "name": "run_id",
+            "name": "inference_id",
             "required": false,
             "schema": {
               "anyOf": [
@@ -35038,7 +35065,7 @@
                   "type": "null"
                 }
               ],
-              "title": "Run Id"
+              "title": "Inference Id"
             }
           }
         ],
@@ -35340,7 +35367,7 @@
           },
           {
             "in": "query",
-            "name": "run_id",
+            "name": "inference_id",
             "required": false,
             "schema": {
               "anyOf": [
@@ -35352,7 +35379,7 @@
                   "type": "null"
                 }
               ],
-              "title": "Run Id"
+              "title": "Inference Id"
             }
           }
         ],
@@ -36254,7 +36281,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReferenceRecord"
+                  "$ref": "#/components/schemas/DashboardContextReferenceView"
                 }
               }
             },
@@ -39412,22 +39439,6 @@
           },
           {
             "in": "query",
-            "name": "run_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Run Id"
-            }
-          },
-          {
-            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -39436,6 +39447,23 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "inference_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Inference Id"
             }
           }
         ],
@@ -39694,22 +39722,6 @@
           },
           {
             "in": "query",
-            "name": "run_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Run Id"
-            }
-          },
-          {
-            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -39718,6 +39730,23 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "inference_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Inference Id"
             }
           }
         ],
@@ -39987,18 +40016,19 @@
           },
           {
             "in": "query",
-            "name": "run_id",
+            "name": "inference_id",
             "required": false,
             "schema": {
               "anyOf": [
                 {
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "title": "Run Id"
+              "title": "Inference Id"
             }
           }
         ],

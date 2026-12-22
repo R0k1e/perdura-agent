@@ -13,7 +13,7 @@ import { ContextTriggersRoute } from "./ContextTriggersRoute";
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: createApiClient("https://events") }) }));
 afterEach(() => vi.unstubAllGlobals());
 
-const target = { connectionId: "remote", contextId: "owner", runId: null };
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
 const pausedRule = { owner_context_id: "owner", event_id: "check", origin: "agent", name: "Inbox check", registered_at: 100, status: "paused", source_runtime: "ready", fire_count: 3, next_fire_at: null, last_fired_at: 1786000300, pause_reason: "no_progress", action: { name: "check_inbox", code: "async def check_inbox(event):\n    pass" }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } };
 
 /** A Host whose one rule is paused until a resume request arrives. */

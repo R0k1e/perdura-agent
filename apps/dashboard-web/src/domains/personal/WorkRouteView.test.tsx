@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { WorkRouteView } from "./WorkRouteView";
 import { ContextDetailLayer } from "./ContextDetailLayer";
 
-const target = { connectionId: "native", contextId: "research", runId: "run" };
+const target = { connectionId: "native", contextId: "research", inferenceId: "run" };
 const focus = { kind: "code_run", codeRunId: "recorded-code-run" } as const;
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@/app/workspaceStore", () => ({ useWorkspaceStore: (select: (state: object) => unknown) => select({ selectedContextTarget: target, selectedContextPage: "records", contextFocus: focus }) }));

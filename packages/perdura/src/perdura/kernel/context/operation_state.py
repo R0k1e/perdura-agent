@@ -9,6 +9,7 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
     OperationPhase,
+    OperationRecord,
     OperationState,
     StepOperationOrigin,
 )
@@ -25,7 +26,9 @@ from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
 )
+from perdura.kernel.context.code_run_state import CodeRunState
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.operations import WORK_CHANGES, operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.grounded_write_gate import (
     merge_grounded_write_versions,
@@ -50,6 +53,33 @@ def select_context_operations(state: BaseModel) -> OperationState:
     return require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.select"
     ).operations
+
+
+def _record_live_work(
+    context: ContextState, operation: OperationRecord
+) -> CodeRunState:
+    """Keep a successful Work call on its running CodeRun's current record."""
+
+    code_runs = context.code_runs
+    if (
+        not isinstance(operation.origin, CodeRunOperationOrigin)
+        or operation.request.name not in WORK_CHANGES
+    ):
+        return code_runs
+    claim = code_runs.running_claim(operation.origin.claim_message_id)
+    record = None if claim is None else code_runs.record(claim.code_run_id)
+    if record is None:
+        return code_runs
+    owner = operation_work_item_id(operation)
+    if (
+        owner is None
+        or owner in record.work_item_ids
+        or owner not in context.work.items_by_id()
+    ):
+        return code_runs
+    return code_runs.with_record(
+        record.model_copy(update={"work_item_ids": (*record.work_item_ids, owner)})
+    )
 
 
 def settle_captured_files(
@@ -104,6 +134,11 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
         ):
             raise ValueError("CodeRun Handle does not match its live source operation")
     operations = reduce_syscall_message(context.operations, message)
+    code_runs = (
+        _record_live_work(context, operations.require(data.operation_id))
+        if isinstance(data, SyscallSucceeded)
+        else context.code_runs
+    )
     grounded_versions = context.grounded_write_versions
     if isinstance(data, SyscallSucceeded):
         observed = operation_grounded_write_versions(
@@ -138,6 +173,7 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     return context.model_copy(
         update={
             "operations": operations,
+            "code_runs": code_runs,
             "grounded_write_versions": grounded_versions,
             "history_blobs": history_blobs,
             "step_prompts": step_prompts,

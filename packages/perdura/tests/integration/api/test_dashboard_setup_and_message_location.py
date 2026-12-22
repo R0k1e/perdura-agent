@@ -14,16 +14,17 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
+    ExecutePythonTurn,
     QueuedInferenceServer,
-    execute_python_turn,
+    code_tool_turn,
     is_setup_provider_test_request,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkPhase
 from perdura.sdk import (
@@ -48,66 +49,37 @@ pytestmark = pytest.mark.anyio
 _MESSAGE_TEXT = "Locate this exact durable Message from the Work Item reference."
 _AGENT_REPLY_TEXT = "Acknowledged the operator Message on the same channel."
 _WORK_ITEM_GOAL = "Inspect the exact referenced Message."
-_OBSERVE_THEN_SUSPEND = execute_python_turn(
-    "Observing one input, then parking for the operator.",
+_OBSERVE_FILE = code_tool_turn(
+    "Observing one input before the operator Message.",
     """from pathlib import Path
 
 prelude_input = Path(me.agentdir) / "prelude-input.txt"
 prelude_input.write_text("one observed input\\n", encoding="utf-8")
-await show(path=str(prelude_input))
-await suspend()""",
+await show(path=str(prelude_input))""",
 )
-_WAIT_FOR_MESSAGE = execute_python_turn(
-    "Waiting for one operator Message.",
-    """await suspend()""",
-)
-# `OBSERVE_INPUT_PROGRAM` runs one Step ahead of `_WAIT_FOR_MESSAGE`, so its
-# `plugin.tool-file.shown` item is the whole mailbox of the Step that
-# suspends. The Step below is the one the operator Message woke, and its own
-# mailbox therefore holds only that Message -- the shown file is cited from
-# the previous Step's canonical snapshot instead, which `MailboxTimeline`
-# serves for every prior Step of the same Context.
-_OBSERVED_INPUT_REF = "me.mailbox[0][0]"
-
-# The operator Message stays the Work Item's first ref: it is the reference the
-# browser follows to the exact durable Message. The shown file is cited beside
-# it.
 _EXPECTED_WORK_REF_COUNT = 2
 
-# The reply puts an agent-side bubble in the same thread, so the browser
-# observation covers both alignments the thread viewport has to leave room for.
-_CREATE_REFERENCED_WORK = execute_python_turn(
-    "Creating one Work Item from the admitted Message.",
-    f"""source_message = me.mailbox[me.step][0]
-observed_input = {_OBSERVED_INPUT_REF}
-await source_message.handle.reply({_AGENT_REPLY_TEXT!r})
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Insert the Context's opening Message id into the fixed Work citation program.",
+)
+def _create_referenced_work(observed_message_id: str) -> ExecutePythonTurn:
+    return code_tool_turn(
+        "Creating one Work Item from the admitted Message.",
+        f"""page = await me.dashboard.messages()
+source_message = next(row for row in page["messages"]
+                      if row["data"].get("text") == {_MESSAGE_TEXT!r})
+source_id = source_message["message_id"]
+await me.get(source_id).reply({_AGENT_REPLY_TEXT!r})
 referenced_work = await work.create(
     goal={_WORK_ITEM_GOAL!r},
-    refs=[source_message, observed_input],
+    refs=[source_id, {observed_message_id!r}],
     done_when=["the referenced work is complete"],
 )
 await referenced_work.start()
-await referenced_work.complete()
-await suspend()""",
-)
-
-# Own directed posts do not wake the sender; the Context stays waiting after the
-# create-and-reply Step.
-_PARK_AFTER_OWN_RECEIPT = execute_python_turn(
-    "Nothing to do but note my own reply came back.",
-    """await suspend()""",
-)
-
-
-# `_OBSERVE_THEN_SUSPEND` and the `_WAIT_FOR_MESSAGE` Step its shown file wakes.
-_STEPS_BEFORE_OPERATOR_MESSAGE = 2
-
-
-def _parked_after_steps(snapshot: ContextState) -> int | None:
-    """Finished Context Steps, or None while its latest execution is active."""
-    if not snapshot.runs or snapshot.runs[-1].phase is not RunPhase.WAITING:
-        return None
-    return sum(1 for step in snapshot.steps if step.terminal is not None)
+await referenced_work.complete()""",
+    )
 
 
 class _SetupObservation(BaseModel):
@@ -197,35 +169,45 @@ async def _browser_observation(
     return observation_type.model_validate_json(completed.stdout)
 
 
+def _latest_inference_succeeded(snapshot: ContextState) -> bool:
+    """Whether the Context's latest Inference has ended successfully."""
+
+    admissions = snapshot.code_runs.admissions
+    return (
+        bool(admissions)
+        and (lifecycle := admissions[-1].lifecycle) is not None
+        and lifecycle.phase is InferencePhase.SUCCEEDED
+    )
+
+
 async def _wait_for_referenced_work(
     state: HostServerState,
     *,
     context_id: str,
     message_id: str,
+    observed_message_id: str,
 ) -> str:
     def referenced(snapshot: ContextState) -> tuple[str, ...]:
-        failed_steps = tuple(
-            (str(step.step_id), step.terminal.error.developer.summary)
-            for step in snapshot.steps
-            if step.terminal is not None and step.terminal.error is not None
+        failed_code = tuple(
+            (str(code.claim.code_run_id), code.traceback)
+            for code in snapshot.code_runs.settled
+            if code.outcome is not CodeRunOutcome.SUCCEEDED
         )
-        if failed_steps:
-            raise AssertionError(
-                f"Scripted Message-reference Steps failed: {failed_steps!r}"
-            )
+        assert not failed_code, failed_code
         return tuple(
             str(item.work_item_id)
             for item in snapshot.work.items
             if item.goal == _WORK_ITEM_GOAL
             and item.phase is WorkPhase.COMPLETED
-            and item.created_by_run_id is not None
-            and snapshot.run(item.created_by_run_id).phase is RunPhase.WAITING
+            # A CodeRun records no creating Step; the Inference that read the
+            # Message has ended.
+            and _latest_inference_succeeded(snapshot)
             # Stated relative to the grounding observation the create now also
             # cites, rather than as a looser membership test: the sent Message
             # is still exactly the first ref, and the ref list is still exactly
             # as long as this scenario's program makes it.
-            and [str(ref.message_id) for ref in item.refs][:1] == [message_id]
-            and len(item.refs) == _EXPECTED_WORK_REF_COUNT
+            and [str(ref.message_id) for ref in item.refs]
+            == [message_id, observed_message_id]
         )
 
     observed = await wait_for_context_state(
@@ -359,12 +341,13 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A real existing execution must not auto-select a Context on entry."""
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     workspace_title = "Existing workspace"
     store_root = tmp_path / "home-reachability-instance"
     async with scripted_inference(
         store_root,
         monkeypatch,
-        ("Setup verification succeeded.", _WAIT_FOR_MESSAGE),
+        ("Setup verification succeeded.", "Ready for a message."),
     ) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -425,9 +408,8 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
                     await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.WAITING,
-                        what="the existing Context waiting for a Message",
+                        predicate=_latest_inference_succeeded,
+                        what="the existing Context idle after its first inference",
                     )
 
                 observation = await _browser_observation(
@@ -437,7 +419,7 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
     assert isinstance(observation, _HomeObservation)
     query = parse_qs(urlsplit(observation.url).query)
     assert query.get("context") is None
-    assert query.get("run") is None
+    assert query.get("inference") is None
     assert observation.home_present is True
     assert observation.home_visible is True
     assert workspace_title in observation.home_workspace_titles
@@ -453,22 +435,12 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "message-location-instance"
     async with scripted_inference(
         store_root,
         monkeypatch,
-        # The observation Step leads: `_CREATE_REFERENCED_WORK` cites it beside
-        # the operator Message, and a create citing only the Requester's own
-        # USER-authority Message is refused. Nothing else about the scenario
-        # moves -- the Context still waits and receives the operator Message,
-        # and still ends on its own reply receipt.
-        (
-            "Setup verification succeeded.",
-            _OBSERVE_THEN_SUSPEND,
-            _WAIT_FOR_MESSAGE,
-            _CREATE_REFERENCED_WORK,
-            _PARK_AFTER_OWN_RECEIPT,
-        ),
+        ("Setup verification succeeded.", _OBSERVE_FILE, "Ready for the operator."),
     ) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -523,22 +495,25 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     )
                     assert isinstance(started_result, Success), started_result
                     started = started_result.unwrap()
-                    # The observation Step's own shown file wakes the Context into
-                    # `_WAIT_FOR_MESSAGE` with no operator input. Sending only
-                    # once both Steps have parked keeps the create Step's mailbox
-                    # exactly the operator Message, however fast that wake runs.
                     before_message = await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: (
-                            _parked_after_steps(snapshot)
-                            == _STEPS_BEFORE_OPERATOR_MESSAGE
-                        ),
-                        what=(
-                            "the Context waiting after "
-                            f"{_STEPS_BEFORE_OPERATOR_MESSAGE} finished Steps"
-                        ),
+                        predicate=_latest_inference_succeeded,
+                        what="the CodeRun that showed the file and its inference to settle",
                     )
+                    # A shown file commits no Message the Agent can name; the
+                    # Context's opening Message is what the WorkItem cites
+                    # beside the operator Message.
+                    (prelude,) = before_message.code_runs.settled
+                    assert prelude.outcome is CodeRunOutcome.SUCCEEDED, (
+                        prelude.traceback
+                    )
+                    assert before_message.record.opened_message_id is not None
+                    observed_message_id = str(before_message.record.opened_message_id)
+                    inference.enqueue_response(
+                        _create_referenced_work(observed_message_id)
+                    )
+                    inference.enqueue_response("The referenced work is complete.")
                     sent_result = await sdk.channels.send_message(
                         ContextId(started.context_id),
                         ChannelId(started.channel_id),
@@ -553,6 +528,7 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                         state,
                         context_id=started.context_id,
                         message_id=message_id,
+                        observed_message_id=observed_message_id,
                     )
                     page_result = await sdk.channels.list_messages(
                         ContextId(started.context_id),
@@ -594,7 +570,10 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     # process view publishes, now beside the observation that
                     # grounds the create.
                     assert len(referenced[0]["refs"]) == _EXPECTED_WORK_REF_COUNT
-                    assert referenced[0]["refs"][0]["message_id"] == message_id
+                    assert [ref["message_id"] for ref in referenced[0]["refs"]] == [
+                        message_id,
+                        observed_message_id,
+                    ]
                     receiving_channel = await raw.get(
                         f"/ui-api/v1/contexts/{started.context_id}/channels/{started.channel_id}/messages"
                     )
@@ -604,11 +583,11 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                         for message in receiving_channel.json()["messages"]
                         if message["message_id"] == message_id
                     )
-                    deliveries = received_message["run_inbox_deliveries"]
+                    deliveries = received_message["inference_inbox_deliveries"]
                     assert len(deliveries) == 1
                     receiving = deliveries[0]
                     assert receiving["phase"] == "consumed"
-                    assert receiving["run_id"] not in {
+                    assert receiving["inference_id"] not in {
                         str(run.invocation.run_id) for run in before_message.runs
                     }
                     work_detail = await raw.get(
@@ -616,11 +595,8 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     )
                     work_detail.raise_for_status()
                     assert (
-                        work_detail.json()["created_by_run_id"] == receiving["run_id"]
-                    )
-                    assert (
-                        work_detail.json()["created_from"]["run_id"]
-                        == receiving["run_id"]
+                        work_detail.json()["created_from"]["inference_id"]
+                        == receiving["inference_id"]
                     )
 
                 observation = await _browser_observation(

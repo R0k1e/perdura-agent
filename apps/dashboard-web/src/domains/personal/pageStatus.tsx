@@ -4,7 +4,7 @@ import type {
   DashboardContextWorkItemViewOutput,
   DashboardCodeRunDetailViewOutput,
   DashboardInferenceSummaryViewOutput,
-  RunPhase,
+  DashboardInferencePhase,
 } from "@/generated/ui/schemas";
 import { codeRunStatusLabel, codeRunTone, isFailedCodeRun } from "@/domains/workbench/format";
 import { t } from "@/infra/i18n/t";
@@ -18,14 +18,14 @@ import { ModelFailureStatement } from "@/infra/platform/failurePresentation";
 // word, and as its reason the recorded field that explains it. Nothing here
 // writes a sentence the backend did not record.
 
-const RUN_TONE: Readonly<Record<RunPhase, StatusTone>> = {
+const RUN_TONE: Readonly<Record<DashboardInferencePhase, StatusTone>> = {
   queued: "neutral", running: "active", pausing: "wait", paused: "wait", cancelling: "wait", waiting: "wait",
   succeeded: "done", failed: "danger", cancelled: "neutral",
 };
 
-const LIVE_RUN_PHASES: ReadonlySet<RunPhase> = new Set(["queued", "running", "pausing", "cancelling"]);
+const LIVE_RUN_PHASES: ReadonlySet<DashboardInferencePhase> = new Set(["queued", "running", "pausing", "cancelling"]);
 
-export function runTone(phase: RunPhase): StatusTone {
+export function runTone(phase: DashboardInferencePhase): StatusTone {
   return RUN_TONE[phase];
 }
 

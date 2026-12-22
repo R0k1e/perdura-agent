@@ -18,7 +18,7 @@ function withPersonal(connectionId: string, contextId: string) {
 
 function PreviewProbe() {
   const navigation = useWorkspaceNavigation();
-  return <><button data-preview onClick={() => navigation.openContext({ connectionId: "remote", contextId: "owner", runId: null }, "progress", { kind: "submission", submissionId: "first" })}>Preview</button><button data-replace onClick={() => navigation.openContext({ connectionId: "remote", contextId: "another", runId: null }, "progress", { kind: "submission", submissionId: "second" })}>Another result</button><button data-close onClick={navigation.closePreview}>Close</button></>;
+  return <><button data-preview onClick={() => navigation.openContext({ connectionId: "remote", contextId: "owner", inferenceId: null }, "progress", { kind: "submission", submissionId: "first" })}>Preview</button><button data-replace onClick={() => navigation.openContext({ connectionId: "remote", contextId: "another", inferenceId: null }, "progress", { kind: "submission", submissionId: "second" })}>Another result</button><button data-close onClick={navigation.closePreview}>Close</button></>;
 }
 
 it.each(["missing", "rejected", "throwing", "unavailable"])("closes by replacement when root navigation is %s without changing its source", async mode => {
@@ -38,7 +38,7 @@ it.each(["missing", "rejected", "throwing", "unavailable"])("closes by replaceme
     const historyLength = window.history.length;
     await act(async () => container.querySelector<HTMLButtonElement>("[data-close]")?.click());
     expect(useWorkspaceStore.getState().preview).toBeNull();
-    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: { connectionId: "remote", contextId: "owner", runId: null }, contextPage: "progress", preview: null });
+    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: { connectionId: "remote", contextId: "owner", inferenceId: null }, contextPage: "progress", preview: null });
     expect(window.history.length).toBe(historyLength);
   } finally { await act(async () => root.unmount()); vi.unstubAllGlobals(); }
 });
@@ -74,9 +74,9 @@ describe("native navigation commit", () => {
     useWorkspaceStore.setState({ activeCenterKind: "home", selectedContextTarget: null, selectedContextPage: "progress", contextFocus: null, preview: null, searchQuery: "", searchOpen: false, selectedSettingsSection: null, selectedPluginTarget: null });
   });
   it("opens and submits Search without changing the current owner, and clears it on an exact result move", async () => {
-    const target = { connectionId: "remote", contextId: "context", runId: "run" };
+    const target = { connectionId: "remote", contextId: "context", inferenceId: "run" };
     useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: "records", contextFocus: { kind: "message", channelId: "channel", messageId: "message" } });
-    function Navigation() { const navigation = useWorkspaceNavigation(); return <><button onClick={navigation.openSearch}>Search</button><button onClick={() => navigation.search("note")}>Submit</button><button onClick={() => navigation.openContext({ ...target, runId: null }, "files", { kind: "file", root: "workspace", path: "note.md" })}>Result</button></>; }
+    function Navigation() { const navigation = useWorkspaceNavigation(); return <><button onClick={navigation.openSearch}>Search</button><button onClick={() => navigation.search("note")}>Submit</button><button onClick={() => navigation.openContext({ ...target, inferenceId: null }, "files", { kind: "file", root: "workspace", path: "note.md" })}>Result</button></>; }
     const container = document.createElement("div"); const root = createRoot(container);
     await act(async () => root.render(<WorkspaceShellStoreProvider><Navigation /></WorkspaceShellStoreProvider>));
     const original = useWorkspaceStore.getState().selectedContextTarget;
@@ -84,13 +84,13 @@ describe("native navigation commit", () => {
     await act(async () => container.querySelectorAll("button")[1]?.click());
     expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ searchOpen: true, searchQuery: "note", contextTarget: original, contextFocus: { kind: "message", channelId: "channel", messageId: "message" } });
     await act(async () => container.querySelectorAll("button")[2]?.click());
-    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ searchOpen: false, contextTarget: { ...target, runId: null }, contextFocus: { kind: "file", root: "workspace", path: "note.md" } });
+    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ searchOpen: false, contextTarget: { ...target, inferenceId: null }, contextFocus: { kind: "file", root: "workspace", path: "note.md" } });
     await act(async () => root.unmount());
   });
   it.each(["settings", "receipts", "history"] as const)("leaves a direct CodeRun body for global %s without previewing its inherited focus", async center => {
-    const target = { connectionId: "remote", contextId: "owner", runId: "run" };
+    const target = { connectionId: "remote", contextId: "owner", inferenceId: "run" };
     const focus = { kind: "code_run", codeRunId: "direct-code-run" } as const;
-    const query = new URLSearchParams({ center: "work", connection: target.connectionId, context: target.contextId, run: target.runId, page: "records", item: JSON.stringify(focus) });
+    const query = new URLSearchParams({ center: "work", connection: target.connectionId, context: target.contextId, inference: target.inferenceId, page: "records", item: JSON.stringify(focus) });
     window.history.replaceState(null, "", `/dashboard/?${query}`);
     useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: "records", contextFocus: focus });
     function Navigation() { const navigation = useWorkspaceNavigation(); return <button onClick={() => navigation.openCenter(center)}>Global destination</button>; }
@@ -102,9 +102,9 @@ describe("native navigation commit", () => {
     } finally { await act(async () => root.unmount()); }
   });
   it("opens Search over a direct CodeRun body without treating its existing focus as a new evidence request", async () => {
-    const target = { connectionId: "remote", contextId: "owner", runId: "run" };
+    const target = { connectionId: "remote", contextId: "owner", inferenceId: "run" };
     const focus = { kind: "code_run", codeRunId: "direct-code-run" } as const;
-    const query = new URLSearchParams({ center: "work", connection: target.connectionId, context: target.contextId, run: target.runId, page: "records", item: JSON.stringify(focus) });
+    const query = new URLSearchParams({ center: "work", connection: target.connectionId, context: target.contextId, inference: target.inferenceId, page: "records", item: JSON.stringify(focus) });
     window.history.replaceState(null, "", `/dashboard/?${query}`);
     useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: "records", contextFocus: focus });
     function Navigation() { const navigation = useWorkspaceNavigation(); return <button onClick={navigation.openSearch}>Search</button>; }
@@ -116,7 +116,7 @@ describe("native navigation commit", () => {
     } finally { await act(async () => root.unmount()); }
   });
   it("previews the exact remote CodeRun without selecting its owner and clears it on a global move", async () => {
-    const target = { connectionId: "remote", contextId: "context:one", runId: "run:opaque" };
+    const target = { connectionId: "remote", contextId: "context:one", inferenceId: "run:opaque" };
     function Navigation() {
       const navigation = useWorkspaceNavigation();
       return <><button onClick={() => navigation.openContext(target, "records", { kind: "code_run", codeRunId: "step:exact" })}>Evidence</button><button onClick={() => navigation.openCenter("settings")}>Settings</button></>;
@@ -136,11 +136,11 @@ describe("native navigation commit", () => {
 
 it("opens a Personal Agent decision in the chat column without replacing the current body or URL", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "native", contextId: "body-owner", runId: null }, selectedContextPage: "progress", contextFocus: null });
+  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "native", contextId: "body-owner", inferenceId: null }, selectedContextPage: "progress", contextFocus: null });
   const location = window.location.href;
   function Decision() {
     const navigation = useWorkspaceNavigation(); const shell = useWorkspaceShellStore();
-    return <><main><h1>Current work body</h1></main><button onClick={() => navigation.openContext({ connectionId: "remote", contextId: "personal", runId: null }, "conversation", { kind: "message", channelId: "recorded-channel", messageId: "recorded-question" })}>Review decision</button>{shell.conversationRequest === null ? null : <aside aria-label="Selected conversation"><span>{shell.conversationRequest.target.connectionId}/{shell.conversationRequest.target.contextId}</span><span>{shell.conversationRequest.focus?.kind === "message" ? shell.conversationRequest.focus.channelId + "/" + shell.conversationRequest.focus.messageId : ""}</span></aside>}</>;
+    return <><main><h1>Current work body</h1></main><button onClick={() => navigation.openContext({ connectionId: "remote", contextId: "personal", inferenceId: null }, "conversation", { kind: "message", channelId: "recorded-channel", messageId: "recorded-question" })}>Review decision</button>{shell.conversationRequest === null ? null : <aside aria-label="Selected conversation"><span>{shell.conversationRequest.target.connectionId}/{shell.conversationRequest.target.contextId}</span><span>{shell.conversationRequest.focus?.kind === "message" ? shell.conversationRequest.focus.channelId + "/" + shell.conversationRequest.focus.messageId : ""}</span></aside>}</>;
   }
   const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={withPersonal("remote", "personal")}><WorkspaceShellStoreProvider><Decision /></WorkspaceShellStoreProvider></QueryClientProvider>));
@@ -157,13 +157,13 @@ it("opens a workspace conversation in the chat column with that workspace's page
   useWorkspaceStore.setState({ activeCenterKind: "home", selectedContextTarget: null, selectedContextPage: "progress", contextFocus: null, preview: null, searchOpen: false });
   function Open() {
     const navigation = useWorkspaceNavigation(); const shell = useWorkspaceShellStore();
-    return <><button onClick={() => navigation.openContext({ connectionId: "remote", contextId: "workspace", runId: null }, "conversation", { kind: "channel", channelId: "operator" })}>Open</button>{shell.conversationRequest === null ? null : <aside data-request={JSON.stringify(shell.conversationRequest)} />}</>
+    return <><button onClick={() => navigation.openContext({ connectionId: "remote", contextId: "workspace", inferenceId: null }, "conversation", { kind: "channel", channelId: "operator" })}>Open</button>{shell.conversationRequest === null ? null : <aside data-request={JSON.stringify(shell.conversationRequest)} />}</>
   }
   const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={withPersonal("remote", "personal")}><WorkspaceShellStoreProvider><Open /></WorkspaceShellStoreProvider></QueryClientProvider>));
   await act(async () => container.querySelector<HTMLButtonElement>("button")?.click());
-  expect(JSON.parse(container.querySelector("aside")?.getAttribute("data-request") ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "workspace", runId: null }, focus: { kind: "channel", channelId: "operator" } });
-  expect(useWorkspaceStore.getState()).toMatchObject({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "workspace", runId: null }, selectedContextPage: "progress", contextFocus: null });
+  expect(JSON.parse(container.querySelector("aside")?.getAttribute("data-request") ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "workspace", inferenceId: null }, focus: { kind: "channel", channelId: "operator" } });
+  expect(useWorkspaceStore.getState()).toMatchObject({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "workspace", inferenceId: null }, selectedContextPage: "progress", contextFocus: null });
   expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextPage: "progress", contextFocus: null });
   await act(async () => root.unmount());
 });
@@ -175,13 +175,13 @@ it.each([
   { focus: { kind: "file" as const, root: "workspace" as const, path: "notes.txt" }, modal: false },
 ])("opens a Personal Agent message from $focus.kind while preserving body evidence and history depth", async ({ focus, modal }) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const target = { connectionId: "native", contextId: "body-owner", runId: focus.kind === "code_run" ? "recorded-run" : null };
+  const target = { connectionId: "native", contextId: "body-owner", inferenceId: focus.kind === "code_run" ? "recorded-run" : null };
   useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: focus.kind === "file" ? "files" : focus.kind === "code_run" ? "records" : "progress", contextFocus: focus });
   window.history.replaceState(null, "", `/dashboard/ui?center=work&connection=native&context=body-owner&item=${encodeURIComponent(JSON.stringify(focus))}`);
   const historyDepth = window.history.length;
   function Reference() {
     const navigation = useWorkspaceNavigation();
-    return <button onClick={() => navigation.openContext({ connectionId: "native", contextId: "personal", runId: null }, "conversation", { kind: "message", channelId: "channel", messageId: "message" })}>Open cited message</button>;
+    return <button onClick={() => navigation.openContext({ connectionId: "native", contextId: "personal", inferenceId: null }, "conversation", { kind: "message", channelId: "channel", messageId: "message" })}>Open cited message</button>;
   }
   const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={withPersonal("native", "personal")}><WorkspaceShellStoreProvider><Reference /></WorkspaceShellStoreProvider></QueryClientProvider>));
@@ -203,7 +203,7 @@ it.each([
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const history = { kind: "history" as const, filter: "all" as const, range: "week" as const, workItemId: null, eventId: null };
   useWorkspaceStore.setState({ activeCenterKind: "history", selectedContextTarget: null, selectedContextPage: "progress", contextFocus: history, preview: null, searchOpen: true, searchQuery: "source", selectedSettingsSection: null, selectedPluginTarget: null });
-  const target = { connectionId: "remote", contextId: "evidence-owner", runId: focus.kind === "code_run" ? "recorded-run" : null };
+  const target = { connectionId: "remote", contextId: "evidence-owner", inferenceId: focus.kind === "code_run" ? "recorded-run" : null };
   function Evidence() { const navigation = useWorkspaceNavigation(); return <button onClick={() => navigation.openContext(target, "records", focus)}>Evidence</button>; }
   const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<WorkspaceShellStoreProvider><Evidence /></WorkspaceShellStoreProvider>));
@@ -217,7 +217,7 @@ it("opens a dated Work receipt above Receipts and keeps its date and recipient",
   const dates = { from: "2026-11-21", through: "2026-11-23" };
   window.history.replaceState(null, "", "/dashboard/?center=receipts&from=2026-11-21&through=2026-11-23");
   useWorkspaceStore.setState({ activeCenterKind: "receipts", selectedContextTarget: null, selectedContextPage: "progress", contextFocus: null, preview: null, receiptDates: dates });
-  const target = { connectionId: "remote", contextId: "owner", runId: null };
+  const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
   const focus = { kind: "receipt" as const, workItemId: "report" };
   const container = document.createElement("div");
   const mounted = createRoot(container);

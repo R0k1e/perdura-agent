@@ -10,7 +10,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreated,
@@ -36,7 +36,6 @@ _IDLE = "Ready for another request."
 async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_OBSERVE, _PARK, _IDLE, _OBSERVE, _PARK, _IDLE)
     ):
@@ -65,13 +64,15 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                         wait_for_context_state,
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED},
+                        predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                        and snapshot.code_runs.active_inference() is None,
                         what="the Context inference to conclude",
                     )
-                    assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, (
-                        execution_state.runs[-1]
+                    assert execution_state.runs == ()
+                    (admission,) = execution_state.code_runs.admissions
+                    assert admission.lifecycle is not None
+                    assert admission.lifecycle.phase is InferencePhase.SUCCEEDED, (
+                        admission.lifecycle
                     )
 
                 assert len({run.context_id for run in started_runs}) == 2
@@ -79,8 +80,8 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                     started.context_id: state.services.runtime.resident_state(
                         ContextId(started.context_id)
                     )
-                    .runs[-1]
-                    .invocation.run_id
+                    .code_runs.admissions[-1]
+                    .origin.operation_id
                     for started in started_runs
                 }
                 assert len(set(execution_ids.values())) == 2
@@ -97,11 +98,11 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                     )
                     assert detail.status_code == 200, detail.text
                     detail_body = detail.json()
-                    assert detail_body["run"]["run_id"] == str(run_id)
+                    assert detail_body["inference"]["inference_id"] == str(run_id)
                     assert detail_body["code_run_count"] > 0
 
                     timeline = await host.http.get(
-                        f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run_id}",
+                        f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run_id}",
                         headers=headers,
                     )
                     assert timeline.status_code == 200, timeline.text
@@ -109,7 +110,7 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                     assert steps
                     assert all(
                         step["context_id"] == str(context_id)
-                        and step["run_id"] == str(run_id)
+                        and step["inference_id"] == str(run_id)
                         for step in steps
                     )
                     timelines.append(

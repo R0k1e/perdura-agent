@@ -13,6 +13,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.json_narrowing import as_dict
 from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object, observed_once
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
@@ -265,7 +266,7 @@ async def _editors_observation(
                 )
                 assert isinstance(result, Success), result
                 context_id = ContextId(result.unwrap().context_id)
-                await wait_for_context_state(
+                opened = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: any(
@@ -273,6 +274,7 @@ async def _editors_observation(
                     ),
                     what="the configured Context to finish its opening inference",
                 )
+                assert opened.record.lifecycle is ContextLifecycle.OPEN
                 contexts.append(context_id)
             editors, witness = contexts
 

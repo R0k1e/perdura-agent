@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
@@ -16,9 +16,6 @@ from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_REGISTERED,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.opening_brief import (
-    RUN_OPENING_BRIEF,
-)
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -36,8 +33,6 @@ from perdura.kernel.run.commands import (
     RecordStepExit,
     RecoverInterruptedStep,
     RunCommand,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.inbox_lane import (
     pending_lane_from,
@@ -58,8 +53,6 @@ from perdura.kernel.run.reducer import reduce_run_message
 from perdura.primitive.identities import CommandName
 from pydantic import BaseModel
 
-START_RUN = CommandName("run.start")
-START_STEP = CommandName("run.start_step")
 RECORD_STEP_EXIT = CommandName("run.record_step_exit")
 CANCEL_RUN = CommandName("run.cancel")
 PAUSE_RUN = CommandName("run.pause")
@@ -98,7 +91,7 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
 
 
 def run_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[CommandDefinition, ...]:
@@ -125,13 +118,9 @@ def run_command_definitions(
             if model in (RecordStepExit, RecoverInterruptedStep)
             else (message, STEP_EXIT_RECORDED)
             if model in (FailRun, CancelRun)
-            else (message, RUN_OPENING_BRIEF)
-            if model is StartRun
             else (message,),
         )
         for name, model, message in (
-            (START_RUN, StartRun, RUN_STARTED),
-            (START_STEP, StartStep, STEP_STARTED),
             (RECORD_STEP_EXIT, RecordStepExit, STEP_EXIT_RECORDED),
             (CANCEL_RUN, CancelRun, RUN_CANCEL_REQUESTED),
             (PAUSE_RUN, PauseRun, RUN_PAUSE_REQUESTED),

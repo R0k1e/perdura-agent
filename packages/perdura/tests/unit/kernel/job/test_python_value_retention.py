@@ -18,7 +18,7 @@ from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.json import project_boundary_model
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.python_value_retention import retained_python_value_refs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
@@ -64,7 +64,7 @@ def _completed(
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.name == RECORD_STEP_EXIT
     )

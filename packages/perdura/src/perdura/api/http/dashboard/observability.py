@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 from perdura.api.http.boundary import invoke_application, request_call_context
+from perdura.api.http.dashboard.inference_address import InferenceQueryAddress
 from perdura.api.http.deps import ApplicationServicesDep
 from perdura.api.http.response_docs import (
     APPLICATION_PROBLEM_RESPONSES,
@@ -25,7 +26,7 @@ from perdura.contracts.dashboard.observability import (
     DashboardTraceSpanListResponse,
     DashboardTraceSummaryListResponse,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 router = APIRouter(prefix="/ui-api/v1", responses=APPLICATION_PROBLEM_RESPONSES)
 
@@ -46,15 +47,15 @@ async def system(
 async def usage(
     request: Request,
     services: ApplicationServicesDep,
+    inference_id: InferenceQueryAddress,
     context_id: str | None = None,
-    run_id: str | None = None,
 ) -> DashboardUsageView:
     return await invoke_application(
         request,
         services.diagnostics.usage(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             None if context_id is None else ContextId(context_id),
-            None if run_id is None else RunId(run_id),
+            inference_id,
         ),
     )
 
@@ -63,8 +64,8 @@ async def usage(
 async def attention(
     request: Request,
     services: ApplicationServicesDep,
+    inference_id: InferenceQueryAddress,
     context_id: str | None = None,
-    run_id: str | None = None,
     limit: int = Query(default=50, ge=1, le=500),
 ) -> DashboardAttentionListResponse:
     return await invoke_application(
@@ -72,7 +73,7 @@ async def attention(
         services.diagnostics.attention(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             None if context_id is None else ContextId(context_id),
-            None if run_id is None else RunId(run_id),
+            inference_id,
             limit,
         ),
     )
@@ -82,8 +83,8 @@ async def attention(
 async def traces(
     request: Request,
     services: ApplicationServicesDep,
+    inference_id: InferenceQueryAddress,
     context_id: str | None = None,
-    run_id: str | None = None,
     limit: int = Query(default=50, ge=1, le=500),
 ) -> DashboardTraceSummaryListResponse:
     return await invoke_application(
@@ -91,7 +92,7 @@ async def traces(
         services.diagnostics.traces(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             None if context_id is None else ContextId(context_id),
-            None if run_id is None else RunId(run_id),
+            inference_id,
             limit,
         ),
     )
@@ -129,49 +130,52 @@ async def context(
 
 
 @router.get(
-    "/contexts/{context_id}/inferences/{run_id}/observability",
+    "/contexts/{context_id}/inferences/{inference_id}/observability",
     operation_id="dashboard.inference_observability",
 )
 async def run(
-    request: Request, context_id: str, run_id: str, services: ApplicationServicesDep
+    request: Request,
+    context_id: str,
+    inference_id: str,
+    services: ApplicationServicesDep,
 ) -> DashboardInferenceObservabilityView:
     return await invoke_application(
         request,
-        services.diagnostics.run(
+        services.diagnostics.inference(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             ContextId(context_id),
-            RunId(run_id),
+            InferenceAddress(inference_id),
         ),
     )
 
 
 def _diagnosis_output() -> Iterator[Path]:
-    with TemporaryDirectory(prefix="perdura-run-diagnosis-") as directory:
-        yield Path(directory) / "perdura-run-diagnosis.zip"
+    with TemporaryDirectory(prefix="perdura-inference-diagnosis-") as directory:
+        yield Path(directory) / "perdura-inference-diagnosis.zip"
 
 
 @router.get(
-    "/contexts/{context_id}/inferences/{run_id}/diagnosis",
+    "/contexts/{context_id}/inferences/{inference_id}/diagnosis",
     operation_id="dashboard.inference_diagnosis",
     response_class=FileResponse,
     responses=binary_download_documentation(
         media_type="application/zip",
-        description="Redacted diagnostic archive for the Run.",
+        description="Redacted diagnostic archive for the Inference.",
         headers={"Content-Disposition": "Download filename."},
     ),
 )
-async def run_diagnosis(
+async def inference_diagnosis(
     request: Request,
     context_id: str,
-    run_id: str,
+    inference_id: str,
     services: ApplicationServicesDep,
     output: Annotated[Path, Depends(_diagnosis_output)],
 ) -> FileResponse:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     await invoke_application(
         request,
-        services.diagnostics.export_run(
-            call, ContextId(context_id), RunId(run_id), output
+        services.diagnostics.export_inference(
+            call, ContextId(context_id), InferenceAddress(inference_id), output
         ),
     )
     return FileResponse(

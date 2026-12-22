@@ -1364,7 +1364,14 @@ completes active work and records the exact result version of each file it
 publishes. With no files it records fulfilment alone. Its result state has
 version, title, result, files, at and attachment selectors. A delegator that
 awaited the item reads the file names there without the selectors: its receipt
-already carries the files. A send attaches
+already carries the files.
+The waiting CodeRun receives the first terminal fact after its recorded
+request position, or the already-terminal WorkItem's current result. Waiting
+on another Agent's WorkItem uses its owner's Context position. A delegator's
+wait takes the exact terminal received in its own delegation ledger, even if
+the owner reopens the item before it can observe the completion. The returned
+value and publication attachment references are those of that terminal.
+A send attaches
 files with `files=`. Pass the completed result's attachment selectors to
 `files=` to announce the delivery with its exact versions. `start()` also
 reopens completed work. Cancelled work stays final. `update()` edits ready or

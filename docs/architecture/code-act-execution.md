@@ -9,6 +9,9 @@ or provider-specific transport.
 
 ## Public contracts and authoritative state
 
+The Host always dispatches Inferences and CodeRuns, including Maintenance.
+Earlier Step and Run records remain readable as retained execution evidence.
+
 A CodeRun is one Python program submitted to the Agent's resident process,
 from submission to settlement. Its `origin` is `inference`, `subscription` or
 `maintenance`; the protocol is the same for every origin.

@@ -27,6 +27,7 @@ from helpers.http_app import (
 from helpers.queued_inference import (
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -146,7 +147,8 @@ import json
 )
 await first.cancel()
 await second.cancel()
-return True""",
+"""
+        + return_expression("True"),
     )
 
 
@@ -160,9 +162,7 @@ def _set_step_deadline(store_root: Path, seconds: int) -> None:
         else None
     ) or {}
     runtime = overlay.setdefault("runtime", {})
-    runtime.setdefault("step_execution", {})["runtime_operation_timeout_seconds"] = (
-        seconds
-    )
+    runtime.setdefault("execution", {})["runtime_operation_timeout_seconds"] = seconds
     config_path.write_text(yaml.safe_dump(overlay, sort_keys=True), encoding="utf-8")
 
 

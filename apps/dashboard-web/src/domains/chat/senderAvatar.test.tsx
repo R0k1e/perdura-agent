@@ -37,13 +37,13 @@ function agentMessage(contextId: string, messageId: string) {
     },
     data: { kind: "text", text: "Done." },
     attachments: [],
-    run_inbox_deliveries: [],
+    inference_inbox_deliveries: [],
     created_at: 1_717_000_000,
   });
 }
 
 function renderedAvatars(): Element[] {
-  const options = { apiRootUrl: "http://localhost", target: { connectionId: "local", contextId: "personal", runId: null }, personalContextId: "personal" };
+  const options = { apiRootUrl: "http://localhost", target: { connectionId: "local", contextId: "personal", inferenceId: null }, personalContextId: "personal" };
   const events = [agentMessage("personal", "from-personal"), agentMessage("workspace", "from-workspace")].map((message) => toChannelChatEvent(message, options));
   const container = document.createElement("div");
   container.innerHTML = renderToStaticMarkup(<ChannelThread events={events} interactionContext={interactionContext} />);

@@ -3,6 +3,8 @@
 import pytest
 from helpers.communication_state import context_endpoint
 from helpers.long_context_history import long_context
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import gateway_profile_id
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -22,11 +24,18 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     EndpointProjection,
 )
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import (
+    CodeRunState,
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
+)
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
 )
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
     ChannelId,
     LogPosition,
@@ -218,3 +227,90 @@ def test_unproven_requester_routes_do_not_select_an_im_destination(change, asker
             }
         )
     assert requester_approval_source(state, _asker(state, run_id, asker)) is None
+
+
+@pytest.mark.parametrize("continued", (False, True))
+@pytest.mark.parametrize("foreign_claimed", (False, True))
+def test_native_requester_uses_only_its_exact_inference_claims(
+    continued: bool, foreign_claimed: bool
+) -> None:
+    state, old_id, endpoint, channel = _source()
+    old = state.run(old_id)
+    communication_origin = old.invocation.communication_origin
+    assert communication_origin is not None
+    owner = state.record.context_id
+
+    def admission(identity: str) -> InferenceAdmission:
+        return InferenceAdmission(
+            context_id=owner,
+            origin=ContextInferenceOrigin(
+                operation_id=OperationId(identity),
+                input_message_id=communication_origin.message_id,
+            ),
+            admission_message_id=MessageId(f"{identity}-admitted"),
+            admitted_at=OccurredAt(1),
+            request_message_id=communication_origin.message_id,
+            communication_origin=communication_origin,
+            configuration_ref=configuration_ref(old.configuration),
+            request_flags=RequestFlags(),
+            permission_goal_epoch=old.permission_goal_epoch,
+            goal_revision=0,
+            responsible_endpoint_id=old.responsible_endpoint_id,
+            lifecycle=InferenceLifecycle(),
+        )
+
+    current = admission("current-inference")
+    original = current
+    if continued:
+        original = admission("original-inference").model_copy(
+            update={
+                "lifecycle": InferenceLifecycle(
+                    phase=InferencePhase.PAUSED,
+                    terminal_message_id=MessageId("original-ended"),
+                    settled_at=OccurredAt(2),
+                )
+            }
+        )
+        current = current.model_copy(
+            update={"continued_from": original.origin.operation_id}
+        )
+    claim = InputClaim(
+        kind=InputClaimKind.INFERENCE,
+        consumer_id=str(original.origin.operation_id),
+    )
+    state = state.model_copy(
+        update={
+            "runs": (),
+            "code_runs": CodeRunState(
+                admissions=(original, current) if continued else (current,)
+            ),
+            "conversation_inputs": (
+                ContextConversationInput(
+                    message_id=communication_origin.message_id,
+                    source_context_id=owner,
+                    source_message_id=communication_origin.message_id,
+                    channel_id=channel,
+                    position=LogPosition(1),
+                    claimed_by=claim,
+                ),
+                ContextConversationInput(
+                    message_id=MessageId("unrelated-input"),
+                    source_context_id=owner,
+                    source_message_id=MessageId("another-message"),
+                    channel_id=ChannelId("another-channel"),
+                    position=LogPosition(2),
+                    claimed_by=(
+                        InputClaim(
+                            kind=InputClaimKind.INFERENCE,
+                            consumer_id=str(current.origin.operation_id),
+                        )
+                        if foreign_claimed
+                        else None
+                    ),
+                ),
+            ),
+        }
+    )
+    assert requester_approval_source(state, current.origin) == (
+        None if foreign_claimed else (channel, endpoint)
+    )

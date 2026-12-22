@@ -12,6 +12,7 @@ from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     ApprovalPolicy,
 )
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
@@ -90,31 +91,42 @@ class SettingOrigin(BaseModel):
 
 _SETTING_ORIGINS = TypeAdapter(tuple[SettingOrigin, ...])
 
-# A frozen Run persisted before this preference existed has neither the value
-# nor its origin. Admit the unset default. A snapshot that still records the
-# value and is only missing the origin is damaged evidence and is not repaired.
-_ADMITTED_MISSING_SETTING = "subagents_enabled"
+# A frozen Run persisted before one of these settings existed has neither the
+# value nor its origin. Admit the unset default. A snapshot that still records
+# the value and is only missing the origin is damaged evidence and is not
+# repaired.
+_ADMITTED_MISSING_SETTINGS = (
+    "subagents_enabled",
+    "operation_timeout",
+    "progress_reminder",
+)
+# Settings added after stores were written whose unset value is None. While
+# one is unset it is left out of the body a configuration is addressed by.
+_UNSET_LATER_SETTINGS = frozenset({"operation_timeout", "progress_reminder"})
 
 
-def _admit_missing_subagents_preference(value: object) -> object:
+def _admit_missing_later_settings(value: object) -> object:
     if not isinstance(value, dict):
         return value
     settings = value.get("settings")
-    if not isinstance(settings, dict) or _ADMITTED_MISSING_SETTING in settings:
-        return value
     raw_origins = value.get("setting_origins")
-    if not isinstance(raw_origins, (list, tuple)):
+    if not isinstance(settings, dict) or not isinstance(raw_origins, (list, tuple)):
         return value
-    for item in raw_origins:
-        name = (
-            item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
-        )
-        if name == _ADMITTED_MISSING_SETTING:
-            return value
+    named = {
+        item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
+        for item in raw_origins
+    }
+    missing = tuple(
+        name
+        for name in _ADMITTED_MISSING_SETTINGS
+        if name not in settings and name not in named
+    )
+    if not missing:
+        return value
     admitted = dict(value)
     admitted["setting_origins"] = (
         *raw_origins,
-        {"name": _ADMITTED_MISSING_SETTING, "scope": None, "origin": None},
+        *({"name": name, "scope": None, "origin": None} for name in missing),
     )
     return admitted
 
@@ -163,7 +175,7 @@ class ResolvedContext(BaseModel):
         ExecutionSettings converts the recorded values. This conversion reads
         only that same snapshot, never the Host's current defaults or grants.
         """
-        value = _admit_missing_subagents_preference(value)
+        value = _admit_missing_later_settings(value)
         if not isinstance(value, dict):
             return value
         settings = value.get("settings")
@@ -427,3 +439,39 @@ def resolve_context(
         plugins=tuple(plugins[name] for name in sorted(plugins)),
         secrets=resolved_secrets(lineage),
     )
+
+
+def addressed_body(configuration: ResolvedContext) -> JsonObject:
+    """The body a configuration is stored and named by.
+
+    A setting added after earlier releases wrote their stores is left out
+    while it is unset and has no origin, so a configuration recorded before
+    the setting existed keeps the address its record holds.
+    """
+
+    body = configuration.model_dump(mode="json")
+    settings = body.get("settings")
+    origins = body.get("setting_origins")
+    if not isinstance(settings, dict) or not isinstance(origins, list):
+        return body
+    unset = {
+        item["name"]
+        for item in origins
+        if isinstance(item, dict)
+        and item.get("name") in _UNSET_LATER_SETTINGS
+        and item.get("scope") is None
+        and settings.get(item["name"]) is None
+    }
+    if not unset:
+        return body
+    return {
+        **body,
+        "settings": {
+            name: value for name, value in settings.items() if name not in unset
+        },
+        "setting_origins": [
+            item
+            for item in origins
+            if not (isinstance(item, dict) and item.get("name") in unset)
+        ],
+    }

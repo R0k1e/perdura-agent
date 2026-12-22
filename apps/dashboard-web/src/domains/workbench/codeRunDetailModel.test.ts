@@ -32,6 +32,6 @@ describe("CodeRun list rows", () => {
   });
 
   it("counts the tokens of the model call that submitted it, and none when no call did", () => {
-    expect(codeRunListRows([codeRun(1), recordedCodeRun({ origin: "subscription", run_id: null, usage: null })]).map((row) => row.tokens)).toEqual([18400, 0]);
+    expect(codeRunListRows([codeRun(1), recordedCodeRun({ origin: "subscription", inference_id: null, usage: null })]).map((row) => row.tokens)).toEqual([18400, 0]);
   });
 });

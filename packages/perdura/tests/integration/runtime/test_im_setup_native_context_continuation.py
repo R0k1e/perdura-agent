@@ -838,7 +838,7 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
     store_root = tmp_path / "settings-and-residency-native-context-im-setup"
     store_root.mkdir(parents=True)
     instance_config_path(store_root).write_text(
-        "runtime:\n  step_execution:\n    max_system_recovery_restarts: 0\n",
+        "runtime:\n  execution:\n    max_system_recovery_restarts: 0\n",
         encoding="utf-8",
     )
     async with scripted_inference(

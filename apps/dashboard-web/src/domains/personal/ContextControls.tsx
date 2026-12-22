@@ -47,7 +47,7 @@ export function ContextControls({ api, target, onAction }: { api: ApiClient; tar
       }
     },
   });
-  if (target.runId !== null) return null;
+  if (target.inferenceId !== null) return null;
   const belongsToTarget = mutation.variables?.owner.connectionId === target.connectionId && mutation.variables.owner.contextId === target.contextId;
   const pending = belongsToTarget && mutation.isPending;
   return <ContextQueryView connectionId={target.connectionId} query={query}>{(state) => {

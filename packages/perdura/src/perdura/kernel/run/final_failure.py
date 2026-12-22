@@ -61,6 +61,11 @@ def steps_ended(state: ContextState) -> bool:
     if state.record.layer is AgentRole.PERSONAL or not state.runs:
         return False
     latest = state.runs[-1]
+    if state.code_runs.admissions and (
+        latest.admitted_at is None
+        or state.code_runs.admissions[-1].admitted_at >= latest.admitted_at
+    ):
+        return False
     return (
         bool(latest.step_ids)
         and not is_idle_maintenance(latest.invocation)

@@ -59,6 +59,7 @@ from perdura.kernel.syscall.recorded_prompt import (
     state_prompt_namespace,
 )
 from perdura.primitive.identities import (
+    InferenceAddress,
     MessageId,
     OccurredAt,
     RunId,
@@ -115,7 +116,7 @@ def step_fact(state: ContextState, step: StepProjection) -> CodeRunFact:
         context_id=step.context_id,
         code_run_id=DashboardCodeRunId(str(step.step_id)),
         number=step_number(state, step.seq),
-        run_id=step.run_id,
+        inference_id=InferenceAddress(str(step.run_id)),
         origin=DashboardCodeRunOrigin.INFERENCE
         if step.mode is StepMode.NORMAL
         else DashboardCodeRunOrigin.MAINTENANCE,

@@ -29,6 +29,7 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TimezonePolicy,
 )
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
@@ -48,6 +49,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     ContextInferenceOrigin,
     InferenceContextFull,
+    InferenceExecution,
 )
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.context_sections import ContextEntry
@@ -62,6 +64,13 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
+from perdura.kernel.delivery.transform import native_delivery_projection
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     SEGMENT_SEPARATOR,
@@ -82,8 +91,7 @@ from perdura.kernel.execution.context_state_elements import (
     current_state_entries,
     overridden,
 )
-from perdura.kernel.run.invocation_boundary import previous_conversation_model
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.execution.conversation_model import previous_conversation_model
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from pydantic import BaseModel, ConfigDict
@@ -292,9 +300,7 @@ def _agent_section(state: ContextState, facts: InferenceFacts) -> str:
     return SEGMENT_SEPARATOR.join(parts)
 
 
-def _contributed_sections(
-    facts: InferenceFacts, run: RunRecord
-) -> tuple[AgentDataPlaneSection, ...]:
+def _contributed_sections(facts: InferenceFacts) -> tuple[AgentDataPlaneSection, ...]:
     """What files, Skills, memory and Plugins contribute, beyond ``me``."""
 
     if facts.plane is None:
@@ -303,9 +309,7 @@ def _contributed_sections(
         section
         for section in build_data_plane_sections(
             plane=facts.plane,
-            run=run,
             namespace=_NO_NAMESPACE,
-            run_started_at=run.started_at or OccurredAt(0.0),
         )
         if section.kind is not AgentDataPlaneSectionKind.CONTEXT
     )
@@ -382,7 +386,7 @@ def _fit_tail(
 
 def render_inference_prompt(
     state: ContextState,
-    run: RunRecord,
+    execution: InferenceExecution,
     origin: ContextInferenceOrigin,
     *,
     conversation_anchor: MessageId | None = None,
@@ -392,17 +396,24 @@ def render_inference_prompt(
     budget_chars: int | None = None,
     changed_sources: tuple[ChangedSource, ...] = (),
     facts: InferenceFacts = _NO_FACTS,
+    namespace: AgentDataPlaneNamespaceObservation | None = None,
 ) -> RenderedInference:
     """Build the prompt one inference sends, and the Dashboard shows.
 
     ``budget_chars`` bounds the whole request. Over it, the oldest tail
     entries are left out and named; in Maintenance the first page of the tail
-    is kept instead, so Maintenance always runs.
+    is kept instead, so Maintenance always runs. ``namespace`` is the
+    observed namespace with its Handles as they are now.
     """
 
     view = context_view(state, now=now)
     reading = StateReading(
-        state, now=now, current_run=run.invocation.run_id, workspaces=workspaces
+        state,
+        now=now,
+        current_run=execution.admission.origin.run_id,
+        current_inference=execution.admission.origin.operation_id,
+        workspaces=workspaces,
+        namespace=namespace,
     )
     current_state = overridden(
         current_state_entries(reading),
@@ -412,9 +423,9 @@ def render_inference_prompt(
     tail = staged.tail if maintenance and staged is not None else view.tail
     system = _system_text(facts)
     agent = _agent_section(state, facts)
-    contributed = _contributed_sections(facts, run)
+    contributed = _contributed_sections(facts)
     changed_model = model_change_section(
-        previous_conversation_model(state), run.effective_model_id
+        previous_conversation_model(state), execution.admission.model_id
     )
     standing = SEGMENT_SEPARATOR.join(
         filter(
@@ -433,7 +444,9 @@ def render_inference_prompt(
     current = (
         _maintenance_input(state, changed_sources)
         if maintenance
-        else _current_input(state, run, origin, conversation_anchor=conversation_anchor)
+        else _current_input(
+            state, execution, origin, conversation_anchor=conversation_anchor
+        )
     )
     input_text = "\n".join(
         (f"[Input]\n{current}", *render_memory_lines(facts.recalled))
@@ -526,7 +539,7 @@ def render_inference_prompt(
         current_step_index=None,
         current_inbox_message_ids=(origin.input_message_id,),
         timezone_policy=TimezonePolicy(
-            user_timezone=run.configuration.settings.user_timezone
+            user_timezone=execution.configuration.settings.user_timezone
         ),
         current_visible_messages=None,
         window_policy=None,
@@ -568,16 +581,26 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
     """One Inbox frame as the model reads it: its kind and committed body."""
 
     frame = input_frame(state, message_id)
+    body = frame.payload
+    if frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+        payload_type = (
+            DeliverySucceeded
+            if frame.meta.name == DELIVERY_SUCCEEDED
+            else DeliveryAbandoned
+        )
+        body = native_delivery_projection(
+            Message(meta=frame.meta, data=payload_type.model_validate(body))
+        ).data
     return {
         "kind": str(frame.meta.name),
         "message_id": str(message_id),
-        "body": frame.payload,
+        "body": body,
     }
 
 
 def _current_input(
     state: ContextState,
-    run: RunRecord,
+    execution: InferenceExecution,
     origin: ContextInferenceOrigin,
     *,
     conversation_anchor: MessageId | None,
@@ -585,12 +608,12 @@ def _current_input(
     """The input this inference took, shaped by what kind of input it is."""
 
     current: dict[str, object]
-    answered = state.original_invocation(run)
+    communication_origin = execution.admission.communication_origin
     original = inference_reply_input(
         state,
         origin.input_message_id if conversation_anchor is None else conversation_anchor,
     )
-    if answered.communication_origin is not None:
+    if communication_origin is not None:
         if original is not None:
             # Its text is in the tail, under the same message id.
             current = {
@@ -608,7 +631,7 @@ def _current_input(
         current = _wake_input(state, origin)
     if (
         conversation_anchor is not None
-        and answered.communication_origin is None
+        and communication_origin is None
         and original is not None
     ):
         current["conversation"] = {

@@ -180,7 +180,7 @@ async def test_a_run_a_stop_caught_between_steps_continues_in_the_same_run(
                     f"/ui-api/v1/contexts/{context_id}/progress"
                 )
                 assert progress.status_code == 200, progress.text
-                runs = progress.json()["runs"]
-                assert [item["run_id"] for item in runs] == [run_id]
+                runs = progress.json()["inferences"]
+                assert [item["inference_id"] for item in runs] == [run_id]
                 assert all(item.get("failure_cause") is None for item in runs)
             assert errors == []

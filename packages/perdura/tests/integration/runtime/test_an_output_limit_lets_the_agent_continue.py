@@ -73,13 +73,13 @@ async def _scripted_responses_host(
     max_output_tokens: int | None = None,
 ) -> AsyncIterator[tuple[Path, QueuedInferenceServer, Client]]:
     store_root = tmp_path / "instance"
-    step_execution: dict[str, object] = {}
+    execution: dict[str, object] = {}
     if no_progress_limit is not None:
-        step_execution["max_steps_without_progress"] = no_progress_limit
+        execution["max_code_runs_without_progress"] = no_progress_limit
     if max_output_tokens is not None:
-        step_execution["max_output_tokens"] = max_output_tokens
-    if step_execution:
-        write_runtime_overlay(store_root, {"step_execution": step_execution})
+        execution["max_output_tokens"] = max_output_tokens
+    if execution:
+        write_runtime_overlay(store_root, {"execution": execution})
     async with scripted_inference(
         store_root,
         monkeypatch,

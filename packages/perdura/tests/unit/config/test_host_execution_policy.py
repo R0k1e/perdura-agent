@@ -491,7 +491,7 @@ def test_the_policy_validates_from_the_shape_an_operator_writes() -> None:
 
     runtime = RuntimeConfig.model_validate(
         {
-            "step_execution": {"runtime_operation_timeout_seconds": 60},
+            "execution": {"runtime_operation_timeout_seconds": 60},
             "security": {
                 "host_execution": {
                     "inherit": "core",
@@ -520,7 +520,7 @@ def test_an_unknown_host_execution_field_is_refused() -> None:
     with pytest.raises(ValidationError):
         RuntimeConfig.model_validate(
             {
-                "step_execution": {"runtime_operation_timeout_seconds": 60},
+                "execution": {"runtime_operation_timeout_seconds": 60},
                 "security": {"host_execution": {"ignore_default_excludes": True}},
             }
         )

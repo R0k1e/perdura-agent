@@ -51,9 +51,6 @@ from perdura.infra.runtime.builtin_plugin_registry import (
     build_builtin_plugin_registry,
     open_builtin_provider_packages,
 )
-from perdura.infra.runtime.execution.runtime_mode import (
-    experimental_code_runtime_enabled,
-)
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
 from perdura.plugins.builtin.claude_code_provider.metadata import (
@@ -135,7 +132,7 @@ def build_cli_provider_dependencies(
                     settings=committed_instance_state.settings,
                 ),
                 read_secret_values=config_service.read_secret_values,
-                native_code_runtime=experimental_code_runtime_enabled(),
+                native_code_runtime=True,
             ),
         )
 

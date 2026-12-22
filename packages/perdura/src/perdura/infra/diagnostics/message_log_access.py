@@ -133,21 +133,30 @@ def iter_context_roots(store_root: Path) -> Iterator[Path]:
 def run_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, ...]:
     found: set[str] = set()
     for record in records:
-        _collect_run_ids(record.data, found)
+        _collect_ids(record.data, "run_id", found)
     return tuple(sorted(found))
 
 
-def _collect_run_ids(value: JsonValue, found: set[str]) -> None:
+def inference_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, ...]:
+    """The native Inference identities the records name."""
+
+    found: set[str] = set()
+    for record in records:
+        _collect_ids(record.data, "inference_id", found)
+    return tuple(sorted(found))
+
+
+def _collect_ids(value: JsonValue, key: str, found: set[str]) -> None:
     if isinstance(value, dict):
-        candidate = value.get("run_id")
+        candidate = value.get(key)
         if isinstance(candidate, str):
             found.add(candidate)
         for item in value.values():
-            _collect_run_ids(item, found)
+            _collect_ids(item, key, found)
         return
     if isinstance(value, list):
         for item in value:
-            _collect_run_ids(item, found)
+            _collect_ids(item, key, found)
 
 
 def render_jsonl(records: tuple[DiagnosticsMessageRecord, ...]) -> str:
@@ -161,6 +170,7 @@ def render_jsonl(records: tuple[DiagnosticsMessageRecord, ...]) -> str:
 __all__ = [
     "DiagnosticsMessageRecord",
     "SqliteDiagnosticsMessageLogReader",
+    "inference_ids",
     "iter_context_roots",
     "render_jsonl",
     "run_ids",

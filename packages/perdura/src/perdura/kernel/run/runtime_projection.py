@@ -18,14 +18,9 @@ from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
-from perdura.kernel.execution.directives import RunActivation, RunRebindAuthority
-from perdura.kernel.execution.media_retention import referenced_media_digests
-from perdura.kernel.run.generation_recovery import (
-    namespace_lineage,
-    retained_generation_references,
-)
+from perdura.kernel.execution.directives import RunRebindAuthority
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import RunId, SubscriptionId
+from perdura.primitive.identities import OperationId, RunId, SubscriptionId
 
 # ``never`` refuses what ``on-request`` may ask for.
 _APPROVAL_ORDER = (ApprovalPolicy.NEVER, ApprovalPolicy.ON_REQUEST)
@@ -57,6 +52,15 @@ def run_flags(run: RunRecord) -> RequestFlags:
     if isinstance(run.configuration, UnreadRunConfiguration) and run.configuration.lost:
         return RequestFlags(sandbox=SANDBOX_ORDER[0], approval=_APPROVAL_ORDER[0])
     return explicit_run_security(run.configuration)
+
+
+def admitted_request_flags(state: ContextState, run_id: RunId) -> RequestFlags:
+    """Resolve native request authority, with an explicit old-record fallback."""
+
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    return (
+        run_flags(state.run(run_id)) if admission is None else admission.request_flags
+    )
 
 
 def narrowest_flags(
@@ -121,24 +125,41 @@ def work_flags(
     state: ContextState,
     run_id: RunId | None,
     subscription_id: SubscriptionId | None,
+    *,
+    inference_id: OperationId | None = None,
 ) -> RequestFlags:
     """The flags of the request code works for: its submitter's, or those its
     subscription recorded; the Instance's when it names neither."""
 
+    if inference_id is not None:
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is not None:
+            return admission.request_flags
+        if run_id is None:
+            raise ValueError("CodeRun's originating Inference is absent")
     if run_id is None and subscription_id is not None:
         recorded = subscription_flags(state, subscription_id)
         if recorded is not None:
             return recorded
     requested = requesting_run(state, run_id, subscription_id)
-    return RequestFlags() if requested is None else run_flags(state.run(requested))
+    return (
+        RequestFlags()
+        if requested is None
+        else admitted_request_flags(state, requested)
+    )
 
 
 def submitting_request(
     state: ContextState, submission: CodeRunSubmission
 ) -> RunId | None:
-    """The Run whose request submitted code works for."""
+    """The retained Run whose flags may need their historical configuration."""
 
     origin = submission.inference_origin
+    if (
+        origin is not None
+        and state.code_runs.inference_admission(origin.operation_id) is not None
+    ):
+        return None
     return requesting_run(
         state, None if origin is None else origin.run_id, submission.subscription_id
     )
@@ -154,16 +175,18 @@ def code_run_security(
         return record.limit.flags
     origin = submission.inference_origin
     return work_flags(
-        state, None if origin is None else origin.run_id, submission.subscription_id
+        state,
+        None if origin is None else origin.run_id,
+        submission.subscription_id,
+        inference_id=None if origin is None else origin.operation_id,
     )
 
 
 def submitted_now_security(
-    state: ContextState, run: RunRecord, *, instance: RequestFlags
+    state: ContextState, flags: RequestFlags, *, instance: RequestFlags
 ) -> RequestFlags:
-    """The flags code this Run submits now would run under."""
+    """The flags code submitted now would run under beside current code."""
 
-    flags = run_flags(run)
     limit = limit_beside_running_code(state, flags, instance=instance)
     return flags if limit is None else limit.flags
 
@@ -174,13 +197,20 @@ def code_call_security(state: ContextState, operation: OperationRecord) -> Reque
     record = _calling_record(state, _code_origin(operation))
     if record.limit is not None:
         return record.limit.flags
-    return work_flags(state, record.run_id, record.subscription_id)
+    admission = state.code_runs.admitted_inference_for_code_run(record.code_run_id)
+    return (
+        admission.request_flags
+        if admission is not None
+        else work_flags(state, record.run_id, record.subscription_id)
+    )
 
 
 def calling_request(state: ContextState, operation: OperationRecord) -> RunId | None:
     """The Run whose request a call of code works for, also after it ended."""
 
     record = _calling_record(state, _code_origin(operation))
+    if state.code_runs.admitted_inference_for_code_run(record.code_run_id) is not None:
+        return None
     return requesting_run(state, record.run_id, record.subscription_id)
 
 
@@ -334,40 +364,4 @@ def run_rebind_authority(
         settings=run.configuration.settings,
         sandbox=file_policy.lineage.sandbox,
         file_policy=file_policy,
-    )
-
-
-def same_runtime_binding(
-    left: RunRebindAuthority,
-    right: RunRebindAuthority,
-) -> bool:
-    """Compare construction authority independently of evolving Step history."""
-    return (
-        left.run.invocation == right.run.invocation
-        and left.run.responsible_endpoint_id == right.run.responsible_endpoint_id
-        and left.run.driver == right.run.driver
-        and left.run.configuration == right.run.configuration
-        and left.run.execution_skills == right.run.execution_skills
-        and left.model_copy(update={"run": right.run}) == right
-    )
-
-
-def run_activation(
-    state: ContextState,
-    authority: RunRebindAuthority,
-    *,
-    keep: int,
-    file_policy: CurrentFilePolicy,
-) -> RunActivation:
-    """Derive destructive-consumer inputs only from the newest owned state."""
-    current = run_rebind_authority(state, authority.run, file_policy=file_policy)
-    if current != authority:
-        raise ValueError("Run activation requires current canonical binding authority")
-    return RunActivation(
-        **authority.model_dump(),
-        owned_generation_references=retained_generation_references(state, keep),
-        recovery_generations=namespace_lineage(state, keep),
-        referenced_media_digests=referenced_media_digests(
-            state.steps, state.step_prompts
-        ),
     )

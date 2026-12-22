@@ -19,10 +19,6 @@ from perdura.kernel.execution.code_history_compaction import (
     CompactionTarget,
 )
 from perdura.kernel.execution.code_history_entry import code_history_entry_from_step
-from perdura.kernel.execution.compactable_prefix import (
-    CompactableSource,
-    CompactableSourceEntry,
-)
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
@@ -223,30 +219,6 @@ def _compacted_section_text(
         f"# {line}" if line else "#" for line in compacted_text.splitlines()
     )
     return f"{header}\n{body}"
-
-
-def code_history_compactable_source(state: CodeHistoryState) -> CompactableSource:
-    """Project one Task's Code History as the shared authority reads it."""
-
-    already_compacted_text = (
-        ""
-        if state.compacted_until_step_index is None
-        else _compacted_section_text(
-            compacted_until_step_index=state.compacted_until_step_index,
-            compacted_text=state.compacted_text,
-        )
-    )
-    return CompactableSource(
-        mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        already_compacted_text=already_compacted_text,
-        entries=tuple(
-            CompactableSourceEntry(
-                step_index=entry.step_index,
-                rendered_text=_render_entry(entry),
-            )
-            for entry in state.raw_tail
-        ),
-    )
 
 
 def _render_entry(entry: CodeHistoryEntry) -> str:

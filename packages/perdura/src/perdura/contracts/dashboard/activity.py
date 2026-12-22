@@ -28,9 +28,9 @@ from perdura.contracts.dashboard.contexts import DashboardContextResultView
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
-    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -120,7 +120,7 @@ class DashboardWorkActivityCodeRunDetail(_Detail):
     kind: Literal[DashboardWorkActivityDetailKind.CODE_RUN] = (
         DashboardWorkActivityDetailKind.CODE_RUN
     )
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     code_run_id: DashboardCodeRunId
 
 
@@ -128,7 +128,7 @@ class DashboardWorkActivityInferenceDetail(_Detail):
     kind: Literal[DashboardWorkActivityDetailKind.INFERENCE] = (
         DashboardWorkActivityDetailKind.INFERENCE
     )
-    run_id: RunId
+    inference_id: InferenceAddress
 
 
 class DashboardWorkActivityResultDetail(_Detail):
@@ -269,11 +269,11 @@ class DashboardWorkActivityCodeRun(_ActivityItem):
     category: Literal[DashboardWorkActivityCategory.PROGRESS] = (
         DashboardWorkActivityCategory.PROGRESS
     )
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     code_run_id: DashboardCodeRunId
     number: int = Field(ge=0)
     origin: DashboardCodeRunOrigin
-    run_wake_message_id: MessageId | None = None
+    inference_wake_message_id: MessageId | None = None
     title: str | None = None
     work_item_ids: tuple[WorkItemId, ...] = ()
     terminal: DashboardWorkActivityTerminal | None = None
@@ -287,7 +287,7 @@ class DashboardWorkActivityCodeRunOutcome(_ActivityItem):
     category: Literal[DashboardWorkActivityCategory.PROGRESS] = (
         DashboardWorkActivityCategory.PROGRESS
     )
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     code_run_id: DashboardCodeRunId
     number: int = Field(ge=0)
     origin: DashboardCodeRunOrigin
@@ -318,7 +318,7 @@ class DashboardWorkActivityInferenceReturned(_ActivityItem):
     trigger: DashboardWorkActivityTrigger
     produced: bool
     result_count: int = Field(ge=0)
-    run_id: RunId
+    inference_id: InferenceAddress
     detail: DashboardWorkActivityInferenceDetail
 
 
@@ -334,7 +334,7 @@ class DashboardWorkActivityResultSubmission(_ActivityItem):
     work_item_id: WorkItemId | None
     source_context_id: ContextId | None
     # Absent when a CodeRun delivered it: no Inference committed the version.
-    source_run_id: RunId | None
+    source_inference_id: InferenceAddress | None
     detail: DashboardWorkActivityResultDetail
     # The immutable version committed by this fact, projected from that payload.
     result: DashboardContextResultView | None = None

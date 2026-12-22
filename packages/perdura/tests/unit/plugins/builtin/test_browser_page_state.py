@@ -43,6 +43,7 @@ from perdura.plugins.builtin.browser.operation_budget import (
     IN_STEP_BOUND_MS,
     BrowserCallNotFinished,
     durable_counterpart,
+    native_timeout,
 )
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -278,6 +279,24 @@ async def test_a_named_in_step_timeout_is_a_signature_error() -> None:
         await _locator_timeout_of("click", {"timeout": 500})
     with pytest.raises(TypeError, match="timeout"):
         await _timeout_of("goto", {"url": "http://a.test/", "timeout": 2000})
+
+
+@pytest.mark.asyncio
+async def test_native_browser_timeout_uses_the_effective_operation_limit() -> None:
+    page = _FakePlaywright()
+    member = _member("goto")
+    deadline = LocalDeadline.idle_only()
+    limit = native_timeout(2000, call=member.operation, setting=10)
+    await call_member(
+        page,
+        member,
+        chain=None,
+        arguments={"url": "http://a.test/", "timeout": 2000},
+        deadline=deadline,
+        native_limit=limit,
+    )
+    ((_name, kwargs),) = page.calls
+    assert 1900 < kwargs["timeout"] <= 2000
 
 
 class _TimingOutPlaywright(_FakePlaywright):

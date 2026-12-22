@@ -67,6 +67,8 @@ The WorkItem is the only unit of work and settlement. It has two sources:
 Operation or a child WorkItem. The snapshot shows the awaited object and its
 state, which clears itself when that object ends. Without a declaration the
 snapshot shows the item in progress and the CodeRuns that called its methods.
+Each successful Work operation records its WorkItem on the live CodeRun in
+the same Context transaction, so receipt reads need only the current record.
 The Runtime never infers what an item waits for.
 
 `await item.complete(result=..., files=[...])` records the Agent's claim that
@@ -145,6 +147,7 @@ The open Inference holds the inputs it claimed when it started.
 | Long-running reminder | Yes, without failing anything |
 | A result consumed by a live `await` | No |
 | A delegated result nobody awaits | Wakes the delegator once |
+| Terminal external delivery of a queued CodeRun send | Wakes the sender once; acceptance, partial recipient refusal or abandonment is visible |
 | Instructions revised by the creator | Yes |
 | A Skill activated or deactivated | The next inference reads the admitted Skill set; the activation itself is not a native wake |
 | Maintenance due | Starts a Maintenance inference |
@@ -301,7 +304,7 @@ never by the values it left: the same code, failure category and location,
 and requests are the same failure, and dynamic exception text is not
 progress. Chains are counted per source: one per Subscription, and one per
 submitting inference for model code. At the ceiling
-(`runtime.step_execution.max_steps_without_progress`, five by default) the
+(`runtime.execution.max_code_runs_without_progress`, five by default) the
 Subscription pauses, or that chain stops waking the model, and the person is
 told the source, the count and the latest error; a confirmation resumes it.
 One settlement with progress resets the count. A limit that is hit is
@@ -310,13 +313,16 @@ reported as that limit, whatever kept failing.
 ## Concurrent CodeRuns and the code tool
 
 An Inference is admitted by `inference.admitted`, which records its actual
-Inbox inputs, origin, content-addressed configuration reference and admitted
-permissions before provider dispatch. The ContextActor claims the inputs and
-materializes the Inference lifecycle in the same transaction. A message, a
-CodeRun settlement or reminder, an unawaited result, an instructions revision
-or the Context opening can supply that input. The admission's Operation
-identity addresses this Inference; retained `run_id` values remain compatible
-with existing receipt and historical read references.
+Inbox inputs, continuation origin, model, content-addressed configuration
+reference, request flags, permission goal epoch, responsible endpoint and
+admitted permissions before provider dispatch. The ContextActor claims the
+inputs and materializes the Inference lifecycle in the same transaction, so
+admission and the inputs' scheduling decision commit together. A message, a
+CodeRun settlement or reminder, a Handle or child result, an external delivery
+outcome, an instructions revision or the Context opening can supply that
+input. The admission's Operation identity addresses this Inference; retained
+`run_id` values remain compatible with existing receipt and historical read
+references.
 
 An inference is a tool loop. A turn that calls no tool ends the inference:
 `inference.reply_recorded` (an `InferenceEnded`) settles its lifecycle and
@@ -418,8 +424,10 @@ at, its committed Operations, and the namespace restored from the last commit.
 Operator pause, resume and cancel carry `control_revision`, so a stale control
 cannot override a later one; Agent controls act on current work when the
 owning Actor decides the command. Pause stops claims; inputs queue until
-resume. Cancellation preserves pending input, the context, the namespace and
-history. Permission answers enter through canonical response Messages; one
+resume. The current Context retains the latest cancellation revision, so a
+running CodeRun observes a cancellation after its admission even when later
+controls have already committed. Cancellation preserves pending input, the
+context, the namespace and history. Permission answers enter through canonical response Messages; one
 typed resolve Command commits the answer and its permission tuple atomically,
 and retries duplicate neither grants nor effects.
 

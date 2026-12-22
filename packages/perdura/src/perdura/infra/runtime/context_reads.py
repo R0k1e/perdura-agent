@@ -51,12 +51,12 @@ from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
     StepId,
 )
 
@@ -239,18 +239,20 @@ class LocalOperatorContextReads:
         self,
         call: BoundaryCallContext,
         state: ContextState,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
         *,
         owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]:
         self.authorize_operator_call(call)
-        configuration = await self._configurations.configuration_for(state, run_id)
+        configuration = await self._configurations.configuration_for(
+            state, inference_id
+        )
         return project_context_applications(
             self._configurations.runtime_for(configuration).registry,
             bindings=self._bindings,
             context_id=state.record.context_id,
             configuration=configuration,
-            run_id=run_id,
+            inference_id=inference_id,
             owned_only=owned_only,
         )
 

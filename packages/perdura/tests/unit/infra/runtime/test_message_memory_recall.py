@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,14 +11,16 @@ from unittest.mock import MagicMock
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import context_commands, context_message_registry
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.declared_waker_fixtures import project_context_batch
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
+)
 from helpers.instance_state import build_empty_instance_state
-from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -45,21 +45,14 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
-    context_filesystem_roots,
     context_memory_root,
 )
 from perdura.infra.plugin.manager import PluginManager
-from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
-from perdura.infra.runtime.execution.agent_projection_binding import (
-    AgentProjectionResolverFactory,
-)
-from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.filesystem import build_context_filesystem_projection
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -71,18 +64,8 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
-from perdura.kernel.run.commands import StartRun, StartStep
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
+from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.format import serialize_document
@@ -95,8 +78,6 @@ from perdura.primitive.identities import (
     PluginName,
     RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
 )
 
 _DEPLOY_CONCEPT_PATH = "ops/deploy-checklist.md"
@@ -212,7 +193,7 @@ def _active_state(registry: PluginRegistry, started_at: float) -> ContextState:
     commands = {
         str(item.name): item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
+            ExecutionConfig(runtime_operation_timeout_seconds=30)
         )
     }
     start = StartRun(
@@ -225,25 +206,7 @@ def _active_state(registry: PluginRegistry, started_at: float) -> ContextState:
         opening_brief_message_ids=opening_brief_message_ids(CommandId("recall-start")),
     )
     state = project_context_batch(state, commands["run.start"].decision(start, state))
-    lane = pending_lane_from(context_message_registry())
-    run = state.run(run_id)
-    step = StartStep(
-        context_id=owner,
-        run_id=run_id,
-        step_id=StepId("recall-step"),
-        seq=StepSeq(0),
-        attempt=state.run(run_id).attempt,
-        inbox_message_ids=pending_inbox_ids_for_mode(state, run, StepMode.NORMAL, lane),
-        wake_message_ids=next_step_wake_message_ids(
-            state, run, lane, context_message_registry()
-        ),
-        message_id=MessageId("recall-step-start"),
-        occurred_at=OccurredAt(started_at),
-        source=source,
-    )
-    return project_context_batch(
-        state, commands["run.start_step"].decision(step, state)
-    )
+    return state
 
 
 @asynccontextmanager
@@ -252,7 +215,6 @@ async def _reading(instance_root: Path, *, started_at: float = 5):
     state = _active_state(registry, started_at)
     owner = state.record.context_id
     run = state.run(RunId("recall-run"))
-    step = state.step(StepId("recall-step"))
     memory_root = context_memory_root(instance_root, owner)
     copytree(instance_root / "seed", memory_root, dirs_exist_ok=True)
     snapshots = _Snapshots(state)
@@ -297,30 +259,11 @@ async def _reading(instance_root: Path, *, started_at: float = 5):
         directories=directories,
         cleanup_timeout_seconds=5,
     )
-    capabilities = MagicMock(spec=RunBoundCapabilities)
-    capabilities.active_skills.return_value = ()
-    factory = AgentProjectionResolverFactory(
-        process_boundary=SHARED_LOOPBACK_BOUNDARY,
-        core_guides=lambda context_id: MessageGuideContributionRegistry(),
-        configurations=queries,
-        capabilities=capabilities,
-        memory=memory,
-        step_compute_seconds=60,
-    )
     async with memory:
         binding = await memory.binding(run)
         assert binding is not None
-        provider = binding.runtimes[owner]
-        assert provider.root == memory_root
-        filesystem = build_context_filesystem_projection(
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=owner,
-            context_id=owner,
-            run_id=run.invocation.run_id,
-            roots=context_filesystem_roots(instance_root, owner),
-            user_root=(context_filesystem_roots(instance_root, owner)).workspace,
-        )
-        yield factory(run=run), state, step, filesystem
+        assert binding.runtimes[owner].root == memory_root
+        yield binding
 
 
 def _message(message_id: str, text: str) -> AgentVisibleMessage:
@@ -348,82 +291,17 @@ async def _recall(
 ) -> tuple[AgentVisibleMessage, ...]:
     selected_root = instance_root / f"step-at-{started_at}"
     copytree(instance_root / "seed", selected_root / "seed", dirs_exist_ok=True)
-    async with _reading(selected_root, started_at=started_at) as (
-        resolver,
-        state,
-        step,
-        filesystem,
-    ):
-        return await resolver.recall_message_memory(
-            state=state, step=step, messages=messages
-        )
-
-
-class _CorpusWalkCounter:
-    def __init__(self) -> None:
-        self.walks = 0
-
-    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        original_filesystem = HostMemoryResource.filesystem
-        original_listdir = os.listdir
-        roots: set[tuple[int, int]] = set()
-
-        def observed_filesystem(resource, authority):
-            status = resource.root.stat()
-            roots.add((status.st_dev, status.st_ino))
-            return original_filesystem(resource, authority)
-
-        def count(path="."):
-            status = os.fstat(path) if isinstance(path, int) else os.stat(path)
-            if (status.st_dev, status.st_ino) in roots:
-                self.walks += 1
-            return original_listdir(path)
-
-        monkeypatch.setattr(HostMemoryResource, "filesystem", observed_filesystem)
-        monkeypatch.setattr(os, "listdir", count)
-
-
-@pytest.fixture
-def corpus_walks(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CorpusWalkCounter]:
-    counter = _CorpusWalkCounter()
-    counter.install(monkeypatch)
-    yield counter
-
-
-@pytest.mark.anyio
-async def test_one_step_assembly_corpus_walk_count(
-    tmp_path: Path, corpus_walks: _CorpusWalkCounter
-) -> None:
-    for index in range(2):
-        _seed_concept(
-            tmp_path,
-            path=f"ops/concept-{index}.md",
-            title=f"Concept {index}",
-            description="Seeded corpus entry.",
-            tags=("deploy",),
-            body="Run the deploy checklist before promoting.",
-        )
-    async with _reading(tmp_path) as (resolver, state, step, filesystem):
-        admission_walks = corpus_walks.walks
-        assert admission_walks == 0
-        await resolver.data_plane(
-            state=state,
-            step=step,
-            filesystem=filesystem,
-            settings=state.run(step.run_id).configuration.settings,
-        )
-        loaded_walks = corpus_walks.walks
-        assert loaded_walks == 1
-        recalled = await resolver.recall_message_memory(
-            state=state,
-            step=step,
-            messages=tuple(
-                _message(f"inbox-{index}", "deploy checklist")
-                for index in range(_MAILBOX_MESSAGE_COUNT)
-            ),
-        )
-        assert len(recalled) == _MAILBOX_MESSAGE_COUNT
-        assert corpus_walks.walks - loaded_walks == 0
+    async with _reading(selected_root, started_at=started_at) as binding:
+        recalled = []
+        for message in messages:
+            hits = await recall_text_memory(
+                str(message.data["text"]),
+                runtimes=binding.runtimes,
+                policy=binding.recall_policy,
+                now=datetime.fromtimestamp(started_at, UTC),
+            )
+            recalled.append(message.model_copy(update={"memory": hits}))
+        return tuple(recalled)
 
 
 @pytest.mark.anyio

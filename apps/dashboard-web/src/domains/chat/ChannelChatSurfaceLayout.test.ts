@@ -34,7 +34,7 @@ function baseEvent(
   messageId: string,
   overrides: Partial<ChannelChatEventViewModel>,
 ): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     channel: "channel:operator",
@@ -85,7 +85,7 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
     ],
     body: "Change list attached.",
   }),
-  baseEvent("M5", { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  baseEvent("M5", { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     interactionLifecycle: {
       delivery_id: "",
       error: null,
@@ -107,7 +107,7 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
     messageKind: "request",
     tagLabel: "request",
   }),
-  baseEvent("M6", { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  baseEvent("M6", { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     interactionLifecycle: {
       delivery_id: "",
       error: null,
@@ -141,7 +141,7 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
     messageKind: "request",
     tagLabel: "request",
   }),
-  baseEvent("M7", { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  baseEvent("M7", { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     interactionLifecycle: {
       delivery_id: "",
       error: null,

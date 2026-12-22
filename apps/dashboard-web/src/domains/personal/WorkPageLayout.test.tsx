@@ -50,13 +50,13 @@ it("keeps unavailable breadcrumb names human while preserving exact navigation o
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
-  const target = { connectionId: "remote", contextId: "opaque-owner", runId: "opaque-run" };
+  const target = { connectionId: "remote", contextId: "opaque-owner", inferenceId: "opaque-run" };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkLocation target={target} focus={{ kind: "code_run", codeRunId: "opaque-code-run" }} label="Work" onOpenDirectory={vi.fn()} onNavigate={navigate} /></QueryClientProvider>));
     const crumbs = [...container.querySelectorAll<HTMLButtonElement>(".personal-location-crumb")];
     expect(crumbs.map(crumb => crumb.textContent)).toEqual(["Work", t("personal.unknownWorkSource")]);
     await act(async () => crumbs[1]?.click());
-    expect(navigate).toHaveBeenLastCalledWith({ ...target, runId: null }, "records");
+    expect(navigate).toHaveBeenLastCalledWith({ ...target, inferenceId: null }, "records");
   } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
 });
 

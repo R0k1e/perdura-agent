@@ -41,7 +41,7 @@ export function ReplyThreadPanel({
   interactionContext?: InteractionContext;
   canReply: boolean;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, runId: string) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;

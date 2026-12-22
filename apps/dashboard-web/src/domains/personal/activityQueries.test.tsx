@@ -24,7 +24,7 @@ it("asks for the range's lower bound and the type filter, and repeats that bound
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reader: { current: ReturnType<typeof useContextActivity> | null } = { current: null };
-  function Reader() { reader.current = useContextActivity(createApiClient("https://owner.example"), { connectionId: "remote", contextId: "owner", runId: null }, { filter: "results", range: "week", workItemId: null, eventId: null }); return null; }
+  function Reader() { reader.current = useContextActivity(createApiClient("https://owner.example"), { connectionId: "remote", contextId: "owner", inferenceId: null }, { filter: "results", range: "week", workItemId: null, eventId: null }); return null; }
   const container = document.createElement("div"); const root = createRoot(container);
   const now = new Date("2026-10-27T12:00:00Z");
   vi.setSystemTime(now);
@@ -66,7 +66,7 @@ it("applies picked dates before exact-owner paging and retains both bounds", asy
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reader: { current: ReturnType<typeof useContextActivity> | null } = { current: null };
   let dates = { from: "2026-11-01", through: "2026-11-01" };
-  function Reader() { reader.current = useContextActivity(createApiClient("https://owner.example"), { connectionId: "remote", contextId: "owner", runId: null }, { filter: "all", range: "all", dates, workItemId: null, eventId: null }); return null; }
+  function Reader() { reader.current = useContextActivity(createApiClient("https://owner.example"), { connectionId: "remote", contextId: "owner", inferenceId: null }, { filter: "all", range: "all", dates, workItemId: null, eventId: null }); return null; }
   const root = createRoot(document.createElement("div"));
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>));

@@ -60,8 +60,11 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceAdmission,
     InferenceContextFull,
+    InferenceLifecycle,
     InferenceNote,
+    InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
     NamespaceWriter,
@@ -82,6 +85,7 @@ from perdura.kernel.context.context_sections import (
     ContextEdit,
     EditSources,
 )
+from perdura.kernel.context.events.pending_firings import require_pending_firing
 from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -97,7 +101,7 @@ from perdura.kernel.context.source_basis import (
     instructions_read,
     maintained_entries,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
@@ -119,6 +123,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -376,9 +381,13 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue
     if isinstance(fact, InferenceRequestRecorded):
         # The provider answered whatever became of the execution meanwhile.
-        if (
-            fact.context_id != state.record.context_id
-            or state.run_position(fact.inference_origin.run_id) is None
+        if fact.context_id != state.record.context_id or (
+            state.code_runs.inference_admission(fact.inference_origin.operation_id)
+            is None
+            and (
+                fact.inference_origin.run_id is None
+                or state.run_position(fact.inference_origin.run_id) is None
+            )
         ):
             raise ContextCommandRefused("A model request requires its own execution")
         return queue
@@ -399,9 +408,9 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             staged = state.context_sections.head.maintenance
             if (
                 origin is None
-                or not is_idle_maintenance(state.run(origin.run_id).invocation)
+                or not _maintenance_inference(state, origin)
                 or staged is None
-                or staged.run_id != origin.run_id
+                or not staged.matches(origin.run_id, inference_id=origin.operation_id)
                 or fact.conversation_reply_to is not None
             ):
                 raise ContextCommandRefused(
@@ -415,8 +424,16 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue.model_copy(update={"pending": (*queue.pending, fact)})
     if isinstance(fact, CodeRunClaim):
         submission = queue.submission(fact.code_run_id)
+        closing_cancellation = (
+            state.record.lifecycle is ContextLifecycle.CLOSING
+            and submission is not None
+            and submission.cancel_reason is not None
+        )
         if (
-            state.record.lifecycle is not ContextLifecycle.OPEN
+            (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                and not closing_cancellation
+            )
             or fact.context_id != state.record.context_id
             or submission is None
             or any(claim.code_run_id == fact.code_run_id for claim in queue.running)
@@ -585,24 +602,95 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     elif isinstance(data, InferenceContextFull):
         origin = data.inference_origin
         run = _require_open_inference(state, origin)
-        if is_idle_maintenance(run.invocation):
+        if _maintenance_inference(state, origin):
             raise ContextCommandRefused("Maintenance does not wait for Maintenance")
     else:
         return state
-    settled = run.model_copy(
-        update={
-            "phase": RunPhase.SUCCEEDED,
-            "transition_message_id": message.meta.id,
-            "transitioned_at": message.meta.at,
-            "settled_at": message.meta.at,
-        }
-    )
+    if isinstance(run, InferenceAdmission):
+        state = state.model_copy(
+            update={
+                "code_runs": state.code_runs.with_inference_lifecycle(
+                    run.origin.operation_id,
+                    InferenceLifecycle(
+                        phase=InferencePhase.SUCCEEDED,
+                        terminal_message_id=message.meta.id,
+                        settled_at=message.meta.at,
+                    ),
+                )
+            }
+        )
+        position = (
+            None if run.origin.run_id is None else state.run_position(run.origin.run_id)
+        )
+        # Only existing historical Run records have a legacy projection to
+        # advance. Newly admitted native Inferences never create one.
+        historical = None if position is None else state.runs[position]
+    else:
+        historical = run
+    if historical is not None:
+        settled = historical.model_copy(
+            update={
+                "phase": RunPhase.SUCCEEDED,
+                "transition_message_id": message.meta.id,
+                "transitioned_at": message.meta.at,
+                "settled_at": message.meta.at,
+            }
+        )
+        state = state.with_execution(settled)
     inbox = state.inbox.with_message_deliveries_consumed(
         state.inbox_id(origin.input_message_id)
     )
     for answer in _answers_read_with(state, origin):
         inbox = inbox.with_message_deliveries_consumed(answer)
-    return state.with_execution(settled).model_copy(update={"inbox": inbox})
+    for carried in _inputs_claimed_with(state, origin):
+        inbox = inbox.with_message_deliveries_consumed(carried)
+    return state.model_copy(update={"inbox": inbox})
+
+
+def _inputs_claimed_with(
+    state: ContextState, origin: ContextInferenceOrigin
+) -> tuple[MessageId, ...]:
+    """The pending inputs an inference claimed beside the one it answers.
+
+    An inference claims every input pending when it begins; one whose
+    inference failed is still pending and was carried into this one. Each
+    reaches this execution before its own input, so it ends with it. An input
+    that arrived while it ran is left for the next inference. An inference
+    that goes on with the work of one that ran full began with that work's
+    input, so an input that arrived while the work ran is left too.
+    """
+
+    if origin.run_id is None:
+        # A native Inference took at its admission the inputs a failed one
+        # left, those before the input of the work it does.
+        admission = state.code_runs.inference_admission(origin.operation_id)
+        if admission is None:
+            return ()
+        work = state.inbox_id(_work_input(state, origin.input_message_id))
+        earlier: set[MessageId] = set()
+        for entry in state.conversation_inputs:
+            if entry.message_id == work:
+                break
+            earlier.add(entry.message_id)
+        return tuple(
+            input_id
+            for input_id in admission.additional_input_ids
+            if input_id in earlier
+        )
+    own = state.inbox_id(origin.input_message_id)
+    if state.inbox.delivery_position(origin.run_id, own) is None:
+        return ()
+    work = state.inbox.first_delivery(
+        state.inbox_id(_work_input(state, origin.input_message_id))
+    )
+    if work is None:
+        return ()
+    begun = work.position
+    return tuple(
+        delivery.message_id
+        for delivery in state.inbox.pending(origin.run_id)
+        if delivery.position < begun
+    )
 
 
 def continued_inference(
@@ -628,7 +716,9 @@ def continuation_progress_limited(
         return continued.progress_limited
     # Earlier full-inference facts kept only the chain. The predecessor's
     # turns retain its last progress verdict, even after the continuation runs.
-    for turn in reversed(state.code_runs.turns_of(continued.inference_origin.run_id)):
+    for turn in reversed(
+        state.code_runs.turns_for_inference(continued.inference_origin.operation_id)
+    ):
         if turn.progress is not None:
             return turn.progress.streak >= progress_limit
         if turn.code_run_id is not None:
@@ -663,6 +753,11 @@ def _answers_read_with(
 ) -> tuple[MessageId, ...]:
     """The answers an inference read with the settlement of the code they were for."""
 
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None:
+        return admission.additional_input_ids
+    if origin.run_id is None:
+        return ()
     return tuple(
         answer
         for answer in settled_answers(state, origin.input_message_id)
@@ -691,6 +786,11 @@ def _with_records(
                         submitted_at=message.meta.at,
                         origin=data.origin,
                         title=data.title,
+                        inference_id=origin.operation_id
+                        if origin is not None
+                        and state.code_runs.inference_admission(origin.operation_id)
+                        is not None
+                        else None,
                         run_id=None if origin is None else origin.run_id,
                         turn_message_id=message.meta.id if recorded_turn else None,
                         subscription_id=data.subscription_id,
@@ -803,7 +903,7 @@ def _with_turn(
                     turn=turn or 0,
                     requested_at=requested_at,
                     completed_at=message.meta.at,
-                    model_id=state.run(origin.run_id).effective_model_id,
+                    model_id=_inference_model(state, origin),
                     finish_reason=finish_reason,
                     usages=usages,
                     code_run_id=code_run_id,
@@ -829,7 +929,7 @@ def _served_work(
                 *_answered_work(state, origin),
                 *(
                     identity
-                    for record in queue.records_of(origin.run_id)
+                    for record in queue.records_for_inference(origin.operation_id)
                     for identity in record.work_item_ids
                 ),
             )
@@ -871,9 +971,17 @@ def code_run_work_item_ids(
 def served_work_item_ids(
     state: ContextState, record: CodeRunRecord
 ) -> tuple[WorkItemId, ...]:
-    """The WorkItems a CodeRun serves, with what it changed so far while it runs."""
+    """The WorkItems a CodeRun serves, kept with its current record.
 
-    if record.settled_at is not None or record.claim_id is None:
+    A full history reader can also see the calls of older, unsettled records
+    that were committed before each successful Work call kept its owner here.
+    """
+
+    if (
+        isinstance(state, CurrentContextState)
+        or record.settled_at is not None
+        or record.claim_id is None
+    ):
         return record.work_item_ids
     return tuple(
         dict.fromkeys(
@@ -996,18 +1104,45 @@ def _namespace_view(
     )
 
 
+def _inference_model(state: ContextState, origin: ContextInferenceOrigin) -> str | None:
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None:
+        return admission.model_id
+    if origin.run_id is None:
+        raise ContextCommandRefused("Model request requires its admitted Inference")
+    return state.run(origin.run_id).effective_model_id
+
+
+def _maintenance_inference(state: ContextState, origin: ContextInferenceOrigin) -> bool:
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None:
+        return admission.maintenance
+    if origin.run_id is None:
+        raise ContextCommandRefused("Maintenance requires its admitted Inference")
+    return is_idle_maintenance(state.run(origin.run_id).invocation)
+
+
 def _inference_still_awaits(
     state: ContextState, submission: CodeRunSubmission | None
 ) -> bool:
     """Whether the inference that waits for this CodeRun inline is still open."""
-
     if submission is None or not submission.awaited_inline:
         return False
     origin = submission.inference_origin
-    if origin is None or state.run_position(origin.run_id) is None:
+    if origin is None:
+        return False
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None and admission.lifecycle is not None:
+        return (
+            admission.origin == origin
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+            and admission.goal_revision == state.code_runs.goal_revision.value
+            and state.record.lifecycle is ContextLifecycle.OPEN
+            and not state.record.paused
+        )
+    if origin.run_id is None or state.run_position(origin.run_id) is None:
         return False
     run = state.run(origin.run_id)
-    # A Run asked to stop will not read the result: it wakes instead.
     return (
         run.phase is RunPhase.QUEUED
         and run.invocation.operation_id == origin.operation_id
@@ -1017,9 +1152,25 @@ def _inference_still_awaits(
     )
 
 
-def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin):
-    """The queued execution an inference still answers, unchanged since it began."""
-
+def _require_open_inference(
+    state: ContextState, origin: ContextInferenceOrigin
+) -> InferenceAdmission | RunRecord:
+    """Resolve the exact open Inference; retained native history can name its old Run."""
+    admission = state.code_runs.inference_admission(origin.operation_id)
+    if admission is not None and admission.lifecycle is not None:
+        if (
+            admission.lifecycle.phase is not InferencePhase.QUEUED
+            or admission.origin != origin
+            or admission.goal_revision != state.code_runs.goal_revision.value
+        ):
+            raise ContextCommandRefused(
+                "Inference result requires its exact queued admission and input"
+            )
+        return admission
+    if origin.run_id is None:
+        raise ContextCommandRefused(
+            "Inference result requires its exact admitted identity"
+        )
     run = state.run(origin.run_id)
     invocation = run.invocation
     expected_input = state.original_invocation(run).input_message_id
@@ -1299,8 +1450,16 @@ def _settlement_fact(
         # An answer to a call's approval was for that call alone.
         and operation.authorization is None
     }
+    admission = (
+        state.code_runs.inference_admission(submission.inference_origin.operation_id)
+        if submission is not None and submission.inference_origin is not None
+        else None
+    )
     fact = data.settlement.model_copy(
         update={
+            "inference_skill_pins": None
+            if admission is None
+            else admission.current_execution_skills,
             "conversation_reply_to": anchor,
             "claimed_message_id": None
             if submission is None
@@ -1459,17 +1618,22 @@ def _context_edit(
             (),
         )
     origin = None if submission is None else submission.inference_origin
-    maintenance_run = (
-        origin.run_id
-        if submission is not None and submission.maintenance and origin is not None
-        else None
-    )
+    maintenance_run = None
+    maintenance_inference = None
+    if submission is not None and submission.maintenance and origin is not None:
+        staged = state.context_sections.head.maintenance
+        if staged is not None and staged.matches(
+            origin.run_id, inference_id=origin.operation_id
+        ):
+            maintenance_run = staged.run_id
+            maintenance_inference = staged.inference_id
     sources = _edit_sources(state, edit, fact.claim)
     _, notes = apply_context_edit(
         state,
         edit,
         author=str(fact.claim.claim_id),
         maintenance_run=maintenance_run,
+        maintenance_inference=maintenance_inference,
         now=data.occurred_at,
         links=sources,
     )
@@ -1480,6 +1644,7 @@ def _context_edit(
                 ContextEdited(
                     claim_id=fact.claim.claim_id,
                     maintenance_run=maintenance_run,
+                    maintenance_inference=maintenance_inference,
                     edit=edit,
                     sources=sources,
                 ),
@@ -1499,6 +1664,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     # settlement moves the namespace and appends its own tail entry.
     edited: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
+        require_pending_firing(state, data.submission)
         name = CODE_RUN_SUBMITTED
         submission = data.submission.model_copy(
             update={
@@ -1518,7 +1684,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = _judged_request(state, data)
     elif isinstance(data, EndFullInference):
         name = INFERENCE_CONTEXT_FULL
-        turns = state.code_runs.turns_of(data.inference_origin.run_id)
+        turns = state.code_runs.turns_for_inference(data.inference_origin.operation_id)
         if not turns:
             raise ContextCommandRefused("A full inference has made a model request")
         fact = InferenceContextFull(

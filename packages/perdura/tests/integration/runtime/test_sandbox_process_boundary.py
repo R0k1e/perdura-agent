@@ -101,6 +101,7 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.infra.runtime.sandbox import process as sandbox_module
 from perdura.infra.runtime.sandbox.blob_store import decode_uid, open_shared_memory
+from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunExit
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -110,7 +111,6 @@ from perdura.infra.runtime.sandbox.process import (
     SandboxProcess,
     SandboxProcessState,
 )
-from perdura.infra.runtime.sandbox.process_contract import SandboxFinishOutcome
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -160,9 +160,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 _TASK_ID = "task-sandbox-boundary"
 _CONTEXT_ID = ContextId("sandbox-boundary-context")
@@ -1274,11 +1272,11 @@ async def test_successful_sandbox_close_retires_its_allocation_domain(
         await hub.stop()
 
 
-class _PlainStepSyscalls:
-    """The kernel edge a plain Step reaches: it makes no syscall of its own."""
+class _PlainSandboxSyscalls:
+    """No-op syscall edge for code that makes no external calls."""
 
     async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-        raise AssertionError(f"unexpected syscall from a plain Step: {request.name}")
+        raise AssertionError(f"unexpected syscall from plain code: {request.name}")
 
     async def record_resolved_writes(
         self,
@@ -1369,12 +1367,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
 
         async def build_context(self, **kwargs: object) -> Never:
             raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
-
-        async def dispatch_unrecorded(self, **kwargs: object) -> Never:
-            raise AssertionError(f"Unexpected unrecorded request: {kwargs.keys()}")
-
-    def unexpected_step(**kwargs: object) -> Never:
-        raise AssertionError(f"Code submission opened a Step runtime: {kwargs.keys()}")
 
     async def complete_inference(run: RunRecord) -> None:
         assert run.phase is RunPhase.SUCCEEDED
@@ -1564,7 +1556,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             async with build_native_execution_supervisor(
                 contexts,
                 root,
-                unexpected_step,
                 complete_inference,
                 owner=owner,
                 code_runtime_factory=resident,
@@ -1680,7 +1671,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 subscription = contexts.subscribe(owner)
                 try:
                     await opened.conversation.reconcile_idle_maintenance(
-                        owner, OccurredAt(time.time() + 3600), lambda *_: True
+                        owner, OccurredAt(time.time() + 3600)
                     )
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while not (
@@ -1788,13 +1779,13 @@ async def test_managed_code_reuses_one_live_python_process(
 ) -> None:
     hub = ZMQHub()
     sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
-    sandbox.set_syscall_handler(_PlainStepSyscalls())
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
     try:
         await sandbox.start()
         pid = sandbox.pid
         assert pid is not None
-        deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
-        initializing = sandbox.exec_block(
+        context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+        initializing = sandbox.run_code(
             submission=SandboxSubmission(
                 kind=SandboxSubmissionKind.CODE_RESOURCE,
                 token=SubmissionToken("initialize"),
@@ -1805,50 +1796,45 @@ async def test_managed_code_reuses_one_live_python_process(
                 "values = await asyncio.gather(\n"
                 "    asyncio.sleep(0, result=args['initial']), asyncio.sleep(0, result=2)\n"
                 ")\n"
-                "return len(values)\n"
+                "len(values)\n"
             ),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-            deadline_at=deadline,
-            kill_at=deadline,
+            context=context,
             code_preparation=CodeRuntimePreparation(
                 args=encoded_python_value({"initial": 40})
             ),
         )
-        reusing = sandbox.exec_block(
+        reusing = sandbox.run_code(
             submission=SandboxSubmission(
                 kind=SandboxSubmissionKind.CODE_RESOURCE,
                 token=SubmissionToken("reuse"),
                 ordinal=1,
             ),
             canonical_code=(
-                "return await asyncio.sleep(0, result=sum(values) + args['offset'])\n"
+                "await asyncio.sleep(0, result=sum(values) + args['offset'])\n"
             ),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-            deadline_at=deadline,
-            kill_at=deadline,
+            context=context,
             code_preparation=CodeRuntimePreparation(
                 args=encoded_python_value({"offset": 1})
             ),
         )
-        initialized, reused = await asyncio.gather(initializing, reusing)
-        assert isinstance(initialized, SandboxFinishOutcome)
-        assert materialize_python_value(initialized.return_value) == 2
-        assert isinstance(reused, SandboxFinishOutcome)
-        assert materialize_python_value(reused.return_value) == 43
-        following_step = await sandbox.exec_step(
-            step_id=StepId("step-after-code"),
-            step_index=StepSeq(2),
-            canonical_code=(
-                "try:\n"
-                "    leaked = args\n"
-                "except NameError:\n"
-                "    print('inputs cleared')\n"
+        initialized = await initializing
+        reused = await reusing
+        assert initialized.exit is CodeRunExit.SUCCEEDED
+        assert materialize_python_value(initialized.value) == 2
+        assert reused.exit is CodeRunExit.SUCCEEDED
+        assert materialize_python_value(reused.value) == 43
+        next_code = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("inputs-are-per-code-run"),
+                ordinal=2,
             ),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-            deadline_at=deadline,
-            kill_at=deadline,
+            canonical_code="assert args == {}\nsum(values)",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=context,
         )
-        assert "inputs cleared" in following_step.text_output
+        assert next_code.exit is CodeRunExit.SUCCEEDED
+        assert materialize_python_value(next_code.value) == 42
         values = FilesystemPythonValueRepository(tmp_path / "values")
         execute = ResidentCodeRunExecutor(
             _CONTEXT_ID,
@@ -1902,26 +1888,24 @@ async def test_managed_code_reuses_one_live_python_process(
         await sandbox.aclose()
 
         restored = await _live_sandbox(tmp_path / "restored", hub, process_registry)
-        restored.set_syscall_handler(_PlainStepSyscalls())
+        restored.set_syscall_handler(_PlainSandboxSyscalls())
         try:
             await restored.start()
             await restored.restore_current_task_namespace(
                 encode_namespace_restore(generation, handles=())
             )
-            recovered = await restored.exec_block(
+            recovered = await restored.run_code(
                 submission=SandboxSubmission(
                     kind=SandboxSubmissionKind.CODE_RESOURCE,
                     token=SubmissionToken("recover"),
                     ordinal=0,
                 ),
-                canonical_code="return sum(values)\n",
-                first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-                deadline_at=deadline,
-                kill_at=deadline,
+                canonical_code="sum(values)\n",
+                context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
                 code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
             )
-            assert isinstance(recovered, SandboxFinishOutcome)
-            assert materialize_python_value(recovered.return_value) == 42
+            assert recovered.exit is CodeRunExit.SUCCEEDED
+            assert materialize_python_value(recovered.value) == 42
         finally:
             await restored.aclose()
     finally:
@@ -1949,10 +1933,10 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
     blob_namespace: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each Step's namespace generation and finish payload leave no segment behind.
+    """Each CodeRun namespace generation and finish payload leave no segment behind.
 
-    A live Task produces one namespace-generation segment per snapshot and one
-    finish-payload segment per return. Once the host has read one, nothing may
+    A live Context produces one namespace-generation segment per snapshot and one
+    finish-payload segment per returned value. Once the Host has read one, nothing may
     keep it alive until the process closes, or a long Task exhausts the shared
     memory filesystem.
     """
@@ -1970,25 +1954,30 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
         process_registry,
         process_boundary=SHARED_LOOPBACK_BOUNDARY if strict else None,
     )
-    sandbox.set_syscall_handler(_PlainStepSyscalls())
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
     try:
         await sandbox.start()
-        await sandbox.exec_step(
-            step_id=StepId("step-bind"),
-            step_index=StepSeq(0),
+        context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+        await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("bind"),
+                ordinal=0,
+            ),
             canonical_code="value = 41\nresult = value + 1\n",
-            first_operation_ordinal=2,
-            deadline_at=OccurredAt(time.time() + 60.0),
-            kill_at=OccurredAt(time.time() + 60.0),
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=context,
         )
         first_snapshot = await sandbox.dump_current_task_namespace()
-        finishing = await sandbox.exec_step(
-            step_id=StepId("step-return"),
-            step_index=StepSeq(1),
-            canonical_code="return result\n",
-            first_operation_ordinal=2,
-            deadline_at=OccurredAt(time.time() + 60.0),
-            kill_at=OccurredAt(time.time() + 60.0),
+        finishing = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("finish"),
+                ordinal=1,
+            ),
+            canonical_code="result\n",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=context,
         )
         second_snapshot = await sandbox.dump_current_task_namespace()
         surviving = {
@@ -2001,8 +1990,8 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
         await sandbox.aclose()
         await hub.stop()
 
-    assert isinstance(finishing, SandboxFinishOutcome)
-    assert materialize_python_value(finishing.return_value) == 42
+    assert finishing.exit is CodeRunExit.SUCCEEDED
+    assert materialize_python_value(finishing.value) == 42
     assert first_snapshot is not None
     assert second_snapshot is not None
     assert announced == [
@@ -2047,7 +2036,7 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
     reads: list[SandboxSyscallRequest] = []
     release = anyio.Event()
 
-    class SharedResult(_PlainStepSyscalls):
+    class SharedResult(_PlainSandboxSyscalls):
         async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
             if request.name == "tool.result":
                 return SandboxSyscallReply(
@@ -2070,8 +2059,7 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
     sandbox.set_syscall_handler(SharedResult())
     try:
         await sandbox.start()
-        deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
-        outcome = await sandbox.exec_block(
+        outcome = await sandbox.run_code(
             submission=SandboxSubmission(
                 kind=SandboxSubmissionKind.CODE_RESOURCE,
                 token=SubmissionToken("two-handle-waiters"),
@@ -2103,15 +2091,13 @@ else:
 third = asyncio.create_task(wait(asyncio.Event()))
 value = await second
 assert await third == value
-return value
+value
 """,
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-            deadline_at=deadline,
-            kill_at=deadline,
             code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
         )
-        assert isinstance(outcome, SandboxFinishOutcome), str(outcome)
-        assert materialize_python_value(outcome.return_value) == result
+        assert outcome.exit is CodeRunExit.SUCCEEDED, outcome.detail
+        assert materialize_python_value(outcome.value) == result
         assert all(read.arguments["settle_seconds"] is None for read in reads)
         assert {read.arguments["operation_id"] for read in reads} == {
             "shared-operation"

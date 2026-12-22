@@ -12,6 +12,11 @@ from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryRecord
 from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_ADMITTED,
+    InferenceAdmitted,
+)
 from perdura.kernel.context.inference_prompt_record import INFERENCE_PROMPT_RECORDED
 from perdura.kernel.context.messages import RUN_ADMITTED, RunAdmitted
 from perdura.kernel.context.resolution import ResolvedContext
@@ -67,6 +72,8 @@ def persisted_message_payload(
 ) -> type[BaseModel]:
     if name == STEP_EXIT_RECORDED:
         return StoredStepExit
+    if name == INFERENCE_ADMITTED:
+        return InferenceAdmission
     return (
         StoredRunMessage if name in RUN_CONFIGURATION_MESSAGE_NAMES else logical_model
     )
@@ -76,6 +83,8 @@ def encode_message_payload(message: Message) -> str:
     data = message.data
     if isinstance(data, (RunAdmitted, RunChanged)):
         return canonical_json(StoredRunMessage(run=StoredRun.from_run(data.run)))
+    if isinstance(data, InferenceAdmitted):
+        return canonical_json(data.admission)
     if isinstance(data, StepExitRecorded):
         return canonical_json(StoredStepExit.from_exit(data))
     return canonical_json(data)
@@ -175,6 +184,18 @@ def decode_stored_message(
                 exit_wire.hydrate(_missing_step_observation)
                 if step_exit is None
                 else step_exit(exit_wire)
+            )
+        elif name == INFERENCE_ADMITTED:
+            admission = InferenceAdmission.model_validate(
+                definition.current_json(raw_payload, from_version=version)
+            )
+            configuration = (
+                None
+                if run_configuration is None
+                else run_configuration(admission.configuration_ref)
+            )
+            payload = InferenceAdmitted(
+                admission=admission, configuration=configuration
             )
         else:
             payload = definition.decode_payload(raw_payload, from_version=version)

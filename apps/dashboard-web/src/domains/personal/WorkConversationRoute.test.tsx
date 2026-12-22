@@ -42,7 +42,7 @@ it("reconciles the first stream join and keeps newer reply counts while paging t
     removeEventListener() {} close() {}
   }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
-  const row = (id: string, position: number, count = 1) => ({ channel: "channel", message_id: id, observation_position: position, created_at: 1, data: { kind: "text", text: id }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, reply_summary: { reply_count: count }, reply_parent: id.startsWith("reply-") ? { message_id: "outside-loaded-pages", preview: "Earlier question", sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } : null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } });
+  const row = (id: string, position: number, count = 1) => ({ channel: "channel", message_id: id, observation_position: position, created_at: 1, data: { kind: "text", text: id }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, reply_summary: { reply_count: count }, reply_parent: id.startsWith("reply-") ? { message_id: "outside-loaded-pages", preview: "Earlier question", sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } : null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } });
   let position = 10;
   const requests: URL[] = [];
   let stopped = false;
@@ -64,14 +64,14 @@ it("reconciles the first stream join and keeps newer reply counts while paging t
     }
     if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (url.pathname.endsWith("/messages")) return Response.json({ messages: [row("root", position, position === 10 ? 1 : 3)], has_more: false, next_cursor: null, stream_cursor: String(position) });
-    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
     if (url.pathname.endsWith("/reply-thread")) return Response.json({ root: row("root", position, 3), replies: [row(url.searchParams.has("cursor") ? "reply-201" : "reply-1", position)], has_more: !url.searchParams.has("cursor"), next_cursor: url.searchParams.has("cursor") ? null : "reply-200" });
     if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
-  const target = { connectionId: "native", contextId: "owner", runId: null };
+  const target = { connectionId: "native", contextId: "owner", inferenceId: null };
   const navigate = vi.fn();
   const view = (thread = false) => <QueryClientProvider client={client}><WorkConversationRoute target={target} focus={thread ? { kind: "thread", channelId: "channel", messageId: "root" } : null} onNavigate={navigate} /></QueryClientProvider>;
   try {
@@ -83,9 +83,9 @@ it("reconciles the first stream join and keeps newer reply counts while paging t
     const button = (label: string) => [...container.querySelectorAll("button")].find(item => item.textContent === label);
     await act(async () => { await vi.waitFor(() => expect(button("Check the invoice")).toBeDefined(), untilObserved); });
     await act(async () => button("Check the invoice")?.click());
-    expect(navigate).toHaveBeenLastCalledWith({ connectionId: "native", contextId: "target-workspace", runId: null }, "progress", { kind: "work_item", workItemId: "delegated-item" });
+    expect(navigate).toHaveBeenLastCalledWith({ connectionId: "native", contextId: "target-workspace", inferenceId: null }, "progress", { kind: "work_item", workItemId: "delegated-item" });
     await act(async () => button(t("personal.delegation.receipt"))?.click());
-    expect(navigate).toHaveBeenLastCalledWith({ connectionId: "native", contextId: "target-workspace", runId: null }, "progress", { kind: "receipt", workItemId: "delegated-item" });
+    expect(navigate).toHaveBeenLastCalledWith({ connectionId: "native", contextId: "target-workspace", inferenceId: null }, "progress", { kind: "receipt", workItemId: "delegated-item" });
     await act(async () => button(t("personal.delegation.cancel"))?.click());
     await act(async () => { await vi.waitFor(() => expect(button(t("personal.delegation.cancel"))).toBeUndefined(), untilObserved); });
     expect(stopped).toBe(true);
@@ -114,7 +114,7 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
   const recordedMessage = {
     channel: "selected-channel", message_id: "recorded-message", created_at: 1,
     data: { kind: "text", text: "Recorded question" }, attachments: [],
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "diagnostic-run", phase: "consumed", code_run_id: "exact-code-run", run_failed: false }],
+    inference_inbox_deliveries: [{ context_id: "owner", inference_id: "diagnostic-run", phase: "consumed", code_run_id: "exact-code-run", inference_failed: false }],
     meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } },
   };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
@@ -126,14 +126,14 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
     if (path.endsWith("/seen")) return Response.json({ channel_id: path.split("/").at(-2), last_seen_info_message_id: null });
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "default-channel", name: "", created_at: 1, is_default: true }, { channel_id: "selected-channel", name: "Selected conversation", created_at: 1, is_default: false }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [recordedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [{ context_id: "owner", run_id: "terminal-run", name: "Last execution", phase, admitted_at: 1, started_at: 1, settled_at: 2 }] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [{ context_id: "owner", inference_id: "terminal-run", name: "Last execution", phase, admitted_at: 1, started_at: 1, settled_at: 2 }] });
     if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   const navigate = vi.fn();
-  const target = { connectionId: "native", contextId: "owner", runId: null };
+  const target = { connectionId: "native", contextId: "owner", inferenceId: null };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}>{inAgentEntry(<WorkConversationRoute target={target} focus={{ kind: "channel", channelId: "selected-channel" }} onNavigate={navigate} />)}</QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".task-chat-textarea")).not.toBeNull(), untilObserved); });
@@ -154,7 +154,7 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
     await act(async () => container.querySelector<HTMLButtonElement>(".task-chat-send")?.click());
     await act(async () => { await vi.waitFor(() => expect(sent).toEqual([{ path: "/ui-api/v1/contexts/owner/channels/selected-channel/messages", body: { message: "Continue this conversation", attachments: [], reply_to_message_id: null } }]), untilObserved); });
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open the inference that read it"]')?.click());
-    expect(navigate).toHaveBeenCalledWith({ connectionId: "native", contextId: "owner", runId: "diagnostic-run" }, "records", { kind: "run" });
+    expect(navigate).toHaveBeenCalledWith({ connectionId: "native", contextId: "owner", inferenceId: "diagnostic-run" }, "records", { kind: "inference" });
     await openConversationHistory(container);
     expect(container.querySelector(".personal-conversation-history")?.textContent).toContain("Recorded question");
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".personal-conversation-history button")].find((button) => button.textContent?.includes("Recorded question"))?.click());
@@ -177,19 +177,19 @@ it.each([
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
   class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
-  const recordedMessage = { channel: "operator-channel", message_id: "recorded-input", created_at: 1, data: { kind: "text", text: "Continue the recorded request" }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } } };
+  const recordedMessage = { channel: "operator-channel", message_id: "recorded-input", created_at: 1, data: { kind: "text", text: "Continue the recorded request" }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } } };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "operator-channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [recordedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: pending ? [{ context_id: "owner", channel_id: "operator-channel", message_id: "decision", title: "Approve next action", description: "Recorded approval", asked_at: 1 }] : [], attention_run_id: null, continuation_conditions: continuation ? [{ event_id: "timer-event", source_message_id: "timer-message", next_fire_at: null, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 3 } }] : [], plan_counts: null, work_items: [], runs: phase === null ? [] : [{ context_id: "owner", run_id: "active-run", name: "Current execution", phase, admitted_at: 1, started_at: 1, settled_at: null }] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: pending ? [{ context_id: "owner", channel_id: "operator-channel", message_id: "decision", title: "Approve next action", description: "Recorded approval", asked_at: 1 }] : [], attention_inference_id: null, continuation_conditions: continuation ? [{ event_id: "timer-event", source_message_id: "timer-message", next_fire_at: null, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 3 } }] : [], plan_counts: null, work_items: [], inferences: phase === null ? [] : [{ context_id: "owner", inference_id: "active-run", name: "Current execution", phase, admitted_at: 1, started_at: 1, settled_at: null }] });
     if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", runId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>(".task-chat-textarea")).not.toBeNull(), untilObserved); });
     expect(container.querySelector(".chat-composer-status .sr-only[role=\"status\"]") !== null).toBe((phase === "queued" || phase === "running" || phase === "waiting" || phase === "paused") && !pending);
     if (label === null || label === "Contactable · idle") expect(container.querySelector(".agent-processing-indicator")).toBeNull();
@@ -211,7 +211,7 @@ it.each([null, "missing-channel"])("keeps unavailable Channel selection distinct
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); const root = createRoot(container);
-  await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", runId: null }} focus={channelId === null ? null : { kind: "channel", channelId }} onNavigate={vi.fn()} /></QueryClientProvider>));
+  await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={channelId === null ? null : { kind: "channel", channelId }} onNavigate={vi.fn()} /></QueryClientProvider>));
   const statement = t(channelId === null ? "channels.rail.empty" : "personal.channelUnavailable");
   await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain(statement), untilObserved); });
   expect(requests.filter((path) => path.endsWith("/channels"))).toEqual(["/ui-api/v1/contexts/owner/channels"]);
@@ -225,7 +225,7 @@ it("pages and searches only the selected conversation history and clears an old-
   class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
   const requests: URL[] = [];
-  const message = (owner: string, id: string, text: string) => ({ channel: owner + "-channel", message_id: id, created_at: 1, data: { kind: "text", text }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } } });
+  const message = (owner: string, id: string, text: string) => ({ channel: owner + "-channel", message_id: id, created_at: 1, data: { kind: "text", text }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } } });
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input)); requests.push(url); const owner = url.pathname.includes("/worker/") ? "worker" : "personal";
     if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: owner + "-channel", last_seen_info_message_id: null });
@@ -239,7 +239,7 @@ it("pages and searches only the selected conversation history and clears an old-
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
-  const view = (contextId: string, visible = true) => <QueryClientProvider client={client}>{inAgentEntry(<Activity mode={visible ? "visible" : "hidden"}><WorkConversationRoute target={{ connectionId: "native", contextId, runId: null }} focus={null} onNavigate={vi.fn()} /></Activity>)}</QueryClientProvider>;
+  const view = (contextId: string, visible = true) => <QueryClientProvider client={client}>{inAgentEntry(<Activity mode={visible ? "visible" : "hidden"}><WorkConversationRoute target={{ connectionId: "native", contextId, inferenceId: null }} focus={null} onNavigate={vi.fn()} /></Activity>)}</QueryClientProvider>;
   await act(async () => root.render(view("worker")));
   await openConversationHistory(container);
   expect(container.querySelector<HTMLElement>(".personal-conversation-chat")?.style.display).toBe("none");
@@ -277,7 +277,7 @@ it.each(["stream-first", "http-first", "unknown-outcome"])("renders one canonica
     removeEventListener() {} close() {}
   }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
-  const row = { channel: "channel", message_id: "accepted", created_at: 1, data: { kind: "text", text: "Same visible message" }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } } };
+  const row = { channel: "channel", message_id: "accepted", created_at: 1, data: { kind: "text", text: "Same visible message" }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } } };
   let complete: ((value: Response) => void) | undefined;
   let fail: ((reason: Error) => void) | undefined;
   let committed = false;
@@ -293,14 +293,14 @@ it.each(["stream-first", "http-first", "unknown-outcome"])("renders one canonica
     }
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: committed ? [row] : [], has_more: false, next_cursor: null, stream_cursor: "cursor" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
     if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   const count = () => [...container.querySelectorAll(".chat-message-copy")].filter((node) => node.textContent === row.data.text).length;
-  const view = (visible = true) => <QueryClientProvider client={client}><Activity mode={visible ? "visible" : "hidden"}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", runId: null }} focus={null} onNavigate={vi.fn()} /></Activity></QueryClientProvider>;
+  const view = (visible = true) => <QueryClientProvider client={client}><Activity mode={visible ? "visible" : "hidden"}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></Activity></QueryClientProvider>;
   try {
     await act(async () => root.render(view()));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".task-chat-textarea")).not.toBeNull(), untilObserved); });
@@ -347,14 +347,14 @@ it("labels the actual composer with a human source name when its workspace detai
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [], has_more: false, next_cursor: null, stream_cursor: "empty" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "opaque-owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "opaque-owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
     if (path.endsWith("/personal-context")) return Response.json({ context_id: "personal" });
     return Response.json({ code: "unavailable", message: "Owner unavailable", detail: { context_id: "opaque-owner" }, request_id: "composer-owner" }, { status: 503 });
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "opaque-owner", runId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "opaque-owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".channel-composer-recipient")?.textContent).toBe(t("personal.messageRecipient", { recipient: t("personal.unknownWorkSource") })), untilObserved); });
   } finally { await act(async () => root.unmount()); client.clear(); }
 });
@@ -375,7 +375,7 @@ it("offers Conversation history only with several channels", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   stubWideScreen();
-  const view = (key: string) => <QueryClientProvider client={client}><AgentPanel inline={false} title="Agent" focusRequest={0} status={null} choices={null} onClose={() => undefined}><WorkConversationRoute key={key} target={{ connectionId: "native", contextId: key, runId: null }} focus={null} onNavigate={vi.fn()} /></AgentPanel></QueryClientProvider>;
+  const view = (key: string) => <QueryClientProvider client={client}><AgentPanel inline={false} title="Agent" focusRequest={0} status={null} choices={null} onClose={() => undefined}><WorkConversationRoute key={key} target={{ connectionId: "native", contextId: key, inferenceId: null }} focus={null} onNavigate={vi.fn()} /></AgentPanel></QueryClientProvider>;
   // The header holds the conversation's own action beside the close control, with no overflow menu.
   const headerButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".personal-agent-actions button")];
   try {
@@ -408,7 +408,7 @@ it("preserves the initial unread divider while the visible messages advance the 
   }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub); vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
   const agent = { avatar_label: "W", display_name: "Workspace", endpoint_id: "agent", endpoint_kind: "context", is_user: false };
-  const message = (id: string, at: number) => ({ channel: "channel", message_id: id, created_at: at, data: { kind: "text", text: id }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "agent", sender_name: "Workspace", sender_is_user: false, sender_identity: agent } });
+  const message = (id: string, at: number) => ({ channel: "channel", message_id: id, created_at: at, data: { kind: "text", text: id }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "agent", sender_name: "Workspace", sender_is_user: false, sender_identity: agent } });
   let firstUnread: string | null = "unread-1";
   const seen: string[] = [];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
@@ -416,13 +416,13 @@ it("preserves the initial unread divider while the visible messages advance the 
     if (path.endsWith("/seen")) { const through = (JSON.parse(String(options?.body)) as { through_message_id: string }).through_message_id; seen.push(through); firstUnread = null; return Response.json({ channel_id: "channel", last_seen_info_message_id: through }); }
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", name: "", created_at: 1, is_default: true, unread_count: firstUnread === null ? 0 : 2, first_unread_message_id: firstUnread }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [message("unread-2", 3), message("unread-1", 2), message("read-1", 1)], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
     if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
-  const target = { connectionId: "native", contextId: "owner", runId: null };
+  const target = { connectionId: "native", contextId: "owner", inferenceId: null };
   const rowOf = (id: string) => container.querySelector(`[data-chat-message-id="${id}"]`);
   const flowItemOf = (node: Element | null) => node?.closest("[data-flow-item-key]") ?? null;
   const report = (id: string, isIntersecting: boolean) => {
@@ -459,7 +459,7 @@ it("introduces the empty Personal conversation in the inline presentation", asyn
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [], has_more: false, next_cursor: null, stream_cursor: "empty" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "personal", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "personal", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
     if (path.endsWith("/personal-context")) return Response.json({ context_id: "personal", responsible: null });
     return Response.json({ context_id: "personal", layer: "workspace", parent_context_id: null, title: "Personal", instructions: "Help the owner", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
   });
@@ -467,14 +467,14 @@ it("introduces the empty Personal conversation in the inline presentation", asyn
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><InlineAgentPresentation inline><WorkConversationRoute target={{ connectionId: "native", contextId: "personal", runId: null }} focus={null} onNavigate={vi.fn()} /></InlineAgentPresentation></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><InlineAgentPresentation inline><WorkConversationRoute target={{ connectionId: "native", contextId: "personal", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></InlineAgentPresentation></WorkspaceShellStoreProvider></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => { expect(container.querySelector("textarea")).not.toBeNull(); expect(container.querySelector(".personal-first-use-guide")).not.toBeNull(); }, untilObserved); });
     const introduction = container.querySelector(".personal-first-use-guide")!;
     const textarea = container.querySelector("textarea")!;
     expect(introduction.querySelectorAll("h1")).toHaveLength(1);
     expect(container.querySelectorAll(".chat-starters button")).toHaveLength(4);
     expect(introduction.compareDocumentPosition(textarea) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><InlineAgentPresentation inline={false}><WorkConversationRoute target={{ connectionId: "native", contextId: "personal", runId: null }} focus={null} onNavigate={vi.fn()} /></InlineAgentPresentation></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><InlineAgentPresentation inline={false}><WorkConversationRoute target={{ connectionId: "native", contextId: "personal", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></InlineAgentPresentation></WorkspaceShellStoreProvider></QueryClientProvider>));
     expect(container.querySelector("textarea")).not.toBeNull();
     expect(container.querySelector(".personal-first-use-guide")).toBeNull();
     expect(container.querySelector(".surface-empty-state")).toBeNull();
@@ -489,21 +489,21 @@ it.each([[Locale.EN, "You"], [Locale.ZH_CN, "你"]] as const)("names a workspace
   vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
   const previousLocale = getLocale();
   setLocale(locale);
-  const message = (id: string, text: string, sender: Record<string, unknown>) => ({ channel: "channel", message_id: id, created_at: 1, data: { kind: "text", text }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, reply_parent: null, sender_endpoint_id: sender.endpoint_id, sender_name: sender.display_name, sender_is_user: sender.is_user, sender_identity: sender } });
+  const message = (id: string, text: string, sender: Record<string, unknown>) => ({ channel: "channel", message_id: id, created_at: 1, data: { kind: "text", text }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, reply_parent: null, sender_endpoint_id: sender.endpoint_id, sender_name: sender.display_name, sender_is_user: sender.is_user, sender_identity: sender } });
   const agent = { avatar_label: "A", display_name: "Assistant", endpoint_id: "context:owner", endpoint_kind: "context", context_id: "owner", is_user: false, is_operator: false };
   const person = { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [message("agent-says", "The release draft is ready.", agent), message("person-says", "Publish it.", person)], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
     if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: path.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Release desk", instructions: "Publish the release", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: { endpoint_id: "context:owner", display_name: "Assistant", role: "Workspace agent", driver: { model_id: null, description: "" } } });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", runId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Publish it."), untilObserved); });
     const agentRow = [...container.querySelectorAll("[data-chat-bubble-kind]")].find((row) => row.textContent?.includes("The release draft is ready."));
     const personRow = [...container.querySelectorAll("[data-chat-bubble-kind]")].find((row) => row.textContent?.includes("Publish it."));
@@ -528,28 +528,28 @@ it("shows a Run failure directly after the message whose Run failed, before newe
   const message = {
     channel: "conversation", message_id: "moved-folder", created_at: 1,
     data: { kind: "text", text: "Are you still there? My folder moved." }, attachments: [],
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "failed-run", phase: "consumed", code_run_id: "first", run_failed: true }],
+    inference_inbox_deliveries: [{ context_id: "owner", inference_id: "failed-run", phase: "consumed", code_run_id: "first", inference_failed: true }],
     meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } },
   };
   const newer = {
     ...message, message_id: "newer", created_at: 3,
     data: { kind: "text", text: "Never mind, I will look myself." },
-    run_inbox_deliveries: [],
+    inference_inbox_deliveries: [],
   };
-  const failed = { context_id: "owner", run_id: "failed-run", name: "Work in the folder", phase: "failed", admitted_at: 1, started_at: 1, settled_at: 2, failure: "The workspace folder is missing.", failure_cause: "runtime_fault" };
+  const failed = { context_id: "owner", inference_id: "failed-run", name: "Work in the folder", phase: "failed", admitted_at: 1, started_at: 1, settled_at: 2, failure: "The workspace folder is missing.", failure_cause: "runtime_fault" };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/seen")) return Response.json({ channel_id: "conversation", last_seen_info_message_id: null });
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [newer, message], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_run_id: "failed-run", continuation_conditions: [], plan_counts: null, work_items: [], runs: [failed] });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_inference_id: "failed-run", continuation_conditions: [], plan_counts: null, work_items: [], inferences: [failed] });
     if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Folder work", instructions: "Work inside my folder", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}>{inAgentEntry(<WorkConversationRoute target={{ connectionId: "native", contextId: "owner", runId: null }} focus={null} onNavigate={vi.fn()} />)}</QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}>{inAgentEntry(<WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} />)}</QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".conversation-run-failure")).not.toBeNull(), untilObserved); });
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('[data-chat-message-id="newer"]')).not.toBeNull(), untilObserved); });
     const failure = container.querySelector(".conversation-run-failure");
@@ -572,15 +572,15 @@ it("keeps a failed Run's note after its message while a newer message's Run work
   const failedMessage = {
     channel: "conversation", message_id: "failed-message", created_at: 1, attachments: [],
     data: { kind: "text", text: "Please do the thing." },
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "failed-run", phase: "consumed", code_run_id: "first", run_failed: true }],
+    inference_inbox_deliveries: [{ context_id: "owner", inference_id: "failed-run", phase: "consumed", code_run_id: "first", inference_failed: true }],
     meta: { name: "message.text", origin: null, ...sender },
   };
   const newer = {
     ...failedMessage, message_id: "newer-message", created_at: 3,
     data: { kind: "text", text: "Then do this instead." },
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "newer-run", phase: "consumed", code_run_id: "second", run_failed: false }],
+    inference_inbox_deliveries: [{ context_id: "owner", inference_id: "newer-run", phase: "consumed", code_run_id: "second", inference_failed: false }],
   };
-  const failed = { context_id: "owner", run_id: "failed-run", name: "The thing", phase: "failed", admitted_at: 1, started_at: 1, settled_at: 2, failure: "The model refused the request.", failure_cause: "runtime_fault" };
+  const failed = { context_id: "owner", inference_id: "failed-run", name: "The thing", phase: "failed", admitted_at: 1, started_at: 1, settled_at: 2, failure: "The model refused the request.", failure_cause: "runtime_fault" };
   let newerPhase: "running" | "succeeded" = "running";
   const requests: string[] = [];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
@@ -589,8 +589,8 @@ it("keeps a failed Run's note after its message while a newer message's Run work
     if (path.endsWith("/seen")) return Response.json({ channel_id: "conversation", last_seen_info_message_id: null });
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [newer, failedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/inferences/failed-run")) return Response.json({ context_id: "owner", run_id: "failed-run", cursor: "1", observed_at: 3, run: failed, code_run_count: 1, turn_count: 1, failed_code_run_count: 1, active_code_run_count: 0, configuration: { lineage: [], settings: {}, setting_origins: [], plugins: [], secrets: [], permission_scopes: [] } });
-    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [{ context_id: "owner", run_id: "newer-run", name: "Instead", phase: newerPhase, admitted_at: 3, started_at: 3, settled_at: newerPhase === "succeeded" ? 4 : null }] });
+    if (path.endsWith("/inferences/failed-run")) return Response.json({ context_id: "owner", inference_id: "failed-run", cursor: "1", observed_at: 3, inference: failed, code_run_count: 1, turn_count: 1, failed_code_run_count: 1, active_code_run_count: 0, configuration: { lineage: [], settings: {}, setting_origins: [], plugins: [], secrets: [], permission_scopes: [] } });
+    if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [{ context_id: "owner", inference_id: "newer-run", name: "Instead", phase: newerPhase, admitted_at: 3, started_at: 3, settled_at: newerPhase === "succeeded" ? 4 : null }] });
     if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Failing chat", instructions: "Do the thing", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
@@ -611,7 +611,7 @@ it("keeps a failed Run's note after its message while a newer message's Run work
     expect(labels).toEqual(expect.arrayContaining([t("personal.runFailure.details"), t("personal.runFailure.export")]));
   };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}>{inAgentEntry(<WorkConversationRoute target={{ connectionId: "native", contextId: "owner", runId: null }} focus={null} onNavigate={vi.fn()} />)}</QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}>{inAgentEntry(<WorkConversationRoute target={{ connectionId: "native", contextId: "owner", inferenceId: null }} focus={null} onNavigate={vi.fn()} />)}</QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('.conversation-run-failure[data-run-id="failed-run"] .run-failure-cause')).not.toBeNull(), untilObserved); });
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('[data-chat-message-id="newer-message"]')).not.toBeNull(), untilObserved); });
     expect(container.querySelector(".personal-conversation")?.getAttribute("data-run-phase")).toBe("running");

@@ -59,7 +59,7 @@ async def _stream() -> AsyncIterator[ChannelEvent]:
             origin=None,
         ),
         data=ChannelTextMessageData(text="ready"),
-        run_inbox_deliveries=[],
+        inference_inbox_deliveries=[],
         created_at=1.0,
     )
     for kind in (ChannelEventKind.MESSAGE, ChannelEventKind.MESSAGE_UPDATED):

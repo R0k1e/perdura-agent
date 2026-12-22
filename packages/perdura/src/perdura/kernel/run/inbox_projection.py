@@ -211,6 +211,12 @@ def _run_delivery(
     only_run: RunId | None = None,
 ) -> RunId | None:
     name = message.meta.name
+    if only_run is None and any(
+        item.origin.run_id is None or state.run_position(item.origin.run_id) is None
+        for item in state.code_runs.admissions
+    ):
+        # Native input claims are Context-owned; a retained Run is not its receiver.
+        return None
     if not definitions.has_presentation(name):
         return None
     visibility = definitions.resolve_visibility(name)

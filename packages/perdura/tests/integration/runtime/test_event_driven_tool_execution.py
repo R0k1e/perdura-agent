@@ -18,6 +18,7 @@ import pytest
 from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_state,
     read_test_context_step_context,
     read_test_context_step_detail,
     read_test_context_steps,
@@ -35,6 +36,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.infra.persistence.context.layout import context_namespace_root
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
@@ -131,7 +133,7 @@ _FILE_TOOL_PROGRAMS = (
 # line like every other scripted response in this file.
 _INVALID_OUTPUT_CORRECTION_CODE = execute_python_turn(
     "Correcting the previous invalid output.",
-    """return {"corrected_after_invalid_output": True}""",
+    """{"corrected_after_invalid_output": True}  # perdura-test: report returned""",
 )
 
 _INVALID_OUTPUT_CODE = execute_python_turn(
@@ -146,7 +148,8 @@ _MEMORY_LIFECYCLE_CODE = execute_python_turn(
 
 memory_root = Path((me.workspace / 'memory')).resolve()
 lineage = (await me.capabilities())["lineage"]
-foreign_context = type(me.context)(context_id=lineage[-2]["context_id"])
+own_context = me.get(me.context_id)
+foreign_context = type(own_context)(context_id=lineage[-2]["context_id"])
 
 def store_file(name):
     return memory_root / name
@@ -160,8 +163,8 @@ entry = await wiki.write(
     tags=["runtime", "event"],
 )
 entry_file = store_file(entry)
-initial = await wiki.read("memory/event-runtime-memory.md", context=me.context)
-path_read = await wiki.read("memory/event-runtime-memory.md", context=me.context)
+initial = await wiki.read("memory/event-runtime-memory.md", context=own_context)
+path_read = await wiki.read("memory/event-runtime-memory.md", context=own_context)
 diary = await wiki.write(
     "memory/diary/event-runtime.md",
     "diary",
@@ -171,7 +174,7 @@ diary = await wiki.write(
     sources=[{"resource": "memory/event-runtime-memory.md"}],
 )
 diary_file = store_file(diary)
-diary_matches = await wiki.search("Event runtime diary", context=me.context, limit=5)
+diary_matches = await wiki.search("Event runtime diary", context=own_context, limit=5)
 diary_contents = []
 hit_paths = []
 for diary_match in diary_matches:
@@ -179,7 +182,7 @@ for diary_match in diary_matches:
     diary_contents.append(diary_record["content"])
     hit_paths.append(
         diary_record["path"] == diary_match["path"]
-        and diary_record == await wiki.read(diary_match["path"], context=me.context)
+        and diary_record == await wiki.read(diary_match["path"], context=own_context)
     )
 diary_hit = {**diary_matches[0], "path": diary_matches[0]["path"]}
 original_hit = dict(diary_matches[0])
@@ -199,8 +202,8 @@ except OperationFailure:
 rewritten = entry_file.read_text(encoding="utf-8").replace("alpha body", "beta body", 1)
 rewritten = rewritten.replace("- event", "- replayed", 1)
 entry_file.write_text(rewritten, encoding="utf-8")
-replaced = await wiki.read("memory/event-runtime-memory.md", context=me.context)
-matches = await wiki.search("Event runtime memory", context=me.context, type="insight", limit=5)
+replaced = await wiki.read("memory/event-runtime-memory.md", context=own_context)
+matches = await wiki.search("Event runtime memory", context=own_context, type="insight", limit=5)
 match_count = len(matches)
 doomed = await wiki.write(
     "memory/doomed-target.md",
@@ -211,7 +214,7 @@ doomed = await wiki.write(
 )
 store_file(doomed).unlink()
 try:
-    await wiki.read("memory/doomed-target.md", context=me.context)
+    await wiki.read("memory/doomed-target.md", context=own_context)
     read_after_delete = {"decision": "no_failure_raised"}
 except OperationOutcomeUnknown as exc:
     read_after_delete = {
@@ -225,7 +228,7 @@ except OperationFailure as exc:
         "code": exc.error.code,
         "message": str(exc)[:400],
     }
-remaining = await wiki.search("Doomed target", context=me.context, limit=5)
+remaining = await wiki.search("Doomed target", context=own_context, limit=5)
 search_absent = doomed not in [hit["path"] for hit in remaining]
 foreign = memory_root / "memory" / "foreign-window.md"
 foreign.write_text(
@@ -239,7 +242,7 @@ foreign.write_text(
     "Counted elsewhere.\\n",
     encoding="utf-8",
 )
-foreign_record = await wiki.read("memory/foreign-window.md", context=me.context)
+foreign_record = await wiki.read("memory/foreign-window.md", context=own_context)
 foreign.unlink()
 paging = {}
 for label, arguments in (
@@ -249,7 +252,7 @@ for label, arguments in (
     try:
         paging[label] = {
             "decision": "returned",
-            "hits": len(await wiki.search("Event runtime", context=me.context, **arguments)),
+            "hits": len(await wiki.search("Event runtime", context=own_context, **arguments)),
         }
     except OperationFailure as exc:
         paging[label] = {
@@ -257,11 +260,11 @@ for label, arguments in (
             "category": exc.error.category.value,
             "code": exc.error.code,
         }
-unmatched = [str(hit["path"]) for hit in await wiki.search("zygomorphic", context=me.context, limit=5)]
+unmatched = [str(hit["path"]) for hit in await wiki.search("zygomorphic", context=own_context, limit=5)]
 under_the_diary_directory = [
     [hit["path"], hit["excerpt"]]
     for hit in await wiki.search(
-        "executable lifecycle", path_prefix="memory/diary/", context=me.context
+        "executable lifecycle", path_prefix="memory/diary/", context=own_context
     )
 ]
 rewritten_diary = await wiki.write(
@@ -459,13 +462,21 @@ async def test_public_run_exercises_the_durable_memory_lifecycle(
             assert (
                 context_execution_status(memory_success.state)
                 is ContextExecutionStatus.IDLE
-            ), (
-                memory_success.error,
-                [
-                    step.model_dump(mode="json")
-                    for step in await read_test_context_steps(store_root, context_id)
-                ],
-            )
+            ), memory_success.error
+            memory_state = await read_test_context_state(store_root, context_id)
+            memory_runs = [
+                memory_state.code_runs.settlement(record.code_run_id)
+                for record in memory_state.code_runs.records
+            ]
+            assert all(
+                item is not None and item.outcome is CodeRunOutcome.SUCCEEDED
+                for item in memory_runs
+            ), [
+                None
+                if item is None
+                else (item.outcome, item.detail, item.exception_type, item.traceback)
+                for item in memory_runs
+            ]
             memory_output = dict(
                 await read_written_json_object(
                     store_root,
@@ -634,7 +645,7 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
     store_root = tmp_path / "instance"
     response = execute_python_turn(
         "Greeting sent.",
-        """return {'greeted': True}""",
+        """{'greeted': True}  # perdura-test: report returned""",
     )
     async with scripted_inference(store_root, monkeypatch, (response,)) as inference:
         async with open_test_http_client(store_root) as client:
@@ -654,7 +665,7 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
                 store_root, context_id, steps[0].step_id
             )
             assert detail.code_run.title == "Greeting sent."
-            assert detail.code == "return {'greeted': True}"
+            assert detail.code == "{'greeted': True}  # perdura-test: report returned"
 
 
 @pytest.mark.anyio

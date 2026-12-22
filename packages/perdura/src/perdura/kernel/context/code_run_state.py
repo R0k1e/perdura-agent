@@ -7,12 +7,14 @@ not a queue, and a CodeRun never waits for another one to finish.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, NewType
+from typing import TYPE_CHECKING, Annotated, NewType, Self
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
+from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
@@ -25,18 +27,25 @@ from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
+from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
     ContextId,
+    EndpointId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -44,6 +53,7 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+from perdura.primitive.identity_span import IdentitySpan
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import (
     AliasChoices,
@@ -53,6 +63,9 @@ from pydantic import (
     JsonValue,
     model_validator,
 )
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.resolution import ResolvedContext
 
 CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
@@ -102,9 +115,114 @@ def event_code_command_id(fired_message_id: MessageId) -> CommandId:
 class ContextInferenceOrigin(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: RunId
+    # The actual old Run identity is present only on retained records.
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     operation_id: OperationId
     input_message_id: MessageId
+
+
+def inference_public_id(origin: ContextInferenceOrigin) -> InferenceAddress:
+    """Project the existing execution address contract at its read boundary."""
+    return InferenceAddress(
+        str(origin.run_id if origin.run_id is not None else origin.operation_id)
+    )
+
+
+class InferencePhase(StrEnum):
+    QUEUED = "queued"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+
+
+class InferenceLifecycle(BaseModel):
+    """Current-state projection of an admission and its exact terminal fact."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase: InferencePhase = InferencePhase.QUEUED
+    terminal_message_id: MessageId | None = None
+    settled_at: OccurredAt | None = None
+    failure: RunFailure | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _terminal_has_evidence(self) -> InferenceLifecycle:
+        queued = self.phase is InferencePhase.QUEUED
+        if queued != (self.terminal_message_id is None and self.settled_at is None):
+            raise ValueError(
+                "Inference lifecycle requires the exact terminal Message and time"
+            )
+        if not queued and (self.terminal_message_id is None or self.settled_at is None):
+            raise ValueError("Terminal Inference requires its committed evidence")
+        if (self.phase is InferencePhase.FAILED) != (self.failure is not None):
+            raise ValueError("Only a failed Inference carries a failure")
+        return self
+
+
+class InferenceAdmission(BaseModel):
+    """The immutable authority of an Inference, recorded before model dispatch."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    origin: ContextInferenceOrigin
+    admission_message_id: MessageId
+    admitted_at: OccurredAt
+    # On upgraded native history this is the actual first provider request
+    # that proves the old admission ran as an Inference.
+    legacy_proof_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    request_message_id: MessageId
+    continued_from: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    additional_input_ids: tuple[MessageId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    communication_origin: RunCommunicationOrigin | None = None
+    model_id: str | None = None
+    configuration_ref: RunConfigurationRef
+    request_flags: RequestFlags
+    interaction_mode: RunInteractionMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    permission_goal_epoch: int = Field(ge=0)
+    goal_revision: int = Field(ge=0)
+    responsible_endpoint_id: EndpointId
+    maintenance: bool = Field(default=False, exclude_if=lambda value: not value)
+    execution_skills: tuple[ExecutionSkillPin, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    # Only the materialized projection has a lifecycle. Raw admission facts
+    # stay immutable; the terminal Message advances this field.
+    lifecycle: InferenceLifecycle | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Skill changes are derived from exact committed facts, not a mutation
+    # of the initial pins in the admission. Empty means they were removed.
+    current_execution_skills: tuple[ExecutionSkillPin, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def effective_skills(self) -> tuple[ExecutionSkillPin, ...]:
+        return (
+            self.execution_skills
+            if self.current_execution_skills is None
+            else self.current_execution_skills
+        )
+
+
+@dataclass(frozen=True)
+class InferenceExecution:
+    """The admitted request and its resolved content while the Host dispatches it."""
+
+    admission: InferenceAdmission
+    configuration: ResolvedContext
 
 
 class InferenceContextFull(BaseModel):
@@ -365,6 +483,9 @@ class CodeRunSettlement(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim: CodeRunClaim
+    inference_skill_pins: tuple[ExecutionSkillPin, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     outcome: CodeRunOutcome
     detail: str = ""
     result: PythonValueRef | HandleResultRef | None = None
@@ -492,7 +613,11 @@ class CodeRunRecord(BaseModel):
         default=None, min_length=1, max_length=CODE_RUN_TITLE_CHARS
     )
     # The Inference that submitted it, and the turn that did.
-    run_id: RunId | None = None
+    inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Retained execution evidence can still name its actual old Run.
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     turn_message_id: MessageId | None = None
     subscription_id: SubscriptionId | None = None
     claim_id: MessageId | None = None
@@ -512,6 +637,17 @@ class CodeRunRecord(BaseModel):
     )
 
 
+def code_run_public_execution_id(record: CodeRunRecord) -> InferenceAddress | None:
+    """Project an actual retained Run or current Inference address for views."""
+    if record.run_id is not None:
+        return InferenceAddress(str(record.run_id))
+    return (
+        None
+        if record.inference_id is None
+        else InferenceAddress(str(record.inference_id))
+    )
+
+
 class InferenceTurnRecord(BaseModel):
     """One model call of an Inference: what it cost and what it submitted."""
 
@@ -519,7 +655,7 @@ class InferenceTurnRecord(BaseModel):
 
     seq: int = Field(ge=0)
     message_id: MessageId
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     inference_id: OperationId
     turn: int = Field(ge=0)
     requested_at: OccurredAt | None = None
@@ -545,6 +681,13 @@ class InferenceTurnRecord(BaseModel):
         """The measured usage of the call that completed the turn."""
 
         return self.usages[-1]
+
+
+def inference_turn_public_id(turn: InferenceTurnRecord) -> InferenceAddress:
+    """Project one recorded turn to the retained execution address contract."""
+    return InferenceAddress(
+        str(turn.run_id if turn.run_id is not None else turn.inference_id)
+    )
 
 
 def completion_usages(completion: ModelCompletion) -> tuple[UsageMetrics | None, ...]:
@@ -611,6 +754,247 @@ class CodeRunState(BaseModel):
     records: tuple[CodeRunRecord, ...] = ()
     # Every completed Inference turn, in completion order.
     turns: tuple[InferenceTurnRecord, ...] = ()
+    # One immutable request authority per admitted Inference.
+    admissions: tuple[InferenceAdmission, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    def inference_admission(
+        self, inference_id: OperationId
+    ) -> InferenceAdmission | None:
+        return _ADMISSIONS.of(
+            self, lambda: {item.origin.operation_id: item for item in self.admissions}
+        ).get(inference_id)
+
+    def is_continued(self, inference_id: OperationId) -> bool:
+        """Whether another Inference goes on with this one's work and input."""
+
+        return inference_id in _CONTINUED.of(
+            self,
+            lambda: frozenset(
+                item.continued_from
+                for item in self.admissions
+                if item.continued_from is not None
+            ),
+        )
+
+    def admissions_reading(self, input_id: MessageId) -> tuple[InferenceAdmission, ...]:
+        """The Inferences that read one input, in admission order.
+
+        An Inference reads its own input and the inputs it took beside it,
+        such as one an Inference that failed left for the next.
+        """
+
+        return _READING_ADMISSIONS.of(self, self._admissions_by_input).get(input_id, ())
+
+    def _admissions_by_input(
+        self,
+    ) -> dict[MessageId, tuple[InferenceAdmission, ...]]:
+        grouped: dict[MessageId, list[InferenceAdmission]] = {}
+        for item in self.admissions:
+            for input_id in dict.fromkeys(
+                (item.origin.input_message_id, *item.additional_input_ids)
+            ):
+                grouped.setdefault(input_id, []).append(item)
+        return {input_id: tuple(items) for input_id, items in grouped.items()}
+
+    def admission_for_legacy_run(self, run_id: RunId) -> InferenceAdmission | None:
+        """Resolve only the actual recorded historical Run identity."""
+
+        return _RUN_ADMISSIONS.of(
+            self,
+            lambda: {
+                item.origin.run_id: item
+                for item in self.admissions
+                if item.origin.run_id is not None
+            },
+        ).get(run_id)
+
+    def inference_for_public_id(
+        self, inference_id: InferenceAddress | RunId
+    ) -> InferenceAdmission | None:
+        """Resolve the current execution-address contract at its read boundary."""
+        native = self.inference_admission(OperationId(str(inference_id)))
+        retained = self.admission_for_legacy_run(RunId(str(inference_id)))
+        if native is not None and retained is not None and native != retained:
+            raise ValueError("Execution address ambiguously names two Inferences")
+        return native if native is not None else retained
+
+    def canonical_inference_address(
+        self, inference_id: InferenceAddress
+    ) -> InferenceAddress:
+        """Normalize a read address to the one its recorded execution displays."""
+        admission = self.inference_for_public_id(inference_id)
+        if admission is None:
+            return inference_id
+        canonical = inference_public_id(admission.origin)
+        if canonical != inference_id:
+            # The returned address must also resolve unambiguously to this admission.
+            self.inference_for_public_id(canonical)
+        return canonical
+
+    def admitted_inference_for_code_run(
+        self, code_run_id: CodeRunId
+    ) -> InferenceAdmission | None:
+        """Find the actual Inference authority of this code, if it has one."""
+        submission = self.submission(code_run_id)
+        if submission is not None and submission.inference_origin is not None:
+            origin = submission.inference_origin
+            direct = self.inference_admission(origin.operation_id)
+            if direct is not None:
+                return direct
+            if origin.run_id is None:
+                raise ValueError("CodeRun requires its recorded Inference admission")
+            return self.admission_for_legacy_run(origin.run_id)
+        record = self.record(code_run_id)
+        if record is None:
+            return None
+        if record.inference_id is not None:
+            direct = self.inference_admission(record.inference_id)
+            if direct is None:
+                raise ValueError("CodeRun requires its recorded Inference admission")
+            return direct
+        if record.turn_message_id is not None:
+            turn = self.turn(record.turn_message_id)
+            if turn is not None:
+                actual = self.inference_admission(turn.inference_id)
+                if actual is not None:
+                    return actual
+        return (
+            None
+            if record.run_id is None
+            else self.admission_for_legacy_run(record.run_id)
+        )
+
+    def _build_active_inference_index(self) -> tuple[InferenceAdmission, ...]:
+        active = tuple(
+            item
+            for item in self.admissions
+            if item.lifecycle is not None
+            and item.lifecycle.phase is InferencePhase.QUEUED
+        )
+        if len(active) > 1:
+            raise ValueError("A Context owns at most one active Inference")
+        return active
+
+    @model_validator(mode="after")
+    def _require_unique_active_inference(self) -> Self:
+        self.active_inference()
+        return self
+
+    @classmethod
+    def admit_change(
+        cls,
+        *,
+        previous: BaseModel,
+        candidate: BaseModel,
+        fields: Mapping[str, object],
+        spans: Mapping[str, IdentitySpan],
+    ) -> CodeRunState | None:
+        """Carry active ownership through the Actor's validated changed span."""
+        if not isinstance(previous, cls):
+            return None
+        admitted = cls.model_construct(set(fields), **fields)
+        prior = previous.active_inference()
+        span = spans.get("admissions")
+        active = () if prior is None else (prior,)
+        if span is None:
+            if admitted.admissions is not previous.admissions:
+                return None
+        else:
+            leaving = previous.admissions[span.start : span.previous_stop]
+            arriving = admitted.admissions[span.start : span.resulting_stop]
+            retained = tuple(
+                item
+                for item in active
+                if all(item is not removed for removed in leaving)
+            )
+            introduced = tuple(
+                item
+                for item in arriving
+                if item.lifecycle is not None
+                and item.lifecycle.phase is InferencePhase.QUEUED
+            )
+            active = (*retained, *introduced)
+            if len(active) > 1:
+                # The whole validator supplies the same structured refusal.
+                return None
+        return admitted._remember_active(active)
+
+    def active_inference(self) -> InferenceAdmission | None:
+        active = _ACTIVE_INFERENCE.of(self, self._build_active_inference_index)
+        return active[0] if active else None
+
+    def model_copy(
+        self, *, update: Mapping[str, object] | None = None, deep: bool = False
+    ) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        if not deep and copied.admissions is self.admissions:
+            held = _ACTIVE_INFERENCE.held(self)
+            if held is not None:
+                copied._remember_active(held)
+        return copied
+
+    def _remember_active(self, active: tuple[InferenceAdmission, ...]) -> Self:
+        remember_carried(
+            _ACTIVE_INFERENCE,
+            self,
+            active,
+            rebuilt=self._build_active_inference_index,
+            name="native Inference lifecycle",
+        )
+        return self
+
+    def with_inference_admission(self, admission: InferenceAdmission) -> CodeRunState:
+        active = self.active_inference()
+        if (
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+        ):
+            if active is not None:
+                raise ValueError("A Context already has an active Inference")
+            active = admission
+        return self.model_copy(
+            update={"admissions": (*self.admissions, admission)}
+        )._remember_active(() if active is None else (active,))
+
+    def with_inference_lifecycle(
+        self, inference_id: OperationId, lifecycle: InferenceLifecycle
+    ) -> CodeRunState:
+        current = self.active_inference()
+        if current is None or current.origin.operation_id != inference_id:
+            raise ValueError("Inference settlement requires its active admission")
+        replacement = current.model_copy(update={"lifecycle": lifecycle})
+        copied = self.model_copy(
+            update={
+                "admissions": tuple(
+                    replacement if item is current else item for item in self.admissions
+                )
+            }
+        )
+        return copied._remember_active(
+            (replacement,) if lifecycle.phase is InferencePhase.QUEUED else ()
+        )
+
+    def with_inference_skills(
+        self, inference_id: OperationId, pins: tuple[ExecutionSkillPin, ...]
+    ) -> CodeRunState:
+        if (
+            not self.admissions
+            or self.admissions[-1].origin.operation_id != inference_id
+        ):
+            raise ValueError(
+                "Skill mutation requires the latest exact Inference admission"
+            )
+        current = self.admissions[-1]
+        replacement = current.model_copy(update={"current_execution_skills": pins})
+        active = self.active_inference()
+        copied = self.model_copy(
+            update={"admissions": (*self.admissions[:-1], replacement)}
+        )
+        return copied._remember_active(
+            () if active is None else (replacement if active is current else active,)
+        )
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(
@@ -674,25 +1058,51 @@ class CodeRunState(BaseModel):
         running = {claim.code_run_id for claim in self.running}
         return tuple(item for item in self.pending if item.code_run_id not in running)
 
-    def turns_of(self, run_id: RunId) -> tuple[InferenceTurnRecord, ...]:
-        """The turns of one Inference, in the order it took them."""
+    def turns_for_inference(
+        self, inference_id: OperationId
+    ) -> tuple[InferenceTurnRecord, ...]:
+        """Read model turns by the actual Inference identity."""
+        return _INFERENCE_TURNS.of(self, self._turns_by_inference).get(inference_id, ())
 
-        return _RUN_TURNS.of(self, self._turns_by_run).get(run_id, ())
+    def records_for_inference(
+        self, inference_id: OperationId
+    ) -> tuple[CodeRunRecord, ...]:
+        """Read the code submitted by the exact Inference."""
+        return self._records_of_turns(self.turns_for_inference(inference_id))
 
-    def records_of(self, run_id: RunId) -> tuple[CodeRunRecord, ...]:
-        """The CodeRuns one Inference submitted, in submission order."""
+    def turns_of(
+        self, run_id: RunId | InferenceAddress
+    ) -> tuple[InferenceTurnRecord, ...]:
+        """Read the current external execution address or actual old Run."""
+        admission = self.inference_for_public_id(run_id)
+        if admission is not None:
+            return self.turns_for_inference(admission.origin.operation_id)
+        return _RUN_TURNS.of(self, self._turns_by_run).get(RunId(str(run_id)), ())
 
+    def records_of(self, run_id: RunId | InferenceAddress) -> tuple[CodeRunRecord, ...]:
+        return self._records_of_turns(self.turns_of(run_id))
+
+    def _records_of_turns(
+        self, turns: tuple[InferenceTurnRecord, ...]
+    ) -> tuple[CodeRunRecord, ...]:
         return tuple(
             record
-            for turn in self.turns_of(run_id)
+            for turn in turns
             if turn.code_run_id is not None
             and (record := self.record(turn.code_run_id)) is not None
         )
 
+    def _turns_by_inference(self) -> dict[OperationId, tuple[InferenceTurnRecord, ...]]:
+        grouped: dict[OperationId, list[InferenceTurnRecord]] = {}
+        for turn in self.turns:
+            grouped.setdefault(turn.inference_id, []).append(turn)
+        return {identity: tuple(turns) for identity, turns in grouped.items()}
+
     def _turns_by_run(self) -> dict[RunId, tuple[InferenceTurnRecord, ...]]:
         grouped: dict[RunId, list[InferenceTurnRecord]] = {}
         for turn in self.turns:
-            grouped.setdefault(turn.run_id, []).append(turn)
+            if turn.run_id is not None:
+                grouped.setdefault(turn.run_id, []).append(turn)
         return {run_id: tuple(turns) for run_id, turns in grouped.items()}
 
 
@@ -708,6 +1118,22 @@ _SETTLEMENTS: DerivedIndex[CodeRunState, dict[CodeRunId, CodeRunSettlement]] = (
 _TURNS: DerivedIndex[CodeRunState, dict[MessageId, InferenceTurnRecord]] = (
     DerivedIndex()
 )
+_INFERENCE_TURNS: DerivedIndex[
+    CodeRunState, dict[OperationId, tuple[InferenceTurnRecord, ...]]
+] = DerivedIndex()
 _RUN_TURNS: DerivedIndex[CodeRunState, dict[RunId, tuple[InferenceTurnRecord, ...]]] = (
+    DerivedIndex()
+)
+_ACTIVE_INFERENCE: DerivedIndex[CodeRunState, tuple[InferenceAdmission, ...]] = (
+    DerivedIndex()
+)
+_ADMISSIONS: DerivedIndex[CodeRunState, dict[OperationId, InferenceAdmission]] = (
+    DerivedIndex()
+)
+_CONTINUED: DerivedIndex[CodeRunState, frozenset[OperationId]] = DerivedIndex()
+_READING_ADMISSIONS: DerivedIndex[
+    CodeRunState, dict[MessageId, tuple[InferenceAdmission, ...]]
+] = DerivedIndex()
+_RUN_ADMISSIONS: DerivedIndex[CodeRunState, dict[RunId, InferenceAdmission]] = (
     DerivedIndex()
 )

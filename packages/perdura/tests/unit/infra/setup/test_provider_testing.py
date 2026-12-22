@@ -41,7 +41,7 @@ from perdura.contracts.dashboard.setup import (
     ProviderTestResponse,
 )
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
-from perdura.kernel.config import RuntimeConfig, StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig, RuntimeConfig
 from perdura.kernel.execution.profile_config import ModelConfig, RetryConfig
 from perdura.plugins.builtin.openai_codex_provider.service import build_codex_service
 from returns.result import Failure, Result, Success
@@ -109,9 +109,7 @@ def _tester(
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,
             runtime=RuntimeConfig(
-                step_execution=StepExecutionConfig(
-                    runtime_operation_timeout_seconds=30.0
-                )
+                execution=ExecutionConfig(runtime_operation_timeout_seconds=30.0)
             ),
             retry=RetryConfig(stream_idle_timeout_seconds=17.0),
             default_model_id="configured-model",
@@ -158,9 +156,7 @@ def _codex_tester(transport: httpx.AsyncBaseTransport) -> ProviderSmokeTester:
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,
             runtime=RuntimeConfig(
-                step_execution=StepExecutionConfig(
-                    runtime_operation_timeout_seconds=30.0
-                )
+                execution=ExecutionConfig(runtime_operation_timeout_seconds=30.0)
             ),
             default_model_id="configured-model",
             models={

@@ -134,7 +134,7 @@ export function WorkExecution({ detail, receivedAt, codeRuns, codeRunPaging, nam
   onOpenCodeRun: (codeRunId: string) => void;
   showTitle?: boolean;
 }) {
-  const run = detail.run;
+  const run = detail.inference;
   const input = codeRuns.reduce((sum, codeRun) => sum + (codeRun.usage?.input_tokens ?? 0), 0);
   const output = codeRuns.reduce((sum, codeRun) => sum + (codeRun.usage?.output_tokens ?? 0), 0);
   const meta = [

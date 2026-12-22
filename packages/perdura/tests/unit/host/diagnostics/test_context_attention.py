@@ -12,7 +12,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.attention import build_attention_view
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
 _HOST_RUN = "application-current"
 
@@ -57,7 +57,7 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
     assert {
         (
             item.context_id,
-            item.run_id,
+            item.inference_id,
             item.latest_code_run_id,
             item.latest_code_run_number,
         )
@@ -123,7 +123,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
     view = await build_attention_view(
         UnavailableReads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
     )
-    assert {(item.context_id, item.run_id, item.subject) for item in view} == {
+    assert {(item.context_id, item.inference_id, item.subject) for item in view} == {
         (ContextId("one"), None, RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED.value),
         (ContextId("one"), None, ContextUnavailableCause.OWNER_FAILED.value),
         (
@@ -139,7 +139,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         limit=20,
         context_id=ContextId("one"),
     )
-    assert {(item.kind, item.context_id, item.run_id) for item in scoped} == {
+    assert {(item.kind, item.context_id, item.inference_id) for item in scoped} == {
         (AttentionKind.DIAGNOSTIC, ContextId("one"), None),
         (AttentionKind.CONTEXT_UNAVAILABLE, ContextId("one"), None),
     }
@@ -151,7 +151,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
             diagnostics=records,
             limit=20,
             context_id=ContextId("one"),
-            run_id=RunId("old-run"),
+            inference_id=InferenceAddress("old-run"),
         )
         == ()
     )

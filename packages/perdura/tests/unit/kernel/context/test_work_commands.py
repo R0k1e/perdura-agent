@@ -12,7 +12,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -51,7 +51,7 @@ def _apply(state: ContextState, name: str, data: BaseModel) -> ContextState:
     command = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )
@@ -165,7 +165,7 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
     definitions, installer = compose_effective_message_definition_registry(bootstrap)
     commands = CommandDefinitionRegistry()
     for command in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         commands.register(command)
     commands.close()

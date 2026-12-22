@@ -76,7 +76,7 @@ const DOCUMENT: LocalizedSettingsDocument = {
   context_id: null,
   scope: "instance",
   surfaces: [PROFILE_SURFACE],
-  run_id: null,
+  inference_id: null,
   revision: 7,
   lineage: [],
   read_only: false,

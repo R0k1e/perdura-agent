@@ -83,7 +83,6 @@ def _standing(state: ContextState) -> ContextEntry:
 async def test_rewrites_keep_the_source_and_its_change_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -159,7 +158,6 @@ async def test_rewrites_keep_the_source_and_its_change_is_named(
 async def test_an_entry_rewritten_without_reading_again_stays_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

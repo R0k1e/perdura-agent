@@ -73,7 +73,7 @@ async def test_context_summary_reads_one_diagnostic_batch(
         runs,
         runs * steps,
     )
-    assert {item.run_id for item in view.inferences} == {
+    assert {item.inference_id for item in view.inferences} == {
         run.invocation.run_id for run in fixture.state.runs
     }
 
@@ -154,8 +154,8 @@ async def test_dashboard_run_list_uses_current_state_without_prompt_or_wake_read
         clock=lambda: OccurredAt(1000),
         result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(1000)),
     )
-    view = await queries.runs(call_context(), LONG_CONTEXT_ID)
-    assert tuple(item.run_id for item in view.items) == tuple(
+    view = await queries.inferences(call_context(), LONG_CONTEXT_ID)
+    assert tuple(item.inference_id for item in view.items) == tuple(
         run.invocation.run_id for run in reversed(fixture.state.runs)
     )
     assert reads.snapshots == 1

@@ -122,7 +122,7 @@ async def _allow_registration(
 async def _run_phase(host: LaneHost, context_id: str, run_id: str) -> str:
     runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert runs.status_code == 200, runs.text
-    (run,) = [item for item in runs.json()["items"] if item["run_id"] == run_id]
+    (run,) = [item for item in runs.json()["items"] if item["inference_id"] == run_id]
     return str(run["phase"])
 
 

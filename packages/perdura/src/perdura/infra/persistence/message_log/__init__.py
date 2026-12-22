@@ -7,8 +7,17 @@ from perdura.infra.persistence.message_log.format_identity import (
 from perdura.infra.persistence.message_log.grounded_write_upgrade import (
     materialize_grounded_write_versions,
 )
+from perdura.infra.persistence.message_log.inference_admission_upgrade import (
+    materialize_inference_admissions,
+)
+from perdura.infra.persistence.message_log.native_runtime_upgrade import (
+    upgrade_to_native_runtime,
+)
 from perdura.infra.persistence.message_log.packed_history_upgrade import (
     pack_history_and_current_steps,
+)
+from perdura.infra.persistence.message_log.pending_event_firings_upgrade import (
+    materialize_pending_event_firings,
 )
 from perdura.infra.persistence.message_log.retired_waits_and_actions_upgrade import (
     retire_waits_and_event_actions,
@@ -21,6 +30,9 @@ from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
 )
+from perdura.infra.persistence.message_log.work_terminal_upgrade import (
+    materialize_work_terminal_index,
+)
 
 __all__ = [
     "CURRENT_MESSAGE_LOG_GENERATION",
@@ -29,7 +41,11 @@ __all__ = [
     "MessageLogStoreAlreadyExists",
     "SQLiteMessageLog",
     "materialize_grounded_write_versions",
+    "materialize_inference_admissions",
+    "materialize_pending_event_firings",
+    "materialize_work_terminal_index",
     "pack_history_and_current_steps",
     "release_settled_input_and_prompt_copies",
     "retire_waits_and_event_actions",
+    "upgrade_to_native_runtime",
 ]

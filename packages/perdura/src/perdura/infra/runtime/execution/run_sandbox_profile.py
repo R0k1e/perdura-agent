@@ -282,38 +282,6 @@ class ContextRunSandboxProfileResolver:
             constructs_process_home=constructs_process_home,
         )
 
-    def publication_profile(
-        self,
-        *,
-        activation: RunActivation,
-        projection: ContextFilesystemProjection,
-        runtime_root: Path,
-        environment_root: Path,
-        media_inputs_root: Path,
-    ) -> SandboxProfile:
-        """This Run's profile for the Host storage publication guard only.
-
-        Hard private storage, Host storage scoping and protected-write roots
-        remain unpublished. Native protected-read exclusions do not block
-        preparation of a Host source; current File authorization, including
-        read-protected approval, still precedes every actual read. The exact
-        operator-token source clips scoping without authorizing its content.
-        """
-        self._require_run_projection(activation, projection)
-        return self.compile_for_owner(
-            policy=activation.file_policy,
-            configuration=activation.run.configuration,
-            projection=projection,
-            runtime_root=runtime_root,
-            environment_root=environment_root,
-            media_inputs_root=media_inputs_root,
-            constructor_private_tmp=False,
-            runtime_ipc_root=None,
-            isolation_released=False,
-            publication_only=True,
-            constructs_process_home=True,
-        ).profile
-
     @staticmethod
     def _require_run_projection(
         activation: RunActivation, projection: ContextFilesystemProjection

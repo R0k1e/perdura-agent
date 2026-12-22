@@ -136,7 +136,7 @@ def test_dashboard_sse_responses_publish_payload_component_schemas() -> None:
     assert set(event_schema["properties"]) == {
         "kind",
         "context_id",
-        "run_id",
+        "inference_id",
         "families",
         "cursor",
     }
@@ -247,6 +247,11 @@ def test_public_schema_keeps_execution_identities_out_of_transitive_dtos() -> No
         "origin_run_id",
         "source_run_id",
         "registered_by_run_id",
+        "inference_id",
+        "owner_inference_id",
+        "origin_inference_id",
+        "source_inference_id",
+        "registered_by_inference_id",
     }
     leaked = {
         f"{name}.{field}"

@@ -72,10 +72,10 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             assert attention.status_code == 200, attention.text
             failed = [
                 run
-                for run in attention.json()["failed_runs"]
+                for run in attention.json()["failed_inferences"]
                 if run["context_id"] == personal_id
             ]
-            assert [run["run_id"] for run in failed] == [
+            assert [run["inference_id"] for run in failed] == [
                 str(settled.runs[-1].invocation.run_id)
             ]
             assert [(run["name"], run["trigger_excerpt"]) for run in failed] == [
@@ -86,5 +86,5 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
                 f"/ui-api/v1/contexts/{personal_id}/progress"
             )
             assert progress.status_code == 200, progress.text
-            names = {run["name"] for run in progress.json()["runs"]}
+            names = {run["name"] for run in progress.json()["inferences"]}
             assert names == {_REQUEST}
