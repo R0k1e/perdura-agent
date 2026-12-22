@@ -129,7 +129,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="235e0f18e54332112803fbfedf3957d0ded4b21ecad3e23e2b72dd1a92d0d59d"  # pragma: allowlist secret
     ),
     MessageName("inference.context_full"): PersistedStructure(
-        digest="d8513a77a0362197be02668cc976bb1fca6b1cfefe55ec16b40ef91eb072a353"  # pragma: allowlist secret
+        digest="2cb9af59b8ce64d96d5c2fdfc4c8513168688e90797536e64718949d778346c8"  # pragma: allowlist secret
     ),
     MessageName("inference.request_recorded"): PersistedStructure(
         digest="73c8860c347aaa09aaea46e98f4ae104ce927b032a58771b1907bab512823b3f"  # pragma: allowlist secret

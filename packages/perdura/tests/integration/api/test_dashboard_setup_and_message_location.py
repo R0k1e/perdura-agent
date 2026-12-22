@@ -17,6 +17,7 @@ from helpers.queued_inference import (
     ExecutePythonTurn,
     QueuedInferenceServer,
     code_tool_turn,
+    is_setup_provider_test_request,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -24,7 +25,6 @@ from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
-from perdura.infra.setup.constants import SETUP_PROVIDER_TEST_INSTRUCTIONS
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkPhase
@@ -261,13 +261,8 @@ def _setup_check_requests(inference: QueuedInferenceServer) -> int:
     """How many requests the provider received that were a model connection test."""
 
     return sum(
-        1
+        is_setup_provider_test_request(payload)
         for payload in inference.received_payloads
-        if isinstance(payload, dict)
-        and isinstance(messages := payload.get("messages"), list)
-        and messages
-        and isinstance(messages[0], dict)
-        and messages[0].get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
     )
 
 

@@ -338,10 +338,11 @@ capability boundary.
 - visible handle paths produced by tool return values, mailbox projections, or
   data-plane state
 - `await handle.state()` views for current handle identity and state: the
-  Handle's current snapshot, read without waiting. The variable observation
-  states the same fields for each Handle bound in the namespace and, for a
-  Handle that names an Operation, that Operation's recorded outcome and
-  elapsed time
+  Handle's current snapshot, read without waiting. For a native result Handle
+  that names an Operation, the flat dict includes its recorded `outcome`,
+  `elapsed_seconds`, `deadline_seconds` and `read` (whether the Context read
+  the terminal result). The same Operation projection supplies the retained
+  historical Handle rows.
 
 **Forbids:**
 
@@ -1102,9 +1103,10 @@ person's metadata change, with Personal as a title source, and the revised
 instructions reach the workspace as an Inbox input; delete() deletes a closed
 workspace once the person approves a card naming it as an exact
 workspace-deletion object, and a denied card leaves it intact. Workspace Agents
-and their children have none of these management operations, nor
-workspace.open/list. `cancel()` addresses a strict descendant and is refused on
-the caller's own Context; an Agent ends its work by settling its WorkItems.
+and their children lack Personal's workspace rename, revise, delete and
+workspace.open/list operations. They may close or reopen a strict descendant
+under the same lifecycle authority. `cancel()` addresses a strict descendant
+and is refused on the caller's own Context; an Agent ends its work by settling its WorkItems.
 Delegation cannot widen access: what a delegator reads of the work is the
 WorkItem's result and its published files.
 Controls need no revision and act on current work when the target Actor
@@ -1329,8 +1331,10 @@ stops, which is worse.
 refuses any target that is not a descendant of the caller's Context (its own
 Context, an ancestor, a sibling, an unrelated one) before it reads anything,
 then requires the control grant and submits the canonical command; it returns
-without waiting. A message or a delegation to a closed child Agent opens it
-again; delivery to a Context that cannot be opened is refused with
+without waiting. Direct-child messages and delegations also require the current
+control grant, checked under the admission hold before restoring the target.
+A message or a delegation to a closed child Agent opens it again; delivery to
+a Context that cannot be opened is refused with
 `context_not_open`, naming that Context and its lifecycle, distinct from
 `ancestor_not_open`.
 
@@ -1373,7 +1377,9 @@ items listed.
 
 Handle state reads return the declared flat fields. Messages include their text,
 reply count and delivery state; subscriptions include their status, firing count,
-source, action and notify. Rendered Handle rows retain the same declared fields before
+source, action and notify. A native subscription Handle's state reads the retained
+record in its owning Context's snapshot, including cancelled and exhausted
+subscriptions. Rendered Handle rows retain the same declared fields before
 and after settlement. Session close is idempotent after either closure or loss.
 Agent calls expose public operation failures, `TimeoutError`, `StaleSource`,
 the documented verify.CheckFailed with its report, or built-in argument errors;

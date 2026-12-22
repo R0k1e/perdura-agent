@@ -21,7 +21,11 @@ from pathlib import Path, PurePosixPath
 from threading import RLock
 from typing import Protocol, Self
 
-from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context import (
+    FilesystemCreationPort,
+    FilesystemTargetPort,
+    StepKernelCtx,
+)
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
@@ -55,6 +59,34 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+
+
+class CallFilesystemView(Protocol):
+    """The files one execution holds, as a call prepares its targets."""
+
+    @property
+    def ownership(self) -> tuple[PermissionRequirement, ...]: ...
+
+    @property
+    def host_resources(self) -> HostFilesystemResources: ...
+
+    def prepare_target(
+        self,
+        path: str,
+        extent: FilesystemObjectExtent,
+        *,
+        follow_final_symlink: bool = True,
+    ) -> FilesystemTargetPort: ...
+
+    def prepare_creation(self, path: str) -> FilesystemCreationPort: ...
+
+
+class FilesystemViewLookup(Protocol):
+    """Where a call finds the files its execution holds."""
+
+    def lookup(
+        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
+    ) -> CallFilesystemView: ...
 
 
 @dataclass(frozen=True)

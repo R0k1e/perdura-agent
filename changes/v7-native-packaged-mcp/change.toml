@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-packaged-mcp"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime native tool parity plan for MCP servers declared by an installed Plugin package."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "a8d28be90c85d8082df9e8727cb79506b865c096" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native code uses MCP servers declared by the Context's exact installed Plugin package, with its immutable launch facts and account permissions."
+acceptance = ["A real Host imports and binds a package declaring an MCP server, and native code connects to the qualified server name and obtains the actual tool result."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing package capability and Context runtime configuration authority for native MCP calls."]
+requires_confirmation = ["Changing package ownership, executable launch facts or MCP permissions."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the installed-package native path through a real Host before any production change; reuse the exact package projection when needed."

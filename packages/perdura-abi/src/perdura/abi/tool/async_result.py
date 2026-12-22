@@ -16,6 +16,7 @@ from perdura.abi.tool.handle import (
     BaseHandle,
     ResultCapability,
     mark_result,
+    operation_target_arguments,
 )
 from perdura.abi.tool.handle_status import ResultState
 from perdura.abi.tool.results import KernelError
@@ -97,33 +98,14 @@ async def read_async_result(handle: BaseHandle, *, operation_id: str) -> object:
     so cancelling the waiter cancels only the read.
     """
     ctx = get_sandbox_ctx()
-    request: dict[str, object] = {
-        "operation_id": operation_id,
-        "settle_seconds": None,
-    }
-    owner_context_id = handle._result_owner_context_id
-    owner_run_id = handle._result_owner_run_id
-    source_operation_id = handle._result_source_operation_id
-    if any(
-        value is not None
-        for value in (owner_context_id, owner_run_id, source_operation_id)
-    ):
-        if (
-            owner_context_id is None
-            or owner_run_id is None
-            or source_operation_id is None
-        ):
-            raise HandleResultUnavailable(
-                "Run-returned Handle is missing its exact owner provenance"
-            )
-        request.update(
-            {
-                "result_owner_context_id": str(owner_context_id),
-                "result_owner_run_id": str(owner_run_id),
-                "result_source_operation_id": str(source_operation_id),
-            }
-        )
-    result = await ctx.sys_call("operation.result.read", request)
+    try:
+        arguments = operation_target_arguments(handle, operation_id=operation_id)
+    except ValueError as error:
+        raise HandleResultUnavailable(str(error)) from error
+    result = await ctx.sys_call(
+        "operation.result.read",
+        {**arguments, "settle_seconds": None},
+    )
     outcome = _OPERATION_RESULT.validate_python(result)
     if outcome is None:
         raise HandleResultUnavailable(

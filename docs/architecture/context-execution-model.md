@@ -316,14 +316,16 @@ inference notes, which later prompts show and no Channel receives. A turn
 that calls the code tool commits a `CodeRunSubmitted` carrying its turn and
 keeps the Run queued. Code speaks through `communication.channel.send`.
 
-An answer that cannot run is told why as the call's result, and the model
-corrects it in the next turn: code that does not parse or is empty, invalid or
-malformed arguments, an unknown tool, and an answer the provider cut. An answer
-with several calls runs its first; the result says how many did not run. Each
-answer that cannot run adds one to the inference's no-progress streak, whatever
-its error. At the ceiling the code tool closes and the model ends the
-inference in text; if it still calls the tool, the Run fails with the
-no-progress limit as its cause.
+An answer that cannot run is told why, and the model corrects it in the next
+turn: code that does not parse or is empty, invalid or malformed arguments, an
+unknown tool, and an answer the provider cut. A rejected call receives its
+error as a tool result. A cut answer's correction shows its bounded text or
+decoded code prefix without replaying an incomplete tool call. An answer with
+several calls runs its first; the result says how many did not run. Each answer
+that cannot run adds one to the inference's no-progress streak, whatever its
+error. At the ceiling the code tool closes and the model ends the
+inference in finished text; an invalid or unfinished answer after closure
+fails the Run with the no-progress limit as its cause.
 
 Every model request is recorded once, with the usage of each provider call it
 made. A request that neither submitted code nor ended the inference, because
@@ -337,7 +339,8 @@ refuses a request for its size, the inference commits `inference.context_full`:
 it settles the Run, consumes its input and asks for Maintenance. That fact is
 also the input of a new inference, which starts once this Maintenance ended,
 successfully or not, answers the same original input and counts progress on the
-same chain. It reads what the code did from the context and never runs it
+same chain. If its predecessor closed the code tool, that closure carries
+through Maintenance. It reads what the code did from the context and never runs it
 again. A continuing inference whose first request is refused for its size
 fails with the provider's error.
 
@@ -382,8 +385,10 @@ namespace, serialized with the settlement so each commit names the head it
 replaces. In the same settling command the Host observes the resident
 namespace and commits `code_run.namespace_observed`: each top-level name's
 type and bounded value, each function's signature and docstring summary, and
-the CodeRun (`r_` id and title) behind the claim that last wrote it. The view
-is shown only while it describes the current namespace head. A resident
+the CodeRun (`r_` id and title) behind the claim that last changed it. Whole
+value fingerprints identify changed values even when their excerpts match.
+A read or an equal-value rebinding retains the previous writer. The view is
+shown only while it describes the current namespace head. A resident
 process idle for 15 minutes is reclaimed; when the Host-wide
 limit of resident processes is reached, the one idle longest closes first and
 one running code is never asked to. Name collisions are reported in the code

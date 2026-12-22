@@ -14,6 +14,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import ModelCompletion, ProviderError
 from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
+from perdura.app import code_tool_contract
 from perdura.kernel.context.code_run_definitions import (
     END_FULL_INFERENCE,
     END_INFERENCE,
@@ -56,7 +57,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-CODE_TOOL_NAME = "code"
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -150,10 +150,10 @@ def read_code_call(completion: ModelCompletion) -> CodeCall:
             "The arguments of your code call are not valid JSON, so nothing ran."
         )
     call = completion.tool_calls[0]
-    if call.name != CODE_TOOL_NAME:
+    if call.name != code_tool_contract.CODE_TOOL_NAME:
         raise ModelAnswerRejected(
             f"There is no tool named {call.name}, so nothing ran. Call "
-            f"{CODE_TOOL_NAME}."
+            f"{code_tool_contract.CODE_TOOL_NAME}."
         )
     try:
         arguments = CodeToolArguments.model_validate(call.arguments)
@@ -489,6 +489,7 @@ async def end_full_inference(
     inference_origin: ContextInferenceOrigin,
     conversation_anchor: MessageId | None,
     reason: str,
+    progress_limited: bool,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
 ) -> None:
@@ -516,6 +517,7 @@ async def end_full_inference(
                 inference_origin=inference_origin,
                 conversation_reply_to=conversation_anchor,
                 reason=reason,
+                progress_limited=progress_limited,
             ),
         ),
         deadline=admission_deadline,
