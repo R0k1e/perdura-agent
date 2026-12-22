@@ -17,7 +17,6 @@ from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.kernel.context.code_run_state import CodeGoalRevision
-from perdura.kernel.context.operation_source import CodeRunCaller
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.primitive.identities import OccurredAt, OperationId
@@ -27,7 +26,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admissi
 _CALL = OperationId("call")
 _ORIGINS = ("step", "code")
 
-type _Caller = ContextCaller | CodeRunCaller
+type _Caller = ContextCaller
 
 
 class _OpenContexts:
@@ -42,9 +41,8 @@ def _boundary(
     name = "communication.channel.send"
     if origin == "code":
         code_call(boundary, name, operation_id=_CALL, phase=phase)
-        return boundary, CodeRunCaller(
-            context_id=boundary.state.record.context_id,
-            operation_id=_CALL,
+        return boundary, ContextCaller(
+            context_id=boundary.state.record.context_id, run_id=None, operation_id=_CALL
         )
     executor = boundary.executor(name, {}, operation_id=_CALL)
     boundary.state = with_operation(
@@ -145,7 +143,10 @@ async def test_one_origin_does_not_pass_for_the_other(tmp_path: Path) -> None:
     of_code, code = _boundary(tmp_path / "code", "code", OperationPhase.EXECUTING)
     assert isinstance(step, ContextCaller)
     attempts: tuple[tuple[NativeRunOperationBoundary, _Caller], ...] = (
-        (of_step, CodeRunCaller(context_id=step.context_id, operation_id=_CALL)),
+        (
+            of_step,
+            ContextCaller(context_id=step.context_id, run_id=None, operation_id=_CALL),
+        ),
         (of_code, step.model_copy(update={"context_id": code.context_id})),
     )
     for boundary, caller in attempts:

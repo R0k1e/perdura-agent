@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-retained-identities"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan, continuing M2 with existing-folder workspaces, retained unavailable workspace references, and direct child communication identities."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 Runtime refactor and its test migrations on the temporary async Runtime trial branch."
+
+[change.contract]
+version = 1
+approved_base = "e20bd5147e860b2881917f0595822724406d60b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native retained-workspace and child-channel integration tests observe real Context, Message and execution identities."
+acceptance = ["The legacy tests preserve their existing folder, memory, lifecycle, unavailable-reference and channel assertions.", "A native child receives actual parent-directed activation and records the committed Message and source Context identities; its parent Channel remains distinct from the operator Channel.", "A native continuing workspace can be explicitly archived and deleted while exact bytes in its external folder are retained; a retained unavailable workspace still states its exact failure details."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the three retained-identity integration files to the existing v7 native contracts."]
+requires_confirmation = ["Changing product behavior or a decision listed in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Adapt native child activation, retained identity and lifecycle evidence while preserving the old path; verify the focused scenarios using the actual runtime and public reads."

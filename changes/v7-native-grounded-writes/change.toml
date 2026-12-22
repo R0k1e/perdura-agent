@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-grounded-writes"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement v7 Runtime plan P7-7 and the existing Python write grounding contract in docs/architecture/code-act-execution.md. Native CodeRuns must use their Context's successful read, show and captured-write Operations as grounded byte-version authority."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native CodeRuns enforce the existing bounded Python write grounding rules across calls and resident process replacement."
+acceptance = ["Through a real Host, creation and mutation of known bytes succeed, unknown existing bytes are refused without mutation, a captured read allows mutation, and committed byte versions remain known after restart. Preserve existing sandbox permissions and legacy Step behavior."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Context's resident grounding preparation receives a derived current-state projection of committed Operation facts."
+acceptance = ["Current-state preparation does not load raw Operation history. Existing stores acquire the projection through the storage upgrade mechanism. No captured content is duplicated in the projection."]
+
+[change.contract.autonomy]
+allowed = ["Preserve existing grounding, permission and Operation authority; derive current preparation from committed facts; add and validate the compatible storage migration needed by this projection."]
+requires_confirmation = ["Changing the grounding policy or capture extent", "Introducing a second durable source of authority"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce the missing native enforcement through a real Host before changing production code; reuse the existing Operation projection and sandbox gate, then verify native calls and restart plus retained legacy behavior."

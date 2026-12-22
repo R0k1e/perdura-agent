@@ -3,6 +3,7 @@
 import asyncio
 import json
 import queue
+import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -15,14 +16,16 @@ RawRequest = _feishu_attr("core.model.RawRequest")
 
 
 class _SDKConnection:
-    def __init__(self, owner, event_handler):
+    def __init__(self, owner, app_id, event_handler):
         self.owner = owner
+        self.app_id = app_id
         self.handler = event_handler
 
     async def _connect(self):
-        self.owner.connections += 1
-        if self.owner.refusal is not None:
-            raise self.owner.refusal
+        self.owner.connections.append((self.app_id, time.monotonic()))
+        refusal = self.owner.refusals.get(self.app_id)
+        if refusal is not None:
+            raise refusal
 
     async def _disconnect(self):
         return None
@@ -85,9 +88,10 @@ class ScriptedFeishuTransport:
         self.acknowledged = asyncio.Event()
         self.card_sent = asyncio.Event()
         self.errors: list[Exception] = []
-        # What the service answers a connection with, and how many it received.
-        self.refusal: Exception | None = None
-        self.connections = 0
+        # What the service answers a connection of an application with, and when
+        # each one arrived.
+        self.refusals: dict[str, Exception] = {}
+        self.connections: list[tuple[str, float]] = []
         self.cards: list[dict] = []
         self.messages: list[tuple[str, dict]] = []
         self.module = SimpleNamespace(Client=self.connection)
@@ -106,8 +110,8 @@ class ScriptedFeishuTransport:
     async def bot_identity(self, config):
         return None
 
-    def connection(self, *args, event_handler):
-        return _SDKConnection(self, event_handler)
+    def connection(self, app_id, *args, event_handler):
+        return _SDKConnection(self, app_id, event_handler)
 
     def identity(self, request):
         return SimpleNamespace(

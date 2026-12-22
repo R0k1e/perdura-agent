@@ -14,7 +14,11 @@ import pytest
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
@@ -112,14 +116,13 @@ async def test_a_registered_server_is_connected_and_called_from_the_next_executi
         turns = (
             execute_python_turn(
                 "Registering the server.",
-                f"await mcp.register({_NAME!r}, {url!r})\nreturn",
+                f"await mcp.register({_NAME!r}, {url!r})\n" + return_expression(),
             ),
             execute_python_turn(
                 "Calling the registered server.",
                 f"server = await mcp.connect({_NAME!r})\n"
                 "answer = server.call('add_one', value=41)\n"
-                "await answer\n"
-                "return",
+                "await answer\n" + return_expression(),
             ),
         )
         store_root = tmp_path / "instance"

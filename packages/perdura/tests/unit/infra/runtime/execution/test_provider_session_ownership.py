@@ -21,7 +21,6 @@ from perdura.primitive.identities import (
     ContextId,
     PluginContentDigest,
     PluginName,
-    RunId,
 )
 
 
@@ -81,13 +80,11 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id: str,
             server_name: str | None,
             context_id: str,
-            run_id: str,
         ) -> bool:
-            return (session_id, server_name, context_id, run_id) == (
+            return (session_id, server_name, context_id) == (
                 "held",
                 "server",
                 "context",
-                "run",
             )
 
     calls: list[str] = []
@@ -107,7 +104,6 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id="held",
             server_name="server",
             context_id=ContextId("context"),
-            run_id=RunId("run"),
         )
         is False
     )
@@ -121,7 +117,6 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id="held",
             server_name="server",
             context_id=ContextId("context"),
-            run_id=RunId("run"),
         )
         is True
     )
@@ -130,7 +125,6 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id="unknown",
             server_name="server",
             context_id=ContextId("context"),
-            run_id=RunId("run"),
         )
         is False
     )
@@ -138,8 +132,7 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
         proof.mcp_session_is_owned(
             session_id="held",
             server_name="server",
-            context_id=ContextId("context"),
-            run_id=RunId("foreign"),
+            context_id=ContextId("foreign"),
         )
         is False
     )
