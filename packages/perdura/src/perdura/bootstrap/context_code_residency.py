@@ -1386,7 +1386,10 @@ class _ResidentCodeRuns:
                 **({} if origin is None else {"perdura.run_id": str(origin.run_id)}),
             },
         ):
-            settlement = await self._execute(submission, claim)
+            reads: list[tuple[str, ...]] = []
+            settlement = await self._execute(
+                submission, claim, on_namespace_reads=reads.append
+            )
         namespace = None
         async with self._commit:
             # A cancelled CodeRun was stopped because its authority, goal or
@@ -1413,6 +1416,9 @@ class _ResidentCodeRuns:
                 )
                 namespace = await self._process.observe_data_plane_namespace(
                     value_limit=self._value_limit
+                )
+                namespace = namespace.model_copy(
+                    update={"read_public_paths": reads[0] if reads else ()}
                 )
             await settle(settlement, namespace=namespace)
         return settlement

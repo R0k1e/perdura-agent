@@ -575,6 +575,8 @@ async def _run(
                     except Exception as error:
                         logger.debug("CodeRun value is not durable: {}", error)
     finally:
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        report["namespace_reads"] = sorted(scope.namespace_reads) if scope else []
         ctx.in_agent_exec = False
         host.runs.pop(run.token, None)
         _SCOPES.pop(run.token, None)

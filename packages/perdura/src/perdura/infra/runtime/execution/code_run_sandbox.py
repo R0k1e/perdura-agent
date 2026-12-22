@@ -79,7 +79,11 @@ class ResidentCodeRunExecutor:
         self._ordinal = 0
 
     async def __call__(
-        self, submission: CodeRunSubmission, claim: CodeRunClaim
+        self,
+        submission: CodeRunSubmission,
+        claim: CodeRunClaim,
+        *,
+        on_namespace_reads: Callable[[tuple[str, ...]], None] | None = None,
     ) -> CodeRunSettlement:
         if (
             submission.context_id != self._context_id
@@ -111,6 +115,8 @@ class ResidentCodeRunExecutor:
                 detail=f"The sandbox process stopped while this CodeRun ran: {error}",
                 stopped_at=self._process.code_run_positions().get(token),
             )
+        if on_namespace_reads is not None:
+            on_namespace_reads(result.namespace_reads)
         edit: ContextEdit | None = None
         notes: tuple[str, ...] = ()
         captured_files = (
