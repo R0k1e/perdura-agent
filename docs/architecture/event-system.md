@@ -67,10 +67,9 @@ original command; the Context submits one CodeRun, once, that calls these and
 raises `NeedsDecision`, so the Agent can subscribe again or tell the person.
 
 A webhook subscription names an endpoint the Instance has registered. Agent code
-in a Step registers an endpoint owned by its Context with
-`events.webhook.register`, lists that Context's endpoints with
-`events.webhook.list`, and removes one with `events.webhook.remove`; the
-CodeRun path has none of the three. The register Operation reads the Instance webhook
+registers an endpoint owned by its Context with `events.webhook.register`,
+lists that Context's endpoints with `events.webhook.list`, and removes one with
+`events.webhook.remove`; none of the three needs a Run or a Step. The register Operation reads the Instance webhook
 state before it submits the Context Command and refuses an endpoint id that
 state does not hold, or that another Context owns, as the expected failure
 `WebhookEndpointNotRegistered`, whose error details carry the `endpoint_id`;

@@ -981,9 +981,11 @@ class RunCommunicationOperations:
         execution = intent.route.execution
         if (execution.context_id, execution.run_id) != (
             self.context.context_id,
-            self.context.run_id,
+            self.asking_run_id,
         ):
-            raise ValueError("Outbound Email route must belong to its submitting Run")
+            raise ValueError(
+                "Outbound Email route must belong to its submitting execution"
+            )
         state_before = self.context.snapshot()
         communication = state_before.communication
         channel = context_operator_channel(

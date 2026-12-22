@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-sandbox-process-contract"
+
+[change.source]
+kind = "human_direction"
+summary = "Prepare P7-7 of the v7 Runtime convergence plan by extracting the subprocess outcome and lifecycle contracts still shared with the Step adapter."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 Runtime refactor through retirement of the legacy execution path on the trial branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Host subprocess transport and launch code can import their outcome types and process protocol independently of the legacy Step execution adapter."
+acceptance = ["All runtime and test consumers import the same immutable outcome types from one neutral host-side sandbox contract owner.", "The previous Step and native sandbox executions retain the same result data, validation and lifecycle behavior.", "No compatibility alias or duplicate outcome definition remains."]
+
+[change.contract.autonomy]
+allowed = ["Move existing subprocess outcome and protocol definitions, update all callers, and reconcile the architecture entrypoint documentation."]
+requires_confirmation = ["Changing execution semantics or deleting the Step execution implementation."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extract the immutable outcome definitions and process boundary protocol, then validate import and existing execution behavior."

@@ -32,6 +32,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
     written_report_turn,
@@ -306,7 +307,9 @@ async def _probe_through_the_instance_mount(
     then mounts the whole instance read-write and touches every target.
     """
     instance = _instance_root(base)
-    healthy = execute_python_turn("Create another Context and Run.", "return True")
+    healthy = execute_python_turn(
+        "Create another Context and Run.", return_expression("True")
+    )
     async with scripted_inference(instance, monkeypatch, (healthy,)) as inference:
         app = create_test_http_app(instance)
         async with app.router.lifespan_context(app):
@@ -426,10 +429,11 @@ async def test_a_file_allow_rule_cannot_write_inside_protected_storage(
             f"from pathlib import Path\ndenied = False\ntry:\n    Path({str(target)!r}).write_text('forbidden')\nexcept (PermissionError, OperationFailed) as failure:\n    if isinstance(failure, OperationFailed):\n        assert failure.error.details['exception_type'] == 'PermissionError'\n    denied = True",
         )
         finish_probe = execute_python_turn(
-            "Return the protected write refusal already observed.", "return denied"
+            "Return the protected write refusal already observed.",
+            return_expression("denied"),
         )
         healthy = execute_python_turn(
-            "Confirm the Host still admits work.", "return True"
+            "Confirm the Host still admits work.", return_expression("True")
         )
         async with scripted_inference(
             instance, monkeypatch, (probe, finish_probe, healthy)

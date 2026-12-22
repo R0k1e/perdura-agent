@@ -15,7 +15,7 @@ from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
     ResourceAuthorityIndex,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 
 
 @runtime_checkable
@@ -42,7 +42,6 @@ class ShellSessionProof(Protocol):
         *,
         session_id: str,
         context_id: str,
-        run_id: str,
     ) -> bool: ...
 
 
@@ -54,7 +53,6 @@ class McpSessionProof(Protocol):
         session_id: str,
         server_name: str | None,
         context_id: str,
-        run_id: str,
     ) -> bool: ...
 
 
@@ -87,15 +85,12 @@ class RuntimeProviderSessionOwnership:
         *,
         session_id: str,
         context_id: ContextId,
-        run_id: RunId,
     ) -> bool:
         driver = self._runtime_index().resolve_runtime_held_object_authority(
             "ShellSessionHandle", chain=self.chain
         )
         return isinstance(driver, ShellSessionProof) and driver.shell_session_is_owned(
-            session_id=session_id,
-            context_id=context_id,
-            run_id=run_id,
+            session_id=session_id, context_id=context_id
         )
 
     def mcp_session_is_owned(
@@ -104,16 +99,12 @@ class RuntimeProviderSessionOwnership:
         session_id: str,
         server_name: str | None,
         context_id: ContextId,
-        run_id: RunId,
     ) -> bool:
         driver = self._runtime_index().resolve_runtime_held_object_authority(
             "MCPHandle", chain=self.chain
         )
         return isinstance(driver, McpSessionProof) and driver.mcp_session_is_owned(
-            session_id=session_id,
-            server_name=server_name,
-            context_id=context_id,
-            run_id=run_id,
+            session_id=session_id, server_name=server_name, context_id=context_id
         )
 
     async def provider_effect_is_owned(
