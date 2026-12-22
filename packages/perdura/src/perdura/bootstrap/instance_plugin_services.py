@@ -101,6 +101,7 @@ async def compose_instance_plugin_services(
     task_environment_registry: TaskEnvironmentRegistry,
     context_configurations: Callable[[], ContextRuntimeQueries],
     restart_host: Callable[[str], None],
+    native_code_runtime: bool,
 ) -> tuple[
     SettingsUseCases,
     SetupPluginConfigs,
@@ -146,6 +147,7 @@ async def compose_instance_plugin_services(
         settings_runtime=runtime,
         plugin_configs=setup_plugin_configs,
         change_setup_phase_command=new_change_setup_phase_command,
+        native_code_runtime=native_code_runtime,
         runtime_operation_timeout_seconds=(
             bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
         ),

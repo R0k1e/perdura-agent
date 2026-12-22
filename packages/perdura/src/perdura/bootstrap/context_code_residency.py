@@ -45,6 +45,7 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
 )
@@ -68,6 +69,8 @@ from perdura.abi.tool.object_reference import (
     ResolvedObject,
 )
 from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextLineageNotOpen,
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
     require_context_control_access,
@@ -134,7 +137,6 @@ from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExec
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
 )
-from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
@@ -170,6 +172,7 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -204,9 +207,10 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.conversation_projection import claimed_answer
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.operation_source import (
     calling_code,
     calls_left_by_code,
@@ -430,13 +434,14 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
                 ),
             },
         )
-    if any(
-        str(row.subscription_id) == object_id
-        for row in active_agent_subscriptions(state)
+    subscription = state.events.get(SubscriptionId(object_id))
+    if (
+        subscription is not None
+        and subscription.subscription.owner_context_id == state.record.context_id
     ):
         return ResolvedObject(
             handle_type="EventSubscriptionHandle",
-            fields={"subscription_id": object_id},
+            fields=subscription_handle_row(subscription),
         )
     return None
 
@@ -859,10 +864,25 @@ class ContextCodeEffects:
                     raise PermissionError("me.get requires a CodeRun claim")
                 lookup = ObjectGetRequest.model_validate(request.arguments)
                 resolved = await self._get_object(lookup, origin, operation_id)
-            except (LookupError, PermissionDeniedError, ValueError) as refusal:
+            except (
+                ContextLineageNotOpen,
+                LookupError,
+                PermissionDeniedError,
+                ValueError,
+            ) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except ContextAccessDenied as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("context_access_denied"),
+                        summary=str(refusal),
+                        details={},
                     )
                 )
             return RecordedSyscallSuccess(
@@ -1092,7 +1112,11 @@ class ContextCodeEffects:
                 object_id, ObjectKind.AGENT
             ):
                 try:
-                    target = await runtime.contexts.snapshot(ContextId(object_id))
+                    target = (
+                        state
+                        if object_id == self.context_id
+                        else await runtime.contexts.current(ContextId(object_id))
+                    )
                 except LookupError:
                     target = None
                 if target is not None:
@@ -1101,16 +1125,15 @@ class ContextCodeEffects:
                         self.context_id,
                         FileAccess.READ_ONLY,
                     )
+                    observation = await context_read_observation(
+                        target, runtime.contexts
+                    )
                     return ResolvedObject(
                         handle_type="AgentHandle",
-                        fields={
-                            "context_id": object_id,
-                            **(
-                                {"instructions": target.record.instructions}
-                                if target.record.instructions
-                                else {}
-                            ),
-                        },
+                        fields=validate_json_object_projection(
+                            observation.model_dump(mode="json"),
+                            location="native AgentHandle observation",
+                        ),
                     )
         raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
 
@@ -1363,7 +1386,10 @@ class _ResidentCodeRuns:
                 **({} if origin is None else {"perdura.run_id": str(origin.run_id)}),
             },
         ):
-            settlement = await self._execute(submission, claim)
+            reads: list[tuple[str, ...]] = []
+            settlement = await self._execute(
+                submission, claim, on_namespace_reads=reads.append
+            )
         namespace = None
         async with self._commit:
             # A cancelled CodeRun was stopped because its authority, goal or
@@ -1390,6 +1416,9 @@ class _ResidentCodeRuns:
                 )
                 namespace = await self._process.observe_data_plane_namespace(
                     value_limit=self._value_limit
+                )
+                namespace = namespace.model_copy(
+                    update={"read_public_paths": reads[0] if reads else ()}
                 )
             await settle(settlement, namespace=namespace)
         return settlement

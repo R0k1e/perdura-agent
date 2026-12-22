@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-step-semantics"
+
+[change.source]
+kind = "human_direction"
+summary = "Advance the v7 Runtime convergence plan dated 2026-12-18 by migrating Step-specific behavior coverage to the native execution path before the legacy path is retired."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continued parallel implementation of the v7 Runtime convergence and retirement plan on the async Runtime test branch."
+
+[change.contract]
+version = 2
+approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native tests prove that text-only answers end their inference and repeated observations reach the CodeRun progress limit without continuing indefinitely."
+acceptance = ["Real Host tests observe the recorded inference or CodeRuns, the progress verdict, and the provider request boundary.", "Repeated native observations use the same syntax-based code identity as the Step progress verdict.", "The legacy Step-only tests remain intact until the Step implementation is removed."]
+
+[change.contract.autonomy]
+allowed = ["Migrate test coverage for the native equivalents of Step-specific progress, inference and Maintenance behavior.", "Restore parity of the code observation digest exposed by the native progress tests."]
+requires_confirmation = ["Changing unrelated product behavior or a decision in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Establish the native equivalents of the text-only reply and repetitive-code regressions, retaining legacy evidence until retirement."
