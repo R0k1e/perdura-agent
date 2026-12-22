@@ -23,6 +23,7 @@ from helpers.network_egress import configured_transport_egress
 from helpers.queued_inference import (
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
 )
@@ -77,11 +78,31 @@ from .email_test_support import (
     microsoft_token_scope_error,
 )
 
-# KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed setup programs into one native turn; no process or installer is generated.",
+)
+def _joined(*turns: ExecutePythonTurn) -> ExecutePythonTurn:
+    """One turn that runs these programs in order, awaiting what each started.
+
+    A Handle's end does not wake the Agent, so the code that starts a setup
+    or a connection awaits it itself instead of ending its inference.
+    """
+
+    return execute_python_turn(
+        turns[-1].summary,
+        "".join(turn.code.removesuffix(return_expression()) for turn in turns[:-1])
+        + turns[-1].code,
+    )
+
+
+# The code ends after setup.begin; the Handle end wakes the next inference.
 _NO_PROFILE_WEIXIN_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
     """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
-await suspend()""",
+"""
+    + return_expression(),
 )
 
 _OBSERVE_WEIXIN_SETUP_PROGRAM = execute_python_turn(
@@ -98,7 +119,7 @@ weixin_setup_report = {
 _OWNED_SETUP_PERMISSIONS = PermissionRulesDraft()
 
 
-# KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
+# The code ends after setup.begin; the Handle end wakes the next inference.
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Interpolate only a dictionary literal of test mailbox fields into a fixed email setup program.",
@@ -109,7 +130,8 @@ def _email_setup_program(fields: dict[str, object]) -> ExecutePythonTurn:
         f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r},
     **{{"pass" + "word": "agent-passphrase"}})
-await suspend()""",
+"""
+        + return_expression(),
     )
 
 
@@ -158,11 +180,12 @@ email_setup_report = {
     + written_report_return("email_setup_report"),
 )
 
-# KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
+# The code ends after setup.begin; the Handle end wakes the next inference.
 _WEIXIN_WIRE_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
     """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
-await suspend()""",
+"""
+    + return_expression(),
 )
 
 _OBSERVE_WIRE_PROGRAM = execute_python_turn(
@@ -302,7 +325,7 @@ async def test_empty_profile_request_reaches_weixin_qr_stage(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_NO_PROFILE_WEIXIN_PROGRAM, _OBSERVE_WEIXIN_SETUP_PROGRAM),
+        (_joined(_NO_PROFILE_WEIXIN_PROGRAM, _OBSERVE_WEIXIN_SETUP_PROGRAM),),
     ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -417,7 +440,9 @@ async def test_weixin_qr_setup_uses_the_real_canonical_http_request(
             ),
         )
         async with scripted_inference(
-            store_root, monkeypatch, (_WEIXIN_WIRE_PROGRAM, _OBSERVE_WIRE_PROGRAM)
+            store_root,
+            monkeypatch,
+            (_joined(_WEIXIN_WIRE_PROGRAM, _OBSERVE_WIRE_PROGRAM),),
         ):
             app = create_test_http_app(store_root)
             async with app.router.lifespan_context(app):
@@ -587,8 +612,10 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
         store_root,
         monkeypatch,
         (
-            _email_setup_program({"email_address": address, **fields}),
-            _OBSERVE_EMAIL_SETUP_PROGRAM,
+            _joined(
+                _email_setup_program({"email_address": address, **fields}),
+                _OBSERVE_EMAIL_SETUP_PROGRAM,
+            ),
         ),
     ):
         app = create_test_http_app(store_root)
@@ -1034,13 +1061,15 @@ async def test_microsoft_mailbox_setup_uses_a_browser_challenge(
         "Starting mailbox setup.",
         f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r})
-await suspend()""",
+"""
+        + return_expression(),
     )
     settle = execute_python_turn(
         "Reading the browser challenge and waiting for sign-in.",
         """challenge = await setup_handle
 settling = setup_handle.settle()
-await suspend()""",
+"""
+        + return_expression(),
     )
     read_connection_failure = """try:
     await connecting
@@ -1077,7 +1106,8 @@ except OperationFailed as failure:
                 "Connecting the configured mailbox.",
                 """setup = await settling
 connecting = comms.email.connect(name="default")
-await suspend()""",
+"""
+                + return_expression(),
             ),
             execute_python_turn(
                 "Reading the connected mailbox.",
@@ -1096,22 +1126,28 @@ await suspend()""",
     if legacy:
         result_program = (
             result_program[0],
-            execute_python_turn(
-                "Starting a new sign-in for the same mailbox.",
-                read_connection_failure
-                + f"""legacy_connection = outcome
+            _joined(
+                execute_python_turn(
+                    "Starting a new sign-in for the same mailbox.",
+                    read_connection_failure
+                    + f"""legacy_connection = outcome
 setup_handle = comms.email.setup.begin(
     name="default", scope="context", force_new_login=True, **{fields!r})
-await suspend()""",
+"""
+                    + return_expression(),
+                ),
+                settle,
             ),
-            settle,
-            execute_python_turn(
-                "Refreshing the expired sign-in for the same mailbox.",
-                """expired_setup = await settling
+            _joined(
+                execute_python_turn(
+                    "Refreshing the expired sign-in for the same mailbox.",
+                    """expired_setup = await settling
 setup_handle = comms.email.setup.refresh(setup_handle.session_id)
-await suspend()""",
+"""
+                    + return_expression(),
+                ),
+                settle,
             ),
-            settle,
             result_program[0],
             execute_python_turn(
                 "Reading the mailbox after signing in again.",
@@ -1142,7 +1178,7 @@ await suspend()""",
             application_host, "bind_host_configured_egress", lambda _proxy: egress
         )
         async with scripted_inference(
-            store_root, monkeypatch, (begin, settle, *result_program)
+            store_root, monkeypatch, (_joined(begin, settle, *result_program),)
         ):
             app = create_test_http_app(store_root, dashboard_port=33119)
             async with app.router.lifespan_context(app):

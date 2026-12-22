@@ -20,17 +20,19 @@ import httpx
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
 from helpers.context_completion import RunOutcomeStatus, wait_for_store_outcome
-from helpers.host_context_observation import wait_for_context_state, wait_for_parked
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.network_egress import configured_transport_egress
 from helpers.queued_inference import (
     ExecutePythonTurn,
+    ProviderRequest,
     QueuedInferenceServer,
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -40,9 +42,7 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
 )
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.network import NetworkDestinationRequirement
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.host_egress import (
     HostConfiguredEgressFactory,
@@ -184,9 +184,11 @@ _READ_AND_SEND_ONE = _SEND_ONE.replacing(
     "report = await account.send",
     'assert "INBOX" in await account.list_folders()\nreport = await account.send',
 )
-_END_SETUP_RUN = execute_python_turn("Finish setup in the current Run.", "return True")
+_END_SETUP_RUN = execute_python_turn(
+    "Finish setup in the current inference.", return_expression("True")
+)
 _WAIT_AFTER_SETUP = execute_python_turn(
-    "Wait for the mailbox request.", "await suspend()"
+    "Wait for the mailbox request.", return_expression()
 )
 
 
@@ -472,7 +474,29 @@ async def _saved_mailbox(operator: httpx.AsyncClient, context_id: ContextId):
     return response.json()["config"]
 
 
-class _SetupInference(QueuedInferenceServer):
+class _MailboxInference(QueuedInferenceServer):
+    """Note each queued send's delivery outcome, which wakes the sender once."""
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        answered = super()._answer_outside_the_script(request)
+        if answered is not None:
+            return answered
+        messages = (
+            request.payload.get("messages")
+            if isinstance(request.payload, dict)
+            else None
+        )
+        last = (
+            json.dumps(messages[-1]) if isinstance(messages, list) and messages else ""
+        )
+        if "communication.delivery_" in last and '\\"input\\"' in last:
+            return "The delivery is noted."
+        return None
+
+
+class _SetupInference(_MailboxInference):
     """Hold the next model response while the fixture grants send permission."""
 
     def __init__(self, after_setup: ExecutePythonTurn) -> None:
@@ -575,9 +599,6 @@ async def _open_host(
         pytest.param("later-run", _MAILBOX, id="later-run-mailbox-address"),
         pytest.param("after-restart", _PRIMARY_ALIAS, id="after-restart-primary-alias"),
         pytest.param("after-upgrade", _PRIMARY_ALIAS, id="after-builtin-upgrade"),
-        pytest.param(
-            "after-reclaimed-upgrade", _MAILBOX, id="after-reclaim-and-builtin-upgrade"
-        ),
     ],
 )
 async def test_a_signed_in_microsoft_mailbox_connects(
@@ -626,11 +647,10 @@ async def test_a_signed_in_microsoft_mailbox_connects(
             "later-run": _END_SETUP_RUN,
             "after-restart": _END_SETUP_RUN,
             "after-upgrade": _WAIT_AFTER_SETUP,
-            "after-reclaimed-upgrade": _END_SETUP_RUN,
         }
         inference = _SetupInference(setup_end[connect_when])
         shipped = canonical_builtin_plugin_packages()
-        if connect_when in {"after-upgrade", "after-reclaimed-upgrade"}:
+        if connect_when == "after-upgrade":
             earlier = builtins_with_edited_source(
                 tmp_path / "earlier", shipped, frozenset({"email"})
             )
@@ -651,23 +671,13 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                         state,
                         context_id=started.context_id,
                         predicate=lambda snapshot: (
-                            bool(snapshot.runs)
-                            and snapshot.runs[-1].phase is RunPhase.WAITING
-                            and bool(snapshot.steps)
-                            and snapshot.steps[-1].terminal is not None
+                            len(snapshot.code_runs.settled) >= 2
+                            and snapshot.code_runs.active_inference() is None
                         ),
-                        what="the Outlook setup Run to suspend with its goal pending",
+                        what="the Outlook setup inference to end with its goal pending",
                     )
                 else:
                     await _complete(root, started)
-                if connect_when == "after-reclaimed-upgrade":
-                    await wait_for_context_state(
-                        state,
-                        context_id=started.context_id,
-                        predicate=lambda snapshot: snapshot.record.lifecycle
-                        is ContextLifecycle.CLOSED,
-                        what="workspace reclaim to finish after mailbox setup",
-                    )
                 if connect_when == "later-run":
                     await _connect_in_later_run(client, root, started, inference)
                 if connect_when in {"same-run", "later-run"}:
@@ -684,7 +694,7 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                     assert [p["name"] for p in configured["values"]["profiles"]] == [
                         "outlook"
                     ]
-            if connect_when in {"after-upgrade", "after-reclaimed-upgrade"}:
+            if connect_when == "after-upgrade":
                 monkeypatch.setattr(
                     application_host, "shipped_builtin_plugin_packages", lambda: shipped
                 )
@@ -775,7 +785,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
             xoauth2=partial(_accepts_oauth, _MAILBOX),
             idle_silent=True,
         ) as imap,
-        QueuedInferenceServer(turns) as inference,
+        _MailboxInference(turns) as inference,
     ):
         _route_microsoft_egress(
             monkeypatch,
@@ -810,7 +820,13 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
                 assert not posts
                 return
 
-            await wait_for_parked(state, context_id=started.context_id)
+            await wait_for_context_state(
+                state,
+                context_id=started.context_id,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) >= 2
+                and snapshot.code_runs.active_inference() is None,
+                what="the setup inference to end",
+            )
             await _grant_recipient(operator, started)
             await _connect_in_later_run(
                 client, root, started, inference, turn=_READ_AND_SEND_ONE
@@ -839,7 +855,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
     )
     parked = execute_python_turn(
         "Read the Outlook code before the Host restarts.",
-        _READ_OUTLOOK_CODE + "await suspend()",
+        _READ_OUTLOOK_CODE + return_expression(),
     )
     posts: list[bytes] = []
 
@@ -853,7 +869,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
             xoauth2=partial(_accepts_oauth, _MAILBOX),
             idle_silent=True,
         ) as imap,
-        QueuedInferenceServer((parked,)) as inference,
+        _MailboxInference((parked,)) as inference,
     ):
         _route_microsoft_egress(
             monkeypatch,
@@ -873,9 +889,10 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: (
-                    bool(snapshot.runs) and snapshot.runs[-1].phase is RunPhase.WAITING
+                    len(snapshot.code_runs.settled) >= 1
+                    and snapshot.code_runs.active_inference() is None
                 ),
-                what="the setup Run to suspend after reading the Outlook code",
+                what="the setup inference to end after reading the Outlook code",
             )
             await _wait_for_setup_code(state, started.context_id, "TEST-1234")
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

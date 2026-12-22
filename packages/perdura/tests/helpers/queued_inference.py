@@ -1421,7 +1421,8 @@ class QueuedInferenceServer:
 
         if not self._marked_answers:
             return None
-        text = json.dumps(payload)
+        # A marker in any language matches the text the request carries.
+        text = json.dumps(payload, ensure_ascii=False)
         with self._marked_answers_lock:
             for index, (marker, turn) in enumerate(self._marked_answers):
                 if marker in text:

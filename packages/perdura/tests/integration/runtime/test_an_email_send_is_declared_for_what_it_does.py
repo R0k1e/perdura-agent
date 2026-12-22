@@ -6,8 +6,8 @@ servers of ``scripted_mail_servers``. The SMTP server takes the message through
 ``DATA`` and then holds the end of that exchange until the test releases it, which
 is the state of a mail server that is slow to say it accepted a message.
 
-The behavior under test is a relation between two observations of one run: the
-Agent's Step, and with it the Run, ends while the server still has an unfinished
+The behavior under test is a relation between two observations: the Agent's
+CodeRun, and with it its Inference, ends while the server still has an unfinished
 exchange, and the operation the Agent called is recorded as having succeeded. What
 the syscall class is follows from that, and no duration is asserted.
 
@@ -27,7 +27,6 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
-from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -43,21 +42,18 @@ from helpers.scripted_mailbox_run import (
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.context import ContextExecutionStatus as RuntimeContextExecutionStatus
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationRecord,
-    StepOperationOrigin,
 )
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.communication.messages import MessagePosted
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.kernel.execution.models import (
-    StepTerminalKind,
-)
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
@@ -96,13 +92,6 @@ def _configure_mailbox_then_stop(*, imap_port: int, smtp_port: int):
     )
 
 
-_CONNECT_PROGRAM = execute_python_turn(
-    "Starting to connect the committed mailbox.",
-    """connecting = comms.email.connect(name="default")
-await suspend()""",
-)
-
-
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Emit synthetic attachment writes, submission and email send to literal scripted recipients, then checksum and JSON report writing; no subprocess or dependency installer is generated.",
@@ -112,13 +101,19 @@ def _send_program():
         "Sending one message with an attachment and returning its receipt.",
         f"""from pathlib import Path
 
-account = await connecting
+scenario_work = await work.create(
+    goal="Send the quarterly numbers.",
+    refs=[],
+    done_when=["the quarterly numbers are sent"],
+)
+await scenario_work.start()
+account = await comms.email.connect(name="default")
 report = Path(me.agentdir) / "{_ATTACHMENT_NAME}"
 report.write_bytes(bytes(range(256)) * 4096)
 await scenario_work.complete(
     title="Quarterly numbers", files=[str(report)]
 )
-submitted = {{"context_id": me.context.context_id, "work_item_id": scenario_work.work_item_id, "version": scenario_work.result["version"]}}
+submitted = {{"context_id": me.context_id, "work_item_id": scenario_work.work_item_id, "version": scenario_work.result["version"]}}
 report.write_bytes(bytes(reversed(range(256))) * 4096)
 observation_report = await account.send(
     subject="Quarterly numbers",
@@ -152,11 +147,11 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
     monkeypatch: pytest.MonkeyPatch,
     reject_first_data: bool,
 ) -> None:
-    """The Step ends and the operation succeeds; the message is delivered later.
+    """The CodeRun ends and the operation succeeds; the message is delivered later.
 
-    The SMTP server has read the whole message and answered nothing when the Run
-    is observed terminal, so a send that waited on the SMTP exchange could not
-    have let its Step end. The delivery is the durable delivery worker's, so once
+    The SMTP server has read the whole message and answered nothing when the code
+    is observed settled, so a send that waited on the SMTP exchange could not
+    have let it end. The delivery is the durable delivery worker's, so once
     the server acknowledges, exactly one message reaches it.
     """
 
@@ -167,10 +162,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
         inference = QueuedInferenceServer(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _CONNECT_PROGRAM,
-                    _SEND_PROGRAM,
-                ),
+                _SEND_PROGRAM,
             )
         )
         async with a_started_run(
@@ -209,24 +201,18 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                     RuntimeContextExecutionStatus.IDLE,
                     RuntimeContextExecutionStatus.FAILED,
                 },
-                what="the email send Run to settle",
+                what="the email send code to settle",
             )
-            (recorded_send,) = _send_operations(child_snapshot)
-            runtime_send_run_id = recorded_send.run_id
-            if runtime_send_run_id is None:
-                raise TypeError(
-                    "An Agent email send must retain its execution provenance"
-                )
-            assert_default_mailbox_profile_admitted(child_snapshot, runtime_send_run_id)
-            send_run = child_snapshot.run(runtime_send_run_id)
-            assert send_run.phase is RunPhase.SUCCEEDED, send_run.error
+            assert_default_mailbox_profile_admitted(child_snapshot)
+            send_code = child_snapshot.code_runs.settled[-1]
+            assert send_code.outcome is CodeRunOutcome.SUCCEEDED, send_code.traceback
             receipt = await read_written_json_object(
                 tmp_path / "instance",
                 started.context_id,
                 context="email send result report",
             )
 
-            # The send Run is over while the server holds an exchange it has not
+            # The send code is over while the server holds an exchange it has not
             # acknowledged: nothing was accepted, and the delivery is not done.
             (retained_connection,) = (
                 state.services.runtime.state.gateways.email_connections
@@ -311,14 +297,8 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
 
     (operation,) = _send_operations(child_snapshot)
     assert operation.outcome is OperationOutcome.SUCCEEDED
-    assert isinstance(operation.origin, StepOperationOrigin)
-    origin_step = next(
-        step
-        for step in child_snapshot.steps_of(runtime_send_run_id)
-        if step.step_id == operation.origin.step_id
-    )
-    assert origin_step.terminal is not None
-    assert origin_step.terminal.kind is StepTerminalKind.COMPLETED
+    assert isinstance(operation.origin, CodeRunOperationOrigin)
+    assert operation.origin.claim_message_id == send_code.claim.claim_id
 
     (accepted,) = smtp.accepted_messages
     assert accepted.sender == "agent@example.test"
