@@ -24,7 +24,9 @@ from loguru import logger
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOrigin,
+    OperationOutcome,
     StepOperationOrigin,
     SyscallRequest,
     SyscallResult,
@@ -32,7 +34,11 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.mcp_oauth import McpOAuthAuthorizationRequired
 from perdura.abi.plugin.mcp_tool_row import McpToolRow
-from perdura.abi.plugin.runtime_settings import MCPSettingsView
+from perdura.abi.plugin.runtime_settings import (
+    MCPSettingsView,
+    ToolRuntimeConfigServicePort,
+)
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.opening_bound_mcp import BoundMcpHandle, FailedMcpServer
 from perdura.kernel.execution.runtime_context import StepRuntimeWorkItemBinding
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
@@ -99,7 +105,7 @@ def _failure(server_name: str, error: Exception) -> FailedMcpServer:
     )
 
 
-def _eager_public_name(server_name: str) -> str:
+def mcp_public_name(server_name: str) -> str:
     """Derive a valid, collision-resistant namespace variable name.
 
     ContextCreateSpec.mcp_servers names are operator-configured strings, not
@@ -252,7 +258,7 @@ async def _activate_one_server(
             f"{type(tools).__name__}, expected list; server={server_name!r}"
         )
     return StepRuntimeWorkItemBinding(
-        public_name=_eager_public_name(server_name),
+        public_name=mcp_public_name(server_name),
         handle_type=_MCP_HANDLE_TYPE,
         data={
             "server_name": server_name,
@@ -260,6 +266,62 @@ async def _activate_one_server(
             "mcp_tools": tools,
         },
     )
+
+
+def mcp_servers_connected_ahead(
+    runtime_config: ToolRuntimeConfigServicePort,
+) -> dict[str, str]:
+    """The configured MCP servers a Context's first code connects, by Handle name."""
+
+    settings = MCPSettingsView.model_validate(
+        runtime_config.read_plugin_config_payload(_TOOL_MCP_PLUGIN)
+    )
+    if not settings.mcp_eager_activation:
+        return {}
+    return {mcp_public_name(server.name): server.name for server in settings.servers}
+
+
+def mcp_connected_ahead_lines(
+    state: ContextState, servers: dict[str, str]
+) -> tuple[str, ...]:
+    """Each pre-connected Handle, its server and how its connection went.
+
+    The first ``mcp.connect`` code made for a server is the one its first
+    CodeRun made before its code ran.
+    """
+
+    lines: list[str] = []
+    for public_name, server in servers.items():
+        first = min(
+            (
+                operation
+                for operation in state.operations.operations
+                if isinstance(operation.origin, CodeRunOperationOrigin)
+                and operation.request.name == "mcp.connect"
+                and isinstance(arguments := operation.request.arguments, dict)
+                and arguments.get("connect_id") == server
+            ),
+            key=lambda operation: operation.requested_at,
+            default=None,
+        )
+        if first is None:
+            status = "connects when this Agent's code first runs"
+        elif first.outcome is None:
+            status = "connecting"
+        elif first.outcome is OperationOutcome.SUCCEEDED:
+            status = "connected"
+        else:
+            cause = (
+                first.error.agent_sentence
+                if first.error is not None
+                else first.outcome.value
+            )
+            status = (
+                f"did not connect: {cause} "
+                f"`{public_name} = await mcp.connect({server!r})` tries again"
+            )
+        lines.append(f"{public_name}: MCP server {server!r}, {status}")
+    return tuple(lines)
 
 
 def _tool_row(tool: object, server_name: str) -> McpToolRow:
@@ -307,4 +369,7 @@ __all__ = [
     "EagerMcpKernelPort",
     "activate_eager_mcp_servers",
     "bound_mcp_handles",
+    "mcp_connected_ahead_lines",
+    "mcp_public_name",
+    "mcp_servers_connected_ahead",
 ]

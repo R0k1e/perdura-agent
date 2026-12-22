@@ -55,6 +55,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_step_admission import StepAdmissionReplanRequired
+from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_store_root,
@@ -364,6 +365,10 @@ class ExecuteCodeRun(Protocol):
 
     async def is_current(self, state: ContextState) -> bool:
         """Whether a process started now would have the same Tools and time zone."""
+        ...
+
+    async def close_sessions(self) -> None:
+        """Close every shell, browser and MCP session the Context's code opened."""
         ...
 
 
@@ -1862,11 +1867,15 @@ class ContextRunLoop:
         await self._code_work.release_context(self.context_id)
         try:
             state = await self._contexts.current(self.context_id)
+            context_open = state.record.lifecycle is ContextLifecycle.OPEN
             for operation in state.current_operations.operations:
                 if (
                     isinstance(operation, NativeOperationRecord)
                     and isinstance(operation.origin, CodeRunOperationOrigin)
                     and operation.host_handle_source_operation_id is not None
+                    # A setup outlives this Host while its Context stays open;
+                    # the next start of the Context ends it.
+                    and not (context_open and is_code_setup_call(operation))
                 ):
                     decision = self._operation_recovery(
                         operation, occurred_at=self._clock()
@@ -2094,7 +2103,8 @@ class ContextRunLoop:
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
         changes or a CodeRun leaves it unusable, and is reclaimed after it has
-        run nothing for the configured idle period. Code never waits for code of
+        run nothing for the configured idle period, and the sessions its code
+        opened close with it then. Code never waits for code of
         a request with other flags. Beside narrower code it runs under the
         narrower flags. Beside wider code the Host and the process's file
         functions hold it to its own, while the process's OS sandbox stays the
@@ -2155,6 +2165,8 @@ class ContextRunLoop:
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
+                                    if idle.cancelled_caught:
+                                        await execute.close_sessions()
                                     await residency.aclose()
                                     execute = None
                                 continue

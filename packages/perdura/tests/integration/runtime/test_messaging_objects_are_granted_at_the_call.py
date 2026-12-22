@@ -9,10 +9,13 @@ server accepted.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -21,6 +24,10 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
     execute_python_turn,
     scripted_inference,
 )
@@ -46,6 +53,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
@@ -87,6 +95,47 @@ async def refused(action):
         return failure.error.details["requirements"]
     raise AssertionError("A revoked object reached its transport")
 """
+
+
+class _MailInference(QueuedInferenceServer):
+    """Run one prescribed program for each explicit operator request."""
+
+    def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
+        selected = super()._answer_outside_the_script(request)
+        return selected if selected is not None else "Waiting for another request."
+
+
+@asynccontextmanager
+async def _mail_script(
+    root: Path, monkeypatch: pytest.MonkeyPatch, turns: Mapping[str, ScriptedTurn]
+):
+    if not native_execution():
+        async with scripted_inference(root, monkeypatch, tuple(turns.values())):
+            yield
+        return
+    with _MailInference(()) as inference:
+        for marker, turn in turns.items():
+            inference.answer_when(marker, turn)
+        await configure_local_provider(root, inference.port, monkeypatch)
+        yield
+
+
+def _count_code(state: ContextState) -> int:
+    return len(state.code_runs.settled) if native_execution() else len(state.steps)
+
+
+def _code_finished(state: ContextState, after: int) -> bool:
+    if native_execution():
+        return (
+            _count_code(state) > after
+            and not state.code_runs.pending
+            and not state.code_runs.running
+        )
+    return (
+        bool(state.runs)
+        and _count_code(state) > after
+        and state.runs[-1].phase in SETTLED_RUN_PHASES
+    )
 
 
 def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
@@ -158,17 +207,19 @@ async def _asked(
 async def _parked(
     host: LaneHost, owner: str, cards: int, what: str, *, after: ContextState | None
 ) -> ContextState:
-    floor = len(after.steps) if after is not None else 0
+    floor = _count_code(after) if after is not None else 0
     state = await _until(
         host,
         owner,
-        lambda state: bool(state.runs)
-        and len(_cards(state)) == cards
-        and len(state.steps) > floor
-        and state.runs[-1].phase in SETTLED_RUN_PHASES,
+        lambda state: len(_cards(state)) == cards and _code_finished(state, floor),
         what,
     )
-    assert state.runs[-1].phase is RunPhase.WAITING, describe_context_progress(state)
+    if native_execution():
+        assert state.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+    else:
+        assert state.runs[-1].phase is RunPhase.WAITING, describe_context_progress(
+            state
+        )
     return state
 
 
@@ -229,7 +280,7 @@ async def _continue(host: LaneHost, owner: str, key: str) -> None:
     sent = await host.sdk.channels.send_message(
         SdkContextId(owner),
         ChannelId(str(operator_channel_id(ContextId(owner)))),
-        MessageRequest(message="Continue."),
+        MessageRequest(message=key if native_execution() else "Continue."),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(sent, Success), sent
@@ -305,19 +356,35 @@ def _send(subject: str) -> str:
     reason="The fixed Agent uses real mail and Work Handles without launching commands.",
 )
 def _once_script():
-    return (
-        execute_python_turn(
-            "Connect the mailbox after its card.",
-            _START + 'connecting = comms.email.connect("vendor")\n' + _PARK,
-        ),
-        execute_python_turn(
-            "Send after the recipient card.",
-            "account = await connecting\n" + _send("First") + _PARK,
-        ),
-        execute_python_turn("Send again in the same goal.", _send("Second") + _PARK),
-        execute_python_turn("Send under a revised goal.", _send("Revised") + _PARK),
-        execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),
+    start = (
+        _START.replace("me.mailbox[0][0]", "me.context")
+        if native_execution()
+        else _START
     )
+    park = "" if native_execution() else _PARK
+    connect = 'connecting = comms.email.connect("vendor")\n'
+    if native_execution():
+        connect += "account = await connecting\n"
+    return {
+        "object-kickoff": execute_python_turn(
+            "Connect the mailbox after its card.",
+            start + connect + park,
+        ),
+        "object-first-send": execute_python_turn(
+            "Send after the recipient card.",
+            "account = await connecting\n" + _send("First") + park,
+        ),
+        "object-second-send": execute_python_turn(
+            "Send again in the same goal.", _send("Second") + park
+        ),
+        "object-revised-send": execute_python_turn(
+            "Send under a revised goal.", _send("Revised") + park
+        ),
+        "object-finish": execute_python_turn(
+            "Finish.",
+            "await ledger.cancel()" + ("" if native_execution() else "\nreturn"),
+        ),
+    }
 
 
 async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_lasts(
@@ -327,9 +394,7 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        async with scripted_inference(
-            tmp_path / "instance", monkeypatch, _once_script()
-        ):
+        async with _mail_script(tmp_path / "instance", monkeypatch, _once_script()):
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Keep the mailbox.", tmp_path / "materials"
@@ -408,17 +473,26 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
     LaunchEffect.DATA_ONLY,
     reason="The fixed Agent uses real mail and Work Handles without launching commands.",
 )
-def _revocation_script(attempts: str):
-    return (
-        execute_python_turn(
-            "Connect and send once.",
-            _START + 'connecting = comms.email.connect("vendor")\n'
-            "account = await connecting\n"
-            "original = await account.open('INBOX', '7')\n" + _send("Granted") + _PARK,
-        ),
-        execute_python_turn("Use the revoked object.", _REFUSED + attempts + _PARK),
-        execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),
+def _revocation_script(attempts: str, key: str):
+    start = (
+        _START.replace("me.mailbox[0][0]", "me.context")
+        if native_execution()
+        else _START
     )
+    park = "" if native_execution() else _PARK
+    return {
+        "revoke-kickoff": execute_python_turn(
+            "Connect and send once.",
+            start + 'connecting = comms.email.connect("vendor")\n'
+            "account = await connecting\n"
+            "original = await account.open('INBOX', '7')\n" + _send("Granted") + park,
+        ),
+        key: execute_python_turn("Use the revoked object.", _REFUSED + attempts + park),
+        "object-finish": execute_python_turn(
+            "Finish.",
+            "await ledger.cancel()" + ("" if native_execution() else "\nreturn"),
+        ),
+    }
 
 
 _ACCOUNT_ATTEMPTS = (
@@ -448,8 +522,7 @@ async def _deny_every_card(
             )
             or (
                 len(_cards(state)) == seen
-                and len(state.steps) > len(floor.steps)
-                and state.runs[-1].phase in SETTLED_RUN_PHASES
+                and _code_finished(state, _count_code(floor))
                 and not any(
                     operation.authorization is not None
                     and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -469,6 +542,14 @@ async def _deny_every_card(
 
 
 def _refusals(state: ContextState, since: int) -> list[str]:
+    if native_execution():
+        return [
+            str(operation.error.code)
+            for settled in state.code_runs.settled[since:]
+            for operation in state.operations.of_code_run(settled.claim.claim_id)
+            if operation.error is not None
+            and str(operation.request.name).startswith("email.")
+        ]
     return [
         str(operation.error.code)
         for operation in state.operations.operations
@@ -504,8 +585,8 @@ async def test_a_revoked_account_refuses_connect_send_and_reply_with_its_reason(
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        script = _revocation_script(_ACCOUNT_ATTEMPTS)
-        async with scripted_inference(tmp_path / "instance", monkeypatch, script):
+        script = _revocation_script(_ACCOUNT_ATTEMPTS, "revoke-account-turn")
+        async with _mail_script(tmp_path / "instance", monkeypatch, script):
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Use the mailbox.", tmp_path / "materials"
@@ -522,7 +603,7 @@ async def test_a_revoked_account_refuses_connect_send_and_reply_with_its_reason(
                     host, owner, len(_cards(granted)), granted
                 )
                 assert blocked == {account}
-                assert set(_refusals(state, len(granted.steps))) == {
+                assert set(_refusals(state, _count_code(granted))) == {
                     "object_permission_denied"
                 }
                 assert len(smtp.accepted_messages) == 1
@@ -535,8 +616,8 @@ async def test_a_revoked_counterpart_refuses_send_and_reply_with_its_reason(
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        script = _revocation_script(_COUNTERPART_ATTEMPTS)
-        async with scripted_inference(tmp_path / "instance", monkeypatch, script):
+        script = _revocation_script(_COUNTERPART_ATTEMPTS, "revoke-counterpart-turn")
+        async with _mail_script(tmp_path / "instance", monkeypatch, script):
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Use the mailbox.", tmp_path / "materials"
@@ -553,7 +634,7 @@ async def test_a_revoked_counterpart_refuses_send_and_reply_with_its_reason(
                     host, owner, len(_cards(granted)), granted
                 )
                 assert blocked == {recipient}
-                assert set(_refusals(state, len(granted.steps))) == {
+                assert set(_refusals(state, _count_code(granted))) == {
                     "object_permission_denied"
                 }
                 assert len(smtp.accepted_messages) == 1
