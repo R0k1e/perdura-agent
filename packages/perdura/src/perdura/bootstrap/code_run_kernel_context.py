@@ -24,11 +24,8 @@ from perdura.infra.persistence.context.layout import (
     context_media_inputs_root,
     context_runtime_root,
 )
-from perdura.infra.runtime.execution.live_step_context import (
-    FilesystemViewLookup,
-    LiveStepKernelContext,
-    MemoryRuntimeResolver,
-)
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
 )
@@ -38,6 +35,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
+from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )

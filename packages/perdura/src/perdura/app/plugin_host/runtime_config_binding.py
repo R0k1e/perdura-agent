@@ -782,6 +782,7 @@ __all__ = [
     "ProjectedRuntimeConfigService",
     "RunRuntimeConfigResolverFactory",
     "RuntimeConfigPayloadSource",
+    "RuntimeConfigResolver",
     "build_instance_runtime_config",
     "disclose_config_value",
     "effective_context_plugin_configuration",
