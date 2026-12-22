@@ -14,7 +14,11 @@ import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context, run_steps
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
@@ -34,7 +38,7 @@ blocks = await handle
 """,
 )
 
-_FINISH = execute_python_turn("Finish.", "return")
+_FINISH = execute_python_turn("Finish.", return_expression())
 
 
 def _server(received: list[str]) -> FastMCP:

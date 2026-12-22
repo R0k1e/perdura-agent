@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-file-events"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement native file Event test coverage under the approved v7 Runtime plan."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized implementing the v7 native Runtime refactor and delivering the temporary branch."
+
+[change.contract]
+version = 1
+approved_base = "982ac38212f73b78aaa8c74e0aefc47ab813ae80" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native file Events wake their Agent and release real watcher resources on workspace archive."
+acceptance = ["Actual file creation and modification fire the matching subscription and wake a native execution with the recorded Event identity.", "The watcher is armed before archive and released when the operator archives the workspace.", "Existing legacy mailbox and Step lifecycle evidence remains intact."]
+
+[change.contract.autonomy]
+allowed = ["Add native event coverage to the two assigned file-watch integration tests."]
+requires_confirmation = ["Change product behavior or decisions in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Exercise native file Event wake and watcher cleanup through real Host boundaries."

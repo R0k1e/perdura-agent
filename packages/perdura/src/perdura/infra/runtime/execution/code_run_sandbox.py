@@ -23,6 +23,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     CodeRuntimePreparation,
@@ -118,6 +119,11 @@ class ResidentCodeRunExecutor:
             on_namespace_reads(result.namespace_reads)
         edit: ContextEdit | None = None
         notes: tuple[str, ...] = ()
+        captured_files = (
+            CapturedFileOperations(writes=(), reads=result.file_reads)
+            if result.file_reads
+            else None
+        )
         if result.context_edit is not None:
             try:
                 edit = ContextEdit.model_validate(result.context_edit)
@@ -135,6 +141,7 @@ class ResidentCodeRunExecutor:
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
                 source_reads=result.source_reads,
+                captured_files=captured_files,
                 context_notes=notes,
             )
         if result.exit is CodeRunExit.CANCELLED:
@@ -146,6 +153,7 @@ class ResidentCodeRunExecutor:
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
                 source_reads=result.source_reads,
+                captured_files=captured_files,
                 context_notes=notes,
             )
         if result.exit is not CodeRunExit.SUCCEEDED:
@@ -167,6 +175,7 @@ class ResidentCodeRunExecutor:
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
                 source_reads=result.source_reads,
+                captured_files=captured_files,
                 context_notes=notes,
             )
         value = result.value
@@ -192,6 +201,7 @@ class ResidentCodeRunExecutor:
             stderr_tail=result.stderr_tail,
             context_edit=edit,
             source_reads=result.source_reads,
+            captured_files=captured_files,
             context_notes=notes,
         )
 

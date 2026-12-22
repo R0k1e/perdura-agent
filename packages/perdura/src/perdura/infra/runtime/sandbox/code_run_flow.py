@@ -52,13 +52,15 @@ from perdura.infra.runtime.sandbox.code_task_scope import (
     TaskOptions,
     bind_submitted_handles,
 )
-from perdura.infra.runtime.sandbox.exec_flow import (
+from perdura.infra.runtime.sandbox.deadline_stop import (
     LineTrackingInjector,
-    ToolMaps,
     make_track_line,
-    sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
+from perdura.infra.runtime.sandbox.function_provenance import (
+    ToolMaps,
+    sync_fn_registrations,
+)
 from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
@@ -133,6 +135,8 @@ class CodeRunTask(ContextHolder):
     submissions: list[SubmittedHandle] = field(default_factory=list)
     # This CodeRun's own copy of me.context, read on first use.
     context: CodeRunContext | None = None
+    # The MCP servers it connects before its code, by the Handle name.
+    connect_mcp: Mapping[str, str] = field(default_factory=dict)
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -341,6 +345,7 @@ def start_code_run(
         raise RuntimeError(f"CodeRun is already running: {token!r}")
     args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
     host.install(ns, loop, context)
+    ctx.extend_grounded_write_grants(context.grounded_write_grants)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(
@@ -348,6 +353,7 @@ def start_code_run(
         filename=filename,
         source_lines=code.splitlines(keepends=True),
         args=args,
+        connect_mcp=context.connect_mcp,
     )
     linecache.cache[filename] = (len(code), None, run.source_lines, filename)
     scope = SubmissionScope()
@@ -502,6 +508,19 @@ async def _run(
     ctx.begin_step_file_ledger()
     try:
         try:
+            # The configured MCP servers connect as calls of this CodeRun. One
+            # that does not is named in the output; the code can try again.
+            for public_name, server in run.connect_mcp.items():
+                if dict.__contains__(ns, public_name):
+                    continue
+                try:
+                    ns[public_name] = await ns["mcp"].connect(server)
+                except Exception as error:
+                    print(
+                        f"The MCP server {server!r} did not connect ahead "
+                        f"({type(error).__name__}: {error}); "
+                        f"`await mcp.connect({server!r})` tries it again."
+                    )
             tree = ast.parse(code, filename=run.filename)
             body, expression = _split_value_expression(tree)
             body = LineTrackingInjector().visit(body)
@@ -568,6 +587,7 @@ async def _run(
         if callable(drain):
             drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
+        report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")

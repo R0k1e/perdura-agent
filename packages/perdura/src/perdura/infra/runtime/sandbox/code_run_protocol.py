@@ -14,7 +14,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from perdura.abi.execution.file_read_capture import CapturedSourceReads
+from perdura.abi.execution.file_read_capture import (
+    CapturedFileRead,
+    CapturedSourceReads,
+)
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.execution.sandbox import SandboxProfile
@@ -75,6 +78,7 @@ class SandboxCodeRunResult:
     stdout_tail: str
     stderr_tail: str
     file_writes: tuple[CapturedFileWrite, ...]
+    file_reads: tuple[CapturedFileRead, ...] = ()
     # The versions of the files this code read and has not reported yet.
     source_reads: CapturedSourceReads | None = None
     # What the code left in me.context against what it read; None when it
@@ -100,6 +104,9 @@ def parse_code_run_result(
         raise ValueError("code_run_result.namespace_reads must be a list of strings")
     if not isinstance(raw_writes, list):
         raise ValueError("code_run_result.file_writes must be a list")
+    raw_reads = msg.get("file_reads") or []
+    if not isinstance(raw_reads, list):
+        raise ValueError("code_run_result.file_reads must be a list")
     failed_line = msg.get("failed_line")
     traceback_text = msg.get("traceback")
     return SandboxCodeRunResult(
@@ -137,6 +144,7 @@ def parse_code_run_result(
         file_writes=tuple(
             CapturedFileWrite.model_validate(item) for item in raw_writes
         ),
+        file_reads=tuple(CapturedFileRead.model_validate(item) for item in raw_reads),
         source_reads=(
             None
             if msg.get("source_reads") is None

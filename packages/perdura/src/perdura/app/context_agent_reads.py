@@ -24,6 +24,7 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     code_run_settlement_command_id,
 )
+from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
@@ -368,7 +369,11 @@ async def context_execution_history(
             code_run_settlement_command_id(claim.claim_id), 0
         )
         settled = await messages.get_message(context_id, terminal_id)
-        if settled is None or settled[2].data != outcome:
+        if (
+            settled is None
+            or not isinstance(terminal := settled[2].data, CodeRunSettlement)
+            or terminal.current_projection() != outcome
+        ):
             raise LookupError("Execution history is missing its exact CodeRun terminal")
         if cutoff is not None and settled[0] >= cutoff:
             continue

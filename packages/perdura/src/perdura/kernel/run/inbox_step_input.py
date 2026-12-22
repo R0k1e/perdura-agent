@@ -11,7 +11,6 @@ from perdura.kernel.execution.step_interruption import (
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxState
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import MessageId
 
 TERMINAL_STEP_MESSAGES = frozenset({STEP_EXIT_RECORDED})
 
@@ -32,20 +31,6 @@ def reserve_step_input(inbox: RunInboxState, started: StepProjection) -> RunInbo
             }
         )
     return inbox.with_deliveries_replaced(replacements)
-
-
-def consume_message_deliveries(
-    inbox: RunInboxState, message_id: MessageId
-) -> RunInboxState:
-    return inbox.with_deliveries_replaced(
-        {
-            position: delivery.model_copy(
-                update={"phase": RunInboxDeliveryPhase.CONSUMED}
-            )
-            for position, delivery in inbox.message_positions(message_id)
-            if delivery.phase is RunInboxDeliveryPhase.PENDING
-        }
-    )
 
 
 def settle_step_input(inbox: RunInboxState, message: Message) -> RunInboxState:

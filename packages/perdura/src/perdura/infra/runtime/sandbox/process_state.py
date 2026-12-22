@@ -567,6 +567,12 @@ class SandboxProcessContext(SandboxSubprocessResources):
     ) -> None:
         """Replace the current Step's pre-write path/content authority."""
         self._grounded_write_grants = {}
+        self.extend_grounded_write_grants(grants)
+
+    def extend_grounded_write_grants(
+        self, grants: tuple[GroundedWriteGrant, ...]
+    ) -> None:
+        """Seed committed byte versions while retaining this process's live ones."""
         for grant in grants:
             self._grounded_write_grants.setdefault(grant.path, set()).add(grant.sha256)
         self._grounded_write_authority_configured = True
