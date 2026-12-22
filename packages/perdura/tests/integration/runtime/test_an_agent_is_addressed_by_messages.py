@@ -917,6 +917,9 @@ checks = await child.delegate('Check shared files', done_when='The shared files 
             ),
         )
         inference.enqueue_for(workspace_route, "The worker has its check.")
+        # The Workspace idles while its worker checks, still owning the
+        # coordination WorkItem; it answers the one reminder by waiting on.
+        inference.answer_when("work.idle_reminded", "Waiting for the worker's check.")
         inference.enqueue_for(
             workspace_route,
             code_tool_turn(

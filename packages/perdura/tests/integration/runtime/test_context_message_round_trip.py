@@ -84,6 +84,7 @@ Path("question.txt").write_text("request bytes")
 waiting = await work.create(goal="Read the child reply", refs=[{opening_id!r}], done_when=["pong received"])
 await waiting.start()
 sent = await child.send(text="ping", files=["question.txt"])
+await waiting.update(waiting_for=sent)
 sent_id = sent.message_id""",
     )
 

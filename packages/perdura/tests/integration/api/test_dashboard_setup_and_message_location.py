@@ -63,7 +63,7 @@ _EXPECTED_WORK_REF_COUNT = 2
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Insert the prior show operation's committed Message id into the fixed Work citation program.",
+    reason="Insert the Context's opening Message id into the fixed Work citation program.",
 )
 def _create_referenced_work(observed_message_id: str) -> ExecutePythonTurn:
     return code_tool_turn(
@@ -189,8 +189,10 @@ async def _wait_for_referenced_work(
             for item in snapshot.work.items
             if item.goal == _WORK_ITEM_GOAL
             and item.phase is WorkPhase.COMPLETED
-            and item.created_by_run_id is not None
-            and snapshot.run(item.created_by_run_id).phase is RunPhase.SUCCEEDED
+            # A CodeRun records no creating Step; the Run that read the
+            # Message has ended.
+            and bool(snapshot.runs)
+            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
             # Stated relative to the grounding observation the create now also
             # cites, rather than as a looser membership test: the sent Message
             # is still exactly the first ref, and the ref list is still exactly
@@ -492,12 +494,15 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                         and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
                         what="the CodeRun that showed the file and its inference to settle",
                     )
-                    (prelude,) = before_message.code_runs.records
-                    (shown,) = prelude.shown
-                    operation = before_message.operations.get(shown.operation_id)
-                    assert operation is not None and operation.result is not None
-                    (shown_message_id,) = operation.result.committed_message_ids
-                    observed_message_id = str(shown_message_id)
+                    # A shown file commits no Message the Agent can name; the
+                    # Context's opening Message is what the WorkItem cites
+                    # beside the operator Message.
+                    (prelude,) = before_message.code_runs.settled
+                    assert prelude.outcome is CodeRunOutcome.SUCCEEDED, (
+                        prelude.traceback
+                    )
+                    assert before_message.record.opened_message_id is not None
+                    observed_message_id = str(before_message.record.opened_message_id)
                     inference.enqueue_response(
                         _create_referenced_work(observed_message_id)
                     )
@@ -582,9 +587,6 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                         f"/ui-api/v1/contexts/{started.context_id}/work-items/{work_item_id}"
                     )
                     work_detail.raise_for_status()
-                    assert (
-                        work_detail.json()["created_by_run_id"] == receiving["run_id"]
-                    )
                     assert (
                         work_detail.json()["created_from"]["run_id"]
                         == receiving["run_id"]

@@ -1341,9 +1341,14 @@ class QueuedInferenceServer:
         """
         if _answers_a_report_return(request.payload):
             return NATIVE_REPORT_RETURN_REPLY
+        return self._marked_answer(request.payload)
+
+    def _marked_answer(self, payload: object) -> ScriptedTurn | None:
+        """Spend the first `answer_when` turn whose marker this payload shows."""
+
         if not self._marked_answers:
             return None
-        text = json.dumps(request.payload)
+        text = json.dumps(payload)
         with self._marked_answers_lock:
             for index, (marker, turn) in enumerate(self._marked_answers):
                 if marker in text:

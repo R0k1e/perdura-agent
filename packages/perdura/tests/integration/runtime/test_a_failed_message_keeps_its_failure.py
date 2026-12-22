@@ -139,12 +139,13 @@ async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
                         await anyio.to_thread.run_sync(
                             inference.refusal_requested.wait, abandon_on_cancel=True
                         )
-                        # The CodeRun that took the message in has settled and
-                        # its Run still works: the stream says it has not failed.
+                        # The Inference that answers the message still works: the
+                        # stream names its Run, not failed. The input is consumed
+                        # only when that Inference ends.
                         working = await streamed_until(
                             lambda item: item["message_id"] == message_id
                             and any(
-                                row["phase"] == "consumed" and not row["run_failed"]
+                                not row["run_failed"]
                                 for row in item["run_inbox_deliveries"]
                             )
                         )
