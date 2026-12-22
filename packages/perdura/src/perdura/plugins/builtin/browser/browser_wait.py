@@ -50,9 +50,10 @@ class BrowserWaitHandle(AsyncResultMixin, BaseHandle):
         description=(
             "A durable Playwright Page event, Locator DOM-state, or JavaScript "
             "condition wait, returned at once while the wait runs on the Host. "
-            "It runs until its condition holds, its timeout passes (Playwright's "
-            "30000 ms unless you named one in milliseconds; timeout=0 for no "
-            "limit), or its page closes. Its outcome arrives in the Mailbox as "
+            "It runs until its condition holds, its timeout passes (the one you "
+            "named in milliseconds, else the Context's operation_timeout, else "
+            "5000 ms; under 1000 ms, 0 included, is raised to 1000 ms), or its "
+            "page closes. Its outcome arrives in the Mailbox as "
             "this Handle's result whether or not you kept the Handle: the "
             "result, with a large value as its size and shape, or the failure. "
             "the get method returns the result; a page condition wait's carries value, "

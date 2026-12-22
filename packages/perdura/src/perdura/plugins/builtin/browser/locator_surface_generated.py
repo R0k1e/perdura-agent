@@ -75,7 +75,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Reads the element's subtree as its accessibility tree. In mode='ai', the default here, every node carries a [ref=...] that is a locator, page.locator('aria-ref=' + ref); Playwright's own format is mode='default'. On a large subtree pass depth= first.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Reads the element's subtree as its accessibility tree. In mode='ai', the default here, every node carries a [ref=...] that is a locator, page.locator('aria-ref=' + ref); Playwright's own format is mode='default'. On a large subtree pass depth= first.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="depth",
@@ -106,7 +106,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Calls blur on the element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Calls blur on the element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="None",
         playwright_timeout=True,
     ),
@@ -115,7 +115,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="This method returns the bounding box of the element matching the locator, or `null` if the element is not visible. The bounding box is calculated relative to the main frame viewport - which is usually the same as the browser window.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="This method returns the bounding box of the element matching the locator, or `null` if the element is not visible. The bounding box is calculated relative to the main frame viewport - which is usually the same as the browser window.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="dict[str, float] | None",
         playwright_timeout=True,
     ),
@@ -124,7 +124,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Ensure that checkbox or radio element is checked.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Ensure that checkbox or radio element is checked.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="position",
@@ -165,7 +165,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Clear the input field.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Clear the input field.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="no_wait_after",
@@ -188,7 +188,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Click an element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Click an element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="modifiers",
@@ -278,7 +278,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Double-click an element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Double-click an element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="modifiers",
@@ -368,7 +368,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Programmatically dispatch an event on the matching element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Programmatically dispatch an event on the matching element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="type",
@@ -391,7 +391,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Drag the source element towards the target element and drop it.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Drag the source element towards the target element and drop it.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="target",
@@ -477,7 +477,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.SCRIPT,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Execute JavaScript code in the page, taking the matching element as an argument.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Execute JavaScript code in the page, taking the matching element as an argument.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="expression",
@@ -533,7 +533,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Set a value to the input field.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Set a value to the input field.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="value",
@@ -614,7 +614,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Calls focus on the matching element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Calls focus on the matching element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="None",
         playwright_timeout=True,
     ),
@@ -640,7 +640,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns the matching element's attribute value.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns the matching element's attribute value.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="name",
@@ -878,7 +878,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Hover over the matching element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Hover over the matching element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="modifiers",
@@ -925,7 +925,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns the `element.innerHTML`.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns the `element.innerHTML`.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="str",
         playwright_timeout=True,
     ),
@@ -934,7 +934,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns the `element.innerText`.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns the `element.innerText`.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="str",
         info_entry=True,
         playwright_timeout=True,
@@ -944,7 +944,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns the value for the matching `<input>` or `<textarea>` or `<select>` element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns the value for the matching `<input>` or `<textarea>` or `<select>` element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="str",
         playwright_timeout=True,
     ),
@@ -953,7 +953,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns whether the element is checked. Throws if the element is not a checkbox or radio input.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns whether the element is checked. Throws if the element is not a checkbox or radio input.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="bool",
         playwright_timeout=True,
     ),
@@ -962,7 +962,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns whether the element is disabled, the opposite of enabled.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns whether the element is disabled, the opposite of enabled.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="bool",
         playwright_timeout=True,
     ),
@@ -971,7 +971,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns whether the element is editable. If the target element is not an `<input>`, `<textarea>`, `<select>`, `[contenteditable]` and does not have a role allowing `[aria-readonly]`, this method throws an error.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns whether the element is editable. If the target element is not an `<input>`, `<textarea>`, `<select>`, `[contenteditable]` and does not have a role allowing `[aria-readonly]`, this method throws an error.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="bool",
         playwright_timeout=True,
     ),
@@ -980,7 +980,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns whether the element is enabled.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns whether the element is enabled.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="bool",
         playwright_timeout=True,
     ),
@@ -989,7 +989,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns whether the element is hidden, the opposite of visible.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns whether the element is hidden, the opposite of visible.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="bool",
         playwright_timeout=True,
     ),
@@ -998,7 +998,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns whether the element is visible.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns whether the element is visible.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="bool",
         playwright_timeout=True,
     ),
@@ -1127,7 +1127,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Focuses the matching element and presses a combination of the keys.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Focuses the matching element and presses a combination of the keys.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="key",
@@ -1157,7 +1157,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="**NOTE** In most cases, you should use `locator.fill()` instead. You only need to press keys one by one if there is special keyboard handling on the page.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="**NOTE** In most cases, you should use `locator.fill()` instead. You only need to press keys one by one if there is special keyboard handling on the page.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="text",
@@ -1195,7 +1195,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.SCREENSHOT,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Takes a screenshot of the element, saves the PNG, JPEG or WebP at path, or below me.agentdir/screenshots/ when no path is given, and returns the absolute path it saved, not bytes. A relative path is under me.workspace. Your code writes the file, so a path it could not write with open(path, 'wb') is refused.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Takes a screenshot of the element, saves the PNG, JPEG or WebP at path, or below me.agentdir/screenshots/ when no path is given, and returns the absolute path it saved, not bytes. A relative path is under me.workspace. Your code writes the file, so a path it could not write with open(path, 'wb') is refused.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="type",
@@ -1268,7 +1268,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="This method waits for actionability checks, then tries to scroll element into view, unless it is completely visible as defined by IntersectionObserver's `ratio`.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="This method waits for actionability checks, then tries to scroll element into view, unless it is completely visible as defined by IntersectionObserver's `ratio`.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="None",
         playwright_timeout=True,
     ),
@@ -1277,7 +1277,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Selects option or options in `<select>`.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Selects option or options in `<select>`.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="value",
@@ -1318,7 +1318,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="This method waits for actionability checks, then focuses the element and selects all its text content.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="This method waits for actionability checks, then focuses the element and selects all its text content.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="force",
@@ -1335,7 +1335,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Set the state of a checkbox or a radio element.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Set the state of a checkbox or a radio element.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="checked",
@@ -1391,7 +1391,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Perform a tap gesture on the element matching the locator. For examples of emulating other gestures by manually dispatching touch events, see the emulating legacy touch events page.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Perform a tap gesture on the element matching the locator. For examples of emulating other gestures by manually dispatching touch events, see the emulating legacy touch events page.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="modifiers",
@@ -1438,7 +1438,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns the `node.textContent`.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns the `node.textContent`.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         returns="str | None",
         info_entry=True,
         playwright_timeout=True,
@@ -1448,7 +1448,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Focuses the element, and then sends a `keydown`, `keypress`/`input`, and `keyup` event for each character in the text.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Focuses the element, and then sends a `keydown`, `keypress`/`input`, and `keyup` event for each character in the text.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="text",
@@ -1477,7 +1477,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.ACTION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Ensure that checkbox or radio element is unchecked.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Ensure that checkbox or radio element is unchecked.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="position",
@@ -1528,7 +1528,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait for the element to reach `state` and returns at once. The get method returns a bounded wait summary.\n\nFor a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it is met or 30000 ms pass, and timeout=0 has no limit. Whether or not the returned Handle is kept, the wait's outcome -- its result, or its timeout failure -- arrives in the Mailbox as that Handle's result. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Starts a durable wait for the element to reach `state` and returns at once. The get method returns a bounded wait summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="timeout",
@@ -1553,7 +1553,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until expression, called with this locator's element and arg, returns a truthy value, and returns a BrowserWaitHandle immediately. The element is located again on every check, so a re-render does not end the wait. The get method returns the wait summary without a value; read the element after the wake. A throwing expression fails the wait.\n\nFor a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it is met or 30000 ms pass, and timeout=0 has no limit. Whether or not the returned Handle is kept, the wait's outcome -- its result, or its timeout failure -- arrives in the Mailbox as that Handle's result. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Starts a durable wait until expression, called with this locator's element and arg, returns a truthy value, and returns a BrowserWaitHandle immediately. The element is located again on every check, so a re-render does not end the wait. The get method returns the wait summary without a value; read the element after the wake. A throwing expression fails the wait.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="expression",
@@ -1892,7 +1892,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Reads the page as its accessibility tree: the first read of a page. In mode='ai', the default here, every node carries a [ref=...] that is a locator, page.locator('aria-ref=' + ref), reading eN or fNeM, and a ref is reissued when its element changes; Playwright's own format is mode='default'. On a large page pass depth= first to see its skeleton.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Reads the page as its accessibility tree: the first read of a page. In mode='ai', the default here, every node carries a [ref=...] that is a locator, page.locator('aria-ref=' + ref), reading eN or fNeM, and a ref is reissued when its element changes; Playwright's own format is mode='default'. On a large page pass depth= first to see its skeleton.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="depth",
@@ -2587,7 +2587,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.NAVIGATION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Goes back in the page's history. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Goes back in the page's history. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="wait_until",
@@ -2607,7 +2607,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.NAVIGATION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Goes forward in the page's history. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Goes forward in the page's history. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="wait_until",
@@ -2627,7 +2627,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.NAVIGATION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Navigates the page to url and waits until wait_until. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Navigates the page to url and waits until wait_until. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="url",
@@ -2689,7 +2689,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Returns `element.innerText`.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Returns `element.innerText`.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="selector",
@@ -2983,7 +2983,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.NAVIGATION,
         effect=ToolEffect.MUTATE,
         permission=PermissionClass.GATED,
-        description="Reloads the page and waits until wait_until. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Reloads the page and waits until wait_until. It returns None when Playwright does, and otherwise a plain dict of the response's url, status, status_text and ok, not Playwright's live Response object.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="wait_until",
@@ -3094,7 +3094,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.SCREENSHOT,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.OWN_RESOURCE,
-        description="Takes a screenshot of the page, saves the PNG, JPEG or WebP at path, or below me.agentdir/screenshots/ when no path is given, and returns the absolute path it saved, not bytes. A relative path is under me.workspace. Your code writes the file, so a path it could not write with open(path, 'wb') is refused.\n\nIn a Step, this call waits at most 5000 milliseconds. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Takes a screenshot of the page, saves the PNG, JPEG or WebP at path, or below me.agentdir/screenshots/ when no path is given, and returns the absolute path it saved, not bytes. A relative path is under me.workspace. Your code writes the file, so a path it could not write with open(path, 'wb') is refused.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout.",
         parameters=(
             MemberParameter(
                 name="type",
@@ -3387,7 +3387,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait for one supported Page lifecycle event and returns a BrowserWaitHandle immediately. The predicate callback is not exposed. Returns at once. The get method returns a bounded summary.\n\nFor a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it is met or 30000 ms pass, and timeout=0 has no limit. Whether or not the returned Handle is kept, the wait's outcome -- its result, or its timeout failure -- arrives in the Mailbox as that Handle's result. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Starts a durable wait for one supported Page lifecycle event and returns a BrowserWaitHandle immediately. The predicate callback is not exposed. Returns at once. The get method returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="event",
@@ -3413,7 +3413,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until expression, run in the page, returns a truthy value, and returns a BrowserWaitHandle immediately. expression is JavaScript source; a function receives arg. The get method returns the value as JSON, so return plain data, not a DOM node.\n\npolling is milliseconds (default 1000, at least 100) or 'raf'. The wait re-runs after the page navigates, and a throwing expression fails it.\n\nFor a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it is met or 30000 ms pass, and timeout=0 has no limit. Whether or not the returned Handle is kept, the wait's outcome -- its result, or its timeout failure -- arrives in the Mailbox as that Handle's result. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Starts a durable wait until expression, run in the page, returns a truthy value, and returns a BrowserWaitHandle immediately. expression is JavaScript source; a function receives arg. The get method returns the value as JSON, so return plain data, not a DOM node.\n\npolling is milliseconds (default 1000, at least 100) or 'raf'. The wait re-runs after the page navigates, and a throwing expression fails it.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="expression",
@@ -3452,7 +3452,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until the page reaches the load state. Returns at once. The get method returns a bounded summary.\n\nFor a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it is met or 30000 ms pass, and timeout=0 has no limit. Whether or not the returned Handle is kept, the wait's outcome -- its result, or its timeout failure -- arrives in the Mailbox as that Handle's result. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Starts a durable wait until the page reaches the load state. Returns at once. The get method returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="state",
@@ -3499,7 +3499,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until the page URL matches url, a string or a re.Pattern; a function is not accepted. Returns at once. The get method returns a bounded summary.\n\nFor a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it is met or 30000 ms pass, and timeout=0 has no limit. Whether or not the returned Handle is kept, the wait's outcome -- its result, or its timeout failure -- arrives in the Mailbox as that Handle's result. In native CodeRun execution, pass timeout= in Playwright milliseconds to override the Context's operation_timeout (seconds). The default without either is 5000 ms.",
+        description="Starts a durable wait until the page URL matches url, a string or a re.Pattern; a function is not accepted. Returns at once. The get method returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="url",

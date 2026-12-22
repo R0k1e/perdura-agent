@@ -53,8 +53,8 @@ from perdura.infra.resource.dashboard_assets import (
     dashboard_bundle_issue,
 )
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.host_restart import HostRestart, record_host_restart
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
@@ -104,8 +104,8 @@ async def open_host_server_state(
     plugin_package_roots: PluginPackageRootStore | None = None,
     shutdown_clock: ShutdownClock | None = None,
     app_shell_invocation: RunAppShellInvocation | None = None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    task_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     ),
 ) -> AsyncGenerator[HostServerState]:
     """Acquire the resident services and remote-access resources atomically."""

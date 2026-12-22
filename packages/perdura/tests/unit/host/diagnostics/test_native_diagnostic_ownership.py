@@ -8,6 +8,7 @@ from diagnostic_bundle_fixtures import seed_message_log
 from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.infra.diagnostics.bundle import build_diagnostic_bundle
 from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
+    collect_context_core_dumps,
     collect_diagnostic_bundle_sandbox,
 )
 from perdura.infra.persistence.context.layout import (
@@ -16,7 +17,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
-from perdura.primitive.identities import ContextId, RunId, StepSeq
+from perdura.primitive.identities import ContextId, RunId
 
 
 @pytest.mark.parametrize(
@@ -31,7 +32,6 @@ def test_execution_diagnosis_reads_its_real_context_and_boot(
     root = context_runtime_artifacts_root(tmp_path, context_id)
     boot = sandbox_boot_path(root, identity)
     boot.parent.mkdir(parents=True)
-    core_dump_path(root, identity).parent.mkdir(parents=True)
     boot.write_text(
         json.dumps(
             {
@@ -52,19 +52,6 @@ def test_execution_diagnosis_reads_its_real_context_and_boot(
         ),
         encoding="utf-8",
     )
-    core_dump_path(root, identity).write_text(
-        CoreDump(
-            run_id=run_id,
-            exit_signal=AgentSignal.SIGABRT,
-            step_seq=StepSeq(0),
-            reason="primary-marker",
-            traceback=None,
-            locals_snapshot={},
-            last_syscalls=(),
-            timestamp=0,
-        ).model_dump_json(),
-        encoding="utf-8",
-    )
     other_identity = derive_run_runtime_identity(context_id, run_id, 2)
     other = sandbox_boot_path(root, other_identity)
     other.parent.mkdir(parents=True)
@@ -83,16 +70,6 @@ def test_execution_diagnosis_reads_its_real_context_and_boot(
     )
     assert evidence["contexts"][0]["context_id"] == str(context_id)
     assert evidence["contexts"][0]["runs"][0]["sandbox_boot"]["task_id"] == identity
-
-    dumps = json.loads(
-        next(
-            file.content
-            for file in bundle.files
-            if file.relative_path == "core-dumps.json"
-        )
-    )
-    assert dumps["core_dumps"][0]["context_id"] == str(context_id)
-    assert dumps["core_dumps"][0]["dump"]["reason"] == "primary-marker"
 
 
 def test_global_diagnosis_keeps_same_run_ids_in_distinct_contexts(tmp_path):
@@ -132,40 +109,40 @@ def test_a_never_started_run_does_not_borrow_a_residency(tmp_path):
     }
 
 
-def test_nested_residency_cannot_replace_the_run_core_dump(tmp_path):
-    context_id, run_id = ContextId("owner"), RunId("run")
-    root = context_runtime_artifacts_root(tmp_path, context_id)
-    root.mkdir(parents=True)
-    primary = derive_run_runtime_identity(context_id, run_id, 1)
-    for identity, reason in ((primary, "primary"), ("code-nested", "nested")):
-        core_dump_path(root, identity).parent.mkdir(parents=True)
-        core_dump_path(root, identity).write_text(
-            CoreDump(
-                run_id=run_id,
-                exit_signal=AgentSignal.SIGABRT,
-                step_seq=StepSeq(0),
-                reason=reason,
-                traceback=None,
-                locals_snapshot={},
-                last_syscalls=(),
-                timestamp=0,
-            ).model_dump_json(),
-            encoding="utf-8",
-        )
-    selected = collect_diagnostic_bundle_sandbox(
-        store_root=tmp_path, context_id=str(context_id), run_id=str(run_id), attempt=1
+def _write_dump(root: Path, identity: str, dump: CoreDump) -> None:
+    path = core_dump_path(root, identity)
+    path.parent.mkdir(parents=True)
+    path.write_text(dump.model_dump_json(), encoding="utf-8")
+
+
+def _dump(context_id: str, code_run_id: str, reason: str) -> CoreDump:
+    return CoreDump(
+        context_id=ContextId(context_id),
+        code_run_id=code_run_id,
+        exit_signal=AgentSignal.SIGABRT,
+        reason=reason,
+        traceback=None,
+        locals_snapshot={},
+        last_syscalls=(),
+        timestamp=0,
     )
-    dump = json.loads(
-        next(
-            file.content for file in selected.files if file.relative_path == "core_dump"
-        )
+
+
+def test_a_core_dump_is_selected_by_the_code_run_it_names(tmp_path):
+    root = context_runtime_artifacts_root(tmp_path, ContextId("owner"))
+    _write_dump(root, "code-first", _dump("owner", "r_selected", "selected"))
+    _write_dump(root, "code-second", _dump("owner", "r_other", "other"))
+    _write_dump(root, "code-foreign", _dump("elsewhere", "r_selected", "foreign"))
+
+    dumps, warnings = collect_context_core_dumps(
+        store_root=tmp_path, context_id="owner", code_run_ids={"r_selected"}
     )
-    assert dump["reason"] == "primary"
-    core_dump_path(root, primary).unlink()
-    nested_only = collect_diagnostic_bundle_sandbox(
-        store_root=tmp_path, context_id=str(context_id), run_id=str(run_id), attempt=1
-    )
-    assert {file.relative_path for file in nested_only.files} == {
-        "profile",
-        "boot_state",
-    }
+
+    assert [dump.reason for dump in dumps] == ["selected"]
+    assert [warning.code for warning in warnings] == ["agent_core_dump_invalid"]
+
+
+def test_a_context_whose_code_never_died_has_no_core_dump(tmp_path):
+    assert collect_context_core_dumps(
+        store_root=tmp_path, context_id="owner", code_run_ids={"r_any"}
+    ) == ((), ())
