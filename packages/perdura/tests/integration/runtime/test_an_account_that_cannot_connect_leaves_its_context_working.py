@@ -6,7 +6,11 @@ import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
@@ -51,7 +55,7 @@ async def test_an_account_that_cannot_connect_leaves_its_context_working(
     transport.refusals[ScriptedFeishuTransport.app_id] = PermissionError(
         "the application was revoked"
     )
-    reply = execute_python_turn("Take the message.", "return")
+    reply = execute_python_turn("Take the message.", return_expression())
     async with (
         scripted_inference(tmp_path, monkeypatch, (reply,) * 4),
         open_lane_host(tmp_path) as host,

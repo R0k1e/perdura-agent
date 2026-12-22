@@ -383,7 +383,7 @@ async def test_each_tool_call_of_a_code_run_is_exported_once(
         "tool.result",
         "memory.search_entries",
         "tool.result",
-    ]
+    ], [row["request"] for row in called if _request_name(row) == "file.read"]
     usage = _object(files, "canonical/usage.json")
     # The calls spend no model request; each request is counted once.
     assert usage["request_count"] == received == 2

@@ -612,14 +612,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def pending_signals(self) -> Set[AgentSignal]: ...
 
 
-def originating_run(ctx: StepKernelCtx) -> RunId:
-    """The Run of a call whose provider keeps its work with that Run."""
-
-    if ctx.run_id is None:
-        raise PermissionError("This operation requires an originating Run")
-    return ctx.run_id
-
-
 __all__ = [
     "ExecutionContextSettingsPatch",
     "ExecutionSettingField",
@@ -631,5 +623,4 @@ __all__ = [
     "FilesystemSourcePort",
     "FilesystemTargetPort",
     "StepKernelCtx",
-    "originating_run",
 ]
