@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from perdura.abi.execution.agent_signal import AgentSignal
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest
 from perdura.abi.json import JsonObject
@@ -87,6 +88,7 @@ class _Ctx:
     step_id: StepId = field(default_factory=lambda: StepId("step-1"))
     pending_signals: set[AgentSignal] = field(default_factory=set)
     context_id: ContextId = field(default_factory=lambda: ContextId("context-1"))
+    settings: ExecutionSettings = field(default_factory=ExecutionSettings)
 
     @property
     def context_lineage(self):

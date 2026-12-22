@@ -13,7 +13,10 @@ from perdura.abi.execution.syscall import SyscallRequest
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import ProviderCapability
-from perdura.abi.plugin.runtime_settings import ToolRuntimeConfigServicePort
+from perdura.abi.plugin.runtime_settings import (
+    PackageMcpServer,
+    ToolRuntimeConfigServicePort,
+)
 from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.plugin_host.code_run_tool_surface import code_run_tool_docs
 from perdura.app.plugin_host.runtime_config_binding import (
@@ -25,11 +28,8 @@ from perdura.infra.persistence.context.layout import (
     context_media_inputs_root,
     context_runtime_root,
 )
-from perdura.infra.runtime.execution.live_step_context import (
-    FilesystemViewLookup,
-    LiveStepKernelContext,
-    MemoryRuntimeResolver,
-)
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
 )
@@ -39,6 +39,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
+from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
@@ -180,6 +181,10 @@ async def code_run_kernel_context(
             secret_backend=runtime.secret_backend,
         )
 
+    async def package_mcp_servers() -> tuple[PackageMcpServer, ...]:
+        await runtime.configurations.require_context_access(context_id)
+        return runtime.capabilities.package_servers_for(configuration)
+
     def provider_capability(provider_name: str) -> ProviderCapability | None:
         return selected.registry.provider_registry.resolve_capability(
             provider_name, chain=chain
@@ -218,6 +223,7 @@ async def code_run_kernel_context(
         process_boundary=boundary,
         pending_signals=frozenset(),
         runtime_config_resolver=runtime_config,
+        package_mcp_server_resolver=package_mcp_servers,
         memory_runtime_resolver=await _memory(
             runtime, request, operations, configuration, policy, security
         ),

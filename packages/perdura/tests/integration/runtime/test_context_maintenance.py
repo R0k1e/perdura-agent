@@ -1,7 +1,8 @@
 """Maintenance uses the durable history and idle deadline of a Context."""
 
+import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from re import fullmatch
 from time import time
@@ -15,6 +16,7 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
+from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -54,9 +56,11 @@ from perdura.app.context_conversation_dispatch import ContextConversationDispatc
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
+from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.infra.runtime.context_execution import ContextRunLoop, ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
@@ -102,7 +106,6 @@ from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -2310,17 +2313,21 @@ async def _start_runtime_work_item(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
+@pytest.mark.parametrize(
+    "upgrade_from_v5", (False, True), ids=("current", "upgrade-v5")
+)
 async def test_native_event_code_checks_its_instructions_before_dispatch_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revise_goal: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revise_goal: bool,
+    upgrade_from_v5: bool,
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     inspected_revised_goal = anyio.Event()
     enqueue_event_code = ContextRunLoop.enqueue_event_code
 
-    async def observe_dispatch(
-        loop: ContextRunLoop, state: ContextState, *, after: LogPosition
-    ) -> LogPosition:
-        result = await enqueue_event_code(loop, state, after=after)
+    async def observe_dispatch(loop: ContextRunLoop, state: ContextState) -> bool:
+        result = await enqueue_event_code(loop, state)
         if state.code_runs.goal_revision.value == 1 and not state.record.paused:
             inspected_revised_goal.set()
         return result
@@ -2393,7 +2400,16 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
                     fire,
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-            assert not runtime.resident_state(owner).code_runs.pending
+            queued = runtime.resident_state(owner)
+            assert not queued.code_runs.pending
+            (queued_firing,) = queued.pending_event_firings
+            assert queued_firing.subscription_id == event.subscription.subscription_id
+            assert (
+                queued_firing.message_id
+                == queued.events.require(
+                    queued_firing.subscription_id
+                ).last_fired_message_id
+            )
             if revise_goal:
                 previous = runtime.resident_state(owner)
                 await runtime.commands.submit(
@@ -2417,10 +2433,28 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
                 assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
+                assert not runtime.resident_state(owner).pending_event_firings
 
+        database = context_store_path(tmp_path, owner)
+        if upgrade_from_v5:
+            with closing(sqlite3.connect(database)) as connection, connection:
+                remove_pending_event_projection(connection)
+                connection.execute("PRAGMA user_version = 5")
+            assert read_store_generation(database) == 5
         if revise_goal:
             inference.enqueue_response("I can calculate the replacement invoice.")
         async with open_lane_host(tmp_path) as host:
+            restored = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.record.paused,
+                what="the paused Context and outstanding firing to reopen",
+            )
+            assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
+            assert restored.pending_event_firings == (
+                () if revise_goal else (queued_firing,)
+            )
+            assert not restored.code_runs.pending
             (
                 await host.sdk.contexts.resume(
                     PublicContextId(context),
@@ -2466,6 +2500,7 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
             assert original == registration
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "42"
+            assert not observed.pending_event_firings
             assert not observed.steps
             assert inference.request_count == 4
             activity = await host.http.get(

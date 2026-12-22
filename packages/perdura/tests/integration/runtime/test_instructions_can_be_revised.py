@@ -8,16 +8,10 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import (
-    STEP_REPORT_FILE_PREFIX,
-    execute_python_turn,
-    scripted_inference,
-)
-from helpers.tool_sandbox_lane_support import read_written_json_object
+from helpers.native_inference_inputs import native_current_inputs
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.json import JsonObject
-from perdura.kernel.execution.models import StepTerminalKind
-from perdura.kernel.run.models import RunPhase
-from perdura.primitive.identities import ContextId
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
@@ -26,32 +20,8 @@ _REVISED = "Return two revised paths."
 _LATER = "Return two paths after the revision."
 
 
-def _revision_items_code(name: str, *, then: str) -> str:
-    return (
-        "import json\n"
-        "from pathlib import Path\n"
-        "revisions = [\n"
-        "    {\n"
-        '        "message_id": item.meta["message_id"],\n'
-        '        "name": item.meta["name"],\n'
-        '        "gist": item.gist,\n'
-        "    }\n"
-        "    for item in me.mailbox[me.step]\n"
-        '    if item.meta["name"] == "context.metadata_changed"\n'
-        "]\n"
-        f"{name} = {{"
-        '"revisions": revisions, '
-        '"instructions": me.instructions, '
-        '"current_ids": [item.meta["message_id"] for item in me.mailbox[me.step]]'
-        "}\n"
-        f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
-        f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-        f"{then}\n"
-    )
-
-
-def _instructions_lines(payload: object) -> list[str]:
-    """Every instructions binding in one provider request's data plane."""
+def _standing_instructions(payload: object) -> list[str]:
+    """What the native model actually reads as its standing instructions."""
 
     assert isinstance(payload, dict)
     texts: list[str] = []
@@ -65,12 +35,15 @@ def _instructions_lines(payload: object) -> list[str]:
                 for part in content
                 if isinstance(part, dict) and isinstance(part.get("text"), str)
             )
-    return [
-        ast.literal_eval(line.split(" = ", 1)[1].split("  # ", 1)[0])
-        for text in texts
-        for line in text.splitlines()
-        if line.startswith("me.instructions = ")
-    ]
+    instructions: list[str] = []
+    for text in texts:
+        lines = text.splitlines()
+        instructions.extend(
+            lines[index + 1]
+            for index, line in enumerate(lines[:-1])
+            if line.startswith("[") and line.endswith(" instructions]")
+        )
+    return instructions
 
 
 async def _history(host: LaneHost, path: str) -> list[JsonObject]:
@@ -108,31 +81,22 @@ async def _patch_instructions(
 
 
 @pytest.mark.anyio
-async def test_instructions_are_revised_while_parked_and_after_a_return(
+async def test_instructions_are_revised_between_inferences(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "revise-instructions"
     turns = (
-        execute_python_turn("Waiting for more.", "await suspend()"),
-        execute_python_turn(
-            "Reading the revision.",
-            _revision_items_code("first_revision", then="await suspend()"),
-        ),
-        execute_python_turn(
-            "Confirming the revision is gone, then returning.",
-            _revision_items_code(
-                "later_mailbox",
-                then='return {"paths": ["a.md", "b.md"]}',
-            ),
-        ),
-        execute_python_turn(
-            "Reading the revision after the return.",
-            _revision_items_code(
-                "after_return",
-                then='return {"paths": ["c.md", "d.md"]}',
-            ),
-        ),
+        code_tool_turn("Read my initial instructions.", "me.instructions"),
+        "The initial instructions are read.",
+        code_tool_turn("Read my revised instructions.", "me.instructions"),
+        "The revision is read.",
+        code_tool_turn("Read my current instructions again.", "me.instructions"),
+        "The revision remains current.",
+        code_tool_turn("Read my later instructions.", "me.instructions"),
+        "The later revision is read.",
     )
+
     async with scripted_inference(store_root, monkeypatch, turns) as inference:
         async with open_lane_host(store_root) as host:
             created = await host.http.post(
@@ -145,71 +109,51 @@ async def test_instructions_are_revised_while_parked_and_after_a_return(
             )
             assert created.status_code == 200, created.text
             context_id = created.json()["context_id"]
-            owner = ContextId(context_id)
             state = host_server_state(host.app)
-            first = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.steps)
-                and snapshot.steps[0].terminal is not None,
-                what="the first Step to suspend before the revision",
-            )
-            assert first.steps[0].terminal is not None
-            assert first.steps[0].terminal.kind is StepTerminalKind.COMPLETED
+
+            async def ended(text: str):
+                return await wait_for_context_state(
+                    state,
+                    context_id=context_id,
+                    predicate=lambda snapshot: any(
+                        note.text == text for note in snapshot.code_runs.notes
+                    ),
+                    what=f"the inference to end with {text!r}",
+                )
+
+            first = await ended("The initial instructions are read.")
+            assert first.record.instructions == _ORIGINAL
             first_patch = await _patch_instructions(
-                host, context_id, _REVISED, "revise-while-parked"
+                host, context_id, _REVISED, "revise-while-idle"
             )
             assert first_patch["instructions"] == _REVISED
-            observed = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.steps) >= 2
-                and snapshot.steps[1].terminal is not None,
-                what="the Agent to see the first revision",
-            )
+            observed = await ended("The revision is read.")
             assert observed.record.instructions == _REVISED
-            first_report = await read_written_json_object(
-                store_root,
-                owner,
-                context="first instructions revision mailbox",
-                step_index=int(observed.steps[1].seq),
+            continued = await post_directed_message(
+                host, context_id, "Continue after the revision"
             )
-            await post_directed_message(host, context_id, "Continue after the revision")
-            returned = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.steps) >= 3
-                and snapshot.steps[2].terminal is not None
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
-                what="the Run to return after the later Step",
-            )
-            later_report = await read_written_json_object(
-                store_root,
-                owner,
-                context="later Step mailbox after the first revision",
-                step_index=int(returned.steps[2].seq),
-            )
+            await ended("The revision remains current.")
             second_patch = await _patch_instructions(
-                host, context_id, _LATER, "revise-after-return"
+                host, context_id, _LATER, "revise-after-inference"
             )
             assert second_patch["instructions"] == _LATER
-            woken = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.steps) >= 4
-                and snapshot.steps[3].terminal is not None
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
-                what="the Agent to return after the later revision",
-            )
+            woken = await ended("The later revision is read.")
             detail = await host.http.get(f"/ui-api/v1/contexts/{context_id}")
             assert detail.status_code == 200, detail.text
             assert detail.json()["instructions"] == _LATER
-            after_report = await read_written_json_object(
-                store_root,
-                owner,
-                context="instructions revision after the return",
-                step_index=int(woken.steps[3].seq),
+            assert all(
+                settled.outcome is CodeRunOutcome.SUCCEEDED
+                for settled in woken.code_runs.settled
             )
+            assert [
+                ast.literal_eval(settled.value_excerpt)
+                for settled in woken.code_runs.settled
+            ] == [_ORIGINAL, _REVISED, _REVISED, _LATER]
+            notes = woken.code_runs.notes
+            assert (
+                len(notes) == 4 and len({note.input_message_id for note in notes}) == 4
+            )
+            assert str(notes[2].input_message_id) == continued
             context_history = await _history(
                 host, f"/ui-api/v1/contexts/{context_id}/history/messages"
             )
@@ -217,35 +161,24 @@ async def test_instructions_are_revised_while_parked_and_after_a_return(
                 host, "/ui-api/v1/instance/history/messages"
             )
             payloads = list(inference.received_payloads)
+            inputs = native_current_inputs(inference)
 
-    # [Me] carries the current instructions as a Python binding.
-    assert _instructions_lines(payloads[0])[-1] == _ORIGINAL
-    assert _instructions_lines(payloads[1])[-1] == _REVISED
-    first_revisions = first_report["revisions"]
-    assert isinstance(first_revisions, list)
-    assert len(first_revisions) == 1
-    first_item = first_revisions[0]
-    assert first_item["name"] == "context.metadata_changed"
-    assert first_item["gist"] == {
+    assert inference.request_count == 8
+    assert [_standing_instructions(payload) for payload in payloads[::2]] == [
+        [_ORIGINAL],
+        [_REVISED],
+        [_REVISED],
+        [_LATER],
+    ]
+    assert inputs[2]["instructions_revision"] == {
         "previous_instructions": _ORIGINAL,
         "instructions": _REVISED,
     }
-    assert first_report["instructions"] == _REVISED
-    first_id = first_item["message_id"]
-    later_ids = later_report["current_ids"]
-    assert isinstance(later_ids, list)
-    assert first_id not in later_ids
-    assert later_report["revisions"] == []
-    after_revisions = after_report["revisions"]
-    assert isinstance(after_revisions, list)
-    assert len(after_revisions) == 1
-    assert after_revisions[0]["name"] == "context.metadata_changed"
-    assert after_revisions[0]["gist"] == {
+    assert "instructions_revision" not in inputs[4]
+    assert inputs[6]["instructions_revision"] == {
         "previous_instructions": _REVISED,
         "instructions": _LATER,
     }
-    assert after_revisions[0]["message_id"] != first_id
-    assert after_report["instructions"] == _LATER
     metadata = [
         row["data"]
         for row in context_history

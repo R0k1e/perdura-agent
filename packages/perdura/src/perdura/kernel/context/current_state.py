@@ -49,6 +49,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_NAMESPACE_HEAD,
     CONTEXT_NAMESPACE_VIEW,
     CONTEXT_OPERATION,
+    CONTEXT_PENDING_EVENT_FIRING,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
@@ -85,6 +86,7 @@ from perdura.kernel.context.current_state_records import (
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
+from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -661,6 +663,12 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PENDING_EVENT_FIRING.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PENDING_EVENT_FIRING.segment(state.pending_event_firings),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_EVENT_SUBSCRIPTION.partition,
                 read_segments=lambda state: (
                     CONTEXT_EVENT_SUBSCRIPTION.segment(state.events.subscriptions),
@@ -832,9 +840,11 @@ def read_context_metadata(
         raise ValueError("Current-state root does not describe a Context")
     metadata = CONTEXT_METADATA.singleton(materialization)
     # A Context with no ended refusal or native control target records no
-    # such evidence. Older stores also predate the separate Inference target.
+    # such evidence. Older stores also predate the separate Inference target,
+    # and omit the cancel revision; no CodeRun running in a previous Host
+    # survives restart, so new claims start at the current control revision.
     absent = set(ContextMetadata.model_fields) - metadata.model_fields_set
-    if absent - {"refusals_ended_at", "control_inference_id"}:
+    if absent - {"refusals_ended_at", "control_inference_id", "last_cancel_revision"}:
         raise ValueError("Persisted Context metadata must have the exact current shape")
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")
@@ -893,6 +903,7 @@ class _CurrentFields(TypedDict):
     maintained_history: MaintainedContextHistory | None
     context_sections: ContextSections
     events: EventState
+    pending_event_firings: tuple[PendingEventFiring, ...]
     inbox: RunInboxState
     results: ResultStore
     work: WorkState
@@ -1010,6 +1021,7 @@ def _current_fields(
             ),
             admissions=admissions,
         ),
+        "pending_event_firings": CONTEXT_PENDING_EVENT_FIRING.payloads(materialization),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
         ),

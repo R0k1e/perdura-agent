@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-test-suspension"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the approved v7 Runtime convergence plan dated 2026-12-18, including P7-6's migration of integration tests from Step execution. This member begins the suspension-only group with Context lifecycle and channel-stream scenarios."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Context archive and restore, Context residency closure and channel-stream lifecycle integration tests exercise native Inference and CodeRun execution."
+acceptance = ["The existing public lifecycle and channel-stream assertions pass with native execution enabled explicitly, and live work before closure or cancellation is a running CodeRun."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the selected suspension-only test scripts, fixtures and observations from Step objects to native objects while preserving their public behavior evidence"]
+requires_confirmation = ["Changing product code", "Changing a decision listed in the plan's section 16", "Removing acceptance evidence without its native replacement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Replace suspension with an actual native await and use the public Host-facing evidence to prove lifecycle behavior, then run focused integration checks."

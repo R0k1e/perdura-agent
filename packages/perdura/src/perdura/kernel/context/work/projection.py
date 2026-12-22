@@ -6,10 +6,10 @@ from collections.abc import Mapping
 
 from perdura.abi.execution.syscall import OperationState
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import Message
-from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted, WorkState
+from perdura.kernel.context.work.models import WorkState
 from perdura.kernel.context.work.publications import ResultPublication, ResultStore
-from perdura.kernel.context.work.records import WorkPhase, WorkRef
+from perdura.kernel.context.work.records import WorkRef
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work_ref_locations import WorkRefLocation
 from perdura.primitive.identities import MessageId, WorkItemId
 
@@ -67,38 +67,32 @@ def _project_publication(
     }
 
 
-def project_work_terminal_fact(
-    state: WorkState, message: Message, results: ResultStore
+def project_work_terminal(
+    state: WorkState, terminal: WorkTerminal, results: ResultStore
 ) -> JsonObject:
     """Preserve the outcome and result version of this exact committed transition."""
-    terminal = message.data
-    if not isinstance(terminal, (WorkCompleted, WorkCancelled)):
-        raise ValueError("Expected a committed WorkItem terminal fact")
     item = state.require(terminal.work_item_id)
+    if terminal.context_id != item.context_id:
+        raise ValueError("Work terminal belongs to another Context")
     result: JsonObject | None
-    if isinstance(terminal, WorkCompleted):
-        phase = WorkPhase.COMPLETED
-        if terminal.publication is not None:
-            result = _project_publication(terminal.publication, results)
-        elif terminal.result is not None:
-            legacy = terminal.result
-            result = {
-                "version": legacy.version,
-                "title": legacy.title,
-                "files": [resource.name for resource in legacy.resources],
-                "at": float(message.meta.at),
-            }
-        else:
-            result = None
+    if terminal.publication is not None:
+        result = _project_publication(terminal.publication, results)
+    elif terminal.legacy_result is not None:
+        legacy = terminal.legacy_result
+        result = {
+            "version": legacy.version,
+            "title": legacy.title,
+            "files": list(legacy.files),
+            "at": float(legacy.completed_at),
+        }
     else:
-        phase = WorkPhase.CANCELLED
         result = None
     return {
-        "phase": phase.value,
+        "phase": terminal.phase.value,
         "goal": item.goal,
         "done_when": list(item.done_when or ()),
         "result": result,
-        "terminal_message_id": str(message.meta.id),
+        "terminal_message_id": str(terminal.terminal_message_id),
     }
 
 

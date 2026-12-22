@@ -1,62 +1,24 @@
-"""A bounded timer stays visible while its Context parks between deliveries.
+"""A counted subscription remains visible between its native inference wakes."""
 
-An initial no-effect Step observes the unchanged empty subscription set. The
-Context then subscribes to a bounded interval timer, whose action posts a message
-to its own inbox, and parks with ``suspend()`` after each timer delivery.
-
-Everything runs through the public HTTP boundary against a scripted
-chat-completions endpoint that answers by what the request carries.
-"""
-
-from __future__ import annotations
-
+from ast import literal_eval
 from pathlib import Path
+from time import time
 
 import anyio
-import httpx
 import pytest
-from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
-from helpers.http_app import (
-    create_test_http_app,
-    http_app_token,
-    read_test_context_state,
-)
-from helpers.queued_inference import (
-    STEP_REPORT_FILE_PREFIX,
-    ProviderRequest,
-    QueuedInferenceServer,
-    ScriptedTurn,
-    configure_local_provider,
-    execute_python_turn,
-)
-from helpers.recorded_step import step_decision_prompt
-from helpers.tool_sandbox_lane_support import (
-    read_written_json_object,
-)
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.plugin.events import (
-    FireEventTimer,
-    SubscriptionId,
-    TimerEverySource,
-)
-from perdura.app.schedule_executor import ScheduleRuntime
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.native_inference_inputs import native_input_facts
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.abi.plugin.events import TimerEventValue
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePurpose,
-    ScheduleRecord,
-)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
-from perdura.kernel.run.models import MUTATING_RUN_PHASES
-from perdura.primitive.identities import ContextId as ContextIdentity
-from perdura.primitive.identities import MessageId
+from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
-    Client,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextId,
@@ -64,341 +26,137 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
+pytestmark = pytest.mark.contract_family("runtime.events")
+
 _TIMER_FIRES = 4
-# Product interval. The park gate separates fires; this gap is not a barrier.
-# Reconcile catch-up would otherwise deliver every already-due fire in one Step.
 _TIMER_INTERVAL_SECONDS = 4.0
-# Far above the Steps this scenario needs; reaching it is a loop.
-_RESPONSE_CAP = 40
-
-_FIRED_MARKER = "name=event.fired"
-
-_OBSERVE_EMPTY_PROGRAM = execute_python_turn(
-    "Observe the current subscriptions without changing them.", "pass"
-)
-
-_REGISTER_TIMER_PROGRAM = execute_python_turn(
-    "Registering a bounded timer and parking until it fires.",
-    f"""poll_timer = await events.subscribe(
-    source=events.source.timer.every({_TIMER_INTERVAL_SECONDS}, max_fires={_TIMER_FIRES}),
-)
-timer_observations = []
-await suspend()""",
-)
-
-# KEEP: named_wake — each park is await suspend(); the next Provider turn is a new Step.
-_PARK_PROGRAM = execute_python_turn(
-    "Nothing new yet, recording the subscription and parking again.",
-    """timer_observations.append(await poll_timer.state())
-import json
-from pathlib import Path
-"""
-    + f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
-    + '.write_text(json.dumps({"observations": timer_observations}), encoding="utf-8")\n'
-    + "await suspend()",
-)
-
-# KEEP: named_wake — the return follows timer fires that woke a parked suspend().
-_RETURN_PROGRAM = execute_python_turn(
-    "Every tick has arrived, returning.",
-    'return "all ticks seen"',
-)
 
 
-def _last_message_text(payload: object) -> str:
-    assert isinstance(payload, dict), payload
-    messages = payload.get("messages")
-    assert isinstance(messages, list) and messages, payload
-    last = messages[-1]
-    assert isinstance(last, dict), last
-    return str(last.get("content"))
+class _HeldClock:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = OccurredAt(time())
+        self._changed = anyio.Event()
+        clock = self
+
+        async def wait_until(_clock: SystemScheduleClock, _due_at: OccurredAt) -> None:
+            await clock._changed.wait()
+
+        monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
+        monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _: clock.now)
+
+    def move_to(self, instant: float) -> None:
+        self.now = OccurredAt(instant)
+        previous, self._changed = self._changed, anyio.Event()
+        previous.set()
 
 
-def _subscriptions(text: str) -> tuple[str, ...]:
-    """Read subscription rows from the rendered section when it is present."""
+def _timer(state: ContextState):
+    (event,) = [
+        item
+        for item in state.events.subscriptions
+        if item.subscription.origin.value == "agent"
+    ]
+    return event
 
-    _, separator, tail = text.partition("[Subscriptions]\n")
+
+def _next_due(state: ContextState) -> float:
+    (pending,) = [
+        schedule
+        for schedule in state.schedules.pending()
+        if getattr(schedule.target, "subscription_id", None)
+        == _timer(state).subscription.subscription_id
+    ]
+    return float(pending.due_at)
+
+
+def _subscriptions(payload: object) -> tuple[str, ...]:
+    """The subscription Handles the request's current state shows."""
+
+    assert isinstance(payload, dict)
+    text = str(payload["messages"][-1]["content"])
+    _, separator, tail = text.partition("[Current state]\n")
     if not separator:
         return ()
-    body = tail.split("\n\n[", 1)[0]
     return tuple(
-        line.removeprefix("# ")
-        for line in body.splitlines()
-        if line.startswith("# ") and ": " in line
+        line
+        for line in tail.split("\n\n[", 1)[0].splitlines()
+        if ": EventSubscriptionHandle" in line
     )
 
 
-class _SuspendLoopServer(QueuedInferenceServer):
-    """Parks after every Step until every timer fire has been delivered."""
-
-    def __init__(self) -> None:
-        super().__init__(())
-        self.served = 0
-        self.fires_delivered = 0
-        self._registered = False
-
-    def _answer_outside_the_script(
-        self, request: ProviderRequest
-    ) -> ScriptedTurn | None:
-        if self.served >= _RESPONSE_CAP:
-            return None
-        self.served += 1
-        text = _last_message_text(request.payload)
-        self.fires_delivered += text.count(_FIRED_MARKER)
-        if self.served == 1:
-            return _OBSERVE_EMPTY_PROGRAM
-        if not self._registered:
-            self._registered = True
-            return _REGISTER_TIMER_PROGRAM
-        if self.fires_delivered >= _TIMER_FIRES:
-            return _RETURN_PROGRAM
-        return _PARK_PROGRAM
-
-
-def _gated_timer_subscription(
-    state: ContextState, schedule: ScheduleRecord
-) -> SubscriptionId | None:
-    """The subscription this test's own interval timer fires, if this is it."""
-
-    if schedule.purpose is not SchedulePurpose.EVENT_TIMER:
-        return None
-    target = schedule.target
-    if not isinstance(target, EventTimerTarget):
-        return None
-    record = state.events.get(target.subscription_id)
-    if record is None:
-        return None
-    source = record.subscription.source
-    if not isinstance(source, TimerEverySource):
-        return None
-    if source.seconds != _TIMER_INTERVAL_SECONDS or source.max_fires != _TIMER_FIRES:
-        return None
-    return target.subscription_id
-
-
-def _run_is_parked(state: ContextState) -> bool:
-    """The latest Run is waiting, and nothing is still executing a Step."""
-
-    if not state.runs or state.has_active_step():
-        return False
-    busy = MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-    if any(run.phase in busy for run in state.runs):
-        return False
-    return state.runs[-1].phase is RunPhase.WAITING
-
-
-def _subscription_fire_is_outstanding(
-    state: ContextState, subscription_id: SubscriptionId
-) -> bool:
-    """Whether this subscription still has a fire the Run has not consumed.
-
-    A parked Run keeps a stale pending copy of a message a later Run already
-    consumed. Counting every pending delivery would wait forever. A committed
-    fire whose delivery is not in the inbox yet is outstanding too: its
-    fire_count is ahead of the consumed message ids.
-    """
-
-    consumed: set[MessageId] = set()
-    seen: set[MessageId] = set()
-    for delivery in state.inbox.deliveries:
-        frame = state.inbox.frame(delivery.message_id)
-        if frame.meta.name != EVENT_FIRED:
-            continue
-        fired = EventFired.model_validate(frame.payload)
-        if fired.subscription_id != subscription_id:
-            continue
-        seen.add(delivery.message_id)
-        if delivery.phase is RunInboxDeliveryPhase.CONSUMED:
-            consumed.add(delivery.message_id)
-    record = state.events.require(subscription_id)
-    return bool(seen - consumed) or record.fire_count > len(consumed)
-
-
-async def _await_parked_consumption(
-    runtime: ScheduleRuntime,
-    context_id: ContextIdentity,
-    subscription_id: SubscriptionId,
-) -> None:
-    """Wait until this Context is parked and the previous fire was consumed.
-
-    Subscribe before the first snapshot so a commit that lands during the check
-    is still observed. There is no poll. A runtime without subscribe fails the
-    test instead of sleeping.
-    """
-
-    try:
-        subscribe = runtime.subscribe
-    except AttributeError as error:
-        raise RuntimeError(
-            "timer park gate requires runtime.subscribe; refusing to poll"
-        ) from error
-    subscription = subscribe(context_id)
-    try:
-        while True:
-            state = await runtime.snapshot(context_id)
-            if _run_is_parked(state) and not _subscription_fire_is_outstanding(
-                state, subscription_id
-            ):
-                return
-            await subscription.receive()
-    finally:
-        await subscription.aclose()
-
-
-class _TimerFireParkGate:
-    """Hold this Context's real timer fire until the previous one was consumed.
-
-    The wait runs on the schedule task before the original fire submits, so it
-    does not hold the admission lock or the actor mailbox the Run needs.
-    """
-
-    def __init__(self) -> None:
-        self.context_id: ContextIdentity | None = None
-        self.runtime: ScheduleRuntime | None = None
-        self.runtime_ready = anyio.Event()
-
-    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        gate = self
-        original = ContextHostRuntime.submit
-
-        async def fire_after_park(runtime, context_id, command, **arguments):
-            if gate.runtime is None:
-                gate.runtime = runtime
-                gate.runtime_ready.set()
-            if isinstance(command.data, FireEventTimer):
-                state = await runtime.snapshot(context_id)
-                schedule = state.schedules.require(command.data.schedule_id)
-                subscription_id = _gated_timer_subscription(state, schedule)
-                if (
-                    gate.context_id is not None
-                    and str(context_id) == str(gate.context_id)
-                    and subscription_id is not None
-                ):
-                    await _await_parked_consumption(
-                        runtime, context_id, subscription_id
-                    )
-            return await original(runtime, context_id, command, **arguments)
-
-        monkeypatch.setattr(ContextHostRuntime, "submit", fire_after_park)
-
-
-async def _await_returned_run(
-    gate: _TimerFireParkGate, context_id: ContextIdentity
-) -> RunOutcome:
-    """Wait until this Context's Run reaches its outcome.
-
-    Five Steps and four fires are not one operation. The Host log
-    subscription is the stop; it does not poll, sleep, or hold the admission
-    lock.
-    """
-
-    await gate.runtime_ready.wait()
-    runtime = gate.runtime
-    if runtime is None:
-        raise RuntimeError("timer Run wait has no runtime")
-    try:
-        subscribe = runtime.subscribe
-    except AttributeError as error:
-        raise RuntimeError(
-            "timer Run wait requires runtime.subscribe; refusing to poll"
-        ) from error
-    subscription = subscribe(context_id)
-    try:
-        while True:
-            state = await runtime.snapshot(context_id)
-            outcome = run_outcome(state)
-            if outcome.status is not RunOutcomeStatus.PENDING:
-                return outcome
-            await subscription.receive()
-    finally:
-        await subscription.aclose()
-
-
 @pytest.mark.anyio
-async def test_a_fired_timer_wakes_each_parked_run(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_each_fired_timer_wakes_an_idle_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The interval is not a barrier. Hold each real fire of this Context's
-    # timer until the previous one was consumed and the Run is parked again.
-    gate = _TimerFireParkGate()
-    gate.install(monkeypatch)
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    clock = _HeldClock(monkeypatch)
     store_root = tmp_path / "instance"
-    with _SuspendLoopServer() as server:
-        await configure_local_provider(store_root, server.port, monkeypatch)
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started_result = await client.contexts.create(
-                    ContextCreateRequest(
-                        instructions="poll a timer and park between its ticks",
-                        spec=ContextCreateSpec(
-                            model_id="fake-model",
-                            mcp_servers=(),
-                        ),
+    read_timer = code_tool_turn(
+        "Read the state of the subscription after this firing.",
+        """timer_state = await poll_timer.state()
+(timer_state["fire_count"], timer_state["status"], timer_state["source"])""",
+    )
+    notes = [f"Firing {ordinal} observed." for ordinal in range(1, _TIMER_FIRES + 1)]
+    turns = (
+        code_tool_turn("Observe without changing subscriptions.", "pass"),
+        code_tool_turn(
+            "Register the timer.",
+            """poll_timer = await events.subscribe(
+    source=events.source.timer.every(4.0, max_fires=4),
+)""",
+        ),
+        "The timer is ready.",
+        *(turn for note in notes for turn in (read_timer, note)),
+    )
+    async with scripted_inference(store_root, monkeypatch, turns) as inference:
+        async with open_lane_host(store_root) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Observe each firing of the timer.",
+                    spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("native-repeated-timer"),
+            )
+            assert isinstance(created, Success), created
+            context = str(created.unwrap().context_id)
+
+            async def ended(note: str) -> ContextState:
+                return await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda state: any(
+                        item.text == note for item in state.code_runs.notes
                     ),
-                    idempotency_key=IdempotencyKey("run:suspend-loop-timer"),
-                )
-                assert isinstance(started_result, Success), started_result
-                started = started_result.unwrap()
-                gate.context_id = ContextIdentity(started.context_id)
-                run = await _await_returned_run(gate, gate.context_id)
-                listed = await client.events.list_events(ContextId(started.context_id))
-                assert isinstance(listed, Success), listed
-                event = next(
-                    item
-                    for item in listed.unwrap().root
-                    if item.origin.value == "agent"
-                )
-                state = await read_test_context_state(
-                    store_root, ContextIdentity(started.context_id)
+                    what=f"the inference to end with {note!r}",
                 )
 
-            observed = [
-                (int(step.seq), step.mode.value, step.wake_message_ids)
-                for step in state.steps
-            ]
-            assert run.status is RunOutcomeStatus.RETURNED, (run.error, observed)
-            normal_steps = [
-                step for step in state.steps if step.mode is StepMode.NORMAL
-            ]
-            woken_steps = normal_steps[2:]
-            assert woken_steps, observed
-            assert all(step.wake_message_ids for step in woken_steps), observed
-            assert server.fires_delivered == _TIMER_FIRES, observed
-            # One deliberate no-effect Step, registration, then one per fire.
-            assert len(normal_steps) == _TIMER_FIRES + 2, observed
-            subscriptions = [
-                _subscriptions(_last_message_text(payload))
-                for payload in server.received_payloads
-            ]
-            assert len(subscriptions) == len(normal_steps)
-            assert subscriptions[0] == subscriptions[1] == ()
-            unchanged = step_decision_prompt(state, normal_steps[1].step_id)
-            assert unchanged.state_form is StateSegmentForm.CHANGES
-            assert subscriptions[-1] == ()
-            live = subscriptions[2:-1]
-            assert all(len(rows) == 1 for rows in live)
-            # The rendered subscription names the live binding; identity and
-            # schedule remain observable through the public Event read above.
-            assert all(row.startswith("poll_timer:") for rows in live for row in rows)
-            assert len(set(rows[0] for rows in live)) == _TIMER_FIRES - 1
-            report = await read_written_json_object(
-                store_root,
-                ContextIdentity(started.context_id),
-                context="timer state at each wake",
-                step_index=normal_steps[-2].seq,
-            )
-            states = report["observations"]
-            assert isinstance(states, list)
-            assert [row["fire_count"] for row in states] == list(range(1, _TIMER_FIRES))
-            assert [row["status"] for row in states] == ["active"] * (_TIMER_FIRES - 1)
+            state = await ended("The timer is ready.")
+            registration = _timer(state)
+            assert registration.fire_count == 0
+            subscription_id = registration.subscription.subscription_id
+            for ordinal, note in enumerate(notes, 1):
+                clock.move_to(_next_due(state))
+                state = await ended(note)
+                assert _timer(state).fire_count == ordinal
+
             assert all(
-                row["source"] == event.source.model_dump(mode="json") for row in states
+                run.outcome is CodeRunOutcome.SUCCEEDED
+                for run in state.code_runs.settled
+            )
+            observed = [
+                literal_eval(run.value_excerpt) for run in state.code_runs.settled[2:]
+            ]
+            assert [row[0] for row in observed] == list(range(1, _TIMER_FIRES + 1))
+            assert [row[1] for row in observed] == ["active"] * (_TIMER_FIRES - 1) + [
+                "exhausted"
+            ]
+            listed = await host.sdk.events.list_events(ContextId(context))
+            assert isinstance(listed, Success), listed
+            (event,) = [
+                item for item in listed.unwrap().root if item.origin.value == "agent"
+            ]
+            assert all(
+                row[2] == event.source.model_dump(mode="json") for row in observed
             )
             assert event.source.max_fires == _TIMER_FIRES
             assert event.source.seconds == _TIMER_INTERVAL_SECONDS
@@ -406,5 +164,30 @@ async def test_a_fired_timer_wakes_each_parked_run(
             assert event.status.value == "exhausted"
             assert event.next_fire_at is None
 
-
-pytestmark = pytest.mark.contract_family("runtime.events")
+            assert inference.request_count == 3 + 2 * _TIMER_FIRES
+            payloads = list(inference.received_payloads)
+            assert _subscriptions(payloads[0]) == _subscriptions(payloads[1]) == ()
+            wake_payloads = payloads[3::2]
+            live = [_subscriptions(payload) for payload in wake_payloads[:-1]]
+            assert all(len(rows) == 1 for rows in live), live
+            # Each wake shows the Handle with the firings it has counted so far.
+            assert [rows[0].split("  # ", 1)[0] for rows in live] == [
+                "poll_timer: EventSubscriptionHandle"
+            ] * (_TIMER_FIRES - 1), live
+            assert [
+                f"status=active fire_count={ordinal} " in rows[0]
+                for ordinal, rows in enumerate(live, 1)
+            ] == [True] * (_TIMER_FIRES - 1), live
+            (last,) = _subscriptions(wake_payloads[-1])
+            assert f"status=exhausted fire_count={_TIMER_FIRES} " in last, last
+            triggered = native_input_facts(inference, kinds={"event.fired"})
+            assert len(triggered) == 2 * _TIMER_FIRES
+            for ordinal, (first, continued) in enumerate(
+                zip(triggered[::2], triggered[1::2], strict=True), 1
+            ):
+                assert first == continued
+                fact = EventFired.model_validate(first["body"])
+                assert fact.subscription_id == subscription_id
+                assert isinstance(fact.source, TimerEventValue)
+                assert fact.source.fire_ordinal == ordinal
+                assert fact.last_firing is (ordinal == _TIMER_FIRES)

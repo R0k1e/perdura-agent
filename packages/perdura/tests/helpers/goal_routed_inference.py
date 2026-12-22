@@ -22,6 +22,9 @@ class GoalRoutedInferenceServer(QueuedInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
+        marked = self._marked_answer(request.payload)
+        if marked is not None:
+            return marked
         payload = json.dumps(request.payload)
         for goal, turns in self._turns.items():
             if goal in payload:

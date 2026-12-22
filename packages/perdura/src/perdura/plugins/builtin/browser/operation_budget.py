@@ -21,7 +21,11 @@ page condition wait also checks at a cadence, which has a default and a floor.
 import math
 from dataclasses import dataclass
 
-from perdura.abi.execution.syscall_budget import SyscallBudget, SyscallCeiling
+from perdura.abi.execution.syscall_budget import (
+    SyscallBudget,
+    SyscallCeiling,
+    operation_limit_seconds,
+)
 from perdura.plugins.builtin.browser.locator_members import (
     LOCATOR_TOOL_MODULE,
     LocatorMember,
@@ -53,9 +57,11 @@ PAGE_CONDITION_POLLING_MS = 1000
 PAGE_CONDITION_MIN_POLLING_MS = 100
 """The shortest polling a page condition wait accepts, besides 'raf'."""
 
-_IN_STEP_TIMEOUT_SENTENCE = f"This call waits at most {IN_STEP_BOUND_MS} milliseconds."
+_IN_STEP_TIMEOUT_SENTENCE = (
+    f"In a Step, this call waits at most {IN_STEP_BOUND_MS} milliseconds."
+)
 _DURABLE_TIMEOUT_SENTENCE = (
-    "timeout is milliseconds, as in Playwright: omitted, the wait runs until it "
+    "For a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it "
     f"is met or {PLAYWRIGHT_DEFAULT_TIMEOUT_MS} ms pass, and timeout=0 has no "
     "limit. Whether or not the returned Handle is kept, the wait's outcome -- "
     "its result, or its timeout failure -- arrives in the Mailbox as that "
@@ -70,7 +76,12 @@ def timeout_sentence(*, durable: bool) -> str:
     outcome arrives. An in-Step call has no timeout parameter.
     """
 
-    return _DURABLE_TIMEOUT_SENTENCE if durable else _IN_STEP_TIMEOUT_SENTENCE
+    legacy = _DURABLE_TIMEOUT_SENTENCE if durable else _IN_STEP_TIMEOUT_SENTENCE
+    return (
+        f"{legacy} In native CodeRun execution, pass timeout= in Playwright "
+        "milliseconds to override the Context's operation_timeout (seconds). "
+        f"The default without either is {IN_STEP_BOUND_MS} ms."
+    )
 
 
 def member_ceiling(member: LocatorMember) -> SyscallCeiling:
@@ -153,6 +164,20 @@ def durable_timeout(raw: object, *, call: str) -> DurableTimeout:
     )
 
 
+def native_timeout(raw: object, *, call: str, setting: float | None) -> DurableTimeout:
+    """Select the native operation limit once, keeping Playwright's milliseconds."""
+
+    named_ms = requested_timeout_ms(raw, call=call)
+    seconds = operation_limit_seconds(
+        _IN_STEP_CEILING,
+        stated=None if named_ms is None else named_ms / 1000,
+        setting=setting,
+    )
+    if seconds is None:
+        raise RuntimeError("the native browser ceiling must be bounded")
+    return DurableTimeout(playwright_ms=seconds * 1000, operation_seconds=seconds)
+
+
 class BrowserCallNotFinished(Exception):
     """An in-Step browser call Playwright stopped at its timeout.
 
@@ -208,6 +233,7 @@ __all__ = [
     "durable_counterpart",
     "durable_timeout",
     "member_ceiling",
+    "native_timeout",
     "not_finished",
     "requested_timeout_ms",
     "timeout_sentence",

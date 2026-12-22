@@ -335,8 +335,13 @@ call cancelled or lost with its session settles `cancelled` or `failed`, never
 A timeout bounds the provider's own work: while a provider waits for runtime
 Command admission or an Actor's reply (a Handle driver recording its Handle
 operation, a local state commit), that wait is excluded and its time is added
-back afterwards. The shared admission coordinator and Actor ask mechanism
-exclude their waits, so no provider states the exclusion.
+back afterwards. A wait for a person's approval is excluded the same way and
+bounds nothing while it lasts, so a call approved after its limit still has
+its whole limit. The shared admission coordinator, Actor ask mechanism and
+approval wait exclude their waits, so no provider states the exclusion.
+`syscall_budget.operation_limit_seconds` is the one function that chooses
+the limit from `timeout=`, `operation_timeout` and the tool's default; it
+raises a stated limit to one second and lowers none.
 
 Every Browser call that can wait passes Playwright an explicit timeout, because
 Playwright stops a wait inside its own driver and cancelling the Python

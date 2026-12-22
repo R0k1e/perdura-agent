@@ -29,6 +29,7 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
+    continuation_progress_limited,
     continued_inference,
     inference_reply_input,
 )
@@ -43,6 +44,7 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.execution.handle_state_refresh import handles_as_now
 from perdura.kernel.execution.inference_prompt import (
     ChangedSource,
     InferenceFacts,
@@ -303,6 +305,7 @@ class ContextCodeInferenceExecutor:
             admission.model_copy(update={"current_execution_skills": None}),
             configuration,
         )
+        observed = state.code_runs.namespace_view
         rendered = render_inference_prompt(
             state,
             initial,
@@ -323,6 +326,16 @@ class ContextCodeInferenceExecutor:
                 anchor=anchor,
                 maintenance=maintenance,
                 now=now,
+            ),
+            namespace=None
+            if observed is None
+            else await handles_as_now(
+                observed.observed(),
+                state,
+                handle_classes=registry.handle_classes,
+                messages=self.reader,
+                observed_at=now,
+                holding_run_id=origin.run_id,
             ),
         )
         if rendered.omitted and state.context_sections.wants_budget_request():
@@ -357,6 +370,13 @@ class ContextCodeInferenceExecutor:
             progress_limit=self.execution.max_steps_without_progress,
             continues=continued is not None,
             skill_pins=admission.execution_skills,
+            progress_limited=continued is not None
+            and continuation_progress_limited(
+                state,
+                continued,
+                progress_limit=self.execution.max_steps_without_progress,
+            ),
+            progress_reminder=configuration.settings.progress_reminder,
         )
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

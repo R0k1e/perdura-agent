@@ -1,4 +1,4 @@
-"""Frozen Run Plugin capabilities from the canonical package and runtime view."""
+"""Plugin capabilities from the exact canonical package and runtime view."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,7 +43,7 @@ from perdura.kernel.execution.capability_listing import (
 )
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import PluginName
+from perdura.primitive.identities import ContextId, PluginName
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,7 @@ class RunBoundCapabilities:
     runtime: PluginCatalogRuntime
     configurations: ContextRuntimeQueries
     secret_backend: SecretOperationPort
-    plugin_data_root: Callable[[RunRecord, PluginName], Path]
+    plugin_data_root: Callable[[ContextId, PluginName], Path]
 
     async def __call__(self, *, run: RunRecord) -> RunBoundCapabilityListing:
         await self.configurations.plugin_configuration(
@@ -99,9 +99,17 @@ class RunBoundCapabilities:
         )
 
     def package_servers(self, *, run: RunRecord) -> tuple[PackageMcpServer, ...]:
-        view = self.configurations.runtime_for(run.configuration)
+        return self.package_servers_for(run.configuration)
+
+    def package_servers_for(
+        self, configuration: ResolvedContext
+    ) -> tuple[PackageMcpServer, ...]:
+        """The immutable package launch facts of this Context's configuration."""
+
+        view = self.configurations.runtime_for(configuration)
+        context_id = configuration.lineage[-1].context_id
         servers: list[PackageMcpServer] = []
-        for selection in run.configuration.plugins:
+        for selection in configuration.plugins:
             binding = selection.binding
             if binding is None:
                 continue
@@ -113,7 +121,7 @@ class RunBoundCapabilities:
             apps = package.manifest.perdura_extension.codex_apps
             if declarations:
                 root = view.package_root(binding)
-                data_root = self.plugin_data_root(run, binding.name)
+                data_root = self.plugin_data_root(context_id, binding.name)
                 servers.extend(
                     McpPackageServer(
                         plugin_name=str(binding.name),

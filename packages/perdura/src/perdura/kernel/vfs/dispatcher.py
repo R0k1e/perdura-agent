@@ -309,7 +309,12 @@ class VFSDispatcher:
         prepared: PreparedEffectPort,
         entry: ProviderEntry,
     ) -> SyscallResult:
-        """Bound the provider by the smaller of its ceiling and the Step."""
+        """Bound the provider by the smaller of its limit and the Step.
+
+        Its limit is the Agent's `operation_timeout`, else the default its
+        class declares; a call's own `timeout=` is an argument its provider
+        reads.
+        """
 
         operation = str(request.name)
         entered_at = anyio.current_time()
@@ -317,6 +322,7 @@ class VFSDispatcher:
             _deadline_after_authorization(ctx.deadline),
             declaration.ceiling,
             entered_at,
+            setting=ctx.settings.operation_timeout,
         )
         if budget.refused:
             raise KernelOperationTimeoutError(

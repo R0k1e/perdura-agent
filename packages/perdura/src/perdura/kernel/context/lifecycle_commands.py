@@ -258,6 +258,10 @@ def lifecycle_command_definitions() -> tuple[CommandDefinition, ...]:
             )
             if isinstance(value, ReopenContext):
                 _require_reopen_lineage(current, value.lineage)
+            if isinstance(value, FinalizeContextClose) and current.code_runs.pending:
+                raise ContextCommandRefused(
+                    "Context closure requires every submitted CodeRun to settle"
+                )
             apply_context_lifecycle(current, payload)
             return (
                 Message(

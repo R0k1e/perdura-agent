@@ -10,7 +10,11 @@ import pytest
 from helpers.context_completion import run_outcome
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.http_sdk_lane_app import application_services, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.subprocess_environment import subprocess_environment
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.bootstrap import application_host
@@ -90,7 +94,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         (
             execute_python_turn(
                 "Record settled evidence before retiring diagnostics.",
-                "return {'retired': True}",
+                return_expression("{'retired': True}"),
             ),
         ),
     ):

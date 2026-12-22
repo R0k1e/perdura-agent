@@ -21,6 +21,7 @@ from perdura.abi.execution.effect_deadline import (
 )
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.source_version import SourceRead
@@ -45,6 +46,7 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
 )
@@ -68,6 +70,8 @@ from perdura.abi.tool.object_reference import (
     ResolvedObject,
 )
 from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextLineageNotOpen,
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
     require_context_control_access,
@@ -79,7 +83,6 @@ from perdura.app.context_conversation_dispatch import (
 )
 from perdura.app.context_delegation import (
     Attach,
-    delegation_result,
     terminal_result,
 )
 from perdura.app.context_maintenance import request_maintenance
@@ -134,7 +137,6 @@ from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExec
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
 )
-from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
@@ -170,6 +172,7 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -203,29 +206,32 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.conversation_projection import claimed_answer
-from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
+from perdura.kernel.context.delegation_records import (
+    DelegationOutcome,
+    DelegationRecord,
+)
+from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.observation import context_read_observation
+from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.operation_source import (
     calling_code,
     calls_left_by_code,
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import (
-    WorkCancelled,
-    WorkCompleted,
-)
 from perdura.kernel.context.work.projection import (
     project_work_item_handle_data,
-    project_work_terminal_fact,
+    project_work_terminal,
 )
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import (
     WorkCancellationOutcome,
     WorkItemRecord,
 )
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.context_state_elements import (
     WorkspaceReading,
@@ -248,6 +254,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
@@ -292,7 +299,9 @@ def _work_item_value(item: WorkItemRecord) -> JsonObject:
     }
 
 
-def _delegated_item_value(owner: ContextState, item: WorkItemRecord) -> JsonObject:
+def _delegated_item_value(
+    owner: ContextState, item: WorkItemRecord, terminal: WorkTerminal
+) -> JsonObject:
     """A settled item as its delegator reads it, with the delivered file names.
 
     ``attachments`` name versions only the owner can attach; the delegator's
@@ -306,28 +315,56 @@ def _delegated_item_value(owner: ContextState, item: WorkItemRecord) -> JsonObje
         ref_locations={},
         results=owner.results,
     )
+    value.update(project_work_terminal(owner.work, terminal, owner.results))
     result = value["result"]
     if isinstance(result, dict):
         value["result"] = {
             key: field for key, field in result.items() if key != "attachments"
         }
+    value["files"] = result.get("files", []) if isinstance(result, dict) else []
+    value["progress"] = item.progress
     return value
 
 
-def _settled_input(state: ContextState, delegation_id: MessageId) -> JsonObject:
-    """The input a delegation's result became, for the wait that takes it."""
-
+def _settled_input(
+    state: ContextState, delegation: DelegationRecord, operation_id: OperationId
+) -> tuple[DelegationOutcome | None, JsonObject]:
+    """The exact terminal this live wait claimed, or the source's recorded end."""
+    fallback: JsonObject = {}
     for item in state.conversation_inputs:
-        if item.channel_id is not None:
+        claim = item.claimed_by
+        if (
+            item.channel_id is not None
+            or claim is None
+            or claim.kind is not InputClaimKind.CODE
+        ):
             continue
         frame = state.inbox.frame(item.message_id)
+        if frame.meta.name != DELEGATION_SETTLED:
+            continue
+        settled = DelegationSettled.model_validate(frame.payload)
         if (
-            frame.meta.name == DELEGATION_SETTLED
-            and isinstance(frame.payload, dict)
-            and frame.payload.get("delegation_id") == str(delegation_id)
+            settled.delegation_id,
+            settled.receiver_context_id,
+            settled.work_item_id,
+        ) != (
+            delegation.delegation_id,
+            delegation.receiver_context_id,
+            delegation.work_item_id,
         ):
-            return {"claimed_input": str(item.source_message_id)}
-    return {}
+            continue
+        claimed: JsonObject = {"claimed_input": str(item.source_message_id)}
+        if claim.consumer_id == str(operation_id):
+            return settled.outcome, claimed
+        holder = state.current_operations.get(OperationId(claim.consumer_id))
+        if (
+            settled.outcome == delegation.outcome
+            and holder is not None
+            and holder.phase
+            in {OperationPhase.EXECUTING, OperationPhase.REQUEST_COMMITTED}
+        ):
+            fallback = claimed
+    return delegation.outcome, fallback
 
 
 class WorkCompletionRequest(BaseModel):
@@ -430,13 +467,14 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
                 ),
             },
         )
-    if any(
-        str(row.subscription_id) == object_id
-        for row in active_agent_subscriptions(state)
+    subscription = state.events.get(SubscriptionId(object_id))
+    if (
+        subscription is not None
+        and subscription.subscription.owner_context_id == state.record.context_id
     ):
         return ResolvedObject(
             handle_type="EventSubscriptionHandle",
-            fields={"subscription_id": object_id},
+            fields=subscription_handle_row(subscription),
         )
     return None
 
@@ -859,10 +897,25 @@ class ContextCodeEffects:
                     raise PermissionError("me.get requires a CodeRun claim")
                 lookup = ObjectGetRequest.model_validate(request.arguments)
                 resolved = await self._get_object(lookup, origin, operation_id)
-            except (LookupError, PermissionDeniedError, ValueError) as refusal:
+            except (
+                ContextLineageNotOpen,
+                LookupError,
+                PermissionDeniedError,
+                ValueError,
+            ) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except ContextAccessDenied as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("context_access_denied"),
+                        summary=str(refusal),
+                        details={},
                     )
                 )
             return RecordedSyscallSuccess(
@@ -1092,7 +1145,11 @@ class ContextCodeEffects:
                 object_id, ObjectKind.AGENT
             ):
                 try:
-                    target = await runtime.contexts.snapshot(ContextId(object_id))
+                    target = (
+                        state
+                        if object_id == self.context_id
+                        else await runtime.contexts.current(ContextId(object_id))
+                    )
                 except LookupError:
                     target = None
                 if target is not None:
@@ -1101,16 +1158,15 @@ class ContextCodeEffects:
                         self.context_id,
                         FileAccess.READ_ONLY,
                     )
+                    observation = await context_read_observation(
+                        target, runtime.contexts
+                    )
                     return ResolvedObject(
                         handle_type="AgentHandle",
-                        fields={
-                            "context_id": object_id,
-                            **(
-                                {"instructions": target.record.instructions}
-                                if target.record.instructions
-                                else {}
-                            ),
-                        },
+                        fields=validate_json_object_projection(
+                            observation.model_dump(mode="json"),
+                            location="native AgentHandle observation",
+                        ),
                     )
         raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
 
@@ -1177,7 +1233,7 @@ class ContextCodeEffects:
 
         A WorkItem this Agent delegated ends for it when the result reached its
         own ledger; the wait then takes that input, so it wakes nobody. Any
-        other WorkItem is read from its owner's log.
+        other WorkItem is read from its owner's indexed terminal facts.
         """
 
         runtime = self.runtime
@@ -1195,7 +1251,7 @@ class ContextCodeEffects:
                         or claim is None
                         or claim.claim_id != origin.claim_message_id
                         or claim.goal_revision != source.code_runs.goal_revision.value
-                        or operation is None
+                        or not isinstance(operation, NativeOperationRecord)
                         or operation.origin != origin
                         or operation.phase is not OperationPhase.EXECUTING
                     ):
@@ -1213,11 +1269,6 @@ class ContextCodeEffects:
                         raise PermissionError(
                             "WorkItem is unavailable in this Context"
                         ) from None
-                    policy = (
-                        source_policy
-                        if target is source
-                        else await runtime.configurations.runtime_file_policy(target)
-                    )
                     item = target.work.get(request.work_item_id)
                     if item is None or item.context_id != request.context_id:
                         raise PermissionError("WorkItem is unavailable in this Context")
@@ -1226,9 +1277,24 @@ class ContextCodeEffects:
                         if target is source or item.delegation is None
                         else source.delegation(item.delegation.delegation_id)
                     )
+                    policy = (
+                        source_policy
+                        if target is source
+                        else await self._worker_policy(target, delegated, source_policy)
+                    )
                     if delegated is None:
                         require_context_control_access(
                             policy.lineage, self.context_id, FileAccess.READ_ONLY
+                        )
+                    elif item.delegation is None or (
+                        item.delegation.delegator_context_id != self.context_id
+                        or delegated.receiver_context_id != request.context_id
+                        or delegated.work_item_id != item.work_item_id
+                        or delegated.request_message_id
+                        != item.delegation.request_message_id
+                    ):
+                        raise PermissionError(
+                            "WorkItem delegation belongs to another owner"
                         )
                     read = PermissionRequirement(
                         object=ContextPermissionObject(
@@ -1250,54 +1316,73 @@ class ContextCodeEffects:
                         for node in lineage.nodes
                     )
                     if delegated is not None:
-                        if delegated.outcome is not None and item.phase.is_terminal:
+                        outcome, claimed_input = _settled_input(
+                            source, delegated, operation_id
+                        )
+                        if outcome is not None:
+                            terminal = await runtime.contexts.read_work_terminal(
+                                request.context_id,
+                                item.work_item_id,
+                                outcome.terminal_message_id,
+                                through=target.log_position,
+                            )
+                            if (
+                                terminal is None
+                                or terminal.phase != outcome.phase
+                                or (
+                                    outcome.cancellation is not None
+                                    and terminal.cancellation != outcome.cancellation
+                                )
+                            ):
+                                raise ValueError(
+                                    "Delegation receipt has no matching owner terminal"
+                                )
                             return {
-                                **_delegated_item_value(target, item),
-                                **delegation_result(item),
-                                **_settled_input(source, delegated.delegation_id),
+                                **_delegated_item_value(target, item, terminal),
+                                **terminal_result(terminal),
+                                **claimed_input,
                             }
                     else:
                         if cursor is None:
                             if target is source:
-                                request_fact = await runtime.contexts.get_message(
-                                    self.context_id, operation.request_message_id
-                                )
-                                if request_fact is None:
+                                if operation.request_position is None:
                                     raise PermissionError(
                                         "WorkItem wait has no committed request"
                                     )
-                                cursor = request_fact[0]
+                                cursor = operation.request_position
                             else:
                                 cursor = target.log_position
-                        page = await runtime.contexts.read_after(
-                            request.context_id, cursor, limit=64
+                        terminal = await runtime.contexts.first_work_terminal_after(
+                            request.context_id,
+                            item.work_item_id,
+                            after=cursor,
+                            through=target.log_position,
                         )
-                        for _, _, message in page:
-                            fact = message.data
-                            if (
-                                isinstance(fact, (WorkCompleted, WorkCancelled))
-                                and fact.work_item_id == item.work_item_id
-                            ):
-                                return {
-                                    **project_work_terminal_fact(
-                                        target.work, message, target.results
-                                    ),
-                                    **terminal_result(fact),
-                                }
-                        if page:
-                            cursor = page[-1][0]
-                        if len(page) == 64:
-                            continue
-                        if item.phase.is_terminal:
-                            return {
-                                **project_work_item_handle_data(
-                                    target.work,
+                        if terminal is None and item.phase.is_terminal:
+                            terminal = (
+                                await runtime.contexts.latest_work_terminal(
+                                    request.context_id,
                                     item.work_item_id,
-                                    user_timezone=None,
-                                    ref_locations={},
-                                    results=target.results,
+                                    through=target.log_position,
+                                )
+                                if item.terminal_message_id is None
+                                else await runtime.contexts.read_work_terminal(
+                                    request.context_id,
+                                    item.work_item_id,
+                                    item.terminal_message_id,
+                                    through=target.log_position,
+                                )
+                            )
+                            if terminal is None or terminal.phase != item.phase:
+                                raise ValueError(
+                                    "Current WorkItem has no matching terminal fact"
+                                )
+                        if terminal is not None:
+                            return {
+                                **project_work_terminal(
+                                    target.work, terminal, target.results
                                 ),
-                                **delegation_result(item),
+                                **terminal_result(terminal),
                             }
                 while True:
                     changes = await subscription.receive()
@@ -1306,6 +1391,28 @@ class ContextCodeEffects:
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()
+
+    async def _worker_policy(
+        self,
+        target: ContextState,
+        delegated: DelegationRecord | None,
+        source_policy: CurrentFilePolicy,
+    ) -> CurrentFilePolicy:
+        """The policy a wait reads another Agent's WorkItem under.
+
+        Perdura closes a child that finished its work; the result of a task
+        this Agent delegated is in its own ledger, so the wait goes on under
+        this Agent's policy. Any other WorkItem of a closed Agent is refused.
+        """
+
+        try:
+            return await self.runtime.configurations.runtime_file_policy(target)
+        except ContextLifecycleRefused:
+            if delegated is None:
+                raise PermissionError(
+                    "The Agent that owns this WorkItem is closed"
+                ) from None
+            return source_policy
 
     async def build_context(self, **_operation: object) -> Never:
         raise PermissionError("CodeRun has no Step hook context")
@@ -1366,7 +1473,10 @@ class _ResidentCodeRuns:
                 ),
             },
         ):
-            settlement = await self._execute(submission, claim)
+            reads: list[tuple[str, ...]] = []
+            settlement = await self._execute(
+                submission, claim, on_namespace_reads=reads.append
+            )
         namespace = None
         async with self._commit:
             # A cancelled CodeRun was stopped because its authority, goal or
@@ -1393,6 +1503,9 @@ class _ResidentCodeRuns:
                 )
                 namespace = await self._process.observe_data_plane_namespace(
                     value_limit=self._value_limit
+                )
+                namespace = namespace.model_copy(
+                    update={"read_public_paths": reads[0] if reads else ()}
                 )
             await settle(settlement, namespace=namespace)
         return settlement

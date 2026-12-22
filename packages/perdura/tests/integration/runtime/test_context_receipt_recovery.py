@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 import perdura.infra.persistence.message_log.sqlite as sqlite_adapter
 import pytest
+from helpers.aging_context import CONTEXT_ID, open_aging_context
 from helpers.context_definitions import context_message_registry
 from helpers.dated_receipt_history import (
     DAY,
@@ -24,7 +25,8 @@ from helpers.dated_receipt_history import (
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.long_context_reads import call_context
-from helpers.queued_inference import execute_python_turn
+from helpers.native_aging_context import native_code_wake
+from helpers.queued_inference import code_tool_turn, execute_python_turn
 from helpers.recorded_run import run_and_record
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message_definition import MessageScope
@@ -40,11 +42,102 @@ from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.models import (
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
+)
+from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.primitive.identities import ContextId, LogPosition, MessageId
+from perdura.primitive.identities import ContextId, LogPosition, MessageId, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+
+
+@pytest.mark.parametrize("damage", ["absent", "old-digest"])
+async def test_aged_native_receipts_survive_rebuilding(
+    tmp_path: Path, damage: str
+) -> None:
+    item_id = WorkItemId("native-aged-item")
+    async with open_aging_context(tmp_path) as context:
+        await context.ask(
+            "work-create",
+            CREATE_WORK,
+            CreateWorkItem(
+                context_id=CONTEXT_ID,
+                work_item_id=item_id,
+                goal="Keep the aged receipts",
+                origin=WorkItemOrigin.RUNTIME,
+                initial_refs=(),
+                message_id=MessageId("work-created"),
+                occurred_at=context.tick(),
+            ),
+        )
+        await context.ask(
+            "work-start",
+            START_WORK,
+            StartWorkItem(
+                work_item_id=item_id,
+                message_id=MessageId("work-started"),
+                occurred_at=context.tick(),
+            ),
+        )
+        for number in range(12):
+            await native_code_wake(context, f"wake-{number}")
+        await context.ask(
+            "work-complete",
+            COMPLETE_WORK,
+            CompleteWorkItem(
+                work_item_id=item_id,
+                message_id=MessageId("work-completed"),
+                occurred_at=context.tick(),
+            ),
+        )
+        state = await context.actor.complete_state()
+        definitions = context.definitions
+
+    path = tmp_path / "domain.db"
+    store = await SQLiteMessageLog.open(
+        path,
+        definitions=definitions,
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
+    )
+    try:
+        work = await store.read_receipt_work(state.log_position)
+        buckets = await store.read_receipt_buckets(state.log_position)
+    finally:
+        await store.close()
+    assert work is not None
+    assert any(
+        item.item_id == item_id and item.terminal_at is not None for item in work.items
+    )
+    assert buckets is not None
+    assert buckets.settled_count == 12
+    assert buckets.rows == ReceiptBuckets.from_state(state).rows
+    assert not state.steps
+
+    with sqlite_transaction(path) as connection:
+        if damage == "absent":
+            connection.execute("DROP TABLE receipt_work")
+            connection.execute("DROP TABLE receipt_bucket")
+        else:
+            connection.execute("UPDATE receipt_work SET structure_digest = ?", ("old",))
+    reopened = await SQLiteMessageLog.open(
+        path,
+        definitions=definitions,
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
+    )
+    try:
+        assert await reopened.read_receipt_work(state.log_position) == work
+        recovered = await reopened.read_receipt_buckets(state.log_position)
+        assert recovered is not None
+        assert recovered.rows == buckets.rows
+    finally:
+        await reopened.close()
 
 
 @pytest.mark.parametrize("damage", ["absent", "old-digest"])
@@ -105,7 +198,7 @@ class _ReceiptCut(BaseModel):
 def _crash_between_fact_and_receipt(
     root: Path, connection: Connection, cut: str
 ) -> None:
-    if cut != "before-receipt":
+    if cut not in {"before-receipt", "native-before-receipt"}:
         raise ValueError("Unexpected receipt cut")
     write = sqlite_adapter.write_receipt_work_on
 
@@ -133,16 +226,24 @@ def _crash_between_fact_and_receipt(
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
             monkeypatch.setattr(sqlite_adapter, "write_receipt_work_on", write_at_cut)
+            program = (
+                'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
+                "await item.start()\nawait item.complete()\n"
+            )
+            if cut == "native-before-receipt":
+                monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+                turn = code_tool_turn(
+                    "Complete the receipt exercise.", program + "True"
+                )
+            else:
+                monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
+                turn = execute_python_turn(
+                    "Complete the receipt exercise.", program + "return True"
+                )
             await run_and_record(
                 root,
                 monkeypatch,
-                (
-                    execute_python_turn(
-                        "Complete the receipt exercise.",
-                        'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
-                        "await item.start()\nawait item.complete()\nreturn True",
-                    ),
-                ),
+                (turn,),
                 task="Keep the Work completion with its receipt",
             )
         raise AssertionError("Work completion missed the transaction cut")
@@ -150,14 +251,17 @@ def _crash_between_fact_and_receipt(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("cut", ["before-receipt", "native-before-receipt"])
 async def test_crash_cannot_publish_a_work_fact_without_its_receipt(
-    tmp_path: Path,
+    tmp_path: Path, cut: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if cut == "native-before-receipt":
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    else:
+        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
     instance = tmp_path / "instance"
     proposed = _ReceiptCut.model_validate_json(
-        await kill_host_at_cut(
-            _crash_between_fact_and_receipt, instance, "before-receipt"
-        )
+        await kill_host_at_cut(_crash_between_fact_and_receipt, instance, cut)
     )
     store = await SQLiteMessageLog.open_read_only(
         context_store_path(instance, proposed.context_id),

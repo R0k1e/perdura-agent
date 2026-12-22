@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.attached_im_chat import set_rules
 from helpers.conversation_runs import personal_context_id, post_directed_message
@@ -17,19 +18,26 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     QueuedInferenceServer,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
+from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.permission import (
     NetworkEndpointPermissionObject,
     NetworkNamespace,
 )
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicContextControlRequest
 from returns.result import Success
@@ -202,6 +210,112 @@ async def test_a_download_runs_on_after_its_code_is_cancelled(
                 "the download to reach its own outcome",
             )
             assert _download(finished).outcome is OperationOutcome.SUCCEEDED
+
+
+async def test_a_cancel_remains_visible_after_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observing = anyio.Event()
+    release = anyio.Event()
+    armed = anyio.Event()
+    read_authority = ContextRuntimeQueries.runtime_file_authority
+    async with _conversation(tmp_path, monkeypatch) as conversation:
+
+        async def hold_authority_read(
+            queries: ContextRuntimeQueries, context_id: ContextId
+        ) -> tuple[ContextState, CurrentFilePolicy]:
+            if str(context_id) == conversation.context_id and armed.is_set():
+                observing.set()
+                await release.wait()
+            return await read_authority(queries, context_id)
+
+        monkeypatch.setattr(
+            ContextRuntimeQueries, "runtime_file_authority", hold_authority_read
+        )
+        conversation.inference.answer_when(
+            "start-waiting",
+            code_tool_turn(
+                "Wait until cancelled.",
+                "from pathlib import Path\nimport asyncio\n"
+                "(Path(me.agentdir) / 'control-race-started').write_text('running')\n"
+                "await asyncio.Event().wait()",
+                background=True,
+                notify="never",
+            ),
+        )
+        await post_directed_message(
+            conversation.host, conversation.context_id, "start-waiting"
+        )
+        # The program writes directly to its own directory, so no Host
+        # operation is waiting on authority when the controls arrive.
+        marker = (
+            context_shared_root(tmp_path, ContextId(conversation.context_id))
+            / "control-race-started"
+        )
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not marker.is_file():
+                await anyio.sleep(0.02)
+        running = await conversation.wait(
+            lambda state: bool(state.code_runs.running),
+            "the running CodeRun after its marker was written",
+        )
+        (claim,) = running.code_runs.running
+        owner = SdkContextId(conversation.context_id)
+        controls = conversation.host.sdk.contexts
+        armed.set()
+        try:
+            paused = (
+                await controls.pause(
+                    owner,
+                    PublicContextControlRequest(
+                        expected_revision=running.record.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("pause-wait"),
+                )
+            ).unwrap()
+            # The observer has entered the authority read but has not taken
+            # its snapshot. Both later controls must commit before it reads.
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await observing.wait()
+            cancelled = (
+                await controls.cancel(
+                    owner,
+                    PublicContextControlRequest(
+                        expected_revision=paused.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("cancel-wait"),
+                )
+            ).unwrap()
+            resumed = (
+                await controls.resume(
+                    owner,
+                    PublicContextControlRequest(
+                        expected_revision=cancelled.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("resume-wait"),
+                )
+            ).unwrap()
+            current = await conversation.wait(
+                lambda state: state.record.control_revision == resumed.control_revision,
+                "the resumed Context before cancellation is observed",
+            )
+            assert paused.control_revision == running.record.control_revision + 1
+            assert cancelled.control_revision == paused.control_revision + 1
+            assert resumed.control_revision == cancelled.control_revision + 1
+            assert current.record.control_action is ContextControlAction.RESUME
+            assert current.code_runs.running == (claim,), current.code_runs.settled
+        finally:
+            release.set()
+
+        stopped = await conversation.settled(1)
+        assert stopped.claim == claim
+        assert stopped.outcome is CodeRunOutcome.CANCELLED, stopped.traceback
+        assert stopped.detail == "The operator cancelled this CodeRun"
+        await conversation.ask("compute-after-resume", "6 * 7")
+        completed = await conversation.settled(2)
+        assert completed.claim != claim
+        assert completed.outcome is CodeRunOutcome.SUCCEEDED, completed.traceback
+        assert completed.value_excerpt == "42"
 
 
 async def test_a_download_runs_on_after_its_process_is_replaced(

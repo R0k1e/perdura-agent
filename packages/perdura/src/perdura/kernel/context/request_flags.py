@@ -215,14 +215,17 @@ def _opening_flags(state: ContextState) -> RequestFlags:
     return RequestFlags(sandbox=settings.sandbox, approval=settings.approval)
 
 
-def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
+def _run_epoch(state: ContextState, run_id: RunId) -> int:
     admission = state.code_runs.admission_for_legacy_run(run_id)
-    epoch = (
+    return (
         state.run(run_id).permission_goal_epoch
         if admission is None
         else admission.permission_goal_epoch
     )
-    if epoch != state.record.permission_goal_epoch:
+
+
+def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
+    if _run_epoch(state, run_id) != state.record.permission_goal_epoch:
         return _OWN
     return admitted_request_flags(state, run_id)
 
@@ -436,7 +439,17 @@ def _author_sources(state: ContextState, message_id: MessageId) -> _Sources:
 
 
 def _posted_here(state: ContextState, message_id: MessageId) -> _Sources:
-    return _author_sources(state, message_id)
+    sources = _author_sources(state, message_id)
+    posted = message_by_id(state.communication, message_id)
+    if posted is not None and posted.code_run_id is not None:
+        record = state.code_runs.record(CodeRunId(posted.code_run_id))
+        if record is not None and record.limit is not None:
+            author = next(iter(_runs(sources)), None)
+            if author is None:
+                return (*(sources or (_OWN,)), record.limit.flags)
+            if _run_epoch(state, author) == state.record.permission_goal_epoch:
+                return (*sources, record.limit.flags)
+    return sources
 
 
 def _handle(state: ContextState, frame: RunInboxFrame) -> _Sources:

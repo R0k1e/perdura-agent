@@ -31,8 +31,13 @@ from helpers.computing_step import (
     private_marker,
     release_computing_step,
 )
+from helpers.execution_path import native_execution
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message
@@ -40,6 +45,7 @@ from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
 from perdura.app.application_services import ApplicationRuntime
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -52,6 +58,11 @@ from perdura.sdk import (
     IdempotencyKey,
 )
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 # How long a sandbox may be silent, set through the Instance security setting
 # production reads (`runtime.security.sandbox_silence_timeout`). The same figure
@@ -104,7 +115,8 @@ class SlowToSerialize:
 
 
 accumulated = SlowToSerialize()
-return {{"finished": True}}""",
+"""
+    + return_expression('{"finished": True}'),
 )
 
 # The same seam, from the other side: the sandbox stops itself mid-serialisation,
@@ -127,7 +139,7 @@ accumulated = StopsWhileSerializing()""",
 
 _FINISH_THE_RUN = execute_python_turn(
     "Finishing once the accumulated value has been recorded.",
-    """return {"finished": True}""",
+    return_expression('{"finished": True}'),
 )
 
 
@@ -298,6 +310,10 @@ async def _start_run(client: Client, task: str, key: str) -> ContextCreated:
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script serializes a local value and waits for the test-owned marker, without process launches or dependency installation.",
+)
 async def test_a_busy_sandbox_is_not_killed_for_being_slow(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -346,6 +362,10 @@ async def test_a_busy_sandbox_is_not_killed_for_being_slow(
                 committed = await _await_run_at_rest(runtime, context_id, run_id)
                 phase = _run_phase(runtime, context_id, run_id)
                 failures = _run_failures(runtime, context_id, run_id)
+                if native_execution():
+                    (code,) = runtime.resident_state(context_id).code_runs.settled
+                    assert code.outcome is CodeRunOutcome.SUCCEEDED
+                    assert code.namespace_commit is not None
 
     assert failures == (), (
         "location=test_sandbox_silence_is_not_death::busy "
@@ -411,6 +431,41 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                         runtime.resident_state(context_id).runs[0].invocation.run_id
                     )
 
+                    if native_execution():
+                        await _await_committed_where(
+                            runtime,
+                            context_id,
+                            expectation="the stopped CodeRun's settlement",
+                            reached=lambda _: bool(
+                                runtime.resident_state(context_id).code_runs.settled
+                            ),
+                        )
+                        interrupted = runtime.resident_state(
+                            context_id
+                        ).code_runs.settled[0]
+                        assert interrupted.outcome is CodeRunOutcome.INTERRUPTED
+                        assert interrupted.namespace_commit is None
+                        assert "unreachable" in interrupted.detail, interrupted
+                        await _await_committed_where(
+                            runtime,
+                            context_id,
+                            expectation="the replacement code and inference to settle",
+                            reached=lambda _: len(
+                                runtime.resident_state(context_id).code_runs.settled
+                            )
+                            >= 2
+                            and all(
+                                run.phase in SETTLED_RUN_PHASES
+                                for run in runtime.resident_state(context_id).runs
+                            ),
+                        )
+                        state = runtime.resident_state(context_id)
+                        first, recovered = state.code_runs.settled
+                        assert first == interrupted
+                        assert recovered.outcome is CodeRunOutcome.SUCCEEDED
+                        assert recovered.namespace_commit is not None
+                        assert state.runs[-1].phase is RunPhase.SUCCEEDED
+                        return
                     committed = await _await_run_at_rest(runtime, context_id, run_id)
                     phase = _run_phase(runtime, context_id, run_id)
                     failures = _run_failures(runtime, context_id, run_id)

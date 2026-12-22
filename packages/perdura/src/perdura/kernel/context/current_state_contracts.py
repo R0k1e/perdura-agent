@@ -41,6 +41,7 @@ from perdura.kernel.context.current_state_records import (
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import (
     ContextDefinitionPin,
     ContextMetadata,
@@ -229,6 +230,11 @@ CONTEXT_EVENT_SUBSCRIPTION = keyed_partition_contract(
     EventSubscriptionRecord,
     lambda item: actor_state_record_key(str(item.subscription.subscription_id)),
 )
+CONTEXT_PENDING_EVENT_FIRING = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_PENDING_EVENT_FIRING,
+    PendingEventFiring,
+    lambda item: actor_state_record_key(str(item.message_id)),
+)
 CONTEXT_METADATA = singleton_partition_contract(
     ActorStatePartition.CONTEXT_METADATA, ContextMetadata
 )
@@ -411,6 +417,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CURRENT_STEP,
             CONTEXT_NAMESPACE_HEAD,
             CONTEXT_EVENT_SUBSCRIPTION,
+            CONTEXT_PENDING_EVENT_FIRING,
             CONTEXT_RUN_INBOX_FRAME,
             CONTEXT_RUN_INBOX_DELIVERY,
             CONTEXT_WORK_ITEM,
