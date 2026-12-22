@@ -149,9 +149,18 @@ def work_flags(
 def submitting_request(
     state: ContextState, submission: CodeRunSubmission
 ) -> RunId | None:
-    """The Run whose request submitted code works for."""
+    """The Run whose request submitted code works for, if a Run made it.
+
+    Code a native Inference submitted works for no Context Run.
+    """
 
     origin = submission.inference_origin
+    if (
+        origin is not None
+        and state.run_position(origin.run_id) is None
+        and state.code_runs.inference_admission(origin.operation_id) is not None
+    ):
+        return None
     return requesting_run(
         state, None if origin is None else origin.run_id, submission.subscription_id
     )
