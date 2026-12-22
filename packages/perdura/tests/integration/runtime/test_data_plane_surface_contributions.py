@@ -367,7 +367,6 @@ class _Runtime:
             settings=ExecutionSettings(),
         )
         snapshot = render_agent_prompt(
-            run_started_at=OccurredAt(100),
             run=selected,
             context=AgentContext(
                 definition=AgentDefinition(base_instructions=("Act.",)),

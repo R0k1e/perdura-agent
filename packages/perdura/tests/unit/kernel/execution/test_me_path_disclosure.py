@@ -144,7 +144,6 @@ def _resolves(binding: object, path: str) -> bool:
 def test_me_filesystem_roots_render_as_excerpts_not_host_paths() -> None:
     me_section = _me_section()
     snapshot = render_agent_prompt(
-        run_started_at=_STARTED_AT,
         context=AgentContext(
             definition=AgentDefinition(
                 base_instructions=("Follow the committed context.",)

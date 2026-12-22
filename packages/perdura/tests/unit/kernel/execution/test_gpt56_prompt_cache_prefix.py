@@ -176,7 +176,6 @@ def test_no_retained_turn_projects_no_retained_tail_and_leaves_the_key_unchanged
         prior_turns=(),
         window_policy=_prompt_cache_test_policy(),
         namespace=_prompt_cache_test_namespace(),
-        run_started_at=OccurredAt(100.0),
     )
 
     prefix = agent_prompt_cache_prefix(snapshot)
@@ -207,7 +206,6 @@ def test_retained_tail_ends_at_the_last_retained_turns_final_message() -> None:
                     context=_prompt_cache_test_context("recorded"),
                     run=_run_record(),
                     namespace=_prompt_cache_test_namespace(),
-                    run_started_at=OccurredAt(100.0),
                 ),
                 step_id=StepId("step-0"),
                 step_index=StepSeq(0),
@@ -217,7 +215,6 @@ def test_retained_tail_ends_at_the_last_retained_turns_final_message() -> None:
         ),
         window_policy=_prompt_cache_test_policy(),
         namespace=_prompt_cache_test_namespace(),
-        run_started_at=OccurredAt(100.0),
     )
     messages = snapshot.provider_messages
 
@@ -258,7 +255,6 @@ def test_retained_tail_prompt_characters_is_system_plus_data_plane_plus_retained
                     context=_prompt_cache_test_context("recorded"),
                     run=_run_record(),
                     namespace=_prompt_cache_test_namespace(),
-                    run_started_at=OccurredAt(100.0),
                 ),
                 step_id=StepId("step-0"),
                 step_index=StepSeq(0),
@@ -268,7 +264,6 @@ def test_retained_tail_prompt_characters_is_system_plus_data_plane_plus_retained
         ),
         window_policy=_prompt_cache_test_policy(),
         namespace=_prompt_cache_test_namespace(),
-        run_started_at=OccurredAt(100.0),
     )
 
     prefix = agent_prompt_cache_prefix(snapshot)
@@ -305,7 +300,6 @@ def test_retained_tail_never_changes_the_derived_cache_key() -> None:
                         context=_prompt_cache_test_context("recorded"),
                         run=_run_record(),
                         namespace=_prompt_cache_test_namespace(),
-                        run_started_at=OccurredAt(100.0),
                     ),
                     step_id=StepId("step-0"),
                     step_index=StepSeq(0),
@@ -317,7 +311,6 @@ def test_retained_tail_never_changes_the_derived_cache_key() -> None:
             ),
             window_policy=_prompt_cache_test_policy(),
             namespace=_prompt_cache_test_namespace(),
-            run_started_at=OccurredAt(100.0),
         )
 
     prefix_a = agent_prompt_cache_prefix(_snapshot("A"))

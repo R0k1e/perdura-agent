@@ -2049,7 +2049,6 @@ def _turn(step_index: int) -> AgentGenerationTurn:
             namespace=AgentDataPlaneNamespaceObservation(
                 functions=(), handles=(), variables=(), variable_memory_total_bytes=0
             ),
-            run_started_at=started_at,
         ),
     )
 

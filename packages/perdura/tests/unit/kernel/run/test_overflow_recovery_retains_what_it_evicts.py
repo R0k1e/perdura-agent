@@ -259,7 +259,6 @@ async def test_recovery_step_retains_what_code_history_did_not_evict() -> None:
         for turn in prior_turns
     )
     snapshot = render_agent_prompt(
-        run_started_at=run.started_at,
         context=AgentContext(
             definition=AgentDefinition(
                 base_instructions=("Follow the committed context.",)

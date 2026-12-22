@@ -1007,7 +1007,6 @@ class LiveAgentStepExecution:
             dashboard_assembly=execution.dashboard_assembly,
             require_complete_mailbox=execution.mode is not StepMode.NORMAL,
             full_required=execution.full_required,
-            run_started_at=started_at,
             call_result=execution.call_result,
             namespace_recovery=self._recovery_coordinates(),
             invocation=execution.invocation,

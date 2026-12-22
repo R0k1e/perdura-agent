@@ -104,7 +104,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStillRunning,
     CodeRunStopPoint,
     CodeRunSubmission,
-    ContextInferenceOrigin,
     InferenceAdmission,
     InferenceExecution,
     InferencePhase,
@@ -233,7 +232,6 @@ from perdura.kernel.run.interrupted_step_recovery import (
     cancel_unstarted_operations,
     plan_interrupted_step_recovery,
 )
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import (
     calling_request,
@@ -1147,35 +1145,6 @@ class ContextRunLoop:
                 ),
             )
         return True
-
-    def _inference_origin(
-        self, state: ContextState, run: RunRecord
-    ) -> ContextInferenceOrigin | None:
-        """The Inbox input one queued Run answers; every wake is one.
-
-        A message, a CodeRun settlement, a handle or child result and a
-        cross-Agent message all reach the model the same way. A Run that
-        recovers another one answers the input that one was started for.
-        """
-
-        invocation = run.invocation
-        admission = state.code_runs.inference_admission(invocation.operation_id)
-        if admission is not None:
-            return admission.origin
-        input_id = state.original_invocation(run).input_message_id
-        if input_id is None:
-            return None
-        if (
-            not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(state.inbox_id(input_id))
-            and not state.is_opening_input(input_id)
-        ):
-            return None
-        return ContextInferenceOrigin(
-            run_id=invocation.run_id,
-            operation_id=invocation.operation_id,
-            input_message_id=input_id,
-        )
 
     async def _end_interrupted_maintenance(self) -> None:
         """Fail a Maintenance inference the last stop cut off after an edit.
