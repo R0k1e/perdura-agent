@@ -537,6 +537,29 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
 _OPEN_WORK = "item = await work.create('inspect', done_when='the inspection is complete')\nawait item.start()"
 _READ_WORK = "(await item.state())['phase']"
 _COMPLETE_WORK = "await item.complete()"
+_NATIVE_WORK_PROGRAMS = frozenset(
+    {
+        f"{_OPEN_WORK}\n{_COMPLETE_WORK}",
+        _OPEN_WORK,
+        _READ_WORK,
+        _COMPLETE_WORK,
+    }
+)
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the exact checked-in WorkItem create, start, state and complete programs are accepted; none launches a process or installs dependencies.",
+)
+def _native_work_turn(program: str) -> ExecutePythonTurn:
+    if program not in _NATIVE_WORK_PROGRAMS:
+        raise ValueError("Unknown native WorkItem fixture program")
+    turn = execute_python_turn("Observe the work.", program)
+    return ExecutePythonTurn(
+        summary=turn.summary,
+        code=turn.code,
+        raw_arguments=json.dumps({"code": program}),
+    )
 
 
 async def _native_workitem_progress(
@@ -558,7 +581,7 @@ async def _native_workitem_progress(
         store_root,
         monkeypatch,
         (
-            *(code_tool_turn("Observe the work.", program) for program in programs),
+            *(_native_work_turn(program) for program in programs),
             "Finished observing.",
         ),
         task="observe the committed WorkItem",
