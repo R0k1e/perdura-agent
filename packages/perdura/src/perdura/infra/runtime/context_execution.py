@@ -1263,13 +1263,19 @@ class ContextRunLoop:
         )
 
     async def _reconcile_code_effects(
-        self, state: ContextState, claim: CodeRunClaim, *, process_lives: bool
+        self,
+        state: ContextState,
+        claim: CodeRunClaim,
+        *,
+        process_lives: bool,
+        host_lives: bool = True,
     ) -> None:
         """Settle what this CodeRun left unsettled and nothing still runs.
 
         A Handle whose work goes on records its own end, however its code
-        ended: the Host's own work always, and work the Agent's process runs
-        while that process `process_lives`. A call that waits for an approval
+        ended: the Host's own work always, work the Agent's process runs
+        while that process `process_lives`, and a setup code began while the
+        Host that runs it `host_lives`. A call that waits for an approval
         stays open for its answer.
         """
 
@@ -1287,6 +1293,7 @@ class ContextRunLoop:
                     and isinstance(operation, NativeOperationRecord)
                     and operation.host_handle_source_operation_id is not None
                 )
+                and not (host_lives and is_code_setup_call(operation))
             ):
                 decision = self._operation_recovery(
                     operation, occurred_at=self._clock()
@@ -2126,7 +2133,7 @@ class ContextRunLoop:
                 )
                 for claim in state.code_runs.running:
                     await self._reconcile_code_effects(
-                        state, claim, process_lives=False
+                        state, claim, process_lives=False, host_lives=False
                     )
                     await self._settle_code_run(
                         CodeRunSettlement(
