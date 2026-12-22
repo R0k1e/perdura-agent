@@ -80,12 +80,12 @@ and the unqualified info index. The projection keeps every signature; the
 rendering prints names, and `man()` prints each signature and description,
 except for the calls their declarations sign.
 
-A native inference's catalog is the same projection over the Tools its
-CodeRuns link and the Handle operations their Host carries out
-(`perdura.app.plugin_host.code_run_tool_surface`). A CodeRun has no `man()`
-yet, so that catalog signs and describes every call it names, and it leaves
-out each sentence that names a call code cannot make. The rest of this section
-describes the Step's catalog.
+A native inference's catalog is the same projection over every Tool the Context
+offers, except the ones code does not have yet. One list names those, each with
+what the Agent does instead (`perdura.app.plugin_host.code_run_tool_surface`).
+The catalog, `me.tools` and `man()` all read it, so they name the same Tools. An
+absent name raises an error with that sentence, and `man(name)` states it. The
+catalog leaves out each sentence that names an absent one.
 
 A primitive (`man`, `show`, `verify`) is its description and its
 signature. A module Tool its tier signs (`ToolTier.SIGNED`, or every Tool of a

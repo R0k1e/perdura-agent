@@ -11,6 +11,7 @@ from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.done_when import CelCondition, referenced_names
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
@@ -552,18 +553,23 @@ class EventSubscription(DeferredBoundaryModel):
     notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     origin: EventSubscriptionOrigin
     name: SubscriptionName = None
+    # The sandbox and approval of the request that registered it, which its
+    # firings work under. Absent on older records: their registering Run's.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The Allow once its registration took on a card that named this watch.
+    # It covers this watch's own observations while the watch is active.
+    allowed_once: tuple[AlwaysAllowEntry, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _require_file_origin(self) -> EventSubscription:
         if self.action is None and self.notify is not CodeRunNotify.ON_FAILURE:
             raise ValueError("notify applies only to a subscription with an action")
-        if (
-            isinstance(self.source, FileEventSource)
-            and self.registered_by_run_id is None
-        ):
-            raise ValueError(
-                "A File subscription requires its canonical registering Run"
-            )
+        if self.allowed_once and not isinstance(self.source, FileEventSource):
+            raise ValueError("Only a file watch holds an Allow once")
         if isinstance(self.source, FileEventSource) != (
             self.filesystem_source is not None
         ):

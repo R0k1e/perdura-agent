@@ -32,9 +32,13 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
+    ObjectPermissionRule,
+    PermissionConfiguration,
     PermissionLevel,
     PermissionRequiredError,
     PermissionRequirement,
+    PermissionRuleLifetime,
+    PermissionRuleProvenance,
     PermissionUnavailableError,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
@@ -59,8 +63,17 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.interrupted_step_recovery import settle_interrupted_operation
-from perdura.primitive.identities import InstanceId, MessageId, OccurredAt, OperationId
+from perdura.kernel.context.workspace_grants import inherited_workspace_grants
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    settle_interrupted_operation,
+)
+from perdura.primitive.identities import (
+    ContextId,
+    InstanceId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
 
@@ -85,6 +98,23 @@ async def _ask(
             await executor.require_permissions((_FOLDER,), reason="Write there")
     (card_id,) = missing.value.request_message_ids
     return boundary.state.communication.posted_message(card_id)
+
+
+def _answer(
+    card: PostedCommunicationMessage, decision: ApprovalDecision
+) -> PostedCommunicationMessage:
+    return card.model_copy(
+        update={
+            "message_id": MessageId("answer"),
+            "reply_to": card.message_id,
+            "content": InteractionResponseContent(
+                kind=MessageContentKind.INTERACTION_RESPONSE,
+                response=ApprovalResponse(
+                    intent=InteractionIntent.APPROVAL, decision=decision
+                ),
+            ),
+        }
+    )
 
 
 def _settled(state: ContextState, outcome: OperationOutcome) -> ContextState:
@@ -211,18 +241,7 @@ async def test_only_a_lasting_answer_covers_the_card_of_another_call(
     other = await _ask(
         boundary, code_executor(boundary, _TOOL, operation_id=OperationId("second"))
     )
-    answer = card.model_copy(
-        update={
-            "message_id": MessageId("answer"),
-            "reply_to": card.message_id,
-            "content": InteractionResponseContent(
-                kind=MessageContentKind.INTERACTION_RESPONSE,
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL, decision=decision
-                ),
-            ),
-        }
-    )
+    answer = _answer(card, decision)
     communication = boundary.state.communication
     state = boundary.state.model_copy(
         update={
@@ -232,6 +251,48 @@ async def test_only_a_lasting_answer_covers_the_card_of_another_call(
         }
     )
     assert bool(answered_for_the_goal(state, other.message_id)) is covered
+
+
+@pytest.mark.parametrize(
+    ("decision", "inherited"),
+    [(ApprovalDecision.APPROVE, False), (ApprovalDecision.TASK, True)],
+)
+async def test_a_child_does_not_inherit_a_stored_allow_once(
+    tmp_path: Path, decision: ApprovalDecision, inherited: bool
+) -> None:
+    """Records of before hold a Workspace rule for an answer given once."""
+
+    boundary = NativeRunOperationBoundary(tmp_path)
+    card = await _ask(boundary, code_executor(boundary, _TOOL, operation_id=_CALL))
+    state = boundary.state
+    record = state.record
+    rule = ObjectPermissionRule(
+        id="stored",
+        object=_FOLDER.object,
+        level=_FOLDER.level,
+        lifetime=PermissionRuleLifetime.TASK,
+        owner_context_id=record.context_id,
+        goal_epoch=record.permission_goal_epoch,
+        provenance=PermissionRuleProvenance.APPROVED_REQUEST,
+        approval_message_id=card.message_id,
+    )
+    communication = state.communication
+    parent = state.model_copy(
+        update={
+            "communication": communication.model_copy(
+                update={"messages": (*communication.messages, _answer(card, decision))}
+            ),
+            "record": record.model_copy(
+                update={
+                    "declarations": record.declarations.model_copy(
+                        update={"permissions": PermissionConfiguration(rules=(rule,))}
+                    )
+                }
+            ),
+        }
+    )
+    _, rules = inherited_workspace_grants(parent, ContextId("child"))
+    assert bool(rules) is inherited
 
 
 @pytest.mark.parametrize(
@@ -327,8 +388,9 @@ async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
 async def test_a_call_of_code_has_no_run_to_borrow(tmp_path: Path) -> None:
     boundary = NativeRunOperationBoundary(tmp_path)
     executor = code_executor(boundary, _TOOL, operation_id=_CALL)
+    assert executor.caller.run_id is None
     with pytest.raises(ContextAccessDenied):
-        _ = executor.caller
+        _ = executor.run_id
     assert isinstance(executor.operation_origin, CodeRunOperationOrigin)
     with pytest.raises(ValueError, match="origin"):
         replace(executor, origin_run_id=boundary.template.origin_run_id)

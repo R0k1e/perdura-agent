@@ -7,7 +7,10 @@ code runs, so a parent Channel opened since the last start is already there.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
+from typing import Never
 
 import greenback
 from perdura.abi.execution.context_operations import ContextHostOperation
@@ -16,6 +19,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.agent_handle import AgentHandle
+from perdura.abi.tool.catalog import absent_name_statement
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
 from perdura.infra.runtime.sandbox.code_run_context import (
@@ -40,6 +44,51 @@ from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 from pydantic import TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
+
+
+class NotAvailableToCode(AttributeError):
+    """Code named a Tool that code does not have."""
+
+    @property
+    def agent_sentence(self) -> str:
+        return str(self)
+
+
+class AbsentTool:
+    """Stands where a Tool would be and says what to do instead."""
+
+    def __init__(self, statement: str) -> None:
+        self._statement = statement
+
+    def __getattr__(self, member: str) -> Never:
+        raise NotAvailableToCode(self._statement)
+
+    def __call__(self, *_args: object, **_kwargs: object) -> Never:
+        raise NotAvailableToCode(self._statement)
+
+
+def absent_tools(
+    absent: Mapping[str, str], bound: Mapping[str, object]
+) -> dict[str, AbsentTool]:
+    """Stand-ins for the Tools code does not have, by the name code would use.
+
+    A name below a module that is there is set on that module; the others are
+    returned for the namespace.
+    """
+
+    roots: dict[str, AbsentTool] = {}
+    for name, instead in absent.items():
+        stand_in = AbsentTool(absent_name_statement(name, instead))
+        parent, _, last = name.rpartition(".")
+        root, *path = parent.split(".") if parent else (name,)
+        owner = bound.get(root)
+        for part in path:
+            owner = getattr(owner, part, None)
+        if parent and isinstance(owner, ModuleType):
+            setattr(owner, last, stand_in)
+        elif root not in bound:
+            roots.setdefault(root, stand_in)
+    return roots
 
 
 class CodeRunMe:
@@ -118,6 +167,28 @@ class CodeRunMe:
     @property
     def parent(self) -> StepParentChannelHandle | None:
         return build_parent_channel_handle(self._binding.parent)
+
+    @property
+    def packages(self) -> BaseHandle:
+        """The Python packages of this Context's environment."""
+
+        handle = resolve_declared_handle_class("PackagesHandle").model_validate(
+            {"context_id": self._binding.context_id}
+        )
+        if not isinstance(handle, BaseHandle):
+            raise TypeError("Declared PackagesHandle is not a Handle")
+        return handle
+
+    @property
+    def tools(self) -> tuple[str, ...]:
+        """The Tools code can call, by the name code calls them with."""
+
+        docs = get_sandbox_ctx().tool_docs_snapshot
+        return (
+            ()
+            if docs is None
+            else tuple(sorted(tool.qualified_name for tool in docs.tool_specs))
+        )
 
     @property
     def workspace(self) -> Path:
