@@ -46,7 +46,7 @@ from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
-from perdura.kernel.run.runtime_projection import run_flags
+from perdura.kernel.run.runtime_projection import code_call_security, run_flags
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -444,11 +444,19 @@ class ContextAgentMessages:
             is not None
         ):
             return receipt
-        step_id = source.operations.origin_step_id(
-            source.operations.require(caller.operation_id)
-        )
-        if step_id is None or caller.run_id is None:
-            raise ValueError("Context send requires its canonical originating Step")
+        operation = source.operations.require(caller.operation_id)
+        origin: CommunicationOrigin | None = None
+        if caller.run_id is None:
+            # Code speaks as its Agent: the message names no Run or Step.
+            flags = code_call_security(source, operation)
+        else:
+            step_id = source.operations.origin_step_id(operation)
+            if step_id is None:
+                raise ValueError("Context send requires its canonical originating Step")
+            origin = CommunicationOrigin(
+                context_id=caller.context_id, run_id=caller.run_id, step_id=step_id
+            )
+            flags = run_flags(source.run(caller.run_id))
         occurred_at = self._clock()
         attachments = []
         seen = set()
@@ -498,12 +506,8 @@ class ContextAgentMessages:
                     reply_to=reply_to,
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
-                    origin=CommunicationOrigin(
-                        context_id=caller.context_id,
-                        run_id=caller.run_id,
-                        step_id=step_id,
-                    ),
-                    request_flags=run_flags(source.run(caller.run_id)),
+                    origin=origin,
+                    request_flags=flags,
                 ),
             ),
         )
