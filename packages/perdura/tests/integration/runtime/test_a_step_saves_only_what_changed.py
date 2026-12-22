@@ -18,6 +18,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationDiskManifest,
@@ -97,14 +98,18 @@ def _stored_buffers(store_root: Path) -> dict[Path, dict[str, Path]]:
 
 def _settled_after(code_runs: int):
     def predicate(snapshot: ContextState) -> bool:
-        failed = [run for run in snapshot.runs if run.phase is RunPhase.FAILED]
+        failed = [
+            item
+            for item in inference_read_facts(snapshot)
+            if item.phase is RunPhase.FAILED
+        ]
         if failed:
             raise AssertionError(f"a Run failed: {failed!r}")
         return (
             len(snapshot.code_runs.settled) == code_runs
             and len(snapshot.code_runs.notes) == code_runs
             and not snapshot.code_runs.pending
-            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+            and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
         )
 
     return predicate
@@ -191,9 +196,9 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
                 host_server_state(reopened.app),
                 context_id=started.context_id,
                 predicate=lambda snapshot: len(snapshot.code_runs.notes) == 3
-                or snapshot.runs[-1].phase is RunPhase.FAILED,
+                or inference_read_facts(snapshot)[-1].phase is RunPhase.FAILED,
                 what="the checking inference to finish",
             )
-            assert finished.runs[-1].phase is RunPhase.SUCCEEDED, finished.runs[-1]
+            assert inference_read_facts(finished)[-1].phase is RunPhase.SUCCEEDED
             assert finished.code_runs.settled[-1].value_excerpt == "True"
         assert inference.request_count == 6

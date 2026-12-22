@@ -1,8 +1,8 @@
 """Context work continues on canonical Handle readiness and human confirmation.
 
-Each suspension ends its execution. A later Step restores the Context's
-namespace, reads the Shell result, and completes Plugin pack, install and
-binding without reopening an execution record.
+Each inference that ends leaves the Context's namespace in place. A later
+CodeRun reads the Shell result, and the inference the confirmation wakes
+completes Plugin pack, install and binding.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -23,6 +23,7 @@ from helpers.http_app import (
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
+    NATIVE_REPORT_RETURN_REPLY,
     ExecutePythonTurn,
     QueuedInferenceServer,
     execute_python_turn,
@@ -51,6 +52,8 @@ from perdura.abi.plugin.permission import (
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
@@ -112,14 +115,13 @@ print(json.dumps({"result": int(call["left"]) * int(call["right"])}))
 """
 
 
-# KEEP: named_wake — spawn then suspend(); the next Provider turn is a new Step.
 _SHELL_INSPECTION_PROGRAM = execute_python_turn(
     "Inspecting the workspace before authoring.",
     """session = await shell.new_session()
 inspection = session.spawn(
     ["bash", "-lc", "sleep 6; printf workbench"],
     timeout=None)
-await suspend()""",
+None""",
 )
 
 
@@ -143,7 +145,7 @@ manifest_doc = await show(path=str(draft_root / "plugin.json"))""",
 
 
 def _plugin_authoring_program() -> ExecutePythonTurn:
-    # KEEP: previous work did not park; this Step requests confirmation then suspends.
+    # Requests confirmation; the inference then ends with `_AWAIT_CONFIRMATION`.
     return execute_python_turn(
         "Applying the plugin proposal after observing its scaffold.",
         f"""command_root.mkdir(parents=True, exist_ok=True)
@@ -172,9 +174,11 @@ confirmation_request = me.dashboard.request_confirmation(
         "  Network: none\\n"
         "  Steps: create → validate → install → enable → verify"
     ))
-await suspend()""",
+None""",
     )
 
+
+_AWAIT_CONFIRMATION = "Waiting for the person to confirm the proposal."
 
 _confirmed_authoring_program = execute_python_turn(
     "Completing the confirmed plugin proposal.",
@@ -229,7 +233,7 @@ pending_work = await work.create(
     refs=[me.mailbox[0][0]],
     done_when=["the command finished"])
 await pending_work.start()
-await suspend()""",
+None""",
 )
 
 # The one Step the readiness earns. A Step the Task took before the command
@@ -263,7 +267,7 @@ pending = session.spawn(
         release_marker,
     ],
     timeout=None)
-await suspend()""",
+None""",
 )
 
 _READ_SPAWN_RESULT_PROGRAM = execute_python_turn(
@@ -330,9 +334,9 @@ async def _wait_for_confirmation(
             while True:
                 snapshot = state.services.runtime.resident_state(runtime_context_id)
                 failed = [
-                    step.terminal.error
-                    for step in snapshot.steps
-                    if step.terminal is not None and step.terminal.error is not None
+                    settled
+                    for settled in snapshot.code_runs.settled
+                    if settled.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failed, failed
                 listed = await client.channels.list_messages(
@@ -371,6 +375,7 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
             _SHELL_INSPECTION_PROGRAM,
             _scaffold_observation_program(),
             _plugin_authoring_program(),
+            _AWAIT_CONFIRMATION,
         ),
     ) as inference:
         app = create_test_http_app(store_root)
@@ -415,9 +420,12 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 await wait_for_context_state(
                     state,
                     context_id=owner,
-                    predicate=lambda snapshot: len(snapshot.steps) == 3
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the confirmation Step to park before the human reply",
+                    predicate=lambda snapshot: any(
+                        note.text == _AWAIT_CONFIRMATION
+                        for note in snapshot.code_runs.notes
+                    )
+                    and parked(snapshot),
+                    what="the confirmation inference to end before the human reply",
                 )
                 inference.enqueue_response(_confirmed_authoring_program)
                 answered = await client.interactions.respond(
@@ -434,6 +442,17 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                     ),
                 )
                 assert isinstance(answered, Success), answered
+                # The answer wakes the inference that completes the proposal; a
+                # completion read before it would see the earlier idle Context.
+                await wait_for_context_state(
+                    state,
+                    context_id=owner,
+                    predicate=lambda snapshot: any(
+                        note.text == NATIVE_REPORT_RETURN_REPLY
+                        for note in snapshot.code_runs.notes
+                    ),
+                    what="the inference the confirmation woke to finish",
+                )
                 completed = await wait_for_context_completion(
                     client, ContextId(created.context_id)
                 )
@@ -458,23 +477,21 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 assert authored["binding_version"] == _PLUGIN_VERSION
                 assert authored["disabled"] is False
                 snapshot = state.services.runtime.resident_state(owner)
-                assert snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+                assert inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
                 assert any(
                     binding.name == _PLUGIN_NAME and binding.version == _PLUGIN_VERSION
                     for binding in snapshot.record.declarations.plugin_bindings
                 )
                 assert any(
                     operation.request.name == ContextHostOperation.ENABLE_PLUGIN.value
-                    for step in snapshot.steps
-                    for operation in snapshot.operations.submitted_by_step(step.step_id)
+                    for operation in snapshot.operations.operations
                 )
                 plugin_operations = {
                     operation.value: operation for operation in PluginOperation
                 }
                 assert frozenset(
                     plugin_operations[str(operation.request.name)]
-                    for step in snapshot.steps
-                    for operation in snapshot.operations.submitted_by_step(step.step_id)
+                    for operation in snapshot.operations.operations
                     if str(operation.request.name) in plugin_operations
                 ) == frozenset(
                     {
@@ -484,28 +501,16 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                         PluginOperation.PACK,
                     }
                 )
-                steps = await read_test_context_steps(store_root, owner)
-                assert len(steps) == 4
-                assert len({step.run_id for step in steps}) == 3
-                resumed = await read_test_context_step_context(
-                    store_root, owner, _step_id_at_index(steps, 1)
-                )
-                assert resumed.mailbox_items is not None
-                assert "handle.ready" in tuple(
-                    str(item.message.meta.name) for item in resumed.mailbox_items
-                )
-                receipt = await read_test_context_step_context(
-                    store_root, owner, _step_id_at_index(steps, 3)
-                )
-                assert receipt.mailbox_items is not None
-                own_posts = tuple(
-                    item
-                    for item in receipt.mailbox_items
-                    if str(item.message.meta.name) == "communication.message_posted"
-                    and str(item.message.meta.authority) != "user"
-                )
-                assert own_posts
-                assert all(item.message.guide == () for item in own_posts)
+                # Four CodeRuns: the inspection, the scaffold read and the
+                # proposal in the opening inference, then the completion in the
+                # inference the confirmation woke.
+                settled = snapshot.code_runs.settled
+                assert len(settled) == 4, settled
+                assert all(
+                    item.outcome is CodeRunOutcome.SUCCEEDED for item in settled
+                ), settled
+                records = snapshot.code_runs.records
+                assert len({record.inference_id for record in records}) == 2, records
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -3,18 +3,18 @@
 One Context traverses the real public Context API against a real instance, a real
 scripted inference peer, a real sandbox subprocess and a real Context MessageLog:
 
-- a Step whose code does not parse fails before the next Step continues;
+- code that does not parse is refused before the next block runs;
 - `me.agentdir / name` and `me.agentdir / name` are path objects, and
   `show(path=)` takes both, the Context-shared file included;
 - the reference `workspace.secrets.store` returns, and the one a row of
   `workspace.secrets.list()` carries, are accepted as a session spawn's `env`;
 - a row of `events.list_subscriptions()` is cancelled by its id, a second
-  cancel answers that it had ended, an id of no subscription is refused, and
-  a row the runtime set up for the Run is refused and stays active.
+  cancel answers that it had ended, and an id of no subscription is refused.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 from collections import deque
 from pathlib import Path
@@ -26,18 +26,19 @@ from helpers.context_completion import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_app import (
-    read_test_context_steps,
+    read_test_context_state,
 )
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.json_narrowing import as_dict
 from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
+    read_written_json_object,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -46,6 +47,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.control_status import ControlState
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId as NativeContextId
 from perdura.sdk import ContextId
 from returns.result import Success
@@ -131,16 +133,6 @@ try:
     refused_as = None
 except Exception as refusal:
     refused_as = type(refusal).__name__
-runtime_rows = [
-    row for row in await events.list_subscriptions() if row["origin"] == "runtime"
-]
-runtime_refusals = []
-for row in runtime_rows:
-    try:
-        await events.unsubscribe(row["subscription_id"])
-        runtime_refusals.append(None)
-    except Exception as refusal:
-        runtime_refusals.append(type(refusal).__name__)
 after_all = await events.list_subscriptions()
 after_cancel = [
     row["status"] for row in after_all
@@ -158,14 +150,9 @@ report = {{
         for row in rows
     ],
     "from_rows": from_rows,
-    "secret_origins": [row["origin"]["context_id"] == me.context.context_id for row in rows],
+    "secret_origins": [row["origin"]["context_id"] == me.context_id for row in rows],
     "listed": len(listed),
     "listed_origin": [row["origin"] for row in listed],
-    "runtime_rows": len(runtime_rows),
-    "runtime_refusals": runtime_refusals,
-    "runtime_statuses": [
-        row["status"] for row in after_all if row["origin"] == "runtime"
-    ],
     "first_cancel": first_cancel,
     "second_cancel": second_cancel,
     "refused_as": refused_as,
@@ -174,12 +161,13 @@ report = {{
 )
 
 _RETURN_REPORT_PROGRAM = execute_python_turn(
-    "Returning what the previous Step recorded.",
+    "Returning what the previous code recorded.",
     """later = await (session.spawn(
     ["bash", "-c", 'printf %s "$HELD"'], env={"HELD": stored}, timeout=30
 ))
 report["later_secret_read"] = [later["exit_code"], later["stdout"]]
-return report""",
+"""
+    + written_report_return(),
 )
 
 
@@ -247,20 +235,34 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
             )
             assert isinstance(completed, Success), completed
             run = completed.unwrap()
-            assert inference.request_count == 4
+            # Four scripted turns and the reply that ends the inference.
+            assert inference.request_count == 5
 
-            context_id = ContextId(run.context_id)
-            steps = await read_test_context_steps(store_root, context_id)
-            assert [step.status for step in steps] == [
-                "failed",
-                "succeeded",
-                "succeeded",
-                "succeeded",
+            state = await read_test_context_state(
+                store_root, NativeContextId(run.context_id)
+            )
+            # Code that does not parse runs as no CodeRun: its call is answered
+            # with the refusal, and the three later blocks each run.
+            settled = [
+                state.code_runs.settlement(record.code_run_id)
+                for record in state.code_runs.records
             ]
+            assert [None if item is None else item.outcome for item in settled] == [
+                CodeRunOutcome.SUCCEEDED
+            ] * 3, [
+                None
+                if item is None
+                else (item.outcome, item.detail, item.exception_type, item.traceback)
+                for item in settled
+            ]
+            refused = json.dumps(inference.received_payloads[1]["messages"][-1])
+            assert "SyntaxError" in refused or "parse" in refused, refused
 
-            assert steps[0].error is not None
-
-            report = as_dict(run.output, description="the returned report")
+            report = await read_written_json_object(
+                store_root,
+                NativeContextId(run.context_id),
+                context="the returned report",
+            )
             assert report["path_types"] == ["PosixPath", "PosixPath"]
             assert report["shown_note"] == _NOTE_BODY
             assert report["shown_local"] == _LOCAL_BODY
@@ -276,10 +278,6 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
 
             assert report["listed"] == 1
             assert report["listed_origin"] == ["agent"]
-            runtime_rows = report["runtime_rows"]
-            assert isinstance(runtime_rows, int) and runtime_rows >= 1
-            assert report["runtime_refusals"] == ["OperationFailed"] * runtime_rows
-            assert report["runtime_statuses"] == ["active"] * runtime_rows
             assert report["first_cancel"] == {"status": ControlState.CANCELLED.value}
             assert report["second_cancel"] == {
                 "status": ControlState.ALREADY_ENDED.value

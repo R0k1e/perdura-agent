@@ -28,10 +28,10 @@ _INSTALLER_RECORDS = frozenset(
 
 
 def install_wheels_and_wait_turn(wheels: Sequence[Path]) -> ExecutePythonTurn:
-    """One Step that installs local wheels in order and parks on the last one.
+    """One CodeRun that installs local wheels in order and waits for the last.
 
-    The earlier installs complete inside the Step and leave no name behind; the
-    last one stays bound to `installing` while the Run parks on it.
+    The earlier installs leave no name behind; the last one stays bound to
+    `installing` for the turns after it.
     """
 
     *earlier, last = (str(wheel) for wheel in wheels)
@@ -41,7 +41,7 @@ def install_wheels_and_wait_turn(wheels: Sequence[Path]) -> ExecutePythonTurn:
     )
     return execute_python_turn(
         f"Installing {Path(last).name} and waiting for it.",
-        code + f"installing = me.packages.install({last!r})\nawait suspend()",
+        code + f"installing = me.packages.install({last!r})\nawait installing",
     )
 
 

@@ -35,7 +35,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_definitions import SettleCodeRun
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, inference_public_id
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationManifest,
@@ -171,7 +171,8 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                 first = run_outcome(snapshot)
                 assert first.status is RunOutcomeStatus.RETURNED
                 assert first.output == {"seeded": True}
-                seed_run_id = snapshot.runs[0].invocation.run_id
+                (seed,) = snapshot.code_runs.admissions
+                seed_run_id = RunId(str(inference_public_id(seed.origin)))
                 active: _NamespaceCut | None = None
                 original_write = namespace_store.write_new_file
                 original_generation = (

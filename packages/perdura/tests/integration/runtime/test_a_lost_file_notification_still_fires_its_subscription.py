@@ -16,7 +16,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.losing_watcher import LosingNativeNotifications
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import FileEventSource
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -24,7 +23,7 @@ from returns.result import Success
 # A match below a directory, in a directory made after the wait, is recovered
 # from the kernel's own notification for that directory; it needs the watcher
 # to be armed first, so test_a_file_wait_wakes_on_the_file.py proves it with the
-# file arriving from outside the Host. Here the write is the Step's own.
+# file arriving from outside the Host. Here the write is the CodeRun's own.
 
 _SUBSCRIBE_WRITE_AND_PARK = code_tool_turn(
     "Watching an inbox and writing into it.",
@@ -84,8 +83,10 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
                 host_server_state(host.app),
                 context_id=str(result_created.unwrap().context_id),
                 predicate=lambda state: inference.unserved_turns == 0
-                and bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                and any(
+                    item.text == "Count recorded." for item in state.code_runs.notes
+                )
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the lost file notification to wake the Agent and its count to settle",
             )
             (watch,) = [
@@ -95,10 +96,10 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
                 and record.subscription.source.paths == ("inbox/*.txt",)
             ]
             assert watch.fire_count == 1 and watch.last_fired_message_id is not None
-            assert (
-                snapshot.runs[-1].invocation.wake_message_id
-                == watch.last_fired_message_id
+            latest = max(
+                snapshot.code_runs.admissions, key=lambda item: float(item.admitted_at)
             )
+            assert latest.origin.input_message_id == watch.last_fired_message_id
             run = run_outcome(snapshot)
 
     assert run.status is RunOutcomeStatus.RETURNED, run.error

@@ -18,7 +18,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
@@ -27,8 +27,9 @@ from perdura.abi.plugin.events import FileEventSource
 from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
@@ -95,8 +96,14 @@ def _fires(snapshot: ContextState) -> int:
     )
 
 
+def _latest(snapshot: ContextState) -> InferenceAdmission:
+    return max(snapshot.code_runs.admissions, key=lambda item: float(item.admitted_at))
+
+
 def _parked(snapshot: ContextState) -> bool:
-    return bool(snapshot.runs) and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+    return parked(snapshot) and inference_read_facts(snapshot)[-1].phase is (
+        RunPhase.SUCCEEDED
+    )
 
 
 async def _settled(host: LaneHost, context_id: str) -> object:
@@ -174,7 +181,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             and record.subscription.source.directory == str(real.resolve())
         )
         assert first_fire is not None
-        assert first_wake.runs[-1].invocation.wake_message_id == first_fire
+        assert _latest(first_wake).origin.input_message_id == first_fire
         (real / "created.csv").write_text("id,total\n2,20\n", encoding="utf-8")
         await wait_for_context_state(
             state,
@@ -186,7 +193,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             state,
             context_id=context_id,
             predicate=lambda snapshot: inference.unserved_turns == 0
-            and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+            and parked(snapshot),
             what="the second wake's inference to finish",
         )
         second_fire = next(
@@ -196,7 +203,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             and record.subscription.source.directory == str(real.resolve())
         )
         assert second_fire is not None and second_fire != first_fire
-        assert second_wake.runs[-1].invocation.wake_message_id == second_fire
+        assert _latest(second_wake).origin.input_message_id == second_fire
         run = await _settled(host, context_id)
         attention = await host.http.get("/ui-api/v1/attention")
         permissions = await host.http.get(

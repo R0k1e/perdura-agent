@@ -75,7 +75,7 @@ except Exception as exc:
     )
 """
 _SEARCH = f"""search_handle = web.search("{_QUERY}", num_results=2, timeout=60)
-await suspend()"""
+None"""
 
 
 def _searches(count: int) -> tuple[ExecutePythonTurn, ...]:
