@@ -11,11 +11,13 @@ from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import observed_once
@@ -49,7 +51,7 @@ _OBSERVATION_KEY = "http-sdk-jobs-and-tasks"
 
 _OPEN_RUN = execute_python_turn(
     "Open a Context for the public capabilities.",
-    'return {"opened": True}',
+    return_expression('{"opened": True}'),
 )
 
 # Two Contexts prove replay parity; one proves the empty MCP declaration.
@@ -494,7 +496,7 @@ async def test_context_creation_and_state_replay_across_http_and_sdk(
     assert _dict(raw_state, context="raw state")["status"] == "paused"
     conflict = _problem(parity["sdk_conflict"], context="sdk_conflict")
     assert conflict["code"] == RemoteProblemKind.IDEMPOTENCY_CONFLICT.value
-    assert parity["requests"] == 2
+    assert parity["requests"] == 2 * (1 + int(native_execution()))
 
 
 @pytest.mark.anyio
@@ -506,7 +508,7 @@ async def test_public_context_with_empty_mcp_servers_uses_the_mcp_config_provide
 
     response = _body(mcp["response"], 200, context="empty-mcp run")
     assert _ok(mcp["sdk_replay"], context="empty-mcp sdk replay") == response
-    assert mcp["requests"] == 1
+    assert mcp["requests"] == 1 + int(native_execution())
 
 
 @pytest.mark.anyio

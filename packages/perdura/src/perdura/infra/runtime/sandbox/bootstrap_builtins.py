@@ -754,6 +754,18 @@ class _ToolInvoker:
         return self._fn(*args, **kwargs)
 
 
+class AssertionMarker(KernelBoundIdentity):
+    """Persist the marker as a kernel symbol, never as live process resources."""
+
+    kernel_binding_path: KernelBindingPath = ("__perdura_assert__",)
+
+    def __init__(self, ctx: SandboxProcessContext) -> None:
+        self._ctx = ctx
+
+    def __call__(self) -> None:
+        self._ctx.step_assert_executed = True
+
+
 class BoundToolMethod(KernelBoundIdentity):
     """Typed async callable wrapping a Module tool with introspectable metadata.
 

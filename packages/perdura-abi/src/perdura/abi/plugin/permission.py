@@ -455,6 +455,7 @@ class PermissionActionKind(StrEnum):
     COMMAND = "command"
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
+    PAGE = "page"
     FILE = "file"
 
 
@@ -585,6 +586,20 @@ class SubscriptionAction(BaseModel):
     subscription: str | None = Field(default=None, min_length=1)
 
 
+class PageAction(BaseModel):
+    """The address a browser page goes to, as the person sees it on a card.
+
+    Allow once on it covers that page's traffic to ``host`` until the page
+    goes to another host or closes. Going to another host asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.PAGE] = PermissionActionKind.PAGE
+    url: str = Field(min_length=1)
+    host: str = Field(min_length=1)
+
+
 class FileAction(BaseModel):
     """The file code opens, as the person sees it on a card.
 
@@ -600,7 +615,7 @@ class FileAction(BaseModel):
 
 
 PermissionAction = Annotated[
-    CommandAction | WebRequestAction | SubscriptionAction | FileAction,
+    CommandAction | WebRequestAction | SubscriptionAction | PageAction | FileAction,
     Field(discriminator="kind"),
 ]
 
@@ -610,6 +625,7 @@ type RequestDisplay = (
     | CommandAction
     | WebRequestAction
     | SubscriptionAction
+    | PageAction
     | FileAction
 )
 
@@ -949,6 +965,7 @@ __all__ = [
     "FileAction",
     "FilesystemRefusalAliases",
     "LivePermissionResolver",
+    "PageAction",
     "PermissionAction",
     "PermissionActionKind",
     "PermissionConfiguration",

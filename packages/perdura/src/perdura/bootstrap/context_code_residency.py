@@ -8,6 +8,7 @@ from secrets import token_hex
 from typing import Never, Protocol
 
 from anyio import CancelScope, Lock, to_thread
+from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import (
     ContextCaller,
@@ -87,6 +88,9 @@ from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_tool_docs,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.runtime_config_binding import (
+    project_context_runtime_config,
+)
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.app.work_result_files import SubmissionFile
 from perdura.bootstrap.code_context_operations import (
@@ -97,6 +101,7 @@ from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.code_run_kernel_context import code_run_kernel_context
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_source_checks import (
+    call_network,
     changed_context_sources,
     context_task_network,
     host_context_files,
@@ -126,6 +131,9 @@ from perdura.infra.runtime.context_submission_files import (
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.execution.eager_mcp_activation import (
+    mcp_servers_connected_ahead,
+)
 from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
@@ -266,6 +274,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    PluginName,
     StepId,
     WorkItemId,
 )
@@ -512,6 +521,7 @@ class CodeCallOperations(Protocol):
 
 
 _DOWNLOAD = "web.download"
+_TOOL_MCP_PLUGIN = "tool-mcp"
 _DOWNLOAD_CANCEL = "web.download_cancel"
 
 _AWAIT_COMPLETION = "work.await_completion"
@@ -565,6 +575,23 @@ class _CallSources:
 
     async def confirm_held(self) -> None:
         await self.effects._confirm_sources_held()
+
+
+def _mcp_to_connect_ahead(
+    runtime: ContextPythonRuntimeFactory,
+    configuration: ResolvedContext,
+    registry: PluginRegistry,
+) -> dict[str, str]:
+    """The configured MCP servers a Context connects ahead, by Handle name."""
+
+    return mcp_servers_connected_ahead(
+        project_context_runtime_config(
+            PluginName(_TOOL_MCP_PLUGIN),
+            configuration=configuration,
+            registry=registry,
+            secret_backend=runtime.secret_backend,
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -724,7 +751,9 @@ class ContextCodeEffects:
                 security=self.security,
                 filesystem=self.publications.projection,
                 files=files,
-                network=self.network,
+                network=call_network(
+                    runtime, self.context_id, self.network, operations, operation_id
+                ),
                 deadline=deadline,
             )
             with (
@@ -812,9 +841,7 @@ class ContextCodeEffects:
         """Refuse a call when a page it rests on changed. Asks the pages."""
 
         if self.basis is not None:
-            await self.basis.require_pages(
-                page_reader(self.runtime, self.context_id, self.network)
-            )
+            await self.basis.require_pages(page_reader(self.network))
 
     async def _confirm_sources_held(self) -> None:
         """Refuse the effect about to commit when a source it rests on changed."""
@@ -1370,8 +1397,10 @@ class _ResidentCodeRuns:
         owner: ContextId,
         value_limit: int,
         is_current: Callable[[ContextState], Awaitable[bool]],
+        close_sessions: Callable[[], Awaitable[None]],
     ) -> None:
         self._is_current = is_current
+        self._close_sessions = close_sessions
         self._value_limit = value_limit
         self._execute = execute
         self._process = process
@@ -1434,6 +1463,9 @@ class _ResidentCodeRuns:
 
     async def is_current(self, state: ContextState) -> bool:
         return await self._is_current(state)
+
+    async def close_sessions(self) -> None:
+        await self._close_sessions()
 
 
 def _started_with(
@@ -1772,15 +1804,22 @@ class ContextCodeRuntimeFactory:
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
             user_timezone = configuration.settings.user_timezone
+            mcp_ahead = _mcp_to_connect_ahead(runtime, configuration, registry)
 
             async def context_binding() -> CodeRunContextBinding:
+                nonlocal mcp_ahead
+                state = await runtime.contexts.current(owner)
+                # The Context's first CodeRun connects them; its Handles stay.
+                connect_mcp = {} if state.code_runs.settled else mcp_ahead
+                mcp_ahead = {}
                 return code_run_context_binding(
-                    await runtime.contexts.current(owner),
+                    state,
                     workspace=filesystem.workdir,
                     agentdir=filesystem.shared_root,
                     userdir=filesystem.user_root,
                     user_timezone=user_timezone,
                     threshold_bytes=runtime.security.write_capture_threshold_bytes,
+                    connect_mcp=connect_mcp,
                 )
 
             async def started_as_now(state: ContextState) -> bool:
@@ -1817,6 +1856,33 @@ class ContextCodeRuntimeFactory:
                         or "This code has the narrower permissions of its request.",
                     )
 
+            async def close_sessions() -> None:
+                async with runtime.coordinator.hold():
+                    state = await runtime.contexts.current(owner)
+                    configuration = await runtime.configurations.configuration_for_held(
+                        state
+                    )
+                    lineage = (
+                        await runtime.configurations.runtime_file_policy(state)
+                    ).lineage
+                index = runtime.configurations.runtime_for(
+                    configuration
+                ).resource_authority_index
+                chain = contribution_owner_chain(
+                    context_lineage=tuple(node.context_id for node in lineage.nodes)
+                )
+                for authority in index.session_authorities(chain=chain):
+                    for resource in authority.held_by(context_id=owner):
+                        try:
+                            await authority.release_held(resource, context_id=owner)
+                        except Exception:
+                            logger.exception(
+                                "An idle session could not be closed; "
+                                "context_id={} handle_type={}",
+                                owner,
+                                resource.handle_type,
+                            )
+
             yield _ResidentCodeRuns(
                 ResidentCodeRunExecutor(
                     owner, process, values, runtime.clock, context_binding, file_limit
@@ -1827,6 +1893,7 @@ class ContextCodeRuntimeFactory:
                 owner,
                 runtime.security.max_var_value_len,
                 started_as_now,
+                close_sessions,
             )
         finally:
             with CancelScope(shield=True):
