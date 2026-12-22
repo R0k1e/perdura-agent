@@ -3,14 +3,14 @@
 Every test here drives public Context creation and messages against a real instance, a real sandbox
 subprocess and real ``imaplib`` / ``smtplib`` clients talking to the scripted
 loopback mail servers of ``scripted_mail_servers``. The behaviors under test live
-in the window between a Step submitting ``comms.email.connect`` and the mail servers
+in the window between code submitting ``comms.email.connect`` and the mail servers
 answering it, so the servers are the ones that decide when that window closes:
 they accept TCP, hold their greeting, and report how many connections they
 accepted and how many of those have been closed.
 
 The Agent's own turns come from a script. The mailbox profile is committed the
-way an Agent commits it, through ``comms.email.setup.begin`` in the Step before
-the one that connects.
+way an Agent commits it, through ``comms.email.setup.begin`` in code before
+the code that connects.
 
 Scenarios of an email connect as an asynchronous Handle:
 - ASYNC-001, ASYNC-002 and LIFETIME-001:
@@ -44,11 +44,7 @@ import httpx
 import pytest
 from helpers.context_completion import wait_for_context_completion
 from helpers.email_corpus import attachment_bytes
-from helpers.grounded_work_prelude import GROUNDED_WORK_PRELUDE_STEPS, grounded_programs
-from helpers.host_context_observation import (
-    wait_for_context_state,
-    wait_for_run_phase,
-)
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -79,13 +75,11 @@ from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.context import ContextExecutionStatus as RuntimeContextExecutionStatus
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.network import DEFAULT_NETWORK_STREAM_POLICY
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    StepOperationOrigin,
 )
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticCode
 from perdura.api.http.deps import HostServerState
@@ -95,18 +89,12 @@ from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    StepTerminalKind,
-)
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
 from perdura.primitive.identities import (
     EmailConnectionId,
     OperationId,
-)
-from perdura.primitive.identities import (
-    RunId as RuntimeRunId,
 )
 from perdura.sdk import (
     ChannelId,
@@ -152,24 +140,18 @@ def _configure_mailbox_then_stop(
     LaunchEffect.DATA_ONLY,
     reason="The mailbox name and scripted server coordinates are scenario data in a fixed asynchronous email-connect program.",
 )
-def _connect_program(*, handles: int, wait: bool) -> ExecutePythonTurn:
-    """One Step that starts connecting and, if asked, parks until it is done.
-
-    KEEP the follower when wait=True: await suspend() parks; the next Provider
-    turn is a new Step. Collapse only a return-only turn after work that did not
-    suspend.
-    """
+def _connect_program(*, handles: int) -> ExecutePythonTurn:
+    """Code that starts connecting and records what each connect returned."""
 
     names = [f"connecting_{index}" for index in range(handles)]
     connects = "\n".join(
         f'{name} = comms.email.connect(name="default")' for name in names
     )
-    parked = "await suspend()\n" if wait else ""
     return execute_python_turn(
         "Starting to connect the committed mailbox.",
         f"""{connects}
 submitted_types = [type(await item.handle()).__name__ for item in [{", ".join(names)}]]
-{parked}""",
+""",
     )
 
 
@@ -252,9 +234,9 @@ await scenario_work.complete()
     )
 
 
-# KEEP as a later Step when connect did not suspend: cancel from a later Step is the contract.
+# Cancel from code after the connecting code ended is the contract.
 _CANCEL_PROGRAM = execute_python_turn(
-    "Cancelling the connection from a later Step.",
+    "Cancelling the connection from later code.",
     """cancel_first = await connecting_0.cancel()
 cancel_second = await connecting_0.cancel()
 observation_report = {"first": cancel_first, "second": cancel_second}
@@ -270,7 +252,7 @@ _RETURN_AGAIN = "The mailbox is configured."
 class _HoldingInference(QueuedInferenceServer):
     """A model endpoint that holds one Agent turn until the test's condition holds.
 
-    The Agent's Step that cancels must run while the connection attempt is in
+    The Agent's code that cancels must run while the connection attempt is in
     flight at the server, not before it has reached it. The server is the only
     place that can hold that turn, so the turn is held here rather than raced:
     ``hold_until`` blocks this request's handler thread on the mail server's own
@@ -355,59 +337,6 @@ def _shell_invocation_operations(snapshot: ContextState) -> tuple[OperationRecor
     )
 
 
-def _submitting_step_is_completed(
-    snapshot: ContextState, operation: OperationRecord
-) -> bool:
-    origin = operation.origin
-    assert isinstance(origin, StepOperationOrigin)
-    step = next(step for step in snapshot.steps if step.step_id == origin.step_id)
-    return (
-        step.terminal is not None and step.terminal.kind is StepTerminalKind.COMPLETED
-    )
-
-
-async def _connect_run_id(
-    state: HostServerState, started: MailboxContext, client: Client
-) -> RuntimeRunId:
-    sent = await client.channels.send_message(
-        ContextId(started.context_id),
-        ChannelId(started.channel_id),
-        MessageRequest(message="Connect the configured mailbox."),
-        idempotency_key=IdempotencyKey("connect-mailbox"),
-    )
-    assert isinstance(sent, Success), sent
-    message_id = sent.unwrap().message_id
-    snapshot = await wait_for_context_state(
-        state,
-        context_id=started.context_id,
-        predicate=lambda current: any(
-            run.invocation.communication_origin is not None
-            and str(run.invocation.communication_origin.message_id) == message_id
-            for run in current.runs
-        ),
-        what="the directed input to admit its execution",
-    )
-    return next(
-        run.invocation.run_id
-        for run in snapshot.runs
-        if run.invocation.communication_origin is not None
-        and str(run.invocation.communication_origin.message_id) == message_id
-    )
-
-
-async def _wait_for_connect_run(
-    state: HostServerState, context_id: str, run_id: RuntimeRunId
-) -> ContextState:
-    return await wait_for_context_state(
-        state,
-        context_id=context_id,
-        predicate=lambda snapshot: context_execution_status(snapshot)
-        in {RuntimeContextExecutionStatus.IDLE, RuntimeContextExecutionStatus.FAILED},
-        what="the email connect Run to settle",
-        run_id=run_id,
-    )
-
-
 async def _wait_for_configuring_run_to_end(
     state: HostServerState,
     started: MailboxContext,
@@ -446,15 +375,32 @@ await scenario_work.start()
     LaunchEffect.DATA_ONLY,
     reason="Joins this module's fixed connect and collect programs into one native turn; no process or installer is generated.",
 )
+def _connected_program(
+    *programs: ExecutePythonTurn, handles: int = 1
+) -> ExecutePythonTurn:
+    """One turn that opens its Work, connects and runs these programs.
+
+    The programs await the connect in the same code, so the code runs on
+    while the servers withhold their greeting.
+    """
+
+    connect = _connect_program(handles=handles)
+    return execute_python_turn(
+        programs[-1].summary,
+        _OPEN_SCENARIO_WORK
+        + connect.code
+        + "".join(program.code.rstrip("\n") + "\n" for program in programs),
+    )
+
+
 def _connect_and_collect_program(
     *, handles: int, list_folders: bool
 ) -> ExecutePythonTurn:
     """One turn that opens its Work, connects and reads the mailbox."""
 
-    connect = _connect_program(handles=handles, wait=False)
-    collect = _collect_program(handles=handles, list_folders=list_folders)
-    return execute_python_turn(
-        collect.summary, _OPEN_SCENARIO_WORK + connect.code + collect.code
+    return _connected_program(
+        _collect_program(handles=handles, list_folders=list_folders),
+        handles=handles,
     )
 
 
@@ -514,22 +460,6 @@ async def _close_mailbox_context(client: Client, started: MailboxContext) -> Non
         idempotency_key=IdempotencyKey("close-mailbox"),
     )
     assert isinstance(closed, Success), closed
-
-
-async def _wait_for_connect_operation_terminal(
-    state: HostServerState,
-    context_id: RuntimeContextId,
-    run_id: RuntimeRunId,
-    operation_id: OperationId,
-) -> ContextState:
-    return await wait_for_context_state(
-        state,
-        context_id=str(context_id),
-        predicate=lambda snapshot: snapshot.operations.require(operation_id).outcome
-        is not None,
-        what="the email connect Operation to settle",
-        run_id=run_id,
-    )
 
 
 def _registered_connection_names(state: HostServerState) -> list[str]:
@@ -716,7 +646,7 @@ async def test_two_handles_for_one_name_make_one_connection_attempt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two connects for one name in one Step share one acquisition.
+    """Two connects for one name in one CodeRun share one acquisition.
 
     Each handle is its own durable operation and each ``get()`` returns a mailbox,
     but the servers see one SMTP connection and one IMAP connection between them.
@@ -729,17 +659,14 @@ async def test_two_handles_for_one_name_make_one_connection_attempt(
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=2, wait=True),
-                    _collect_program(handles=2, list_folders=False),
-                ),
+                _connect_and_collect_program(handles=2, list_folders=False),
             ),
         )
         async with a_started_run(
             tmp_path / "instance",
             monkeypatch,
             inference,
-            task="connect one mailbox twice in one step",
+            task="connect one mailbox twice in one code run",
             configure_created=mailbox_permission_setup(
                 imap_port=imap.port, smtp_port=smtp.port
             ),
@@ -748,22 +675,23 @@ async def test_two_handles_for_one_name_make_one_connection_attempt(
                 state, started, _client, inference
             )
             assert isinstance(outer_run, Success), outer_run
-            connect_run_id = await _connect_run_id(state, started, _client)
-            await wait_for_run_phase(
-                state,
-                context_id=started.context_id,
-                run_id=connect_run_id,
-                phase=RunPhase.WAITING,
-            )
+            settled = await _ask_to_connect(state, started, _client)
             await smtp.until(
                 lambda: smtp.accepted_connections >= 1,
                 what="the attempt reached the SMTP server",
             )
-            assert len(_connect_operations(snapshot_of(state, started))) == 2
+            # Each connect is its own Operation; the second may commit after
+            # the first reached the server.
+            await wait_for_context_state(
+                state,
+                context_id=started.context_id,
+                predicate=lambda snapshot: len(_connect_operations(snapshot)) == 2,
+                what="both connects to be recorded",
+            )
 
             smtp.release_greeting()
             imap.release_greeting()
-            await _wait_for_connect_run(state, started.context_id, connect_run_id)
+            await _wait_for_connect_code(state, started, settled + 1)
             assert _registered_connection_names(state) == ["default"]
             await _close_mailbox_context(_client, started)
             await smtp.until(
@@ -804,9 +732,9 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A cancel from a later Step stops the attempt and closes what it opened.
+    """A cancel from later code stops the attempt and closes what it opened.
 
-    The Step that cancels is held until the attempt is at the SMTP server. After
+    The code that connects ends at once; the model turn whose code cancels is held until the attempt is at the SMTP server. After
     the cancel the servers are let past their greeting: a connection the runtime
     had really closed is seen as closed the moment a server reads from it, while
     one it still held open would stay open until the transport's idle timeout,
@@ -820,12 +748,13 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=1, wait=False),
-                    _CANCEL_PROGRAM,
+                execute_python_turn(
+                    "Starting to connect the committed mailbox.",
+                    _OPEN_SCENARIO_WORK + _connect_program(handles=1).code,
                 ),
+                _CANCEL_PROGRAM,
             ),
-            hold_turn=GROUNDED_WORK_PRELUDE_STEPS + 3,
+            hold_turn=3,
             hold_until=lambda: smtp.wait_until(
                 lambda: smtp.accepted_connections >= 1,
                 RUNTIME_OBSERVATION_BUDGET_SECONDS,
@@ -844,7 +773,7 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
                 state, started, _client, inference
             )
             assert isinstance(outer_run, Success), outer_run
-            connect_run_id = await _connect_run_id(state, started, _client)
+            settled = await _ask_to_connect(state, started, _client)
             await smtp.until(
                 lambda: smtp.accepted_connections >= 1,
                 what="the attempt reached the SMTP server before cancellation",
@@ -857,7 +786,6 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
                     for operation in _connect_operations(snapshot)
                 ),
                 what="the admitted connect operation was cancelled",
-                run_id=connect_run_id,
             )
             smtp.release_greeting()
             imap.release_greeting()
@@ -873,14 +801,14 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
                     what="every accepted IMAP connection was closed",
                 )
             assert _registered_connection_names(state) == []
-            await _wait_for_connect_run(state, started.context_id, connect_run_id)
+            await _wait_for_connect_code(state, started, settled + 2)
             await smtp.until(
                 lambda: smtp.closed_connections == smtp.accepted_connections,
-                what="settled Run released SMTP",
+                what="settled code released SMTP",
             )
             await imap.until(
                 lambda: imap.closed_connections == imap.accepted_connections,
-                what="settled Run released IMAP",
+                what="settled code released IMAP",
             )
             assert _registered_connection_names(state) == []
             child_snapshot = snapshot_of(state, started)
@@ -907,7 +835,6 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
 
 _MAILBOX_SIZE = 60
 
-# KEEP: named_wake — connect wait=True parks; listing is the next Provider turn.
 _LIST_PROGRAM = execute_python_turn(
     "Listing the connected mailbox twice, with different page sizes.",
     """account = await connecting_0
@@ -979,7 +906,7 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
 ) -> None:
     """``account.list()`` costs the same commands for 5 rows as for 20, reads nothing.
 
-    The Agent's own Steps list the mailbox twice and then read one message with
+    The Agent's own code lists the mailbox twice and then read one message with
     ``get()``. The mail server is the witness: it logs what each listing asked
     for and holds the flags afterwards, so the only message it can hold as read
     is the one ``get()`` read.
@@ -995,11 +922,7 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=1, wait=True),
-                    _LIST_PROGRAM,
-                    _READ_PROGRAM,
-                ),
+                _connected_program(_LIST_PROGRAM, _READ_PROGRAM),
             )
         )
         async with a_started_run(
@@ -1015,20 +938,14 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
                 state, started, _client, inference
             )
             assert isinstance(outer_run, Success), outer_run
-            connect_run_id = await _connect_run_id(state, started, _client)
-            await wait_for_run_phase(
-                state,
-                context_id=started.context_id,
-                run_id=connect_run_id,
-                phase=RunPhase.WAITING,
-            )
+            settled = await _ask_to_connect(state, started, _client)
             await smtp.until(
                 lambda: smtp.accepted_connections >= 1,
                 what="the attempt reached the SMTP server",
             )
             smtp.release_greeting()
             imap.release_greeting()
-            await _wait_for_connect_run(state, started.context_id, connect_run_id)
+            await _wait_for_connect_code(state, started, settled + 1)
             output = await read_written_json_object(
                 tmp_path / "instance",
                 ContextId(started.context_id),
@@ -1066,7 +983,6 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
 _QUOTATION = attachment_bytes(30_000)
 _PRICE_LIST = attachment_bytes(50_000)[::-1]
 
-# KEEP: named_wake — connect wait=True parks; reading is the next Provider turn.
 _DOWNLOAD_PROGRAM = execute_python_turn(
     "Reading the quotation and saving its attachment.",
     """import hashlib
@@ -1136,7 +1052,7 @@ async def test_a_real_run_reads_a_body_and_saves_one_attachment(
 ) -> None:
     """``get()`` reads the bodies and ``download_attachment()`` fetches one part.
 
-    The mail server is the witness of every section the Agent's Steps asked for
+    The mail server is the witness of every section the Agent's code asked for
     and of the flags it holds afterwards.
     """
 
@@ -1149,9 +1065,7 @@ async def test_a_real_run_reads_a_body_and_saves_one_attachment(
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=1, wait=True), _DOWNLOAD_PROGRAM
-                ),
+                _connected_program(_DOWNLOAD_PROGRAM),
             )
         )
         async with a_started_run(
@@ -1167,20 +1081,14 @@ async def test_a_real_run_reads_a_body_and_saves_one_attachment(
                 state, started, client, inference
             )
             assert isinstance(outer_run, Success), outer_run
-            connect_run_id = await _connect_run_id(state, started, client)
-            await wait_for_run_phase(
-                state,
-                context_id=started.context_id,
-                run_id=connect_run_id,
-                phase=RunPhase.WAITING,
-            )
+            settled = await _ask_to_connect(state, started, client)
             await smtp.until(
                 lambda: smtp.accepted_connections >= 1,
                 what="the attempt reached the SMTP server",
             )
             smtp.release_greeting()
             imap.release_greeting()
-            await _wait_for_connect_run(state, started.context_id, connect_run_id)
+            await _wait_for_connect_code(state, started, settled + 1)
             output = await read_written_json_object(
                 tmp_path / "instance",
                 ContextId(started.context_id),
