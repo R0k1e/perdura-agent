@@ -323,6 +323,50 @@ describe("InteractionCard", () => {
     }
   });
 
+  it.each([Locale.EN, Locale.ZH_CN])("states what Allow once covers for a page in %s", async (locale) => {
+    setLocale(locale);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const url = "https://docs.example.com/start";
+    try {
+      await act(async () => {
+        root.render(
+          <InteractionCard
+            context={interactionContext}
+            event={buildEvent({
+              interactionRequest: { goal_epoch: 0,
+                intent: "approval",
+                permissions: [{
+                  requirements: [{ object: { kind: "network_endpoint", instance_id: "instance", namespace: "host", host: "docs.example.com", port: 443 }, level: "read_write" }],
+                  reason: "network while network is turned off",
+                  boundaries: ["network"],
+                  action: { kind: "page", url, host: "docs.example.com" },
+                }],
+                title: "Connect to a website while the network is off",
+                allow_always: true, allow_task: true, scope_options: [], always_allow: [{ kind: "network", target: "docs.example.com:443", extent: "exact" }], blocks: [], waits_for_decision: true,
+                allow_comment: true,
+                comment_placeholder: "",
+                approve_label: "Allow once",
+                always_label: "Always allow",
+                deny_label: "Deny",
+              },
+            })}
+            footer={<small>time</small>}
+          />,
+        );
+      });
+
+      expect(container.querySelector(".approval-object")?.textContent).toBe(url);
+      expect(container.querySelector(".approval-facts")?.textContent).toBe(
+        t("chat.interactionCards.sandbox.networkOff") + t("chat.interactionCards.sandbox.onceCoversPage", { host: "docs.example.com" }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+      setLocale(Locale.EN);
+    }
+  });
+
   it.each([Locale.EN, Locale.ZH_CN])("states what Allow once covers for a file code opens in %s", async (locale) => {
     setLocale(locale);
     const container = document.createElement("div");

@@ -88,12 +88,12 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     RecordedSandboxSyscallDispatcher,
     step_operation_origin,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
+from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
+from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
+from perdura.infra.runtime.sandbox.process_contract import (
     SandboxContinueOutcome,
     SandboxFinishOutcome,
 )
-from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
-from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.current_state import (
