@@ -1967,6 +1967,9 @@ class ContextCodeRuntimeFactory:
             async def close_sessions() -> None:
                 async with runtime.coordinator.hold():
                     state = await runtime.contexts.current(owner)
+                    if state.record.lifecycle is not ContextLifecycle.OPEN:
+                        # A closing Context ends its sessions with its close.
+                        return
                     configuration = await runtime.configurations.configuration_for_held(
                         state
                     )
@@ -1996,6 +1999,10 @@ class ContextCodeRuntimeFactory:
             ) -> None:
                 async with runtime.coordinator.hold():
                     state = await runtime.contexts.current(owner)
+                    if state.record.lifecycle is not ContextLifecycle.OPEN:
+                        # A closing Context ends its sessions with its close,
+                        # and its File permissions are no longer read.
+                        return
                     # A cancelled sandbox wait does not cancel its Host syscall.
                     # Any unsettled plugin operation could still acquire a session.
                     if any(
