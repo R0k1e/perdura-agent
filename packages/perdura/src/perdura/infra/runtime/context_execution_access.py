@@ -320,7 +320,6 @@ class LocalContextExecutionAccess:
         if (
             lifecycle is None
             or lifecycle.context_id != context_id
-            or lifecycle.run_id is None
             or lifecycle.phase is not OperationPhase.EXECUTING
             or lifecycle.request.name != SyscallName("im.setup.lifecycle")
             or lifecycle_arguments is None
@@ -382,6 +381,11 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup refresh does not match its exact session"
             )
+        if lifecycle.run_id is None:
+            # Code started it: it goes on while its Context is open and goes
+            # on with the same goal, after the code ended.
+            _require_live_source(state, lifecycle, require_interactive=False)
+            return state
         run = state.run(lifecycle.run_id)
         step_id = state.operations.origin_step_id(source)
         step = None if step_id is None else state.find_step(step_id)
@@ -457,7 +461,8 @@ class LocalContextExecutionAccess:
         state = await self._contexts.snapshot(context_id)
         lifecycle = state.operations.require(lifecycle_operation_id)
         if lifecycle.run_id is None:
-            raise ContextAccessDenied("IM setup replay has no original owning Run")
+            # Code reads the Context's configuration as it is now.
+            return self._configurations.resident_configuration(context_id)
         original = state.run(lifecycle.run_id)
         if original.invocation.context_id != context_id:
             raise ContextAccessDenied("IM setup replay Run belongs to another Context")
