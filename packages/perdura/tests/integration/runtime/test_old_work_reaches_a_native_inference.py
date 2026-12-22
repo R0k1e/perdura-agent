@@ -1,33 +1,29 @@
 """An Agent whose work was done in Steps goes on with it in native inferences.
 
-Each test lets a Host work in Steps, stops it in one state, and opens the same
-store on the CodeRun path with a scripted endpoint that keeps what it receives.
+Each test copies a store a Host wrote while it worked in Steps, stopped in one
+state, and opens it on the CodeRun path with a scripted endpoint that keeps
+what it receives. The stores are retained in `step_era_work_1`, written by the
+Step runtime at the commit its provenance names.
 """
 
 from __future__ import annotations
 
-import asyncio
+import json
+import shutil
 import sqlite3
 from collections.abc import Callable
-from multiprocessing.connection import Connection
 from pathlib import Path
 
 import anyio
 import pytest
 from helpers.conversation_runs import (
     converse,
-    permitted_personal_context,
     post_directed_message,
 )
-from helpers.host_context_observation import wait_for_context_state
-from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     QueuedInferenceServer,
-    ScriptedTurn,
-    code_tool_turn,
-    execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -35,7 +31,6 @@ from helpers.sandbox_killing_inference import write_runtime_overlay
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
-from perdura.bootstrap.application_host import ShutdownClock
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
@@ -46,16 +41,6 @@ from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
-_SUMS = "total = 6 * 7\nprint('the total is', total)"
-_FAILS = "raise ValueError('the ledger is locked')"
-_UNTIL_RELEASED = (
-    "from pathlib import Path\n"
-    "(Path(me.agentdir) / 'mark').write_text('x')\n"
-    "while not (Path(me.agentdir) / 'released').exists():\n"
-    "    pass\n"
-    "print('the first part is done')"
-)
-_REPLIES = 'await me.dashboard.send("Reported.")\nreturn'
 _LONG = (
     "from pathlib import Path\n"
     "with (Path(me.agentdir) / 'mark').open('a') as mark:\n"
@@ -77,6 +62,7 @@ _CUTS = {
     "cancel": _LONG,
     "last": _LONG,
 }
+_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/step_era_work_1"
 _OPEN = frozenset({RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING})
 
 
@@ -101,99 +87,12 @@ def _request_text(payload: object) -> str:
     return "\n".join(parts)
 
 
-async def _work_in_steps(
-    store: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *turns: ScriptedTurn,
-    context_id: str | None = None,
-) -> str:
-    """Answer one message in Steps, and stop the Host when the Run has ended."""
-
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    async with scripted_inference(store, monkeypatch, turns):
-        async with open_lane_host(store) as host:
-            if context_id is None:
-                context_id = await permitted_personal_context(host)
-            await converse(host, context_id, "Add up the ledger.")
-    return context_id
-
-
-def _hold_while_code_runs(root: Path, connection: Connection, cut: str) -> None:
-    """Run one Step's code, send its control if the cut names one, and hold."""
-
-    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-        turn = execute_python_turn("Long work.", _CUTS[cut])
-        if cut == "last":
-            write_runtime_overlay(
-                root, {"step_execution": {"max_system_recovery_restarts": 0}}
-            )
-        async with scripted_inference(root, monkeypatch, (turn,)):
-            async with open_lane_host(root) as host:
-                await _allow_host_commands(host)
-                context_id = await permitted_personal_context(host)
-                await post_directed_message(host, context_id, "Add up the ledger.")
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    while not _marks(root):
-                        await anyio.sleep(0.05)
-                if cut in {"pause", "cancel"}:
-                    await _control(host, context_id, cut, revision=0)
-                    await _reached(
-                        host,
-                        context_id,
-                        lambda state: state.runs[0].phase is not RunPhase.RUNNING,
-                        "the control to reach the Run",
-                    )
-                hold_host_at_cut(connection, context_id.encode())
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        asyncio.run(run(monkeypatch))
-
-
-def _hold_while_approval_waits(root: Path, connection: Connection, cut: str) -> None:
-    """Hold while a command outside the sandbox waits to be approved."""
-
-    del cut
-
-    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-        turn = execute_python_turn("Mark.", _EFFECT)
-        async with scripted_inference(root, monkeypatch, (turn,)):
-            async with open_lane_host(root) as host:
-                context_id = await permitted_personal_context(host)
-                await post_directed_message(host, context_id, "Add up the ledger.")
-                await _reached(
-                    host,
-                    context_id,
-                    lambda state: any(
-                        operation.authorization is not None
-                        for operation in state.unsettled_operations()
-                    ),
-                    "the command to await its approval",
-                )
-                hold_host_at_cut(connection, context_id.encode())
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        asyncio.run(run(monkeypatch))
-
-
 def _external_calls(state: ContextState) -> list[OperationRecord]:
     return [
         operation
         for operation in state.operations.operations
         if operation.request.tool_name == "shell.external"
     ]
-
-
-async def _allow_host_commands(host: LaneHost) -> None:
-    allowed = await host.http.patch(
-        "/ui-api/v1/settings/instance",
-        json={
-            "execution": {"always_allow": [{"kind": "shell-external", "target": "*"}]}
-        },
-        headers=headers("allow-host-commands", "allow-host-commands"),
-    )
-    assert allowed.status_code == 200, allowed.text
 
 
 async def _control(
@@ -205,6 +104,24 @@ async def _control(
         headers=headers(action, action),
     )
     assert answer.status_code == 200, answer.text
+
+
+def _retained(store: Path, scenario: str) -> dict[str, object]:
+    """Copy one retained Step-era store here and return what its capture noted."""
+
+    retained = _RETAINED / scenario
+    shutil.copytree(retained / "instance", store)
+    for context in (store / "contexts").iterdir():
+        # The fixture's empty owned directories have no tracked files.
+        for name in ("workspace", "shared", "resources"):
+            (context / name).mkdir(exist_ok=True)
+    facts = json.loads((retained / "identities.json").read_text())
+    assert is_string_object_dict(facts)
+    return facts
+
+
+def _context_of(store: Path, scenario: str) -> str:
+    return str(_retained(store, scenario)["context_id"])
 
 
 def _marks(store: Path) -> str:
@@ -250,14 +167,20 @@ async def _reached(
 
     context = ContextId(context_id)
     runtime = host_server_state(host.app).services.runtime
+    # The Step of a retained store began long before this Host, so the shared
+    # wait's bound on an executing Step does not apply; the whole wait has the
+    # observation budget.
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         await runtime.snapshot(context)
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=context_id,
-        predicate=predicate,
-        what=what,
-    )
+    subscription = runtime.subscribe(context)
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not predicate(runtime.resident_state(context)):
+                await subscription.receive()
+    except TimeoutError as timeout:
+        raise AssertionError(f"Context never reached {what}") from timeout
+    finally:
+        await subscription.aclose()
     return await runtime.snapshot(context)
 
 
@@ -282,16 +205,10 @@ async def test_the_first_native_request_holds_the_work_done_in_steps(
     sections: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    context_id = await _work_in_steps(
-        store,
-        monkeypatch,
-        execute_python_turn("Add up.", _SUMS),
-        execute_python_turn("Open the ledger.", _FAILS),
-        execute_python_turn("Report.", _REPLIES),
-    )
+    # Three Steps added up, failed to open the ledger and reported.
+    context_id = _context_of(store, "three_steps")
     if sections == "absent":
         _forget_sections(store, context_id)
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 4) as inference:
         async with open_lane_host(store) as host:
             await converse(host, context_id, "What did you just do?")
@@ -321,13 +238,8 @@ async def test_a_first_request_the_host_stops_leaves_the_old_work_in_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    context_id = await _work_in_steps(
-        store,
-        monkeypatch,
-        execute_python_turn("Add up.", _SUMS),
-        execute_python_turn("Report.", _REPLIES),
-    )
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # Two Steps added up and reported.
+    context_id = _context_of(store, "two_steps")
     async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
         inference.hold_first_response()
         async with open_lane_host(store) as host:
@@ -350,31 +262,18 @@ async def test_old_work_joins_what_an_agent_already_wrote_natively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    edits = code_tool_turn(
-        "Keep a note.",
-        "me.context.tail.append({'kind': 'note', 'text': 'The ledger is blue.'})\nNone",
-    )
-    async with scripted_inference(store, monkeypatch, (edits, "Kept.")):
-        async with open_lane_host(store) as host:
-            context_id = await permitted_personal_context(host)
-            await converse(host, context_id, "Remember the colour.")
-            before = await _reached(host, context_id, lambda _: True, "its state")
-    assert before.context_sections.head.carried_steps == 0
-    await _work_in_steps(
-        store,
-        monkeypatch,
-        execute_python_turn("Add up.", _SUMS),
-        execute_python_turn("Report.", _REPLIES),
-        context_id=context_id,
-    )
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # A native inference kept a note before two Steps added up and reported;
+    # the capture noted the tail that inference left.
+    facts = _retained(store, "native_then_steps")
+    context_id = str(facts["context_id"])
+    native_tail = facts["native_tail"]
+    assert isinstance(native_tail, list)
+    earlier = [tuple(entry) for entry in native_tail]
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 4) as inference:
         async with open_lane_host(store) as host:
             await converse(host, context_id, "What did you just do?")
             after = await _reached(host, context_id, lambda _: True, "its state")
         request = _last(inference)
-    earlier = [(entry.id, entry.text) for entry in before.context_sections.tail]
     now = [(entry.id, entry.text) for entry in after.context_sections.tail]
     assert [entry for entry in now if entry in earlier] == earlier
     parts = (
@@ -392,9 +291,8 @@ async def test_a_call_awaiting_approval_ends_without_starting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    killed = await kill_host_at_cut(_hold_while_approval_waits, store, "approval")
-    context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # The Host was killed while a command outside the sandbox awaited approval.
+    context_id = _context_of(store, "awaiting_approval")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -409,9 +307,11 @@ async def test_a_run_past_its_last_recovery_fails_for_good(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    killed = await kill_host_at_cut(_hold_while_code_runs, store, "last")
-    context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # The Host was killed while a Step's code ran; no recovery is left to it.
+    context_id = _context_of(store, "killed_last")
+    write_runtime_overlay(
+        store, {"step_execution": {"max_system_recovery_restarts": 0}}
+    )
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             failed = await _settled(host, context_id)
@@ -428,9 +328,8 @@ async def test_interrupted_code_is_answered_without_running_again(
     cut: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    killed = await kill_host_at_cut(_hold_while_code_runs, store, cut)
-    context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # The Host was killed while a Step's code ran.
+    context_id = _context_of(store, f"killed_{cut}")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -454,25 +353,9 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    shutdown = ShutdownClock()
-
-    async def release_on_stop() -> None:
-        await shutdown.provider_stop.wait()
-        (mark,) = store.rglob("mark")
-        mark.with_name("released").touch()
-
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    turn = execute_python_turn("First part.", _UNTIL_RELEASED)
-    async with scripted_inference(store, monkeypatch, (turn,)):
-        async with anyio.create_task_group() as stopping:
-            async with open_lane_host(store, shutdown_clock=shutdown) as host:
-                context_id = await permitted_personal_context(host)
-                await post_directed_message(host, context_id, "Add up the ledger.")
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    while not _marks(store):
-                        await anyio.sleep(0.05)
-                stopping.start_soon(release_on_stop)
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # The Host stopped while a Step ran; the Step finished its first part as
+    # the Host stopped, so its Run ended between two Steps.
+    context_id = _context_of(store, "stopped_between_steps")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -491,17 +374,8 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
-        inference.hold_first_response()
-        async with open_lane_host(store) as host:
-            context_id = await permitted_personal_context(host)
-            await post_directed_message(host, context_id, "Add up the ledger.")
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not inference.received_payloads:
-                    await anyio.sleep(0.01)
-        inference.release_first_response()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # The Host stopped while the model of a Step had not answered.
+    context_id = _context_of(store, "model_never_answered")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
@@ -521,9 +395,8 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = tmp_path / "instance"
-    killed = await kill_host_at_cut(_hold_while_code_runs, store, control)
-    context_id = killed.decode()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    # The Host was killed after the control reached a Step's running code.
+    context_id = _context_of(store, f"killed_{control}")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             stopped = await _reached(

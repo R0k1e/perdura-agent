@@ -1,4 +1,7 @@
-"""Admit a Channel attachment from the Run's actual effective IM sessions."""
+"""Admit a Channel attachment from the caller's actual effective IM sessions.
+
+A Step reads the sessions of its Run; code reads those of its Context.
+"""
 
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -19,16 +22,18 @@ class RunGatewaySessionScope(Protocol):
 
 
 @dataclass(frozen=True)
-class RunGatewaySessionAdmission:
-    activation: RunActivation
+class GatewaySessionAdmission:
+    """Attach only a chat the caller's own session projection admits."""
+
+    context_id: ContextId
+    run_id: RunId | None
     sessions: GatewaySessionLifecyclePort
 
     def __post_init__(self) -> None:
-        invocation = self.activation.run.invocation
         if not isinstance(self.sessions, RunGatewaySessionScope) or (
             self.sessions.context_id,
             self.sessions.run_id,
-        ) != (invocation.context_id, invocation.run_id):
+        ) != (self.context_id, self.run_id):
             raise PermissionError(
                 "IM attachment requires its exact Run session projection"
             )
@@ -67,7 +72,18 @@ class RunGatewaySessionAdmission:
             connection=name,
             session=chat_id,
             name=name,
-            owner_context_id=self.activation.run.invocation.context_id,
+            owner_context_id=self.context_id,
             profile_id=profile.profile_id,
             profile_owner=profile.owner,
         )
+
+
+def run_gateway_session_admission(
+    activation: RunActivation, sessions: GatewaySessionLifecyclePort
+) -> GatewaySessionAdmission:
+    """The admission of a Step, from the sessions of its Run."""
+
+    invocation = activation.run.invocation
+    return GatewaySessionAdmission(
+        context_id=invocation.context_id, run_id=invocation.run_id, sessions=sessions
+    )
