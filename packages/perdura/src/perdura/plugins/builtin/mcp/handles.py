@@ -689,6 +689,23 @@ class MCPRegisterTool(Tool):
         availability=OWN_SPACE,
         effect=ToolEffect.MUTATE,
         result_authority=MessageAuthority.RUNTIME,
+        secret_inputs=(
+            SecretInput(
+                path="query_credentials.*",
+                sink="mcp.register.query_credentials",
+                reference_only=True,
+            ),
+            SecretInput(
+                path="userinfo.username",
+                sink="mcp.register.userinfo",
+                reference_only=True,
+            ),
+            SecretInput(
+                path="userinfo.password",
+                sink="mcp.register.userinfo",
+                reference_only=True,
+            ),
+        ),
     )
 
     def setup(self, ctx: ISandboxCtx) -> None:
