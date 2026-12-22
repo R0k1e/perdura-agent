@@ -4,15 +4,15 @@ Contract (decision a-rejected-image-does-not-rewrite-a-stated-capability),
 through the Public HTTP run API with a real sandbox, the real litellm service
 and a scripted local endpoint, on the configuration the defect was observed
 on: model `gpt-5.6-terra` on the `responses` provider, where a shown image is
-an `input_image` part inside the `function_call_output` of its Step.
+an `input_image` part inside the `function_call_output` of its code call.
 
 An image that does not decode is refused by `show()` and never reaches a
 request. An image that decodes and that the endpoint refuses is sent once: the
 request is sent once more without it, every later request carries the
 endpoint's own error where it was, images the endpoint accepted before keep
 being sent, and litellm's statement about the model is unchanged. What was
-refused is read from the committed Context log, so a Host opened again on the
-same instance builds the same request.
+refused is read from the committed Context log, so an inference that goes on
+under a Host opened again on the same instance builds the same request.
 """
 
 from __future__ import annotations
@@ -54,15 +54,10 @@ from perdura.abi.json import JsonObject
 from perdura.plugins.builtin.litellm.sdk import bind as _litellm_bind
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
-    ChannelId,
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
     IdempotencyKey,
-    MessageRequest,
-)
-from perdura.sdk import (
-    ContextId as SdkContextId,
 )
 from PIL import Image
 from pydantic import TypeAdapter
@@ -181,7 +176,7 @@ def _report_turn(*bindings: str) -> ExecutePythonTurn:
 def _parts(payload: object) -> Iterator[JsonObject]:
     """Every content part of a request body, on either wire.
 
-    Responses carries a Step's observation as the `output` list of a
+    Responses carries a code call's result as the `output` list of a
     `function_call_output` item and a message as a `content` list; Chat
     Completions carries both as a message's `content` list.
     """
@@ -290,7 +285,7 @@ async def _run(
     model: str = _MODEL,
 ) -> tuple[JsonObject, list[_ObservedRequest]]:
     store_root.mkdir(parents=True, exist_ok=True)
-    # The Steps only write and show workspace files, which needs no WorkItem.
+    # The CodeRuns only write and show workspace files, which needs no WorkItem.
     with _Endpoint(programs, refuses=refuses) as endpoint:
         await configure_local_provider(
             store_root,
@@ -447,7 +442,7 @@ async def test_an_image_the_provider_refuses_is_sent_once_and_then_withdrawn(
     rejected = requests[refused_at[0]]
     assert sorted(rejected["images"]) == ["accepted.png", "refused.png"]
     after = requests[refused_at[0] + 1 :]
-    # The retry and the three Steps after it: each is one request, none
+    # The retry and the three CodeRuns after it: each is one request, none
     # repeats the refused image, and each still carries the image accepted
     # before it.
     assert len(after) == 4
@@ -466,7 +461,17 @@ async def test_an_image_the_provider_refuses_is_sent_once_and_then_withdrawn(
     assert _states_vision() is True
 
 
-_PARK = execute_python_turn("Parking until a Message arrives.", PARK_PROGRAM)
+# Waits inline on a file no one writes: the first Host closes while it runs,
+# and the inference goes on under the next Host.
+_WAIT = execute_python_turn(
+    "Waiting for a file that is never written.",
+    """import asyncio
+from pathlib import Path
+
+_release = Path(me.workspace) / "never-written"
+while not _release.exists():
+    await asyncio.sleep(0.05)""",
+)
 _END = execute_python_turn("Ending the inference.", PARK_PROGRAM)
 
 
@@ -480,8 +485,8 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
         _show_turn("accepted.png", _ACCEPTED_PNG, "accepted_show"),
         _show_turn("refused.png", _REFUSED_PNG, "refused_show"),
         # The request that decides the next CodeRun is the first to carry the
-        # refused image: it is rejected, retried, and its answer parks.
-        _PARK,
+        # refused image: it is rejected, retried, and its answer waits.
+        _WAIT,
         _idle_turn(1),
         _END,
     )
@@ -513,38 +518,27 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
                 context_id = ContextId(started.context_id)
-                execution_state = await wait_for_context_state(
+                await wait_for_context_state(
                     host_server_state(first_host),
                     context_id=str(context_id),
-                    predicate=lambda snapshot: parked(snapshot)
-                    and len(snapshot.code_runs.settled) == 3,
-                    what="the first inference to park",
+                    predicate=lambda snapshot: len(snapshot.code_runs.records) == 3
+                    and bool(snapshot.code_runs.running),
+                    what="the third CodeRun to wait",
                 )
-                assert run_outcome(execution_state).status is RunOutcomeStatus.RETURNED
         sent_by_the_first_host = len(endpoint.requests)
 
+        # The inference goes on under a new Host, which rebuilds its requests
+        # from the committed log.
         second_host = create_test_http_app(store_root)
         async with second_host.router.lifespan_context(second_host):
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=second_host),
-                token=http_app_token(second_host),
-            ) as client:
-                woken = await client.channels.send_message(
-                    SdkContextId(context_id),
-                    ChannelId(started.channel_id),
-                    MessageRequest(message="Carry on."),
-                    idempotency_key=IdempotencyKey("inbound:resume-rejected-image-run"),
-                )
-                assert isinstance(woken, Success)
-                execution_state = await wait_for_context_state(
-                    host_server_state(second_host),
-                    context_id=str(context_id),
-                    predicate=lambda snapshot: parked(snapshot)
-                    and len(snapshot.code_runs.settled) == 5,
-                    what="the woken inference to end",
-                )
-                assert run_outcome(execution_state).status is RunOutcomeStatus.RETURNED
+            execution_state = await wait_for_context_state(
+                host_server_state(second_host),
+                context_id=str(context_id),
+                predicate=lambda snapshot: parked(snapshot)
+                and len(snapshot.code_runs.settled) == 5,
+                what="the inference to end under the second Host",
+            )
+            assert run_outcome(execution_state).status is RunOutcomeStatus.RETURNED
         requests = endpoint.requests
 
     before, after = (
@@ -552,8 +546,8 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
         requests[sent_by_the_first_host:],
     )
     assert [request["refused"] for request in before].count(True) == 1
-    # The woken request, the one after its CodeRun and the one after the last.
-    assert len(after) == 3
+    # The request after the waiting CodeRun and the one after the last.
+    assert len(after) == 2, after
     for request in after:
         assert request["refused"] is False
         assert request["images"] == ["accepted.png"]

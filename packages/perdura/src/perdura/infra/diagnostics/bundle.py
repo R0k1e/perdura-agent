@@ -52,6 +52,7 @@ from perdura.infra.diagnostics.diagnostic_bundle_observability import (
     collect_diagnostic_bundle_observability,
 )
 from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
+    collect_context_core_dumps,
     collect_diagnostic_bundle_sandbox,
 )
 from perdura.infra.diagnostics.message_log_access import (
@@ -846,14 +847,6 @@ def _context_evidence(
                         "content": payload.content.decode("utf-8", errors="replace"),
                     }
                 )
-            if payload.relative_path == "core_dump":
-                core_dumps.append(
-                    {
-                        "context_id": context_id,
-                        "run_id": run_id,
-                        "dump": _json_payload(payload.content),
-                    }
-                )
         diagnostics.extend(
             CollectorDiagnostic(code=warning.code, message=warning.message)
             for warning in sandbox.warnings
@@ -868,6 +861,29 @@ def _context_evidence(
                 "sandbox_boot": boot_state,
             }
         )
+    # A dump names the CodeRun whose code was on the stack when its process
+    # died; it belongs to the selected executions through that CodeRun.
+    execution_of: dict[str, str] = {}
+    for record in state.code_runs.records:
+        execution = record.run_id if record.run_id is not None else record.inference_id
+        if execution is not None and str(execution) in selected_run_ids:
+            execution_of[str(record.code_run_id)] = str(execution)
+    dumps, dump_warnings = collect_context_core_dumps(
+        store_root=store_root, context_id=context_id, code_run_ids=execution_of
+    )
+    core_dumps.extend(
+        {
+            "context_id": context_id,
+            "run_id": execution_of[dump.code_run_id],
+            "code_run_id": dump.code_run_id,
+            "dump": dump.model_dump(mode="json"),
+        }
+        for dump in dumps
+    )
+    diagnostics.extend(
+        CollectorDiagnostic(code=warning.code, message=warning.message)
+        for warning in dump_warnings
+    )
     evidence = {
         "context_id": context_id,
         "database": db_health,

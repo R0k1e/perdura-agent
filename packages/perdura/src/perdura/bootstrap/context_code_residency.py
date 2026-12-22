@@ -117,6 +117,7 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_cache_key,
     context_runtime_root,
     context_store_root,
+    core_dump_root,
 )
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
@@ -258,6 +259,7 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
+    namespace_restore_notes,
     read_latest_namespace_generation,
 )
 from perdura.kernel.run.runtime_projection import (
@@ -1769,7 +1771,14 @@ class ContextCodeRuntimeFactory:
                     )
                 )
             )
-            for directory in (artifacts, media, runtime_root / "package-cache"):
+            identity = f"code-{token_hex(16)}"
+            # The process's death handler writes its core dump here.
+            for directory in (
+                artifacts,
+                media,
+                runtime_root / "package-cache",
+                core_dump_root(artifacts, identity),
+            ):
                 make_directories(directory)
 
         await runtime.environment.ensure(
@@ -1786,7 +1795,7 @@ class ContextCodeRuntimeFactory:
                 workdir=filesystem.workdir,
                 private_root=filesystem.shared_root,
                 security_config=runtime.security,
-                runtime_identity=f"code-{token_hex(16)}",
+                runtime_identity=identity,
                 zmq_hub=runtime.zmq,
                 host_environment=runtime.host_environment,
                 context_id=owner,
@@ -1862,10 +1871,22 @@ class ContextCodeRuntimeFactory:
             )
             store = FilesystemNamespaceGenerationStore(root)
             publication = NamespacePublication(store, owner)
-            if lineage:
-                stored = await read_latest_namespace_generation(store, owner, lineage)
-                if stored is None:
-                    raise RuntimeError("No committed Context namespace could be read")
+            restore_notes: tuple[str, ...] = ()
+            stored = (
+                await read_latest_namespace_generation(store, owner, lineage)
+                if lineage
+                else None
+            )
+            if lineage and stored is None:
+                # Nothing committed can be read: the code starts on an empty
+                # namespace and is told so.
+                logger.warning(
+                    "No committed namespace of the Context could be read; "
+                    "context_id={}",
+                    owner,
+                )
+                restore_notes = namespace_restore_notes(lineage, None, None)
+            if stored is not None:
                 publication.continue_from(stored)
                 generation = decode_generation(stored.payload)
                 recovery = await plan_handle_recovery(
@@ -1886,6 +1907,9 @@ class ContextCodeRuntimeFactory:
                 )
                 await process.restore_current_task_namespace(
                     encode_namespace_restore(generation, handles=recovery.handles)
+                )
+                restore_notes = namespace_restore_notes(
+                    lineage, stored, generation, recovery.report
                 )
             user_timezone = configuration.settings.user_timezone
             mcp_ahead = _mcp_to_connect_ahead(runtime, configuration, registry)
@@ -2013,7 +2037,10 @@ class ContextCodeRuntimeFactory:
                     return
                 stored = await read_latest_namespace_generation(store, owner, lineage)
                 if stored is None:
-                    raise RuntimeError("No committed Context namespace could be read")
+                    # No generation could be read: the process started empty,
+                    # so no committed handle holds a session.
+                    await reconcile_sessions(())
+                    return
                 await reconcile_sessions(
                     decode_generation(stored.payload).handle_bindings
                 )
@@ -2024,7 +2051,13 @@ class ContextCodeRuntimeFactory:
 
             yield _ResidentCodeRuns(
                 ResidentCodeRunExecutor(
-                    owner, process, values, runtime.clock, context_binding, file_limit
+                    owner,
+                    process,
+                    values,
+                    runtime.clock,
+                    context_binding,
+                    file_limit,
+                    restore_notes=restore_notes,
                 ),
                 process,
                 publication,

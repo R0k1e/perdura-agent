@@ -272,8 +272,8 @@ from perdura.infra.runtime.execution.context_shell_executor import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
@@ -529,8 +529,8 @@ class DefaultApplicationServicesFactory:
         package_mcp_oauth_port: PackageMcpOAuthServerPort | None = None,
         plugin_package_roots: PluginPackageRootStore | None = None,
         app_shell_invocation: RunAppShellInvocation | None = None,
-        task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-            no_run_session_network_routes
+        task_session_network_route_resolver: SessionNetworkRouteResolver = (
+            no_session_network_routes
         ),
     ) -> None:
         self._dashboard_port = (
@@ -619,7 +619,7 @@ async def _open_application_services(
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     plugin_package_roots: PluginPackageRootStore | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
 ) -> AsyncIterator[ApplicationServices]:
     async with _open_composed_application(
         dashboard_port=dashboard_port,
@@ -649,7 +649,7 @@ async def _open_composed_application(
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     plugin_package_roots: PluginPackageRootStore | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
 ) -> AsyncIterator[OpenedHttpApplication]:
     if shutdown_deadline <= 0:
         raise ValueError(
@@ -757,7 +757,7 @@ async def _open_validated_application_services(
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     plugin_package_roots: PluginPackageRootStore | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
 ) -> AsyncIterator[OpenedHttpApplication]:
     builtin_sources = await to_thread.run_sync(shipped_builtin_plugin_packages)
     effective_shutdown_clock = (
@@ -891,7 +891,7 @@ async def _open_validated_application_services_with_process_broker(
     backend_server_state: BackendServerState,
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
     builtin_plugin_packages: tuple[PluginPackage, ...],
     package_roots: PluginPackageRootStore,
     process_scratch: ProcessScratch,
@@ -1604,7 +1604,7 @@ async def _open_instance_runtime_capabilities(
     zmq_hub: ZMQHub,
     spare_processes: SpareSandboxProcesses,
     upstream_proxy: TaskEgressUpstreamProxy | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
     completion_capture: BindableLocalTraceCapture,
     security: SecurityConfig,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],

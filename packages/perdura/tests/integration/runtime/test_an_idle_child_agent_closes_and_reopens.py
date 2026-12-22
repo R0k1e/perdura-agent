@@ -21,6 +21,7 @@ from helpers.queued_inference import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
@@ -52,7 +53,8 @@ def _child_of(host: LaneHost, parent_id: str) -> str:
 
 
 def _settled(state: ContextState) -> bool:
-    return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+    facts = inference_read_facts(state)
+    return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
 def _returned(tasks: int):
