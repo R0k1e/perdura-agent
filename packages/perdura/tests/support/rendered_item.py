@@ -4,8 +4,7 @@ Every rendered-item test built on this helper feeds a real, production
 `MessagePresentation` and real, production `MessageGuideContribution`
 objects -- the classes and functions builtin plugins and kernel modules
 register in production, imported directly from their owning module -- into
-the real `run_message_presentation_pipeline` and the real
-`render_mailbox` renderer. What a test constructs is only the input: a
+the real `run_message_presentation_pipeline`. What a test constructs is only the input: a
 `Message`, an `AgentViewContext`, and (only where the real registration
 needs one) a minimal `MessageDefinition`. In this harness no test in this package
 asserts against a hand-rolled stand-in projector or a source string.

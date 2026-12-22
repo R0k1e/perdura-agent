@@ -1761,6 +1761,13 @@ class ContextCodeRuntimeFactory:
             tool_docs = code_run_tool_docs(registry, configuration)
             links = link_map_for_tools(tool_docs.tool_specs)
             modules = registry.build_module_specs_for(links)
+            provider_env_mutators = registry.provider_registry.sandbox_env_mutators(
+                chain=contribution_owner_chain(
+                    context_lineage=tuple(
+                        node.context_id for node in configuration.lineage
+                    )
+                )
+            )
             for directory in (artifacts, media, runtime_root / "package-cache"):
                 make_directories(directory)
 
@@ -1800,6 +1807,7 @@ class ContextCodeRuntimeFactory:
                     "callable": "set_sandbox_ctx",
                 },
                 timezone_name=configuration.settings.user_timezone,
+                provider_env_mutators=provider_env_mutators,
                 sandbox_profile=compiled.profile,
                 process_boundary=boundary,
                 process_registry=runtime.process_registry,

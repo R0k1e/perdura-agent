@@ -16,7 +16,6 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneCheckpointOmission,
-    AgentDataPlaneFilesystem,
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
@@ -42,31 +41,6 @@ class AgentDataPlaneNamespaceRenderedSections(BaseModel):
     functions: str
     handles: str
     variables: str
-
-
-def agent_namespace_paths(
-    namespace: AgentDataPlaneNamespaceObservation, filesystem: AgentDataPlaneFilesystem
-) -> AgentDataPlaneNamespaceObservation:
-    """Render ordinary values with the same roots that Me names."""
-    roots = (
-        (filesystem.workdir, "<workspace directory>"),
-        (filesystem.shared, "<Agent scratch directory>"),
-        (filesystem.user_root, "<Personal user directory>"),
-    )
-    variables = []
-    for variable in namespace.variables:
-        excerpt = variable.bounded_value_excerpt
-        if variable.value_type == "module":
-            module = excerpt.split("'", 2)
-            excerpt = f"module {module[1] if len(module) > 1 else variable.public_path}"
-        else:
-            for path, symbolic in sorted(
-                roots, key=lambda entry: len(entry[0]), reverse=True
-            ):
-                if path:
-                    excerpt = excerpt.replace(path, symbolic)
-        variables.append(variable.model_copy(update={"bounded_value_excerpt": excerpt}))
-    return namespace.model_copy(update={"variables": tuple(variables)})
 
 
 def render_variables_section(

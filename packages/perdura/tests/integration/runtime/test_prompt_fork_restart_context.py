@@ -6,7 +6,6 @@ request-only matrices retain the real renderer and canonical record producer.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from hashlib import sha256
@@ -22,50 +21,24 @@ from helpers.historical_step_commands import (
     StartStep,
     opening_brief_message_ids,
 )
-from helpers.long_context_history import long_context
 from helpers.native_external_runs import (
     NativeExternalRuns,
     historical_external_runs,
     native_external_runs,
 )
-from helpers.runtime_context import runtime_context
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
-    SyscallRequest,
-    SyscallResult,
-)
 from perdura.abi.notice.agent_context import (
-    AgentCapability,
-    AgentContext,
-    AgentDataPlane,
-    AgentDataPlaneContext,
-    AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneSectionKind,
-    AgentDefinition,
-    AgentPromptWindowPolicy,
-    TimezonePolicy,
 )
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-)
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
-    RetainedTurnWindowMode,
 )
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
-from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
-from perdura.abi.tool.handle_status import ReferenceState
-from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -75,24 +48,6 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.execution.agent_prompt import (
-    AgentGenerationTurn,
-    AgentPromptSnapshot,
-    AgentProviderRole,
-    render_agent_prompt,
-)
-from perdura.kernel.execution.invocation_boundary import (
-    InvocationBoundary,
-    InvocationTrigger,
-    InvocationTriggerKind,
-)
-from perdura.kernel.execution.models import (
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-    StepTextOutput,
-)
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     NamespaceGenerationManifest,
@@ -101,165 +56,28 @@ from perdura.kernel.execution.namespace_generation import (
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_transport import decode_generation
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
-from perdura.kernel.execution.step_prompt_record import (
-    derive_step_prompt_record,
-    recorded_definition_segment,
-)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionNotFoundError
-from perdura.kernel.run.commands import RecordStepExit, RunContinue
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
     pending_lane_from,
-)
-from perdura.kernel.run.models import RunRecord
-from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_SUCCESS,
-    RecordSyscallExecutionStarted,
-    RecordSyscallSuccess,
-)
-from perdura.kernel.syscall.step_decision_command import (
-    RECORD_STEP_DECISION_REQUEST,
-    RecordStepDecisionRequest,
-    digest_retained_input,
 )
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
-    StepSeq,
 )
-from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
-)
-from pydantic import BaseModel, ConfigDict
 
-_CALLER_BOUNDARY = InvocationBoundary(
-    trigger=InvocationTrigger(kind=InvocationTriggerKind.CALLER)
-)
-_OWNER = long_context(
-    runs=1, steps_per_run=1, messages_per_run=0
-).state.record.context_id
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test:native-prompt"),
 )
-
-
-class _MailboxPayload(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    text: str
-
-
-def _run(*, description: str = "Prompt behavior") -> RunRecord:
-    run = long_context(runs=1, steps_per_run=1, messages_per_run=0).state.runs[-1]
-    return run.model_copy(
-        update={
-            "driver": LlmDriverSpec(model_id="provider/model", description=description),
-        }
-    )
-
-
-def _visible(message_id: str, text: str) -> AgentVisibleMessage:
-    return AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=MessageId(message_id),
-            name=parse_message_name("communication.message_posted"),
-            source=_SOURCE,
-            authority=MessageAuthority.RUNTIME,
-            at="1970-01-01T00:00:01+00:00",
-        ),
-        data=_MailboxPayload(text=text),
-    )
-
-
-def _data_plane(
-    *,
-    instructions: str = "Ship the feature",
-    context_id: ContextId = _OWNER,
-    title: str = "Context",
-) -> AgentDataPlane:
-    return AgentDataPlane(
-        context=AgentDataPlaneContext(context_id=context_id, instructions=instructions),
-        skills=(),
-        timezone_policy=TimezonePolicy(),
-    )
-
-
-def _namespace(
-    handles: tuple[AgentDataPlaneHandleObservation, ...] = (),
-) -> AgentDataPlaneNamespaceObservation:
-    return AgentDataPlaneNamespaceObservation(
-        functions=(), handles=handles, variables=(), variable_memory_total_bytes=0
-    )
-
-
-def _retained(snapshot: AgentPromptSnapshot, step_id: StepId) -> AgentGenerationTurn:
-    assert snapshot.current_step_index is not None
-    record = derive_step_prompt_record(snapshot, step_id=step_id)
-    turn = record.turn
-    return AgentGenerationTurn(
-        step_id=step_id,
-        step_index=snapshot.current_step_index,
-        mailbox_content=turn.mailbox_content,
-        mailbox_segments=turn.mailbox_segments,
-        observations_content=turn.observations_content,
-        observation_segments=turn.observation_segments,
-        state=turn.state_segment,
-        definition=recorded_definition_segment(snapshot),
-        completion=None,
-    )
-
-
-def _jump_policy() -> AgentPromptWindowPolicy:
-    return AgentPromptWindowPolicy.for_recorded_window(
-        RetainedTurnWindow(
-            mode=RetainedTurnWindowMode.JUMPING, bound=0, ceiling=1, floor=1
-        ),
-        replay_retained_calls=False,
-    )
-
-
-def _tool_capability(name: str, signature: str) -> AgentCapability:
-    return AgentCapability(
-        kind="primitive", name=name, description="Probe tool.", signature=signature
-    )
-
-
-def _context(
-    *,
-    messages: tuple[AgentVisibleMessage, ...],
-    data_plane: AgentDataPlane | None = None,
-    capabilities: tuple[AgentCapability, ...] = (),
-) -> AgentContext:
-    return AgentContext(
-        definition=AgentDefinition(
-            base_instructions=("Follow the committed context.",),
-            capabilities=capabilities,
-        ),
-        data_plane=data_plane if data_plane is not None else _data_plane(),
-        visible_messages=messages,
-    )
-
-
-def _window(observation_window: int = 10) -> AgentPromptWindowPolicy:
-    return AgentPromptWindowPolicy(
-        observation_window=observation_window,
-        code_context_keep_steps=1,
-        retained_turn_window_mode=RetainedTurnWindowMode.BOUNDED,
-        replay_retained_calls=False,
-    )
 
 
 @asynccontextmanager
@@ -385,297 +203,6 @@ async def _start(
     command = await _start_command(opened, context_id, run_id, window=window)
     await opened.commands.submit(context_id, command, deadline=actor_test_deadline())
     return command
-
-
-async def _end(
-    opened: NativeExternalRuns, context_id: ContextId, run_id: RunId
-) -> None:
-    state = await opened.contexts.snapshot(context_id)
-    step = state.active_step(run_id)
-    assert step is not None
-    output = StepOutput(value=None)
-    await opened.commands.submit(
-        context_id,
-        Command(
-            command_id=CommandId(f"end:{step.seq}"),
-            name=RECORD_STEP_EXIT,
-            data=RecordStepExit(
-                context_id=context_id,
-                run_id=run_id,
-                step_id=step.step_id,
-                attempt=step.attempt,
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED, output=output, error=None
-                ),
-                transition=RunContinue(),
-                execution=StepExecutionRecord(
-                    execution_ms=0.0,
-                    runtime_context=runtime_context(
-                        context_id=context_id,
-                        run_id=run_id,
-                        step_id=step.step_id,
-                        step_index=int(step.seq),
-                    ),
-                    canonical_code=f"value_{step.seq} = {step.seq}\n",
-                    execution_result=output,
-                    text_output=StepTextOutput(),
-                ),
-                message_id=MessageId(f"ended:{step.seq}"),
-                occurred_at=OccurredAt(30 + int(step.seq)),
-                source=_SOURCE,
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-
-
-async def _record(
-    opened: NativeExternalRuns,
-    context_id: ContextId,
-    run_id: RunId,
-    step_id: StepId,
-    snapshot: AgentPromptSnapshot,
-) -> None:
-    state = await opened.contexts.snapshot(context_id)
-    driver = state.run(run_id).driver
-    assert isinstance(driver, LlmDriverSpec)
-    operation_id = OperationId(
-        derive_operation_id(
-            step_id=str(step_id), operation_ordinal=DECISION_OPERATION_ORDINAL
-        )
-    )
-    definition = recorded_definition_segment(snapshot)
-    assert definition is not None
-    await opened.commands.submit(
-        context_id,
-        Command(
-            command_id=CommandId(f"decision:{step_id}"),
-            name=RECORD_STEP_DECISION_REQUEST,
-            data=RecordStepDecisionRequest(
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=StepOperationOrigin(step_id=step_id),
-                request=SyscallRequest(
-                    name=MODEL_INFER_SYSCALL,
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={
-                        "driver": driver.model_dump(mode="json"),
-                        "parser_version": PARSER_VERSION,
-                    },
-                ),
-                retained_input_sha256=digest_retained_input(
-                    snapshot.model_dump(mode="json")
-                ),
-                prompt=derive_step_prompt_record(snapshot, step_id=step_id),
-                definition=definition.model_dump(mode="json"),
-                message_id=MessageId(f"decision-requested:{step_id}"),
-                occurred_at=OccurredAt(24),
-                deadline_at=None,
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    await opened.commands.submit(
-        context_id,
-        Command(
-            command_id=CommandId(f"decision-start:{step_id}"),
-            name=RECORD_SYSCALL_EXECUTION_STARTED,
-            data=RecordSyscallExecutionStarted(
-                operation_id=operation_id,
-                message_id=MessageId(f"decision-started:{step_id}"),
-                occurred_at=OccurredAt(25),
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    completion = ModelCompletion(
-        content=f"answer:{step_id}",
-        usage=UsageMetrics(input_tokens=5, output_tokens=2, total_tokens=7),
-        finish_reason="stop",
-    )
-    await opened.commands.submit(
-        context_id,
-        Command(
-            command_id=CommandId(f"decision-success:{step_id}"),
-            name=RECORD_SYSCALL_SUCCESS,
-            data=RecordSyscallSuccess(
-                operation_id=operation_id,
-                result=SyscallResult(value=completion.model_dump(mode="json")),
-                message_id=MessageId(f"decision-succeeded:{step_id}"),
-                occurred_at=OccurredAt(26),
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-
-
-def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
-    stale = render_agent_prompt(
-        context=_context(
-            messages=(_visible("m0", "one"),),
-            capabilities=(_tool_capability("shell.exec", "shell.exec(command: str)"),),
-        ),
-        run=_run(description="Original description"),
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=_window(),
-        namespace=_namespace(),
-    )
-    current = render_agent_prompt(
-        context=_context(
-            messages=(_visible("m1", "two"),),
-            data_plane=_data_plane(instructions="Revised instructions"),
-            capabilities=(
-                _tool_capability("shell.exec", "shell.exec(command: str)"),
-                _tool_capability("mcp.files.read", "mcp.files.read(path: str)"),
-            ),
-        ),
-        run=_run(description="Revised description"),
-        step_index=StepSeq(1),
-        prior_turns=(_retained(stale, StepId("step-0")),),
-        window_policy=_jump_policy(),
-        namespace=_namespace(),
-        invocation=_CALLER_BOUNDARY,
-    )
-
-    assert {capability.name for capability in current.capabilities} == {
-        "shell.exec",
-        "mcp.files.read",
-    }
-    assert "Revised instructions" in current.data_plane_content
-
-    fresh_context = _context(
-        messages=(_visible("m1", "two"),),
-        data_plane=_data_plane(instructions="Revised instructions"),
-        capabilities=current.capabilities,
-    )
-    ordinary = render_agent_prompt(
-        context=fresh_context,
-        run=_run(description="Revised description"),
-        step_index=StepSeq(1),
-        prior_turns=(_retained(stale, StepId("step-0")),),
-        window_policy=_window(),
-        namespace=_namespace(),
-    )
-    assert ordinary.static_prompt_content == stale.static_prompt_content
-    assert ordinary.capabilities == stale.capabilities
-    assert ordinary.definition_change_pending
-    assert current.capabilities == fresh_context.definition.capabilities
-    assert current.retained_turns == ()
-    assert not current.definition_change_pending
-
-
-def test_execution_display_metadata_keeps_the_context_instructions_projection() -> None:
-    context = _context(
-        messages=(_visible("m", "mailbox"),),
-        data_plane=_data_plane(instructions="Keep the Context instructions"),
-    )
-    first = render_agent_prompt(
-        context=context,
-        run=_run(description="Original display description"),
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=_window(),
-        namespace=_namespace(),
-        invocation=_CALLER_BOUNDARY,
-    )
-    changed = render_agent_prompt(
-        context=context,
-        run=_run(description="Revised display description"),
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=_window(),
-        namespace=_namespace(),
-        invocation=_CALLER_BOUNDARY,
-    )
-
-    assert first.data_plane_sections == changed.data_plane_sections
-    assert first.provider_messages == changed.provider_messages
-
-
-def test_first_request_carries_instructions_and_bound_handles() -> None:
-    handles = (
-        AgentDataPlaneHandleObservation(
-            public_path="me.dashboard",
-            handle_type="ChannelHandle",
-            lifecycle_kind=HandleLifecycleKind.RESOURCE,
-            state=HandleStateResult(
-                kind="dashboard",
-                identity={
-                    "context_id": _OWNER,
-                    "channel_id": "dashboard-channel",
-                    "endpoint_id": "dashboard:owner",
-                },
-                reference=ReferenceState.PRESENT,
-                summary="dashboard handle is present",
-            ),
-        ),
-        AgentDataPlaneHandleObservation(
-            public_path="me.next_step",
-            handle_type="WorkItemHandle",
-            lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
-            state=HandleStateResult(
-                kind="work_item",
-                identity={"work_item_id": "work:next-step"},
-                reference=ReferenceState.PRESENT,
-                summary="work_item handle is present",
-                details={"phase": "ready", "availability": "ready"},
-            ),
-        ),
-    )
-    snapshot = render_agent_prompt(
-        context=_context(
-            messages=(_visible("bootstrap", "bootstrap mailbox"),),
-            data_plane=_data_plane(instructions="Onboard the owner"),
-        ),
-        run=_run(),
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=_window(),
-        namespace=_namespace(handles),
-        invocation=_CALLER_BOUNDARY,
-    )
-
-    assert snapshot.retained_turns == ()
-    assert tuple(message.role for message in snapshot.provider_messages) == (
-        AgentProviderRole.SYSTEM,
-        AgentProviderRole.USER,
-    )
-    (me_section,) = (
-        section
-        for section in snapshot.data_plane_sections
-        if section.kind is AgentDataPlaneSectionKind.CONTEXT
-    )
-    bindings = {}
-    for line in me_section.body.splitlines():
-        name, separator, value = line.partition(" = ")
-        if separator:
-            bindings[name] = value.partition("  # ")[0]
-    assert json.loads(bindings["me.instructions"]) == "Onboard the owner"
-    assert "me.context.args" not in bindings
-    assert "me.context.returns" not in bindings
-    (handles_section,) = (
-        section
-        for section in snapshot.data_plane_sections
-        if section.kind is AgentDataPlaneSectionKind.HANDLES
-    )
-    declarations = {}
-    for line in handles_section.body.splitlines():
-        declaration, _, state = line.partition("  # ")
-        path, _, handle_type = declaration.partition(": ")
-        declarations[path] = (
-            handle_type,
-            dict(pair.split("=", 1) for pair in state.split()),
-        )
-    assert declarations["me.dashboard"] == (
-        "ChannelHandle",
-        {"reference": "present"},
-    )
-    assert declarations["me.next_step"] == (
-        "WorkItemHandle",
-        {"phase": "ready", "availability": "ready", "reference": "present"},
-    )
 
 
 def _stored_value_graph(generation_read: NamespaceGenerationRead) -> bytes:

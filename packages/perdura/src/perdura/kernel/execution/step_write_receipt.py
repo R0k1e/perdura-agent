@@ -48,8 +48,7 @@ STEP_WRITE_RECEIPT = parse_message_name("step.write_receipt")
 
 # The whole rendered message, in the characters the Mailbox counts for one
 # item's gist: the Python literal of the Agent-visible projection, which is
-# what `render_mailbox` (`perdura.kernel.execution.agent_prompt_rendering`)
-# puts in the item's `gist` line. It is the Mailbox's own bound for one item,
+# what the Mailbox puts in the item's `gist` line. It is the Mailbox's own bound for one item,
 # so a receipt is shown whole and never folded.
 RECEIPT_RENDERED_CHARACTER_CAP = MAILBOX_ITEM_TEXT_CHAR_LIMIT
 

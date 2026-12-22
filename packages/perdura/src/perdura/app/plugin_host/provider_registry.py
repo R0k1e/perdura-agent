@@ -17,6 +17,7 @@ from perdura.abi.plugin.ownership import (
 from perdura.abi.plugin.provider import (
     ProviderCapability,
     ProviderDescriptor,
+    ProviderSandboxEnvMutator,
     ProviderSpec,
 )
 
@@ -204,6 +205,17 @@ class ProviderRegistry:
             .capability_for(provider_name)
             .descriptor()
             for provider_name in self.list_catalog_provider_names(chain=chain)
+        )
+
+    def sandbox_env_mutators(
+        self,
+        *,
+        chain: ContributionOwnerChain,
+    ) -> tuple[ProviderSandboxEnvMutator, ...]:
+        return tuple(
+            spec.sandbox_env_mutator
+            for spec in self._resolved_specs(chain)
+            if spec.sandbox_env_mutator is not None
         )
 
 
