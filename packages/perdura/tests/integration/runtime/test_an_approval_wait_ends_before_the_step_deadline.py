@@ -1,9 +1,8 @@
-"""An approval wait never keeps the Agent from sleeping.
+"""A call that needs approval waits for the decision in its own CodeRun.
 
-A call that needs approval waits inside its Step. A decision inside the Step's
-compute budget continues that same call. A later one finds the Step already
-ended as waiting for approval, the Context asleep and the card pending; the
-answer wakes the Agent, and the call that asked did not run.
+A decision continues that same call. A CodeRun has no absolute deadline, so a
+decision that comes after the runtime's operation timeout still finds the call
+waiting, with nothing failed, and carries it out once.
 """
 
 import tempfile
@@ -30,16 +29,16 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
 from perdura.abi.execution.syscall import (
-    AUTHORIZATION_WAIT_DEFERRED,
     OperationOutcome,
     OperationPhase,
 )
 from perdura.infra.config.paths import instance_config_path
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.primitive.identities import ContextId as CoreContextId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -137,9 +136,7 @@ async def _answer(host, context_id, card, decision) -> None:
 
 
 def _program(destination: Path) -> str:
-    return (
-        f"from pathlib import Path\nPath({str(destination)!r}).mkdir()\nreturn 'made'"
-    )
+    return f"from pathlib import Path\nPath({str(destination)!r}).mkdir()\n'made'  # perdura-test: report returned"
 
 
 @local_launch_effect(
@@ -148,7 +145,7 @@ def _program(destination: Path) -> str:
 )
 @pytest.mark.anyio
 @pytest.mark.parametrize("decision", ("approve", "always", "deny"))
-async def test_a_late_decision_wakes_an_agent_whose_step_ended_waiting(
+async def test_a_decision_after_the_operation_timeout_finds_the_call_waiting(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     host_files: Path,
@@ -158,13 +155,10 @@ async def test_a_late_decision_wakes_an_agent_whose_step_ended_waiting(
     _configure(instance)
     destination = host_files / "output" / "made"
     destination.parent.mkdir()
-    program = _program(destination)
-    inference = _HoldContinuation(
+    inference = QueuedInferenceServer(
         (
-            execute_python_turn("Make the directory outside the roots.", program),
             execute_python_turn(
-                "Make it again after the decision.",
-                program if decision != "deny" else "return 'denied'",
+                "Make the directory outside the roots.", _program(destination)
             ),
         )
     )
@@ -180,58 +174,55 @@ async def test_a_late_decision_wakes_an_agent_whose_step_ended_waiting(
             )
             assert isinstance(created, Success), created
             context_id = created.unwrap().context_id
-            asleep = await wait_for_context_state(
+            pending = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the Step to end waiting for its approval",
+                predicate=lambda state: bool(_cards(state)),
+                what="the directory call awaiting its approval",
             )
-            [card] = _cards(asleep)
-            [step] = asleep.steps
-            assert step.terminal is not None
-            assert step.terminal.kind is StepTerminalKind.COMPLETED
-            assert step.terminal.error is None
-            wait_reason = asleep.runs[-1].wait_reason
-            assert wait_reason is not None
-            assert wait_reason.kind is RunWaitReasonKind.APPROVAL_PENDING
-            [operation] = _file_operations(asleep)
-            assert operation.phase is OperationPhase.SETTLED
-            assert operation.outcome is OperationOutcome.CANCELLED
-            assert operation.error is not None
-            assert operation.error.code == AUTHORIZATION_WAIT_DEFERRED
+            [card] = _cards(pending)
+            [blocked] = pending.code_runs.running
+            # Past the operation timeout the call still waits and nothing failed.
+            await anyio.sleep(_COMPUTE_DEADLINE_SECONDS + _STOP_GRACE_SECONDS)
+            waiting = host_server_state(host.app).services.runtime.resident_state(
+                CoreContextId(context_id)
+            )
+            assert [claim.claim_id for claim in waiting.code_runs.running] == [
+                blocked.claim_id
+            ]
+            assert all(
+                fact.phase is not RunPhase.FAILED
+                for fact in inference_read_facts(waiting)
+            ), inference_read_facts(waiting)
+            [operation] = _file_operations(waiting)
+            assert operation.phase is not OperationPhase.SETTLED
             assert not destination.exists()
-            # The Context sleeps: no continuation is asked of the model.
-            await anyio.sleep(1.0)
-            assert not inference.continuation_requested.is_set()
 
             await _answer(host, context_id, card, decision)
-            woken = await anyio.to_thread.run_sync(
-                inference.continuation_requested.wait, 60
-            )
-            assert woken, "the answer did not wake the sleeping Context"
-            inference.release_continuation.set()
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: run_outcome(state).status
-                is not RunOutcomeStatus.PENDING,
-                what="the woken Agent to finish",
+                is not RunOutcomeStatus.PENDING
+                and not state.code_runs.running,
+                what="the waiting call to finish after the decision",
             )
             result = await wait_for_store_completion(
                 host.store_root, ContextId(context_id)
             )
             assert isinstance(result, Success), result
             assert len(_cards(final)) == 1
-            assert len(final.steps) == 2
-            second = final.steps[1]
-            assert second.terminal is not None
-            assert second.terminal.kind is StepTerminalKind.COMPLETED
+            [only] = final.code_runs.settled
+            assert only.claim.claim_id == blocked.claim_id
+            [operation] = _file_operations(final)
             if decision == "deny":
-                assert result.unwrap().output == "denied"
+                assert only.outcome is CodeRunOutcome.FAILED
+                assert operation.outcome is not OperationOutcome.SUCCEEDED
                 assert not destination.exists()
             else:
+                assert only.outcome is CodeRunOutcome.SUCCEEDED
                 assert result.unwrap().output == "made"
+                assert operation.outcome is OperationOutcome.SUCCEEDED
                 assert destination.is_dir()
 
 
@@ -271,8 +262,7 @@ async def test_a_prompt_decision_continues_the_original_call_in_its_step(
                 what="the directory call awaiting its approval",
             )
             [card] = _cards(pending)
-            [blocked] = pending.steps
-            assert blocked.terminal is None
+            [blocked] = pending.code_runs.running
             await _answer(host, context_id, card, "approve")
             final = await wait_for_context_state(
                 host_server_state(host.app),
@@ -286,10 +276,9 @@ async def test_a_prompt_decision_continues_the_original_call_in_its_step(
             )
             assert isinstance(result, Success), result
             assert result.unwrap().output == "made"
-            [only] = final.steps
-            assert only.step_id == blocked.step_id
-            assert only.terminal is not None
-            assert only.terminal.kind is StepTerminalKind.COMPLETED
+            [only] = final.code_runs.settled
+            assert only.claim.claim_id == blocked.claim_id
+            assert only.outcome is CodeRunOutcome.SUCCEEDED
             [operation] = _file_operations(final)
             assert operation.outcome is OperationOutcome.SUCCEEDED
             assert destination.is_dir()

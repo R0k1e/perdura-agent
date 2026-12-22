@@ -39,9 +39,22 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
+    sandbox_process_ending,
 )
 from perdura.primitive.identities import ContextId, OccurredAt
 from pydantic import ValidationError
+
+
+def code_run_interruption_detail(error: SandboxCrashError) -> str:
+    """What an interrupted CodeRun states: how its sandbox process ended.
+
+    The crash's own message and the sandbox's stderr name Host internals.
+    """
+
+    return code_run_peer_loss_detail(error) or (
+        "The sandbox process stopped while this CodeRun ran: "
+        f"{sandbox_process_ending(error)}"
+    )
 
 
 def code_run_peer_loss_detail(error: SandboxCrashError) -> str | None:
@@ -125,8 +138,7 @@ class ResidentCodeRunExecutor:
             return CodeRunSettlement(
                 claim=claim,
                 outcome=CodeRunOutcome.INTERRUPTED,
-                detail=code_run_peer_loss_detail(error)
-                or f"The sandbox process stopped while this CodeRun ran: {error}",
+                detail=code_run_interruption_detail(error),
                 stopped_at=self._process.code_run_positions().get(token),
             )
         if on_namespace_reads is not None:

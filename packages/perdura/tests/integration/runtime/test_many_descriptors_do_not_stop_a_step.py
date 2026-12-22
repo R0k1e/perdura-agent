@@ -21,6 +21,7 @@ import pytest
 from helpers.context_completion import observe_context_completion
 from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
     execute_agent_program,
@@ -46,6 +47,7 @@ _LEASE_HOLDS_PER_PROCESS = 2
 # only the backstop for a lease that never settles.
 _LEASE_SETTLE_SECONDS = RUNTIME_OBSERVATION_BUDGET_SECONDS
 _LEASE_POLL_SECONDS = 0.1
+_IDLE_RECLAIM_SECONDS = 1.0
 
 _RUN_SHELL = execute_python_turn(
     "Run one shell command.",
@@ -223,6 +225,12 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256
     store_root = tmp_path / "instance"
     store_root.mkdir()
+    # An idle CodeRun process stays resident until it is reclaimed; reclaim
+    # it soon after its code, so the descriptors it holds settle in the test.
+    write_runtime_overlay(
+        store_root,
+        {"residency": {"code_idle_reclaim_seconds": _IDLE_RECLAIM_SECONDS}},
+    )
     reports: dict[int, object] = {}
     async with scripted_agent_host(
         store_root=store_root,

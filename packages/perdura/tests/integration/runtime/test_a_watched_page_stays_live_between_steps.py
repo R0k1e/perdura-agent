@@ -28,6 +28,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -81,8 +82,9 @@ async def _park(host: LaneHost, key: str) -> str:
     idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: bool(state.runs)
-        and state.runs[0].phase is RunPhase.SUCCEEDED,
+        predicate=lambda state: any(
+            fact.phase is RunPhase.SUCCEEDED for fact in inference_read_facts(state)
+        ),
         what="the first inference to end with its page open",
     )
     (opened,) = idle.code_runs.settled
