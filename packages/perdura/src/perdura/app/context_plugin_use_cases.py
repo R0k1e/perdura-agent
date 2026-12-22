@@ -351,7 +351,7 @@ class ContextPluginUseCases:
         async def operation():
             async with self._runtime.hold():
                 state = await self._runtime.snapshot(call, context_id)
-                configuration = await self._queries.configuration_for_held(
+                configuration = await self._queries.read_configuration_held(
                     state, run_id
                 )
                 return await self._read(state, configuration, name, run_id)
@@ -421,6 +421,9 @@ class ContextPluginUseCases:
         run_id: RunId | None,
     ) -> DashboardContextPluginConfigView:
         lineage = await self._queries.lineage_for_held(state)
+        # Closure can release materialized views while this read awaits the
+        # lineage. Prepare the view immediately before the synchronous projection.
+        await self._queries.prepare_configuration(configuration)
         selected, registry, owner, package = self._selection(configuration, name)
         units = registry.plugin_config_inheritance_units(name)
         effective = effective_context_plugin_configuration(
@@ -546,7 +549,7 @@ class ContextPluginUseCases:
                 updated = await self._runtime.snapshot(call.call, context_id)
                 return await self._read(
                     updated,
-                    await self._queries.configuration_for_held(updated),
+                    await self._queries.read_configuration_held(updated),
                     name,
                     None,
                 )
@@ -601,7 +604,10 @@ class ContextPluginUseCases:
                 caller, target_context_id, FileAccess.READ_WRITE
             )
             return await self._read(
-                updated, await self._queries.configuration_for_held(updated), name, None
+                updated,
+                await self._queries.read_configuration_held(updated),
+                name,
+                None,
             )
 
     async def register_agent_mcp_server(

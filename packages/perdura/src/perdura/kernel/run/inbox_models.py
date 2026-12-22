@@ -309,6 +309,19 @@ class RunInboxState(BaseModel):
             ),
         )
 
+    def with_message_deliveries_consumed(self, message_id: MessageId) -> RunInboxState:
+        """This inbox with every pending delivery of one Message consumed."""
+
+        return self.with_deliveries_replaced(
+            {
+                position: delivery.model_copy(
+                    update={"phase": RunInboxDeliveryPhase.CONSUMED}
+                )
+                for position, delivery in self.message_positions(message_id)
+                if delivery.phase is RunInboxDeliveryPhase.PENDING
+            }
+        )
+
     def with_deliveries_added(
         self,
         additions: tuple[RunInboxDelivery, ...],

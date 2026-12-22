@@ -23,6 +23,7 @@ only edge it can wait on. That signal must survive a turn being enqueued after
 the wait was already satisfied, or such a test reads a Run that is still going.
 """
 
+import ast
 import json
 import socket
 import threading
@@ -311,3 +312,82 @@ def test_stalled_server_keeps_ownership_while_the_os_selects_its_port(
                     b"Host: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}"
                 )
                 assert server.request_started.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+
+_CODE_TOOL: dict[str, object] = {
+    "type": "function",
+    "function": {"name": "code", "parameters": {"type": "object"}},
+}
+
+
+def _post_call_result(port: int, code: str) -> tuple[int, bytes]:
+    """The request a native inference sends once its code call has a result."""
+
+    payload: dict[str, object] = {
+        "messages": [
+            {"role": "user", "content": "start"},
+            {
+                "role": "assistant",
+                "content": "Writing the report.",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "code",
+                            "arguments": json.dumps({"code": code}),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call-1", "content": "succeeded"},
+        ],
+        "model": "fake",
+        "tools": [_CODE_TOOL],
+    }
+    response = httpx.post(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        json=payload,
+        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+    )
+    return response.status_code, response.content
+
+
+def test_a_native_report_ends_with_its_value_not_a_return(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CodeRun has no `me.step` and compiles no top-level `return`."""
+
+    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
+    step_code = queued_inference.written_report_return()
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    native_code = queued_inference.written_report_return()
+
+    assert "me.step" in step_code
+    assert step_code.rstrip().endswith("return True")
+    assert "me.step" not in native_code
+    assert queued_inference.NATIVE_REPORT_FILE_NAME in native_code
+    module = ast.parse(native_code)
+    assert not any(isinstance(node, ast.Return) for node in ast.walk(module))
+    last = module.body[-1]
+    assert isinstance(last, ast.Expr)
+    assert isinstance(last.value, ast.Constant)
+    assert last.value.value is True
+
+
+def test_the_result_of_a_native_report_ends_the_inference_off_the_script(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where a Step's `return` ended its Run, a reply without a call ends it."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    report = queued_inference.written_report_return()
+    with QueuedInferenceServer(()) as server:
+        status, body = _post_call_result(server.port, report)
+
+    assert status == 200
+    first = json.loads(body.split(b"\n", 1)[0].removeprefix(b"data: "))
+    delta = first["choices"][0]["delta"]
+    assert delta["content"] == queued_inference.NATIVE_REPORT_RETURN_REPLY
+    assert not delta.get("tool_calls")
+    assert server.exhausted_requests == 0

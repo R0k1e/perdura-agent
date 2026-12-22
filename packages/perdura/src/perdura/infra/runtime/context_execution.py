@@ -222,11 +222,8 @@ from perdura.kernel.run.generation_recovery import (
     retained_generation_references,
 )
 from perdura.kernel.run.interrupted_step_recovery import (
-    InterruptedOperationRecovery,
-    cancel_unstarted_call,
     cancel_unstarted_operations,
     plan_interrupted_step_recovery,
-    settle_interrupted_operation,
 )
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
@@ -241,6 +238,11 @@ from perdura.kernel.run.runtime_projection import (
     same_runtime_binding,
     submitting_request,
     with_run_security,
+)
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    InterruptedOperationRecovery,
+    cancel_unstarted_call,
+    settle_interrupted_operation,
 )
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
@@ -365,6 +367,10 @@ class ExecuteCodeRun(Protocol):
 
     async def is_current(self, state: ContextState) -> bool:
         """Whether a process started now would have the same Tools and time zone."""
+        ...
+
+    async def close_sessions(self) -> None:
+        """Close every shell, browser and MCP session the Context's code opened."""
         ...
 
 
@@ -2099,7 +2105,8 @@ class ContextRunLoop:
         One resident process runs all of this Context's CodeRuns. It opens
         with the first CodeRun, closes when the Context's execution authority
         changes or a CodeRun leaves it unusable, and is reclaimed after it has
-        run nothing for the configured idle period. Code never waits for code of
+        run nothing for the configured idle period, and the sessions its code
+        opened close with it then. Code never waits for code of
         a request with other flags. Beside narrower code it runs under the
         narrower flags. Beside wider code the Host and the process's file
         functions hold it to its own, while the process's OS sandbox stays the
@@ -2160,6 +2167,8 @@ class ContextRunLoop:
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
+                                    if idle.cancelled_caught:
+                                        await execute.close_sessions()
                                     await residency.aclose()
                                     execute = None
                                 continue

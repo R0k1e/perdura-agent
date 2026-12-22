@@ -355,17 +355,20 @@ the Dashboard guide says so. A reconnect that becomes ready commits
 `event.source_restored` to the same Contexts. An explicit connect replaces the
 background reconnect, and an explicit disconnect, a profile disabled in its
 configuration, the release of its owning Context or a Host stop ends it. A
-connect requested by a person or Host restoration makes at most four attempts
-for transient network failures (refused/reset connections, DNS, timeouts,
+connect requested by a person makes at most four attempts for
+transient network failures (refused/reset connections, DNS, timeouts,
 provider 5xx or 429), waiting by the shared source backoff between attempts
 (1, 2 and 4 seconds). Each failed acquisition releases its transport before
 the next attempt. Authentication, credentials, configuration, certificate and
 other user-action failures return immediately. Exhaustion returns the existing
-failure to the caller and leaves the profile failed; it starts no background
-reconnect loop. Context residency replay keeps to that: an account whose start
-failed, or that a background reconnect already has, is not started again by a
-later pass and does not hold its Context back. A new secret revision or a
-changed saved profile starts it again, and so does an explicit connect.
+failure to the caller and leaves the profile failed.
+
+Restoring a saved account, at Host start or when its Context opens, makes one
+attempt. Whatever the failure, an unreachable service or a revoked credential
+included, the profile is marked failed with its cause and the background
+reconnect takes it over, so the Host, the Context and the other accounts go on.
+A later restoration leaves an account to its running reconnect, unless its
+credentials or saved settings changed: those are tried at once.
 
 An Instance account without a configuration in effect, because the shipped
 Plugin refuses the saved one or none is saved, is not started. The profile is

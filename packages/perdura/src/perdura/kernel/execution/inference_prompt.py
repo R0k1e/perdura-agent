@@ -41,6 +41,7 @@ from perdura.kernel.context.code_run_definitions import (
     continued_inference,
     inference_reply_input,
 )
+from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
@@ -50,7 +51,11 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.context_sections import ContextEntry
-from perdura.kernel.context.context_tail import SETTLEMENT_KIND, fact_entry_id
+from perdura.kernel.context.context_tail import (
+    MESSAGE_KIND,
+    SETTLEMENT_KIND,
+    fact_entry_id,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -209,6 +214,8 @@ class InferenceFacts(BaseModel):
     # beyond it while this Host runs.
     permissions: tuple[str, ...] = ()
     granted: tuple[str, ...] = ()
+    # Each MCP Handle the first code connects ahead, with its server and state.
+    mcp_connected_ahead: tuple[str, ...] = ()
     # Memory found for this inference's input.
     recalled: tuple[AgentVisibleMessageMemoryHit, ...] = ()
     # The images its input carries.
@@ -221,6 +228,8 @@ _NO_NAMESPACE = AgentDataPlaneNamespaceObservation(
 )
 # What one image takes of the request's budget, in characters.
 MEDIA_CHARS = 4_800
+# Room kept for naming what code showed that did not fit.
+_LEFT_OUT_RESERVE_CHARS = 2_000
 
 
 @dataclass(frozen=True)
@@ -274,6 +283,10 @@ def _agent_section(state: ContextState, facts: InferenceFacts) -> str:
         parts.append("[Me]\n" + "\n".join(me_binding_lines(facts.plane)))
     if facts.permissions:
         parts.append("[Permissions]\n" + "\n".join(facts.permissions))
+    if facts.mcp_connected_ahead:
+        parts.append(
+            "[MCP servers connected ahead]\n" + "\n".join(facts.mcp_connected_ahead)
+        )
     return SEGMENT_SEPARATOR.join(parts)
 
 
@@ -332,8 +345,13 @@ def _fit_tail(
     fixed: int,
     budget_chars: int | None,
     maintenance: bool,
+    answered_entry: str | None = None,
 ) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
-    """The tail entries that fit; Maintenance keeps the first page, else the newest."""
+    """The tail entries that fit; Maintenance keeps the first page, else the newest.
+
+    The message an inference answers is kept first when it fits, however old:
+    its input names it and holds no text of its own.
+    """
 
     if budget_chars is None:
         return tail, ()
@@ -342,8 +360,14 @@ def _fit_tail(
         return tail, ()
     room = budget_chars - fixed
     kept: list[int] = []
+    for index, entry in enumerate(tail):
+        if entry.id == answered_entry and sizes[index] <= room:
+            room -= sizes[index]
+            kept.append(index)
     order = range(len(tail)) if maintenance else range(len(tail) - 1, -1, -1)
     for index in order:
+        if index in kept:
+            continue
         if room - sizes[index] < 0:
             break
         room -= sizes[index]
@@ -430,8 +454,41 @@ def render_inference_prompt(
         sum(len(part) for part in (system, agent, standing, history, *changing))
         + len(facts.media) * MEDIA_CHARS
     )
+    # What code showed that the input brings and no answered request carried
+    # goes before the tail: as much as fits, in order, and the rest named so
+    # the model can show it again.
+    undelivered = (
+        () if maintenance else undelivered_shown(state, origin.input_message_id)
+    )
+    delivery = shown_delivery(
+        undelivered,
+        media_chars=MEDIA_CHARS,
+        room=None
+        if budget_chars is None
+        else budget_chars - fixed - 400 - _LEFT_OUT_RESERVE_CHARS,
+    )
+    if undelivered:
+        shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
+        changing = (*changing, shown_text)
+        fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
+    answered = (
+        None
+        if maintenance
+        else inference_reply_input(
+            state,
+            origin.input_message_id
+            if conversation_anchor is None
+            else conversation_anchor,
+        )
+    )
     shown, omitted = _fit_tail(
-        tail, fixed=fixed + 400, budget_chars=budget_chars, maintenance=maintenance
+        tail,
+        fixed=fixed + 400,
+        budget_chars=budget_chars,
+        maintenance=maintenance,
+        answered_entry=None
+        if answered is None
+        else fact_entry_id(MESSAGE_KIND, str(answered.message_id)),
     )
     tail_body = _render_entries(shown)
     if omitted:
@@ -447,7 +504,7 @@ def render_inference_prompt(
         standing=standing,
         history=history,
         volatile=SEGMENT_SEPARATOR.join((tail_text, *changing)),
-        media=facts.media,
+        media=(*facts.media, *delivery.media),
     )
     snapshot = AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
