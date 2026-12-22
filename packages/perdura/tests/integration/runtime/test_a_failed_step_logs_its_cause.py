@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING
 import pytest
 from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from loguru import logger
 
@@ -31,7 +35,7 @@ _FAILING_PROGRAM = execute_python_turn(
 
 _RETURN_PROGRAM = execute_python_turn(
     "Returning after the Step that failed.",
-    """return {"observed": True}""",
+    return_expression('{"observed": True}'),
 )
 
 

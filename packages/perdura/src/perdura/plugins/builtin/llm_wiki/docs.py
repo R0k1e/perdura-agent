@@ -24,7 +24,7 @@ def get_module_docs() -> ModuleDocs:
     return ModuleDocs(
         prompt_summary="Markdown memory: read a known document, search by content, or write a new document.",
         info_doc=(
-            "Memory documents have names ending in .md inside their store; rooted links stay inside that store. Organize them by subject. Each directory's index.md lists its documents and subdirectories. An insight is a durable assertion; a diary records what happened. Record exact values and sources rather than retelling Steps. Settings remain settings."
+            "Memory documents have names ending in .md inside their store; rooted links stay inside that store. Organize them by subject. Each directory's index.md lists its documents and subdirectories. An insight is a durable assertion; a diary records what happened. Record exact values and sources rather than retelling the work. Settings remain settings."
         ),
     )
 

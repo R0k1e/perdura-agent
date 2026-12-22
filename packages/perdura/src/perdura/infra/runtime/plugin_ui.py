@@ -160,7 +160,7 @@ class DashboardPluginUi:
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         name: PluginName,
         version: PluginVersion,
         target: PluginUiTarget,

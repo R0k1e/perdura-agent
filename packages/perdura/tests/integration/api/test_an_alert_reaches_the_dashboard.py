@@ -7,7 +7,11 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from perdura.abi.plugin.channel import ChannelTextMessageData
 from perdura.contracts.dashboard.channels import DashboardChannelMessagePage
 from perdura.contracts.dashboard.contexts import (
@@ -20,6 +24,11 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -34,7 +43,7 @@ _SEND_RUN = execute_python_turn(
     'Path("loss.csv").write_text("step,loss\\n4200,nan\\n")\n'
     f"await me.dashboard.send({_ORDINARY_TEXT!r})\n"
     f'await me.dashboard.send({_ALERT_TEXT!r}, files=["loss.csv"], alert=True)\n'
-    "return True",
+    + return_expression("True"),
 )
 
 
@@ -47,6 +56,10 @@ async def _alerts(
     return [item for item in view.alerts if item.context_id == context_id]
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The queued program writes a fixed workspace CSV, posts two fixed Dashboard messages and records a literal final value; it launches no process or dependency installation.",
+)
 async def test_an_alert_is_listed_until_the_reader_has_seen_it(
     host: LaneHost,
     lane_inference: QueuedInferenceServer,
