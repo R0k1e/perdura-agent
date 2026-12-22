@@ -56,16 +56,18 @@ from perdura.kernel.operation.records import (
 from perdura.kernel.run.authorization import authorization_wait_resumable
 from perdura.kernel.run.commands import RecoverInterruptedStep
 from perdura.kernel.run.interrupted_step_recovery import (
-    RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
-    RUNTIME_INTERRUPTED_DURING_EXECUTION,
     plan_interrupted_step_recovery,
-    settle_interrupted_operation,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.syscall.commands import (
     RecordSyscallCancelled,
     RecordSyscallOutcomeUnknown,
+)
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
+    RUNTIME_INTERRUPTED_DURING_EXECUTION,
+    settle_interrupted_operation,
 )
 from perdura.primitive.identities import (
     ContextId,

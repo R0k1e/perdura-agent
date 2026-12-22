@@ -7,18 +7,15 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import open_test_http_client, read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    execute_python_turn,
     scripted_inference,
 )
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -154,7 +151,7 @@ pytestmark = [
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The local provider program only explicitly suspends; the test reads back what the real current Host committed. Dynamic inputs are isolated fixture paths.",
+    reason="The scripted provider only completes an inference; the test reads back what the real current Host committed. Dynamic inputs are isolated fixture paths.",
 )
 @pytest.mark.anyio
 async def test_frozen_current_context_is_admitted_and_survives_restart(
@@ -165,9 +162,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    turn = execute_python_turn(
-        "Retain this pending Context for restart.", "await suspend()"
-    )
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    turn = "Retain this idle Context for restart."
     async with scripted_inference(root, monkeypatch, (turn,)) as inference:
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
@@ -182,9 +178,10 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(owner),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the current Host retaining a complete pending Context",
+                predicate=lambda state: any(
+                    note.text == turn for note in state.code_runs.notes
+                ),
+                what="the current Host retaining a completed inference",
             )
         assert inference.request_count == 1
     before = {
@@ -223,7 +220,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
                 == "Retain the current Context conversation shape"
             ):
                 created_context_id = state.record.context_id
-                assert run_outcome(state).status is RunOutcomeStatus.PENDING
+                assert [note.text for note in state.code_runs.notes] == [turn]
+                assert not state.code_runs.pending
         assert all(content.verify(record) for record in resources)
     assert created_context_id is not None
     assert {path: (root / path).read_bytes() for path in before} == before
@@ -234,7 +232,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
     assert retained.record.instructions == (
         "Retain the current Context conversation shape"
     )
-    assert run_outcome(retained).status is RunOutcomeStatus.PENDING
+    assert [note.text for note in retained.code_runs.notes] == [turn]
+    assert not retained.code_runs.pending
 
 
 @pytest.mark.anyio
