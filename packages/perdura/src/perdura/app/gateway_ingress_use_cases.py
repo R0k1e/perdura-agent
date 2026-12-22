@@ -65,6 +65,10 @@ from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.source_supervision import state_source_failure
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
+from perdura.kernel.communication.command_support import (
+    activation_owned_message_command_id,
+    setup_person_greeting_identity,
+)
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     RegisterEndpoint,
@@ -713,11 +717,25 @@ class CommunicationIngressService:
                             ),
                             None,
                         )
-                        if (
-                            message is not None
-                            and isinstance(message.origin, OperationCommunicationOrigin)
-                            and message.origin.operation_id == operation.operation_id
-                        ):
+                        if message is None:
+                            continue
+                        if operation.run_id is None:
+                            owns = message.message_id == derive_message_id(
+                                activation_owned_message_command_id(
+                                    context_id,
+                                    operation.operation_id,
+                                    message.channel_id,
+                                    setup_person_greeting_identity(0),
+                                ),
+                                0,
+                            )
+                        else:
+                            owns = (
+                                isinstance(message.origin, OperationCommunicationOrigin)
+                                and message.origin.operation_id
+                                == operation.operation_id
+                            )
+                        if owns:
                             waiting.append(operation)
                 if waiting:
                     candidates.append((state, waiting[0], target))

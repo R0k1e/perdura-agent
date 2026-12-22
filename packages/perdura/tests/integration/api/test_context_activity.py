@@ -20,12 +20,14 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.subprocess_environment import host_subprocess_environment
@@ -63,16 +65,6 @@ pytestmark = pytest.mark.contract_family("public.api")
 
 _READ_HOST = "context-activity-read-host"
 _RUN_HOST = "context-activity-run-host"
-
-_WORK_TURN = execute_python_turn(
-    "Create, start and complete the review.",
-    'tracked = await work.create(goal="Review evidence", refs=[me.context], '
-    'done_when=["The evidence has been reviewed."])\n'
-    'await tracked.start()\nawait tracked.complete()\nreturn {"done": True}',
-)
-_RECORD_TURN = execute_python_turn(
-    "Record one real execution.", 'return {"done": True}'
-)
 
 
 async def _attempt(facet: Callable[[], Awaitable[JsonObject]]) -> JsonObject:
@@ -331,14 +323,17 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     assert isinstance(result, Success), result
     completed = result.unwrap()
     assert completed.status is RunOutcomeStatus.RETURNED, completed
-    # Perdura reclaims the returned workspace; its activity is read once the
-    # reclaim has landed, so a later read after restart sees the same log.
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=str(completed.context_id),
-        predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
-        what="Perdura reclaimed the returned workspace",
-    )
+    if native_execution():
+        # The native inference stopped but its continuing Agent remains open.
+        assert completed.state.record.lifecycle is ContextLifecycle.OPEN
+    else:
+        # The old executor reclaims a returned workspace before the frozen read.
+        await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(completed.context_id),
+            predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
+            what="Perdura reclaimed the returned workspace",
+        )
     path = f"/ui-api/v1/contexts/{completed.context_id}/activity"
     response = await host.http.get(path, params={"filter": "all"})
     assert response.status_code == 200, response.text
@@ -438,14 +433,17 @@ async def _frozen_cursor(host: LaneHost) -> JsonObject:
     assert isinstance(result, Success), result
     completed = result.unwrap()
     assert completed.status is RunOutcomeStatus.RETURNED, completed
-    # Perdura reclaims the returned workspace; its activity is read once the
-    # reclaim has landed, so a later read after restart sees the same log.
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=str(completed.context_id),
-        predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
-        what="Perdura reclaimed the returned workspace",
-    )
+    if native_execution():
+        # The native inference stopped but its continuing Agent remains open.
+        assert completed.state.record.lifecycle is ContextLifecycle.OPEN
+    else:
+        # The old executor reclaims a returned workspace before the frozen read.
+        await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(completed.context_id),
+            predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
+            what="Perdura reclaimed the returned workspace",
+        )
     path = f"/ui-api/v1/contexts/{completed.context_id}/activity"
     first_response = await host.http.get(path, params={"filter": "all", "limit": 2})
     assert first_response.status_code == 200, first_response.text
@@ -541,10 +539,25 @@ async def _time_window(host: LaneHost, live: JsonObject) -> JsonObject:
     return {}
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed shared Host scripts create and settle a WorkItem and record a literal result before reading activity; no process or dependency acquisition is scripted.",
+)
 async def _run_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
+    work_turn = execute_python_turn(
+        "Create, start and complete the review.",
+        'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
+        'done_when=["The evidence has been reviewed."])\n'
+        "await tracked.start()\nawait tracked.complete()\n"
+        + return_expression('{"done": True}'),
+        opening_reference=True,
+    )
+    record_turn = execute_python_turn(
+        "Record one real execution.", return_expression('{"done": True}')
+    )
     root.mkdir(parents=True, exist_ok=True)
     store_root = root / "instance"
-    async with scripted_inference(store_root, monkeypatch, (_WORK_TURN, _RECORD_TURN)):
+    async with scripted_inference(store_root, monkeypatch, (work_turn, record_turn)):
         async with open_lane_host(store_root) as host:
             work_live = await _attempt(lambda: _work_changes(host))
             cursor = await _attempt(lambda: _frozen_cursor(host))
@@ -606,13 +619,14 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
     turns = (
         execute_python_turn(
             "Complete the review and submit its report.",
-            'tracked = await work.create(goal="Review evidence", refs=[me.context], '
+            'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
             'done_when=["The review report is ready."])\n'
             "await tracked.start()\n"
             '(me.agentdir / "report.md").write_text("Reviewed evidence")\n'
             'submitted = await tracked.complete(title="Review report", '
             'files=[str(me.agentdir / "report.md")])\n'
             "observation_index = 0",
+            opening_reference=True,
         ),
         execute_python_turn(
             "Publish the revised report as a separate immutable version.",
@@ -628,7 +642,9 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             )
             for _ in range(52)
         ),
-        execute_python_turn("Return the completed review.", 'return {"done": True}'),
+        execute_python_turn(
+            "Return the completed review.", return_expression('{"done": True}')
+        ),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
@@ -835,13 +851,16 @@ async def test_activity_results_preserve_each_submission_version(
     turns = (
         execute_python_turn(
             "Submit the first version.",
-            'tracked = await work.create("Publish result", refs=[me.context], done_when="The content is published.")\nawait tracked.start()\n(me.agentdir / "first.md").write_text("First recorded content")\ninitial = await tracked.complete(title="First version", files=[str(me.agentdir / "first.md")])',
+            'tracked = await work.create("Publish result", refs=[opening_request], done_when="The content is published.")\nawait tracked.start()\n(me.agentdir / "first.md").write_text("First recorded content")\ninitial = await tracked.complete(title="First version", files=[str(me.agentdir / "first.md")])',
+            opening_reference=True,
         ),
         execute_python_turn(
             "Replace the submission.",
             '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.start()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
         ),
-        execute_python_turn("Return the replacement.", "return replacement"),
+        execute_python_turn(
+            "Return the replacement.", return_expression("replacement")
+        ),
     )
     if export_root is not None:
         turns = (
@@ -849,13 +868,13 @@ async def test_activity_results_preserve_each_submission_version(
                 "Record the evidence review plan and submit its first result.",
                 """tracked = await work.create(
     goal="Review the recorded evidence.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["The evidence has been reviewed."],
 )
 await tracked.start()
 follow_up = await work.create(
     goal="Review the next set of observations.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["The next observations have been reviewed."],
 )
 await follow_up.start()
@@ -866,12 +885,15 @@ subscription = await events.subscribe(
 initial = await tracked.complete(
     title="First version", files=[str(me.agentdir / "first.md")]
 )""",
+                opening_reference=True,
             ),
             execute_python_turn(
                 "Replace the submitted evidence review.",
                 '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.start()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
             ),
-            execute_python_turn("Return the replacement.", "return replacement"),
+            execute_python_turn(
+                "Return the replacement.", return_expression("replacement")
+            ),
         )
 
     inference_responses = (

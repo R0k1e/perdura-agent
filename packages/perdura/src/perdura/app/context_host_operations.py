@@ -1,6 +1,6 @@
 """The single native Context syscall application dispatcher."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Protocol, assert_never
 
@@ -90,6 +90,7 @@ from perdura.app.personal_instance_administration import (
     PersonalInstanceAdministration,
 )
 from perdura.app.reclaimed_workspace_reopening import ReclaimedWorkspaceSender
+from perdura.app.work_result_files import AgentSubmissionFiles
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
@@ -214,7 +215,9 @@ class ContextHostOperations:
         deliveries: ContextAgentDeliveries,
         workspaces: ContextAgentWorkspaces,
         instance: PersonalInstanceAdministration,
-        execution_secrets: Callable[[ContextState, RunId], SecretResolverPort]
+        execution_secrets: Callable[
+            [ContextState, RunId | None], Awaitable[SecretResolverPort]
+        ]
         | None = None,
     ) -> None:
         self._deliveries = deliveries
@@ -307,8 +310,6 @@ class ContextHostOperations:
                 ),
             )
         if isinstance(request, ContextRegisterMcpServerRequest):
-            if caller.run_id is None:
-                raise PermissionError("Code cannot register an MCP server")
             server = agent_registered_mcp_server(
                 request.name,
                 request.url,
@@ -320,7 +321,7 @@ class ContextHostOperations:
             resolver = (
                 None
                 if self._execution_secrets is None
-                else self._execution_secrets(source, caller.run_id)
+                else await self._execution_secrets(source, caller.run_id)
             )
             endpoint = prepare_mcp_http_endpoint(
                 server.url,
@@ -821,6 +822,7 @@ class ContextHostOperations:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         return await self._messages.send_channel(
             caller,
@@ -828,4 +830,5 @@ class ContextHostOperations:
             expected_owner=expected_owner,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
+            publications=publications,
         )

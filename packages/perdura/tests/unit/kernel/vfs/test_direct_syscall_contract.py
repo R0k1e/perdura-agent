@@ -205,6 +205,7 @@ class _Context:
     )
     step_id: StepId = field(default_factory=lambda: StepId("step-1"))
     pending_signals: set[AgentSignal] = field(default_factory=set)
+    settings: ExecutionSettings = field(default_factory=ExecutionSettings)
 
     @property
     def context_id(self):

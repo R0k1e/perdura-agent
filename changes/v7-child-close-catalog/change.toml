@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-child-close-catalog"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member states in the role catalog test that every Agent may close its strict descendants, as v7-native-child-close made it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "f2cb74772fb98bd33355bb9ebf528f5c4beb8bac" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The role catalog test expects close on the AgentHandle at every depth, and the other Personal-only operations only at depth 1."
+acceptance = ["test_agent_role_availability.py passes."]
+
+[change.contract.autonomy]
+allowed = ["Change the role catalog test"]
+requires_confirmation = ["Changing product code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move close out of the Personal-only set in the test."

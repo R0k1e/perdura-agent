@@ -270,30 +270,42 @@ def handle_completion_command(
     )
 
 
+type TerminalSyscallPayload = (
+    RecordSyscallSuccess
+    | RecordSyscallFailure
+    | RecordSyscallCancelled
+    | RecordSyscallTimedOut
+    | RecordSyscallOutcomeUnknown
+)
+
+
+def terminal_syscall_payload(command: Command) -> TerminalSyscallPayload:
+    """Read a terminal command's exact operation and any visible sibling."""
+    payload = command.data
+    if command.name not in {
+        RECORD_SYSCALL_SUCCESS,
+        RECORD_SYSCALL_FAILURE,
+        RECORD_SYSCALL_CANCELLED,
+        RECORD_SYSCALL_TIMED_OUT,
+        RECORD_SYSCALL_OUTCOME_UNKNOWN,
+    } or not isinstance(
+        payload,
+        (
+            RecordSyscallSuccess,
+            RecordSyscallFailure,
+            RecordSyscallCancelled,
+            RecordSyscallTimedOut,
+            RecordSyscallOutcomeUnknown,
+        ),
+    ):
+        raise ValueError("Conditional settlement requires a terminal Handle command")
+    return payload
+
+
 def handle_completion_ready(command: Command) -> HandleReady:
     """Validate the existing terminal command's paired Handle readiness fact."""
-    payload = command.data
-    if (
-        command.name
-        not in {
-            RECORD_SYSCALL_SUCCESS,
-            RECORD_SYSCALL_FAILURE,
-            RECORD_SYSCALL_CANCELLED,
-            RECORD_SYSCALL_TIMED_OUT,
-            RECORD_SYSCALL_OUTCOME_UNKNOWN,
-        }
-        or not isinstance(
-            payload,
-            (
-                RecordSyscallSuccess,
-                RecordSyscallFailure,
-                RecordSyscallCancelled,
-                RecordSyscallTimedOut,
-                RecordSyscallOutcomeUnknown,
-            ),
-        )
-        or payload.visible_name != HANDLE_READY
-    ):
+    payload = terminal_syscall_payload(command)
+    if payload.visible_name != HANDLE_READY:
         raise ValueError("Conditional settlement requires a terminal Handle command")
     ready = HandleReady.model_validate(payload.visible_payload)
     if ready.operation_id != payload.operation_id:

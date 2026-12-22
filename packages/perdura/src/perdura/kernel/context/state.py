@@ -48,6 +48,10 @@ from perdura.kernel.context.events.models import (
     EventState,
     EventSubscriptionRecord,
 )
+from perdura.kernel.context.events.pending_firings import (
+    PendingEventFiring,
+    retained_firing,
+)
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
@@ -58,7 +62,14 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.delivery.notice_ownership import native_delivery_notice
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
@@ -166,6 +177,7 @@ class ContextState(BaseModel):
     # The editable model context: standing, history and tail lists.
     context_sections: ContextSections = ContextSections()
     events: EventState = EventState()
+    pending_event_firings: tuple[PendingEventFiring, ...] = ()
     work: WorkState = WorkState()
     # What this Agent delegated to others and how each delegation ended.
     delegations: tuple[DelegationRecord, ...] = ()
@@ -350,6 +362,14 @@ class ContextState(BaseModel):
 
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
         return origin in _INDEXES.of(self, lambda: _index(self)).run_origins
+
+    def conversation_origin_run(
+        self, origin: RunCommunicationOrigin
+    ) -> RunRecord | None:
+        """The latest Run admitted to answer this conversation origin."""
+
+        position = _INDEXES.of(self, lambda: _index(self)).run_origins.get(origin)
+        return None if position is None else self.runs[position]
 
     def open_runs(self) -> tuple[RunRecord, ...]:
         index = _INDEXES.of(self, lambda: _index(self))
@@ -970,6 +990,21 @@ class ContextState(BaseModel):
             for item in self.events.subscriptions
         ):
             raise ValueError("Event subscriptions must belong to their owning Context")
+        firing_positions = tuple(item.position for item in self.pending_event_firings)
+        if (
+            firing_positions != tuple(sorted(set(firing_positions)))
+            or any(
+                item.position > self.log_position for item in self.pending_event_firings
+            )
+            or len({item.message_id for item in self.pending_event_firings})
+            != len(self.pending_event_firings)
+            or any(
+                not retained_firing(self, item) for item in self.pending_event_firings
+            )
+        ):
+            raise ValueError(
+                "Pending event firings require ordered, eligible owned occurrences"
+            )
         known_runs = frozenset(identities)
         named = tuple(entry.run_id for entry in self.run_names)
         if len(named) != len(set(named)) or not set(named) <= known_runs:
@@ -1112,6 +1147,18 @@ class ContextState(BaseModel):
                 # The end of a call whose code no longer awaited it.
                 if not isinstance(frame.payload, dict):
                     raise ValueError("Call input requires the end of its own call")
+            elif frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+                payload_type = (
+                    DeliverySucceeded
+                    if frame.meta.name == DELIVERY_SUCCEEDED
+                    else DeliveryAbandoned
+                )
+                if not native_delivery_notice(
+                    self, payload_type.model_validate(frame.payload)
+                ):
+                    raise ValueError(
+                        "Delivery input requires its sender's own terminal send"
+                    )
             elif frame.meta.name in _DELEGATION_INPUT_NAMES:
                 # A delegation's result, recorded by the delegator, and a
                 # request to stop delegated work, recorded by its owner.

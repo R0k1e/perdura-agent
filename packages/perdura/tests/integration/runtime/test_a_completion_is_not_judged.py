@@ -8,11 +8,11 @@ scripted inference server), not a hand-called host internal.
 The scripted inference server is what makes "no model judgement" observable:
 it serves exactly one response per Agent turn and counts every request it
 received. A completion that asked a model anything would consume a turn that
-no Agent Step asked for, so ``inference.request_count`` equal to the number of
+no Agent inference asked for, so ``inference.request_count`` equal to the number of
 scripted Agent turns is the assertion that nothing else ran.
 
-Both tests read one Run, whose one working block completes two WorkItems in
-the block that did their work and then refuses an argument to a third one's
+Both tests read one CodeRun, whose working block completes two WorkItems in
+the block that did their work and then refuses legacy arguments to a third one's
 ``complete()``. The Context's committed completions are counted per WorkItem.
 
 Replaces ``test_work_check_run.py``, whose whole subject -- the tool-free
@@ -29,15 +29,16 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import (
-    RunOutcomeStatus,
-    wait_for_store_completion,
-)
-from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
-    execute_python_turn,
-    scripted_inference,
+    NATIVE_REPORT_RETURN_REPLY,
+    ExecutePythonTurn,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    code_tool_turn,
+    configure_local_provider,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -45,20 +46,22 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.permission import (
-    PermissionRulesDraft,
-)
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextId,
     IdempotencyKey,
 )
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [
     pytest.mark.contract_family("runtime.execution"),
@@ -67,20 +70,17 @@ pytestmark = [
 
 _OBSERVATION_KEY = "a-completion-is-not-judged"
 
-_OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
-
 # Two WorkItems that do the work, check it, and complete in the same block.
 # This is the shape the instruction now teaches: nothing forces `complete()`
 # into a later block than the code it closes.
-_COMPLETE_IN_THE_WORKING_BLOCK = """observation = me.mailbox[0][0]
-claimed = await work.create(
+_COMPLETE_IN_THE_WORKING_BLOCK = """claimed = await work.create(
     "ship the report",
     refs=[observation],
     done_when=["the report lists one row per catalogue entry"],
 )
 await claimed.start()
 rows = [{"entry": name} for name in ("alpha", "beta", "gamma")]
-await verify("row count", lambda: len(rows), {"args": [], "expected": 3})
+assert len(rows) == 3
 claimed_result = await claimed.complete()
 
 plain = await work.create(
@@ -103,9 +103,8 @@ asks_nobody = {
 }
 """
 
-# `complete()` declares no parameters, so the sandbox's own call refuses an
-# argument before any Operation exists. Both the keyword the retired evidence
-# protocol used and a bare positional are refused the same way.
+# The native complete() takes result, files and title as keywords. The retired
+# evidence keyword and a bare positional are still refused before an Operation.
 _COMPLETE_WITH_AN_ARGUMENT = """item = await work.create(
     "ship the report",
     refs=[observation],
@@ -136,18 +135,36 @@ no_parameters = {
 }
 """
 
-# The dicts are JSON-serializable, so the taken closer is write-then-return-True
-# rather than a second return-report Step.
-_COMPLETE_THREE_WORK_ITEMS = execute_python_turn(
-    "Do the work, check it, complete the WorkItems, and try an argument.",
-    _COMPLETE_IN_THE_WORKING_BLOCK
-    + "\n"
-    + _COMPLETE_WITH_AN_ARGUMENT
-    + 'report = {"asks_nobody": asks_nobody, "no_parameters": no_parameters}\n'
-    + written_report_return(),
-)
 
-_SCRIPTED_AGENT_TURNS = (_COMPLETE_THREE_WORK_ITEMS,)
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Interpolate only the repr-quoted opening Message ID into the fixed WorkItem program.",
+)
+def _complete_three_work_items(opening_id: str) -> ExecutePythonTurn:
+    return code_tool_turn(
+        "Do the work, check it, complete the WorkItems, and try invalid arguments.",
+        f"observation = {opening_id!r}\n"
+        + _COMPLETE_IN_THE_WORKING_BLOCK
+        + "\n"
+        + _COMPLETE_WITH_AN_ARGUMENT
+        + 'report = {"asks_nobody": asks_nobody, "no_parameters": no_parameters}\n'
+        + written_report_return(),
+    )
+
+
+class _OpeningWorkServer(QueuedInferenceServer):
+    """Bind the first model turn to the opening Message while it is held."""
+
+    def __init__(self) -> None:
+        super().__init__(("Opening Message pending.",))
+        self.opening_id: str | None = None
+        self.hold_first_response()
+
+    def _select_response(self) -> ScriptedTurn:
+        placeholder = super()._select_response()
+        assert placeholder == "Opening Message pending."
+        assert self.opening_id is not None
+        return _complete_three_work_items(self.opening_id)
 
 
 def _committed_work_facts(
@@ -179,18 +196,16 @@ def _work_item_of(data: dict[str, object]) -> str:
 
 
 async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
-    """Drive the prelude observation, then the working block, over the real stack.
+    """Drive the working block through a native CodeRun over the real stack.
 
     The server outlives the client on purpose, so a read that quietly drove a
     turn would move the request count.
     """
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root.mkdir(parents=True, exist_ok=True)
     instance = root / "instance"
-    async with scripted_inference(
-        instance,
-        monkeypatch,
-        (OBSERVE_INPUT_PROGRAM, *_SCRIPTED_AGENT_TURNS),
-    ) as inference:
+    with _OpeningWorkServer() as inference:
+        await configure_local_provider(instance, inference.port, monkeypatch)
         app = create_test_http_app(instance)
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
@@ -210,15 +225,35 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
                     idempotency_key=IdempotencyKey("run:a-completion-is-not-judged"),
                 )
                 assert isinstance(created, Success), created
-                result = await wait_for_store_completion(
-                    instance, ContextId(created.unwrap().context_id)
+                context_id = RuntimeContextId(created.unwrap().context_id)
+                server = host_server_state(app)
+                opened = await wait_for_context_state(
+                    server,
+                    context_id=str(context_id),
+                    predicate=lambda state: state.record.opened_message_id is not None,
+                    what="the committed opening Message",
                 )
-                assert isinstance(result, Success), result
-                run = result.unwrap()
-                assert run.status is RunOutcomeStatus.RETURNED, run.error
+                opening_id = str(opened.record.opened_message_id)
+                inference.opening_id = opening_id
+                inference.release_first_response()
+                settled_state = await wait_for_context_state(
+                    server,
+                    context_id=str(context_id),
+                    predicate=lambda state: any(
+                        note.text == NATIVE_REPORT_RETURN_REPLY
+                        for note in state.code_runs.notes
+                    ),
+                    what="the WorkItem completion CodeRun and its inference to settle",
+                )
+                (settled,) = settled_state.code_runs.settled
+                assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
+                assert all(
+                    [str(ref.message_id) for ref in item.refs] == [opening_id]
+                    for item in settled_state.work.items
+                )
                 output = await read_written_json_object(
                     instance,
-                    ContextId(run.context_id),
+                    context_id,
                     context="work completion report",
                 )
         requests = inference.request_count
@@ -227,7 +262,7 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
         "requests": requests,
         "work_facts": [
             [name, item]
-            for name, item in _committed_work_facts(instance, str(run.context_id))
+            for name, item in _committed_work_facts(instance, str(context_id))
         ],
     }
 
@@ -275,9 +310,9 @@ async def test_completing_a_work_item_returns_its_state_and_asks_nobody(
     output = report["asks_nobody"]
     assert isinstance(output, dict)
 
-    # One request per scripted Agent turn, prelude included. A completion that
-    # asked a model anything would be a request no Agent turn asked for.
-    assert requests == 1 + len(_SCRIPTED_AGENT_TURNS)
+    # The one CodeRun has one model request and a normal closing response to
+    # its report. Completing any WorkItem must ask nobody in between.
+    assert requests == 2
 
     claimed_result = output["claimed_result"]
     plain_result = output["plain_result"]
@@ -324,7 +359,7 @@ async def test_completing_a_work_item_returns_its_state_and_asks_nobody(
 
 
 @pytest.mark.anyio
-async def test_complete_declares_no_parameters(
+async def test_complete_refuses_retired_evidence_and_positional_arguments(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -178,6 +178,8 @@ class StateReading:
 
     ``workspaces`` is Personal's directory, read from the Workspaces' own
     snapshots: the one kind of current fact this Context's state cannot hold.
+    ``namespace`` is the observed namespace with its Handles as they are now;
+    without it the Handles read as their code last observed them.
     """
 
     def __init__(
@@ -187,11 +189,13 @@ class StateReading:
         now: OccurredAt | None = None,
         current_run: RunId | None = None,
         workspaces: tuple[WorkspaceReading, ...] = (),
+        namespace: AgentDataPlaneNamespaceObservation | None = None,
     ) -> None:
         self.state = state
         self.now = now
         self.current_run = current_run
         self.workspaces = workspaces
+        self.namespace = namespace
 
 
 def _entry(
@@ -354,7 +358,7 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     head = state.namespace_head
     if view is None or head is None or head.code_run_claim_id != view.claim_id:
         return ()
-    observation = view.observed()
+    observation = view.observed() if reading.namespace is None else reading.namespace
     queue = state.code_runs
     writing: dict[str, list[str]] = {}
     for claim in queue.running:
