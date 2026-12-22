@@ -30,6 +30,7 @@ starts each test's script with `load`.
 
 from __future__ import annotations
 
+import ast
 import json
 import socket
 import threading
@@ -138,11 +139,33 @@ def code_tool_turn(
 STEP_REPORT_FILE_PREFIX = "step-report-"
 # The native report file: a CodeRun knows no number of its own to name it by.
 NATIVE_REPORT_FILE_NAME = f"{STEP_REPORT_FILE_PREFIX}latest.json"
-# Ends the code `written_report_return` writes on the native path. The scripted
-# server answers the result of such a call with a reply that calls no tool,
-# which is how a native inference ends where a Step's `return` ended its Run.
+# Marks the end of a native script that reports or reads its final value.
+# The scripted server answers this code's result with a reply that calls no
+# tool, which ends the inference where a Step's `return` ended its Run.
 NATIVE_REPORT_RETURN_MARKER = "perdura-test: report returned"
 NATIVE_REPORT_RETURN_REPLY = "The report is written."
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The emitted result expression is restricted to a Python name or a literal value and contains no process or dependency acquisition.",
+)
+def return_expression(expression: str | None = None) -> str:
+    """Read a bound name or literal as the final value of a scripted execution.
+
+    The old Step returns it directly. A native CodeRun records its final
+    expression, and the script ends the inference when that result arrives.
+    """
+
+    if expression is not None:
+        expression = expression.strip()
+        parsed = ast.parse(expression, mode="eval").body
+        if not isinstance(parsed, ast.Name):
+            ast.literal_eval(parsed)
+    if native_execution():
+        value = "None" if expression is None else expression
+        return f"{value}  # {NATIVE_REPORT_RETURN_MARKER}"
+    return "return" if expression is None else f"return {expression}"
 
 
 def step_report_file_name(step_index: int) -> str:
@@ -1689,6 +1712,7 @@ __all__ = [
     "configure_local_provider",
     "execute_python_turn",
     "reserve_local_port",
+    "return_expression",
     "scripted_inference",
     "several_calls_call_id",
     "step_report_file_name",

@@ -66,7 +66,8 @@ from perdura.infra.runtime.sandbox.bootstrap import (
     build_system_namespace,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import Module
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, exec_step_flow
+from perdura.infra.runtime.sandbox.exec_flow import exec_step_flow
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.patches import resolve_compute_ceilings
 from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
 from perdura.infra.runtime.sandbox.process_env import build_patch_config

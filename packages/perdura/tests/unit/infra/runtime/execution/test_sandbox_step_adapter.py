@@ -20,16 +20,16 @@ from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     ToolPostUseHookContractViolation,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
+from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxStepAdapter
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+)
+from perdura.infra.runtime.sandbox.process_contract import (
     SandboxContinueOutcome,
     SandboxFailedOutcome,
     SandboxFinishOutcome,
-    SandboxStepAdapter,
     SandboxStepOutcome,
     SandboxWaitOutcome,
-)
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.kernel.execution.models import (

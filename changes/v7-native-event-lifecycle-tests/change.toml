@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-event-lifecycle-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the approved v7 Runtime convergence plan and P7-6 event test migration. Preserve durable file and webhook subscriptions, public timer and source activity, and webhook registration, delivery and authority evidence under the subscription semantics of section 6.6."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "3ab35f4d82cea4d060ceda553acab8022c4644d0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Public timers and file subscription tests exercise native idle and exact wake admission, source ownership and activity, cancellation, bounds, refusal and restoration."
+acceptance = ["Timer tests retain exact public schedule, fire counts, control revision, cancellation and restart assertions; source failure and recovery retain ordered durable fact IDs and public runtime status.", "A file subscription remains the same after replacement of unrelated builtins, with one wake, and the legacy-registration-to-native-upgrade test remains historical evidence until P7-7."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Native webhook subscription and endpoint tests retain public validation, lifetime-specific authority, idempotency, and exactly-once synthetic delivery evidence."
+acceptance = ["Absent and foreign endpoint refusals retain typed identities, generated secret binding and command receipts remain exact, replay and removal preserve authority decisions, and signed/unsigned/rejected or pending restarted deliveries retain their exact committed fire and routing counts."]
+
+[change.contract.autonomy]
+allowed = ["Migrate test_a_file_watch_outlives_its_run.py, test_event_public_lifecycle.py, test_an_agent_registers_a_webhook_endpoint.py and test_a_webhook_subscription_names_a_registered_endpoint.py, including their test-local helpers only", "Retain action=None wake semantics and legacy registration compatibility; use synthetic local ingress and retained raw facts"]
+requires_confirmation = ["Changing product code or authorization rules", "Changing a decision in section 16 of the plan", "Removing accepted durable behavior evidence without replacement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Convert these four files to native code and idle/wake observations, preserving legacy registration upgrade as a historical test. Validate timer and no-watcher cases independently; file and webhook tests require synchronized admission of change/v7-native-events. Do not invoke absent native file or webhook tools."

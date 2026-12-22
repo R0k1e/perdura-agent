@@ -14,7 +14,7 @@ from packaging.utils import (
     canonicalize_name,
     parse_wheel_filename,
 )
-from perdura.abi.execution.context import StepKernelCtx, originating_run
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_owned_operations import (
     RunOwnedOperationPort,
@@ -172,7 +172,9 @@ class PackageExecutionProvider:
         if command != prepared.command:
             raise PermissionError("Package execution must use its frozen command")
         if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("The prepared package command belongs to another Run")
+            raise PermissionError(
+                "The prepared package command belongs to another execution"
+            )
         spec = (
             command.request.spec
             if isinstance(command.request, PackageMutationRequest)
@@ -207,7 +209,7 @@ class PackageExecutionProvider:
             raise
         task.add_done_callback(lambda _finished: prepared.release())
         context_id = ctx.context_id
-        run_id = originating_run(ctx)
+        run_id = ctx.run_id
 
         async def close() -> None:
             task.cancel()
@@ -238,7 +240,7 @@ class PackageExecutionProvider:
         identity: RuntimePackageIdentity,
         operation: str,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
     ) -> None:
         if not task.cancelled():
             task.exception()

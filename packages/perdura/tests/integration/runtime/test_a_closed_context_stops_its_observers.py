@@ -384,34 +384,37 @@ async def test_observer_joins_plugin_preparation_with_context_owned_failure_and_
                     )
                     execution_id = active_snapshot.runs[-1].invocation.run_id
                     target = owner
-                    # A committed public edit also supplies the notification if
-                    # admission's initial advance already ran before the reply.
-                    revision = state.services.runtime.resident_state(
-                        target
-                    ).record.revision
-                    changed = await http.patch(
-                        f"/ui-api/v1/contexts/{target}",
-                        headers={"Idempotency-Key": "change:observer-preparation"},
-                        json={
-                            "expected_revision": revision,
-                            "title": "prepare declarations",
-                        },
-                    )
-                    assert changed.status_code == 200, changed.text
                     try:
+                        # A committed public edit also supplies the notification if
+                        # admission's initial advance already ran before the reply.
+                        revision = state.services.runtime.resident_state(
+                            target
+                        ).record.revision
                         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                            changed = await http.patch(
+                                f"/ui-api/v1/contexts/{target}",
+                                headers={
+                                    "Idempotency-Key": "change:observer-preparation"
+                                },
+                                json={
+                                    "expected_revision": revision,
+                                    "title": "prepare declarations",
+                                },
+                            )
+                            assert changed.status_code == 200, changed.text
                             await entered.wait()
                         if outcome == "cancelled":
                             revision = state.services.runtime.resident_state(
                                 target
                             ).record.revision
-                            closed = await http.post(
-                                f"/api/v1/workspaces/{target}:archive",
-                                headers={
-                                    "Idempotency-Key": "close:observer-preparation"
-                                },
-                                json={"expected_revision": revision},
-                            )
+                            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                                closed = await http.post(
+                                    f"/api/v1/workspaces/{target}:archive",
+                                    headers={
+                                        "Idempotency-Key": "close:observer-preparation"
+                                    },
+                                    json={"expected_revision": revision},
+                                )
                             assert closed.status_code == 200, closed.text
                             await wait_for_context_state(
                                 state,
@@ -420,6 +423,7 @@ async def test_observer_joins_plugin_preparation_with_context_owned_failure_and_
                                 is ContextLifecycle.CLOSED,
                                 what="close cancels observer preparation",
                             )
+                            assert not prepared.is_set()
                         else:
                             release.set()
                             if outcome == "failed":
