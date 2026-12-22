@@ -2,7 +2,7 @@
 
 The parent's code sends its child a message; the child answers it; the
 parent's code replies to that answer. The reply goes to the child's store,
-where the answer is, and the parent keeps working.
+where the answer is, with the file it attaches, and the parent keeps working.
 """
 
 from pathlib import Path
@@ -54,7 +54,9 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                 'entry = next(entry for entry in me.context.tail if entry["kind"] == '
                 '"message" and entry["text"].endswith("\\npong"))\n'
                 '(message_id,) = entry["sources"]\n'
-                'await me.get(message_id).reply("ack")',
+                "from pathlib import Path\n"
+                'Path("ack.txt").write_text("ack bytes")\n'
+                'await me.get(message_id).reply("ack", files=["ack.txt"])',
             ),
         )
         inference.enqueue_for(_PARENT_ROUTE, "The answer is acknowledged.")
@@ -112,3 +114,4 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
             (ack,) = [m for m in texts.values() if m.content.text == "ack"]
             assert ack.reply_to == answer.message_id
             assert ack.channel_id == answer.channel_id
+            assert [item.name for item in ack.attachments] == ["ack.txt"]
