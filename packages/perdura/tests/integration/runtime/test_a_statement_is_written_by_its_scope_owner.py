@@ -8,6 +8,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_store_completion,
 )
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
@@ -15,6 +16,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.sdk import (
@@ -25,7 +27,15 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 _TIMEZONE = "Europe/Paris"
+_CONTEXT_ID_EXPRESSION = (
+    "me.context_id" if native_execution() else "me.context.context_id"
+)
 
 _WRITE_CONTEXT_SETTING = execute_python_turn(
     "State a setting for this Context.",
@@ -39,16 +49,19 @@ await workspace.settings.configure(
 
 _READ_CONTEXT_SETTING = execute_python_turn(
     "Read the setting written by the previous Step.",
-    """settings = await workspace.settings.read()
-report = {
-    "context_id": str(me.context.context_id),
-    "timezone": settings["user_timezone"],
-}
-return report""",
+    "settings = await workspace.settings.read()\n"
+    "report = {\n"
+    f'    "context_id": str({_CONTEXT_ID_EXPRESSION}),\n'
+    '    "timezone": settings["user_timezone"],\n'
+    "}\n" + return_expression("report"),
 )
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The queued program configures a fixed timezone and reads its owning Context identity and setting; it launches no process or dependency acquisition.",
+)
 async def test_an_agent_statement_is_owned_by_its_context(
     host: LaneHost,
     lane_inference: QueuedInferenceServer,

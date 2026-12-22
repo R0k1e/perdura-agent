@@ -3351,10 +3351,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             configuration = await self.services.configurations.configuration_for_held(
                 state
             )
-            source_run = await self._read_run(state, self.run_id)
-            if _permission_basis(configuration) != _permission_basis(
-                source_run.configuration
-            ):
+            # A Step's setup keeps the configuration its Run started with; code
+            # reads the Context's current one, which it was just checked under.
+            source_run = (
+                None
+                if self.origin_run_id is None
+                else await self._read_run(state, self.origin_run_id)
+            )
+            if source_run is not None and _permission_basis(
+                configuration
+            ) != _permission_basis(source_run.configuration):
                 raise ContextAccessDenied(
                     "IM setup admission permissions changed during its source Run"
                 )
@@ -3385,10 +3391,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "IM setup source Plugin is not bound at its exact Context scope"
                 )
-            run_bindings = tuple(
-                item.binding
-                for item in source_run.configuration.plugins
-                if item.name == provider_bindings[0].name
+            run_bindings = (
+                provider_bindings
+                if source_run is None
+                else tuple(
+                    item.binding
+                    for item in source_run.configuration.plugins
+                    if item.name == provider_bindings[0].name
+                )
             )
             if len(run_bindings) != 1 or run_bindings[0] != provider_bindings[0]:
                 raise ContextAccessDenied(
@@ -3451,7 +3461,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if existing is not None:
                 if (
                     (existing.context_id, existing.run_id)
-                    != (self.context_id, self.run_id)
+                    != (self.context_id, self.origin_run_id)
                     or existing.origin != self.operation_origin
                     or existing.request != request
                     or existing.deadline_at is not None
@@ -3475,7 +3485,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     name=RECORD_SYSCALL_REQUEST,
                     data=RecordSyscallRequest(
                         context_id=self.context_id,
-                        run_id=self.run_id,
+                        run_id=self.origin_run_id,
                         operation_id=submission.operation_id,
                         origin=self.operation_origin,
                         request=request,
@@ -3501,6 +3511,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             )
 
+    async def im_setup_outlives_release(self) -> bool:
+        state = await self.contexts.snapshot(self.context_id)
+        return (
+            self.origin_run_id is None
+            and state.record.lifecycle is ContextLifecycle.OPEN
+        )
+
     async def settle_im_setup_lifecycle(
         self,
         operation_id: OperationId,
@@ -3525,7 +3542,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "IM setup lifecycle settlement arguments are not an object"
                 )
             if (
-                (record.context_id, record.run_id) != (self.context_id, self.run_id)
+                (record.context_id, record.run_id)
+                != (self.context_id, self.origin_run_id)
                 or record.origin != self.operation_origin
                 or record.request.name != SyscallName("im.setup.lifecycle")
                 or record_arguments.get("kind") != "im_setup_lifecycle"
@@ -3535,10 +3553,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "IM setup lifecycle settlement does not match its exact operation"
                 )
 
-            owner_run = state.run(self.run_id)
-            owner_stopped = (
-                state.record.lifecycle is not ContextLifecycle.OPEN
-                or owner_run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
+            # A setup code started outlives that code; only its Context ends it.
+            owner_stopped = state.record.lifecycle is not ContextLifecycle.OPEN or (
+                self.origin_run_id is not None
+                and state.run(self.origin_run_id).phase
+                not in {RunPhase.RUNNING, RunPhase.WAITING}
             )
             if outcome is OperationOutcome.CANCELLED or owner_stopped:
                 outcome = OperationOutcome.CANCELLED

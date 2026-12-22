@@ -430,6 +430,14 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         error: SyscallError,
     ) -> bool: ...
 
+    async def im_setup_outlives_release(self) -> bool:
+        """Whether a setup this caller started stays open when its Host lets go.
+
+        A setup code started waits for its person past the Host that started
+        it while its Context stays open; the next start of the Context ends it.
+        """
+        ...
+
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         """Record that a deferred Handle operation has begun sending."""
         ...
