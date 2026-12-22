@@ -70,7 +70,7 @@ from perdura.kernel.delivery.messages import (
     DeliverySucceeded,
 )
 from perdura.kernel.delivery.models import DeliveryState
-from perdura.kernel.delivery.notice_ownership import native_delivery_notice
+from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
@@ -1208,7 +1208,7 @@ class ContextState(BaseModel):
                     if frame.meta.name == DELIVERY_SUCCEEDED
                     else DeliveryAbandoned
                 )
-                if not native_delivery_notice(
+                if not admitted_delivery_notice(
                     self, payload_type.model_validate(frame.payload)
                 ):
                     raise ValueError(

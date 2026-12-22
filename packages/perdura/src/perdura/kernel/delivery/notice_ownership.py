@@ -59,6 +59,22 @@ def native_delivery_notice(state: ContextState, data: BaseModel) -> bool:
     return delivery.phase is terminal and ordinary_external_send(state, delivery)
 
 
+def admitted_delivery_notice(state: ContextState, data: BaseModel) -> bool:
+    """Whether the Context's own inbox admits this terminal delivery notice.
+
+    Every abandoned delivery reaches its sender, an interaction request
+    included; a succeeded one only when it was an ordinary external send.
+    """
+    if not isinstance(data, DeliverySucceeded | DeliveryAbandoned):
+        return False
+    delivery = state.delivery.require(data.delivery_id)
+    if isinstance(data, DeliveryAbandoned):
+        return delivery.phase is DeliveryPhase.ABANDONED
+    return delivery.phase is DeliveryPhase.SUCCEEDED and ordinary_external_send(
+        state, delivery
+    )
+
+
 def _activation_greeting(operation: OperationRecord) -> MessageId | None:
     if operation.request.name != IMOperation.ACTIVATION.value:
         return None

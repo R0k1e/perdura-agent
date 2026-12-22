@@ -28,8 +28,7 @@ from perdura.kernel.delivery.messages import (
     DeliveryFailed,
     DeliverySucceeded,
 )
-from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.kernel.delivery.notice_ownership import ordinary_external_send
+from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict
 
@@ -220,15 +219,14 @@ def _send_delivery_succeeded(
     state = context_visibility_state(
         context, location="delivery.transform.admit.succeeded"
     )
-    delivery_id = require_closed_frozen_model_instance(
-        message.data,
-        model_type=DeliverySucceeded,
-        location="delivery.transform.admit.succeeded",
-    ).delivery_id
-    delivery = state.delivery.require(delivery_id)
-    if delivery.phase is not DeliveryPhase.SUCCEEDED:
-        return False
-    return ordinary_external_send(state, delivery)
+    return admitted_delivery_notice(
+        state,
+        require_closed_frozen_model_instance(
+            message.data,
+            model_type=DeliverySucceeded,
+            location="delivery.transform.admit.succeeded",
+        ),
+    )
 
 
 def native_delivery_projection(message: Message) -> AgentVisibleMessageProjection:
@@ -257,13 +255,14 @@ def _delivery_is_abandoned(
     state = context_visibility_state(
         context, location="delivery.transform.admit.abandoned"
     )
-    delivery_id = require_closed_frozen_model_instance(
-        message.data,
-        model_type=DeliveryAbandoned,
-        location="delivery.transform.admit.abandoned",
-    ).delivery_id
-    delivery = state.delivery.require(delivery_id)
-    return delivery.phase is DeliveryPhase.ABANDONED
+    return admitted_delivery_notice(
+        state,
+        require_closed_frozen_model_instance(
+            message.data,
+            model_type=DeliveryAbandoned,
+            location="delivery.transform.admit.abandoned",
+        ),
+    )
 
 
 _DELIVERY_ABANDONED_ADMIT_RULE = (
