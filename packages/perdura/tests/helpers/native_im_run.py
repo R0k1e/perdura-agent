@@ -25,7 +25,7 @@ from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    run_gateway_session_admission,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.commands import AdmitRun
@@ -271,7 +271,7 @@ class NativeIMRuntime:
                 self.context_id,
                 self.opened.configurations,
             ),
-            im_admission=RunGatewaySessionAdmission(
+            im_admission=run_gateway_session_admission(
                 RunActivation(
                     run=run,
                     attempt=run.attempt,
