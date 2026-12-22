@@ -117,6 +117,7 @@ from perdura.abi.plugin.ui import (
     PluginUiUnavailable,
     parse_plugin_ui_url,
 )
+from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle_ready import (
     BrowserWaitIdentity,
     BrowserWaitKind,
@@ -164,6 +165,8 @@ from perdura.plugins.builtin.browser.operation_budget import (
     CLOSE_BOUND_MS,
     DurableTimeout,
     member_ceiling,
+    native_timeout,
+    requested_timeout_ms,
 )
 from perdura.plugins.builtin.browser.plugin_ui_route import (
     PLUGIN_UI_ROUTE_PATTERN,
@@ -225,6 +228,7 @@ class LocatorReplay(Protocol):
         chain: object,
         arguments: object,
         deadline: LocalDeadline,
+        native_limit: DurableTimeout | None = None,
     ) -> dict[str, object]: ...
 
     async def condition_held_at_start(
@@ -245,6 +249,7 @@ class LocatorReplay(Protocol):
         chain: object,
         arguments: object,
         held_at_start: bool | None,
+        native_limit: DurableTimeout | None = None,
     ) -> dict[str, object]: ...
 
 
@@ -1142,6 +1147,12 @@ class BrowserDriver(ResourceDriver):
             if page.is_closed():
                 raise ValueError("Browser page is closed")
             wire = parse_wire_arguments(request.arguments)
+            if (
+                ctx.run_id is None
+                and member.playwright_timeout
+                and member.adapter is not ResultAdapter.ASYNC_HANDLE
+            ):
+                requested_timeout_ms(wire.pop("timeout", None), call=member.operation)
             bind_member_arguments(member, (), dict(wire))
             if request.chain is not None:
                 parse_chain(request.chain)
@@ -1458,6 +1469,16 @@ class BrowserDriver(ResourceDriver):
                 return await start()
 
         async def execute() -> object:
+            native_limit = (
+                native_timeout(
+                    arguments.get("timeout") if isinstance(arguments, dict) else None,
+                    call=member.operation,
+                    setting=ctx.settings.operation_timeout,
+                )
+                if ctx.run_id is None
+                else None
+            )
+
             async def dispatch() -> object:
                 if before_effect is not None:
                     await before_effect()
@@ -1467,6 +1488,7 @@ class BrowserDriver(ResourceDriver):
                     chain=chain,
                     arguments=arguments,
                     deadline=ctx.deadline,
+                    native_limit=native_limit,
                 )
 
             navigated = asyncio.Event()
@@ -1476,7 +1498,11 @@ class BrowserDriver(ResourceDriver):
 
             if member.input_device is None:
                 navigation_budget = SyscallBudget.of(
-                    ctx.deadline, member_ceiling(member)
+                    ctx.deadline,
+                    member_ceiling(member),
+                    stated=None
+                    if native_limit is None
+                    else native_limit.operation_seconds,
                 )
                 dispatched_at = time.monotonic()
                 page.on("framenavigated", on_navigation)
@@ -1493,12 +1519,44 @@ class BrowserDriver(ResourceDriver):
                             with anyio.move_on_after(remaining):
                                 await navigated.wait()
                         await resource.navigation_policy.check(page)
+                        if (
+                            native_limit is not None
+                            and isinstance(error, TimeoutError)
+                            and member.effect is ToolEffect.MUTATE
+                        ):
+                            with anyio.CancelScope(shield=True):
+                                with anyio.fail_after(CLOSE_BOUND_MS / 1000):
+                                    await page.close()
+                            raise OperationOutcomeUnknown(
+                                expected_syscall_error(
+                                    call_outcome_sentence(
+                                        member.operation,
+                                        CallOutcome.OUTCOME_UNKNOWN,
+                                        "it did not finish and its owning page was closed",
+                                    ),
+                                    category=SyscallErrorCategory.TIMEOUT,
+                                    summary=f"{member.operation} outcome is unknown; owning page closed",
+                                    code=SyscallErrorCode(
+                                        "browser_call_outcome_unknown"
+                                    ),
+                                    details={
+                                        "operation": member.operation,
+                                        "page_closed": True,
+                                    },
+                                )
+                            ) from error
                         raise
                 finally:
                     page.remove_listener("framenavigated", on_navigation)
                 await resource.navigation_policy.check(page)
             else:
-                budget = SyscallBudget.of(ctx.deadline, member_ceiling(member))
+                budget = SyscallBudget.of(
+                    ctx.deadline,
+                    member_ceiling(member),
+                    stated=None
+                    if native_limit is None
+                    else native_limit.operation_seconds,
+                )
                 try:
                     with anyio.fail_after(budget.allowed_seconds):
                         answer = await dispatch()
@@ -1577,7 +1635,20 @@ class BrowserDriver(ResourceDriver):
         arguments: object,
     ) -> dict[str, object]:
         replay = self._implementations.resolve(LOCATOR_REPLAY)
+        native_limit = (
+            native_timeout(
+                arguments.get("timeout") if isinstance(arguments, dict) else None,
+                call=member.operation,
+                setting=ctx.settings.operation_timeout,
+            )
+            if ctx.run_id is None
+            else None
+        )
+        if native_limit is not None and isinstance(arguments, dict):
+            arguments = {**arguments, "timeout": native_limit.playwright_ms}
         summary, timeout = replay.wait_metadata(member, arguments)
+        if native_limit is not None:
+            timeout = native_limit
         wait_kind_raw = summary["wait_kind"]
         try:
             wait_kind = BrowserWaitKind(str(wait_kind_raw))
@@ -1611,6 +1682,7 @@ class BrowserDriver(ResourceDriver):
                 chain=args.get("chain"),
                 arguments=arguments,
                 held_at_start=held_at_start,
+                native_limit=native_limit,
             ),
             name=f"browser-wait-{wait_id}",
         )
