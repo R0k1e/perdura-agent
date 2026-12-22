@@ -24,6 +24,8 @@ from helpers.queued_inference import (
     NATIVE_REPORT_RETURN_MARKER,
     code_tool_turn,
     configure_local_provider,
+    execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -93,10 +95,10 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
     monkeypatch.setattr(ContextCodeEffects, "execute", delayed_observation)
     monkeypatch.setattr(ContextSupervisor, "read_after", no_raw_page)
     monkeypatch.setattr(ContextSupervisor, "get_message", no_raw_message)
-    create = code_tool_turn(
+    create = execute_python_turn(
         "Open durable Work.",
         "item = await work.create('Publish two versions', done_when='The versions are delivered.')\n"
-        + f"None  # {NATIVE_REPORT_RETURN_MARKER}",
+        + return_expression(),
     )
     wait = code_tool_turn(
         "Wait for the first completion.",
@@ -104,7 +106,7 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
         background=True,
         notify="never",
     )
-    complete = code_tool_turn(
+    complete = execute_python_turn(
         "Complete, reopen, and complete again.",
         "await item.start()\n"
         "path = me.agentdir / 'version.txt'\n"
@@ -113,11 +115,11 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
         "await item.start()\n"
         "path.write_text('second')\n"
         "await item.complete(result='second', files=[str(path)], title='Second')\n"
-        + f"None  # {NATIVE_REPORT_RETURN_MARKER}",
+        + return_expression(),
     )
-    current = code_tool_turn(
+    current = execute_python_turn(
         "Wait for the already completed item after restart.",
-        f"current_result = await item\ncurrent_result  # {NATIVE_REPORT_RETURN_MARKER}",
+        "current_result = await item\n" + return_expression("current_result"),
     )
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
