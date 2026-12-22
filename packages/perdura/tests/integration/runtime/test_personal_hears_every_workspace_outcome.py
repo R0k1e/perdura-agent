@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
 _HAND_OFF = code_tool_turn(
     "Hand the app to a workspace.",
-    'ws = await workspace.open("Build the tiny tracker app.")\n'
+    'ws = await workspace.open("Build the tiny " + "tracker app.")\n'
     "child = await ws.delegate('build-' + 'tracker')",
 )
 _DELIVER = """from pathlib import Path
@@ -57,6 +57,10 @@ while not Path({str(release)!r}).exists():
         "I read the delivered result.",
         tasks={"build-tracker": waits + _DELIVER},
     ) as inference:
+        # The opened workspace's own first inference only waits for its task.
+        inference.answer_when(
+            "Build the tiny tracker app.", "Ready for the tracker request."
+        )
         inference.answer_when(
             "Tracker child completed its code", "The tracker is ready."
         )

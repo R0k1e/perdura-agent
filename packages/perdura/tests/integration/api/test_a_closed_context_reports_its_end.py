@@ -187,4 +187,5 @@ True""",
                 what="the closed workspace to read closed",
             )
 
-            assert [item.phase for item in closed.work.items] == [WorkPhase.CANCELLED]
+            # Closing keeps state: the unfinished WorkItem stays for a reopen.
+            assert [item.phase for item in closed.work.items] == [WorkPhase.ACTIVE]

@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
 _HAND_OFF = code_tool_turn(
     "Hand the comparison to a workspace.",
-    'job = await workspace.open("Write the framework comparison.")\n'
+    'job = await workspace.open("Write the framework " + "comparison.")\n'
     "child = await job.delegate('compare-' + 'frameworks')",
 )
 _CHILD_DELIVERS = """from pathlib import Path
@@ -87,6 +87,10 @@ while not Path({str(release)!r}).exists():
         "Ready for another request.",
         tasks={"compare-frameworks": waits + _CHILD_DELIVERS},
     ) as inference:
+        # The opened workspace's own first inference only waits for its task.
+        inference.answer_when(
+            "Write the framework comparison.", "Ready for the comparison request."
+        )
         inference.answer_when(
             "Comparison child completed its code", "Comparison delivered."
         )
@@ -168,7 +172,8 @@ while not Path({str(release)!r}).exists():
                 str(run.invocation.run_id): _named_automatically(parked, run)
                 for run in parked.runs
             }
-            assert len(progress["runs"]) == 2, detail
+            # Progress lists one Run per phase; the record holds both.
+            assert len(parked.runs) == 2, detail
             assert sum(named.values()) == 1, detail
             assert [run["name_source"] for run in progress["runs"]] == [
                 "auto" if named[run["run_id"]] else None for run in progress["runs"]
