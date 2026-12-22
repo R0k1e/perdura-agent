@@ -9,7 +9,6 @@ composed behind that port, so the function names no Handle type.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -39,7 +38,7 @@ from perdura.kernel.execution.handle_registry import (
     handle_spec_for_class,
 )
 from perdura.kernel.execution.namespace_generation import HandleStateAssignment
-from perdura.kernel.operation.result_read import operation_result_was_read
+from perdura.kernel.operation.handle_state import operation_handle_state
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
 from pydantic import BaseModel, ConfigDict
 
@@ -101,34 +100,14 @@ class OperationRecordStateSource:
                     update={"reference": ReferenceState.GONE}
                 )
             )
-        measured_to = (
-            question.step_started_at
-            if record.outcome is None
-            else record.terminal_clock
-        )
         return HandleStateAnswer(
             states=HandleStates(
                 reference=ReferenceState.PRESENT,
                 session=question.reported.session,
                 result=result_state_for_operation_outcome(record.outcome),
             ),
-            operation=AgentDataPlaneHandleOperation(
-                outcome=record.outcome,
-                elapsed_seconds=max(
-                    0, math.floor(float(measured_to) - float(record.requested_at))
-                ),
-                deadline_seconds=(
-                    None
-                    if record.deadline_at is None
-                    else max(
-                        1,
-                        round(float(record.deadline_at) - float(record.requested_at)),
-                    )
-                ),
-                read=operation_result_was_read(
-                    self.operations,
-                    operation_id=raw_id,
-                ),
+            operation=operation_handle_state(
+                self.operations, record, observed_at=question.step_started_at
             ),
         )
 

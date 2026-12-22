@@ -991,7 +991,7 @@ def _referred_operation_key(operation: OperationRecord) -> str | None:
     """
 
     arguments = operation.request.arguments
-    if operation.run_id is None or not isinstance(arguments, dict):
+    if not isinstance(arguments, dict):
         return None
     referred = arguments.get("operation_id")
     if not isinstance(referred, str):

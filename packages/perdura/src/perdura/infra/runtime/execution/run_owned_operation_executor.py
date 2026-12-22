@@ -295,6 +295,7 @@ from perdura.kernel.execution.observation_shown_messages import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.operation.handle_state import operation_handle_state
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
     handle_public_identity,
@@ -459,6 +460,7 @@ class _PreparedOperationResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     call_operation_id: OperationId
+    operation: OperationOperation
     operation_id: OperationId
     owner_context_id: ContextId
     owner_run_id: RunId | None
@@ -866,7 +868,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     requirements=(read,),
                     ownership=(read,),
                 )
-            result = await self._prepare_operation_result_held(state, arguments)
+            result = await self._prepare_operation_result_held(
+                state, arguments, operation
+            )
             read = self._operation_result_requirement(result)
             context_read = self._context_read_requirement()
 
@@ -2693,11 +2697,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> JsonValue:
         async with self.coordinator.hold():
             state = await self.validate(operation.value, arguments)
-            prepared = await self._prepare_operation_result_held(state, arguments)
+            prepared = await self._prepare_operation_result_held(
+                state, arguments, operation
+            )
         return await self._read_operation_result(prepared)
 
     async def _prepare_operation_result_held(
-        self, state: ContextState, arguments: JsonObject
+        self, state: ContextState, arguments: JsonObject, operation: OperationOperation
     ) -> _PreparedOperationResult:
         self.coordinator.require_held()
         identity = arguments.get("operation_id")
@@ -2723,10 +2729,15 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         prepared = _PreparedOperationResult(
             call_operation_id=self.operation_id,
+            operation=operation,
             operation_id=OperationId(identity.strip()),
             owner_context_id=self.context_id,
             owner_run_id=None,
-            settle_seconds=_settle_seconds(arguments),
+            settle_seconds=(
+                0.0
+                if operation is OperationOperation.STATE_READ
+                else _settle_seconds(arguments)
+            ),
         )
         record = await self._operation_result_target_held(state, prepared)
         return prepared.model_copy(update={"owner_run_id": record.run_id})
@@ -2828,9 +2839,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def _authorized_operation_result_held(
         self, prepared: _PreparedOperationResult
-    ) -> OperationRecord:
+    ) -> tuple[ContextState, OperationRecord]:
         state = await self._validate_prepared_read_source(
-            prepared.call_operation_id, OperationOperation.RESULT_READ.value
+            prepared.call_operation_id, prepared.operation.value
         )
         context_read = self._context_read_requirement()
         await self._require_permissions_held(
@@ -2845,13 +2856,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ownership=(read,),
             reason="Read the exact owned or returned Handle operation result",
         )
-        return record
+        return state, record
 
     async def _read_operation_result(
         self, prepared: _PreparedOperationResult
     ) -> JsonValue:
         async with self.coordinator.hold():
-            record = await self._authorized_operation_result_held(prepared)
+            state, record = await self._authorized_operation_result_held(prepared)
+            if prepared.operation is OperationOperation.STATE_READ:
+                return operation_handle_state(
+                    state.operations, record, observed_at=self.clock()
+                ).model_dump(mode="json")
             if record.outcome is not None or prepared.settle_seconds == 0:
                 return await self._project_settled_operation_result(prepared, record)
             # The settle window runs from the operation's dispatch, so Handles
@@ -2863,7 +2878,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
         if settle_seconds == 0:
             async with self.coordinator.hold():
-                record = await self._authorized_operation_result_held(prepared)
+                _, record = await self._authorized_operation_result_held(prepared)
                 return await self._project_settled_operation_result(prepared, record)
         subscription = self.contexts.subscribe(prepared.owner_context_id)
         try:
@@ -2878,7 +2893,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         async with self.coordinator.hold():
             # Waiting freezes no grant: recheck provenance and current NONE
             # before projecting or copying the actual returned value bytes.
-            record = await self._authorized_operation_result_held(prepared)
+            _, record = await self._authorized_operation_result_held(prepared)
             return await self._project_settled_operation_result(prepared, record)
 
     async def _project_settled_operation_result(
@@ -2894,7 +2909,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> None:
         while True:
             async with self.coordinator.hold():
-                record = await self._authorized_operation_result_held(prepared)
+                _, record = await self._authorized_operation_result_held(prepared)
             if record.outcome is not None:
                 return
             await subscription.receive()

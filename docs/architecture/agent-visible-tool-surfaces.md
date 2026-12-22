@@ -338,10 +338,11 @@ capability boundary.
 - visible handle paths produced by tool return values, mailbox projections, or
   data-plane state
 - `await handle.state()` views for current handle identity and state: the
-  Handle's current snapshot, read without waiting. The variable observation
-  states the same fields for each Handle bound in the namespace and, for a
-  Handle that names an Operation, that Operation's recorded outcome and
-  elapsed time
+  Handle's current snapshot, read without waiting. For a native result Handle
+  that names an Operation, the flat dict includes its recorded `outcome`,
+  `elapsed_seconds`, `deadline_seconds` and `read` (whether the Context read
+  the terminal result). The same Operation projection supplies the retained
+  historical Handle rows.
 
 **Forbids:**
 
