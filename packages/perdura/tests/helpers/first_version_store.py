@@ -16,6 +16,9 @@ from pathlib import Path
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.infra.persistence.message_log.partition_rewrite import (
+    reseal_partition_root,
+)
 from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
@@ -60,9 +63,17 @@ def _first_version(
     if name in _SETTLED_SYSCALLS:
         return {**payload, "spawn_notice": None}
     if name == "event.subscription_registered":
+        # A registration from a Step had no CodeRun goal binding.
         subscription = payload["subscription"]
         assert isinstance(subscription, dict)
-        return {**payload, "subscription": _with_action(subscription, actions)}
+        return {
+            **{
+                key: value
+                for key, value in payload.items()
+                if key != "code_goal_revision"
+            },
+            "subscription": _with_action(subscription, actions),
+        }
     if name == "event.fired":
         source = payload["source"]
         assert isinstance(source, dict)
@@ -82,7 +93,11 @@ def _first_record(
         subscription = record["subscription"]
         assert isinstance(subscription, dict)
         return {
-            **{key: value for key, value in record.items() if key != "hold"},
+            **{
+                key: value
+                for key, value in record.items()
+                if key not in {"hold", "code_goal_revision"}
+            },
             "subscription": _with_action(subscription, actions),
             "pending_spawn_fire_id": None,
             "pending_spawn_fired_at": None,
@@ -101,6 +116,18 @@ def _first_record(
         "schema_version": 1,
         "payload": _first_version(name, payload, actions),
     }
+
+
+def remove_grounded_write_projection(connection: sqlite3.Connection) -> None:
+    """Stores through revision four did not yet contain this derived partition."""
+    partition = ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION.value
+    connection.execute(
+        "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
+    )
+    connection.execute(
+        "DELETE FROM actor_state_partition WHERE partition = ?", (partition,)
+    )
+    reseal_partition_root(connection)
 
 
 def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject]) -> int:
@@ -143,8 +170,9 @@ def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject])
                         key,
                     ),
                 )
+        remove_grounded_write_projection(connection)
         connection.execute("PRAGMA user_version = 3")
     return changed
 
 
-__all__ = ["write_as_first_version"]
+__all__ = ["remove_grounded_write_projection", "write_as_first_version"]

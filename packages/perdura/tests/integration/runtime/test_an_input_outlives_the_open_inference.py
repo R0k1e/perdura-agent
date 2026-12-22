@@ -46,7 +46,6 @@ def _idle(state: ContextState) -> bool:
 async def test_a_delegated_result_is_answered_when_it_arrives_during_an_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with (
         StreamingOrigin() as origin,
         DelegatedWorkInference(

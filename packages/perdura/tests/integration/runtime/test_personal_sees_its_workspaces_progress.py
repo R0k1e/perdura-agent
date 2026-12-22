@@ -66,7 +66,6 @@ def _current_state_at(inference: DelegatedWorkInference, marker: str) -> str:
 async def test_the_directory_row_follows_the_workspace_and_its_delegation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with DelegatedWorkInference(
         execute_python_turn(
             "Open the ledger and have it summed.",

@@ -66,6 +66,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_SECTION_ENTRY = "context.section_entry"
     CONTEXT_WORK_ITEM = "context.work_item"
     CONTEXT_SCHEDULE = "context.schedule"
+    CONTEXT_GROUNDED_WRITE_VERSION = "context.grounded_write_version"
     CONTEXT_OPERATION = "context.operation"
     CONTEXT_CURRENT_OPERATION = "context.current_operation"
     CONTEXT_HISTORY_BLOB = "context.history_blob"
