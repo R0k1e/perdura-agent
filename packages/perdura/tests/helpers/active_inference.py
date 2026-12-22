@@ -1,8 +1,6 @@
 """Context inference admission through HTTP and the Context Actor."""
 
 from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
     RuntimeMessageSource,
 )
 from perdura.kernel.execution.opening_brief import opening_brief_message_ids
@@ -16,7 +14,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
-    RuntimeComponentId,
 )
 
 from helpers.active_code_run import create_native_context
@@ -52,7 +49,7 @@ async def start_inference_run(
     )
 
 
-async def admit_active_inference(
+async def admit_queued_inference(
     opened: NativeExternalRuns, *, key: str = "active-inference-source"
 ) -> tuple[ContextId, RunId]:
     context_id = await create_native_context(opened, key=key)
@@ -60,10 +57,4 @@ async def admit_active_inference(
     state = await opened.contexts.snapshot(context_id)
     (run,) = state.runs
     run_id = run.invocation.run_id
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("test:active-inference"),
-    )
-    await start_inference_run(opened, context_id, run_id, source=source)
     return context_id, run_id
