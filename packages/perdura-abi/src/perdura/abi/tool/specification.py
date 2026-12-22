@@ -11,6 +11,7 @@ import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority, require_record_authority
 from perdura.abi.plugin.interaction_protocol import (
@@ -1241,22 +1242,27 @@ class HandleStateResult(BaseModel):
         )
 
 
-def handle_state_contract() -> HandleMethodSpec:
+def handle_state_contract(*, operation_backed: bool = False) -> HandleMethodSpec:
     """Build the universal side-effect-free flat Handle state contract."""
 
     return HandleMethodSpec(
         name="state",
         description=(
             "Return a flat dict of this Handle's declared state fields, with "
-            "reference and session state when applicable. The fields are the "
-            "ones this Step started with, or later ones this Step's own calls "
-            "produced; the call reads nothing outside this runtime, so it does "
-            "not see an ending that happened after the Step started."
+            "reference and session state when applicable. Native result Handles "
+            "also read their current Operation's outcome, elapsed_seconds, "
+            "deadline_seconds and read fields from the runtime. The call returns "
+            "immediately from the runtime snapshot."
         ),
         signature="async def state() -> dict",
         executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
         return_kind=ToolReturnKind.VALUE,
         gist=ToolGist.VALUE,
+        kernel_ops=(
+            frozenset({OperationOperation.STATE_READ.value})
+            if operation_backed
+            else frozenset()
+        ),
         effect=ToolEffect.OBSERVE,
         result_authority=MessageAuthority.RUNTIME,
     )
@@ -1276,6 +1282,30 @@ HANDLE_STATE_RESULT_SHAPE = ShapeDoc(
             type_text="str",
             required=False,
             description="Open, closed or crashed, for a session Handle.",
+        ),
+        ShapeFieldDoc(
+            name="outcome",
+            type_text="str | None",
+            required=False,
+            description="The recorded Operation outcome, or None while it runs.",
+        ),
+        ShapeFieldDoc(
+            name="elapsed_seconds",
+            type_text="int",
+            required=False,
+            description="Whole seconds from Operation request to observation or settlement.",
+        ),
+        ShapeFieldDoc(
+            name="deadline_seconds",
+            type_text="int | None",
+            required=False,
+            description="The declared Operation deadline in seconds, or None.",
+        ),
+        ShapeFieldDoc(
+            name="read",
+            type_text="bool",
+            required=False,
+            description="Whether the Context read the Operation's terminal result.",
         ),
     ),
 )
@@ -1412,7 +1442,15 @@ class HandleSpec(BaseModel):
             )
         if any(method.name == "state" for method in combined):
             return combined
-        return (*combined, handle_state_contract())
+        return (
+            *combined,
+            handle_state_contract(
+                operation_backed=(
+                    self.result_reader() is not None
+                    and "operation_id" in self.identity_fields
+                )
+            ),
+        )
 
     def result_reader(self) -> HandleMethodSpec | None:
         """The declared asynchronous reader, none for a Handle without one."""

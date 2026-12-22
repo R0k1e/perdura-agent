@@ -16273,6 +16273,30 @@
             ],
             "title": "Network"
           },
+          "operation_timeout": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Timeout"
+          },
+          "progress_reminder": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Reminder"
+          },
           "sandbox": {
             "anyOf": [
               {

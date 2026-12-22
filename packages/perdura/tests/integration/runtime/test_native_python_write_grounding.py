@@ -10,7 +10,10 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
 )
-from helpers.first_version_store import remove_grounded_write_projection
+from helpers.first_version_store import (
+    remove_grounded_write_projection,
+    remove_pending_event_projection,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -148,6 +151,7 @@ async def test_native_python_refuses_an_unread_existing_file_without_mutating_it
 def _as_revision_four(database: Path) -> None:
     """Revision four held the same Operations but no derived version partition."""
     with closing(sqlite3.connect(database)) as connection, connection:
+        remove_pending_event_projection(connection)
         remove_grounded_write_projection(connection)
         connection.execute("PRAGMA user_version = 4")
     assert read_store_generation(database) == 4

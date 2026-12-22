@@ -287,6 +287,9 @@ class CodeRunContextBinding(BaseModel):
     # The Handle names, and the configured MCP servers behind them, that this
     # CodeRun connects before its code runs. Only the Context's first has any.
     connect_mcp: dict[str, str] = Field(default_factory=dict)
+    # The CodeRun this start runs: its stdout longer than the reported tail is
+    # written whole to `stdout/<code_run_id>.txt` under the agentdir.
+    code_run_id: str | None = Field(default=None, min_length=1)
 
 
 class StepRuntimePreparation(BaseModel):

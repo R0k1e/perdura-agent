@@ -36,8 +36,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
-    EventSubscriptionOrigin,
-    MessageEventValue,
     event_task_argument,
 )
 from perdura.abi.plugin.provider_stream_liveness import (
@@ -66,6 +64,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
+from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
 from perdura.infra.runtime.execution.run_step_report import run_step_exit_command
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -84,11 +83,14 @@ from perdura.kernel.context.carried_steps import (
     steps_to_carry,
 )
 from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
     CLAIM_CODE_RUN,
     REMIND_CODE_RUN,
     SETTLE_CODE_RUN,
     SUBMIT_CODE_RUN,
+    CancelCodeRun,
     ClaimCodeRun,
+    CodeRunCancelRequested,
     RemindCodeRun,
     SettleCodeRun,
     SubmitCodeRun,
@@ -111,9 +113,10 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
-from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.pending_firings import (
+    EventFiringDispatchRefused,
+    dispatchable_firings,
+)
 from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
@@ -163,6 +166,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueGraph,
 )
 from perdura.kernel.execution.sandbox_errors import (
+    SandboxCrashError,
     error_category,
     is_dead_residency_error,
 )
@@ -329,13 +333,13 @@ class RunRuntimeFactory(Protocol):
 # How long a cancelled CodeRun may take to end in its process before the Host
 # abandons it and closes the process.
 _CODE_CANCEL_GRACE_SECONDS = 10.0
+_CODE_CONTEXT_CLOSING = "The Context is closing"
 
 
 @dataclass
 class _RunningCode:
     claim: CodeRunClaim
     control_revision: int
-    control_message_id: MessageId | None
     policy: CurrentFilePolicy
     security: RequestFlags
     execute: ExecuteCodeRun
@@ -2161,41 +2165,15 @@ class ContextRunLoop:
             required_message_id=message_id,
         )
 
-    async def enqueue_event_code(
-        self, state: ContextState, *, after: LogPosition
-    ) -> LogPosition:
-        subscriptions = {
-            record.subscription.subscription_id: record.subscription
-            for record in state.events.subscriptions
-            if not record.cancelled
-            and record.hold is None
-            and record.code_goal_revision in {None, state.code_runs.goal_revision.value}
-            and record.subscription.origin is EventSubscriptionOrigin.AGENT
-            and record.subscription.owner_context_id == self.context_id
-            and record.subscription.action is not None
-        }
+    async def enqueue_event_code(self, state: ContextState) -> bool:
         if state.record.paused:
-            return after
+            return False
         await self._name_cancelled_commands(state)
-        if not subscriptions:
-            return after
-        admitted = {item.code_run_id for item in state.code_runs.pending} | {
-            item.claim.code_run_id for item in state.code_runs.settled
-        }
-        page = await self._contexts.read_by_name(
-            self.context_id, EVENT_FIRED, after=after, limit=64
-        )
-        for _, _, message in page:
-            fire = message.data
-            if not isinstance(fire, EventFired) or fire.action is None:
-                continue
-            subscription = subscriptions.get(fire.subscription_id)
-            if subscription is None or fire.action != subscription.action:
-                continue
-            command_id = event_code_command_id(message.meta.id)
-            code_run_id, legacy_code_run_id = code_run_id_forms(command_id)
-            if code_run_id in admitted or legacy_code_run_id in admitted:
-                continue
+        firings = dispatchable_firings(state)[:64]
+        for fire in firings:
+            subscription = state.events.require(fire.subscription_id).subscription
+            command_id = event_code_command_id(fire.message_id)
+            code_run_id, _ = fire.code_run_ids
             program = action_program(fire.action)
             parsed = parse_agent_code(program)
             arguments = {"event": event_task_argument(fire.source)}
@@ -2222,15 +2200,13 @@ class ContextRunLoop:
                             notify=subscription.notify,
                             title=subscription.name,
                             subscription_id=subscription.subscription_id,
-                            claimed_message_id=fire.source.id
-                            if isinstance(fire.source, MessageEventValue)
-                            else None,
+                            claimed_message_id=fire.claimed_message_id,
                         ),
                     ),
                 ),
                 required_message_id=message_id,
             )
-        return page[-1][0] if page else after
+        return bool(firings)
 
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         """Claim every submitted CodeRun and run it beside the others.
@@ -2250,7 +2226,6 @@ class ContextRunLoop:
         execute: ExecuteCodeRun | None = None
         resident_policy: CurrentFilePolicy | None = None
         resident_security = RequestFlags()
-        event_cursor = LogPosition(0)
         idle_seconds = self._residency.code_idle_reclaim_seconds
         try:
             async with AsyncExitStack() as residency, anyio.create_task_group() as runs:
@@ -2258,6 +2233,8 @@ class ContextRunLoop:
                     while not self._stopping:
                         state = await self._contexts.current(self.context_id)
                         if state.record.lifecycle is not ContextLifecycle.OPEN:
+                            if state.record.lifecycle is ContextLifecycle.CLOSING:
+                                await self._cancel_closing_code(state)
                             return
                         if (
                             execute is not None
@@ -2271,24 +2248,25 @@ class ContextRunLoop:
                         unclaimed = state.code_runs.unclaimed()
                         if not unclaimed:
                             try:
-                                observed = await self.enqueue_event_code(
-                                    state, after=event_cursor
-                                )
-                            except ContextCommandRefused:
+                                dispatched = await self.enqueue_event_code(state)
+                            except ContextCommandRefused as error:
                                 current = await self._contexts.current(self.context_id)
                                 if (
                                     current.record.lifecycle
                                     is not ContextLifecycle.OPEN
                                 ):
-                                    return
+                                    continue
                                 if (
                                     current.code_runs.goal_revision
                                     != state.code_runs.goal_revision
+                                    or (
+                                        isinstance(error, EventFiringDispatchRefused)
+                                        and current.log_position != state.log_position
+                                    )
                                 ):
                                     continue
                                 raise
-                            if observed != event_cursor:
-                                event_cursor = observed
+                            if dispatched:
                                 continue
                             if execute is not None and not self._code_running:
                                 reclaim = self._code_capacity.idle(self.context_id)
@@ -2340,14 +2318,13 @@ class ContextRunLoop:
                                 await _receive_unless(subscription, self._code_ended)
                                 continue
                         control_revision = state.record.control_revision
-                        control_message_id = state.record.control_message_id
                         try:
                             async with self._code_value_lock:
                                 claim = await self._claim_code_run(submission, limit)
                         except ContextCommandRefused:
                             current = await self._contexts.current(self.context_id)
                             if current.record.lifecycle is not ContextLifecycle.OPEN:
-                                return
+                                continue
                             raise
                         if await self._cancel_obsolete_code_claim(claim):
                             continue
@@ -2415,6 +2392,8 @@ class ContextRunLoop:
                             )
                             await residency.aclose()
                             execute = None
+                            if await self._cancel_obsolete_code_claim(claim):
+                                continue
                             await self._settle_code_run(
                                 CodeRunSettlement(
                                     claim=claim,
@@ -2426,7 +2405,6 @@ class ContextRunLoop:
                         active = _RunningCode(
                             claim=claim,
                             control_revision=control_revision,
-                            control_message_id=control_message_id,
                             policy=file_policy,
                             security=security,
                             execute=execute,
@@ -2443,6 +2421,49 @@ class ContextRunLoop:
                 finally:
                     await subscription.aclose()
 
+    async def _cancel_closing_code(self, state: ContextState) -> None:
+        """Settle submitted code without starting any more execution."""
+
+        for active in tuple(self._code_running.values()):
+            active.cancel(_CODE_CONTEXT_CLOSING)
+        for submission in state.code_runs.unclaimed():
+            reason = submission.cancel_reason or _CODE_CONTEXT_CLOSING
+            if submission.cancel_reason is None:
+                command_id = derive_downstream_command_id(
+                    MessageId(str(submission.code_run_id)), CANCEL_CODE_RUN
+                )
+                message_id = derive_message_id(command_id, 0)
+                await self._submit_retry(
+                    Command(
+                        command_id=command_id,
+                        name=CANCEL_CODE_RUN,
+                        data=CancelCodeRun(
+                            message_id=message_id,
+                            occurred_at=self._clock(),
+                            source=_SOURCE,
+                            cancellation=CodeRunCancelRequested(
+                                context_id=self.context_id,
+                                code_run_id=submission.code_run_id,
+                                reason=reason,
+                            ),
+                        ),
+                    ),
+                    required_message_id=message_id,
+                )
+            # A closing Context can claim cancelled submissions only to settle
+            # them; no runtime is opened and no code is sent to the sandbox.
+            claim = await self._claim_code_run(submission, None)
+            await self._settle_code_run(
+                CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.CANCELLED,
+                    detail=reason,
+                )
+            )
+        while self._code_running:
+            self._code_ended = anyio.Event()
+            await self._code_ended.wait()
+
     async def _run_code(
         self, active: _RunningCode, submission: CodeRunSubmission
     ) -> None:
@@ -2450,6 +2471,7 @@ class ContextRunLoop:
 
         claim = active.claim
         settled = False
+        stopped_detail = "The CodeRun process stopped"
 
         async def settle(
             settlement: CodeRunSettlement,
@@ -2490,7 +2512,17 @@ class ContextRunLoop:
                 watchers.start_soon(self._remind_code_progress, active, submission)
                 with active.scope:
                     await self._observe_code_cancellation()
-                    await active.execute(submission, claim, settle)
+                    try:
+                        await active.execute(submission, claim, settle)
+                    except SandboxCrashError as crash:
+                        # Publication can lose the sandbox after its code ran.
+                        # Preserve the known cause before the task group wraps
+                        # it, while still using the existing broken-residency
+                        # settlement and reconciliation path.
+                        stopped_detail = (
+                            code_run_peer_loss_detail(crash) or stopped_detail
+                        )
+                        raise
                 watchers.cancel_scope.cancel()
         except Exception:
             logger.exception("Code executor lost its claim: {}", claim.claim_id)
@@ -2518,8 +2550,7 @@ class ContextRunLoop:
                                     if cancelled
                                     else CodeRunOutcome.INTERRUPTED
                                 ),
-                                detail=active.cancellation_detail
-                                or "The CodeRun process stopped",
+                                detail=active.cancellation_detail or stopped_detail,
                                 stopped_at=stopped_at,
                             )
                         )
@@ -2606,6 +2637,10 @@ class ContextRunLoop:
             for active in running:
                 active.cancel("The Context execution authority became unavailable")
             return
+        if state.record.lifecycle is not ContextLifecycle.OPEN:
+            for active in running:
+                active.cancel(_CODE_CONTEXT_CLOSING)
+            return
         policy: CurrentFilePolicy | None
         try:
             state, policy = await self._configurations.runtime_file_authority(
@@ -2613,7 +2648,6 @@ class ContextRunLoop:
             )
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             policy = None
-        operator_cancelled = await self._operator_cancelled_since(state, running)
         try:
             # A goal revision changes the authority too; the revision may land
             # while the policy is read, and then it is the reason.
@@ -2636,54 +2670,12 @@ class ContextRunLoop:
                 )
             elif submission is not None and submission.cancel_reason is not None:
                 active.cancel(submission.cancel_reason)
-            elif claim.claim_id in operator_cancelled:
+            elif state.record.last_cancel_revision > active.control_revision:
                 active.cancel("The operator cancelled this CodeRun")
             else:
                 # What was widened here counts as held from now on, so taking
                 # it back is a narrowing.
                 active.policy = held
-
-    async def _operator_cancelled_since(
-        self, state: ContextState, running: tuple[_RunningCode, ...]
-    ) -> set[MessageId]:
-        """The running CodeRuns an operator cancel arrived after."""
-
-        current_revision = state.record.control_revision
-        stale = [
-            active for active in running if current_revision > active.control_revision
-        ]
-        if not stale:
-            return set()
-        cancelled: set[MessageId] = set()
-        for active in stale:
-            if state.record.control_action is ContextControlAction.CANCEL:
-                cancelled.add(active.claim.claim_id)
-                continue
-            if current_revision <= active.control_revision + 1:
-                continue
-            cursor = LogPosition(0)
-            if active.control_message_id is not None:
-                previous = await self._contexts.get_message(
-                    self.context_id, active.control_message_id
-                )
-                if previous is None:
-                    raise ValueError("CodeRun control baseline is missing from history")
-                cursor = previous[0]
-            while True:
-                page = await self._contexts.read_by_name(
-                    self.context_id, CONTEXT_CONTROLLED, after=cursor, limit=32
-                )
-                if any(
-                    isinstance(message.data, ContextControlled)
-                    and message.data.action is ContextControlAction.CANCEL
-                    for _, _, message in page
-                ):
-                    cancelled.add(active.claim.claim_id)
-                    break
-                if len(page) < 32:
-                    break
-                cursor = page[-1][0]
-        return cancelled
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
@@ -3015,7 +3007,8 @@ class ContextExecutionSupervisor:
         and is replaced after the restart policy's doubling delay;
         reconciliation is idempotent from committed state, so the new loop
         recovers what the old one left. A failure before the first start, a
-        stop requested meanwhile, or failures past the bound leave the
+        stop requested meanwhile, a replacement that cannot be built, or
+        failures past the bound leave the
         Context's execution isolated as unavailable, which the last diagnostic
         states. Other Contexts are never affected.
         """
@@ -3052,7 +3045,19 @@ class ContextExecutionSupervisor:
                 await anyio.sleep(delay)
                 if loop._stopping or self._loops.get(context_id) is not loop:
                     break
-                loop = self._new_loop(context_id)
+                try:
+                    replacement = self._new_loop(context_id)
+                except Exception as error:
+                    # The Context cannot be opened again, as when its owner
+                    # failed: its execution stays unavailable with that cause.
+                    logger.exception(
+                        "Context execution could not restart: context_id={}",
+                        context_id,
+                    )
+                    self._publish_execution_failure(context_id, error, delay=None)
+                    self._faults[context_id] = error
+                    break
+                loop = replacement
         finally:
             if self._loops.get(context_id) is loop:
                 self._loops.pop(context_id)

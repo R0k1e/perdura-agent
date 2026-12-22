@@ -14,6 +14,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
+from helpers.native_aging_context import native_code_wake
 from helpers.queued_inference import scripted_inference
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
@@ -39,14 +40,36 @@ def _model(number: int) -> str:
     return f"model-{number}"
 
 
-async def _ended_inferences(root: Path, count: int) -> tuple[OperationId, ...]:
+async def _wake(
+    context: AgingContext,
+    label: str,
+    *,
+    code: bool,
+    settings: ExecutionSettings | None = None,
+) -> OperationId:
+    if code:
+        return await native_code_wake(context, label, settings=settings)
+    return await context.failing_wake(label, settings=settings)
+
+
+@pytest.fixture(params=[False, True], ids=["failed", "code"])
+def code_history(request: pytest.FixtureRequest) -> bool:
+    """Whether each ended Inference ran code and succeeded, or failed."""
+    return bool(request.param)
+
+
+async def _ended_inferences(
+    root: Path, count: int, *, code: bool
+) -> tuple[OperationId, ...]:
     """A store of `count` ended Inferences, each admitted under its own settings."""
 
     async with open_aging_context(root) as context:
         return tuple(
             [
-                await context.failing_wake(
+                await _wake(
+                    context,
                     f"run-{number}",
+                    code=code,
                     settings=ExecutionSettings(default_model_id=_model(number)),
                 )
                 for number in range(count)
@@ -97,7 +120,7 @@ def _on_store(root: Path, statement: str, *values: object) -> None:
 
 @pytest.mark.anyio
 async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
 ) -> None:
     decoded: list[str] = []
     hydrate = StoredRunConfiguration.hydrate
@@ -111,7 +134,7 @@ async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
     for count in (2, 25):
         root = tmp_path / str(count)
         root.mkdir()
-        await _ended_inferences(root, count)
+        await _ended_inferences(root, count, code=code_history)
         with monkeypatch.context() as patch:
             patch.setattr(StoredRunConfiguration, "hydrate", counted)
             decoded.clear()
@@ -126,9 +149,9 @@ async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
 
 @pytest.mark.anyio
 async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
 ) -> None:
-    ended = await _ended_inferences(tmp_path, 6)
+    ended = await _ended_inferences(tmp_path, 6, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         decoded: list[str] = []
         hydrate = StoredRunConfiguration.hydrate
@@ -161,9 +184,9 @@ async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
     ids=("missing", "corrupt"),
 )
 async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_reads(
-    tmp_path: Path, damage: str, lost: int
+    tmp_path: Path, damage: str, lost: int, code_history: bool
 ) -> None:
-    ended = await _ended_inferences(tmp_path, 4)
+    ended = await _ended_inferences(tmp_path, 4, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         digest = _digest(context, ended[lost])
     _on_store(tmp_path, damage, str(actor_state_record_key(digest)))
@@ -180,13 +203,18 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
         )
         assert other.configuration.settings.default_model_id == _model(0)
         # The Context goes on working: its next Inference is admitted and ends.
-        later = await context.failing_wake("later")
+        later = await _wake(context, "later", code=code_history)
         lifecycle = _admission(context, later).lifecycle
-        assert lifecycle is not None and lifecycle.phase is InferencePhase.FAILED
+        assert lifecycle is not None and lifecycle.phase is (
+            InferencePhase.SUCCEEDED if code_history else InferencePhase.FAILED
+        )
         if damage.startswith("DELETE"):
             # The same settings admitted again are recorded, and read by both.
-            await context.failing_wake(
-                "same", settings=ExecutionSettings(default_model_id=_model(lost))
+            await _wake(
+                context,
+                "same",
+                code=code_history,
+                settings=ExecutionSettings(default_model_id=_model(lost)),
             )
             restored = await queries.run(
                 call_context(), CONTEXT_ID, _run_id(context, ended[lost])
@@ -197,16 +225,23 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
 @pytest.mark.anyio
 async def test_work_after_a_restart_keeps_every_stored_configuration(
     tmp_path: Path,
+    code_history: bool,
 ) -> None:
-    ended = await _ended_inferences(tmp_path, 5)
+    ended = await _ended_inferences(tmp_path, 5, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         assert isinstance(context.state, CurrentContextState)
-        new = await context.failing_wake(
-            "new", settings=ExecutionSettings(default_model_id=_model(9))
+        new = await _wake(
+            context,
+            "new",
+            code=code_history,
+            settings=ExecutionSettings(default_model_id=_model(9)),
         )
         # An earlier configuration is named again, not stored again.
-        again = await context.failing_wake(
-            "again", settings=ExecutionSettings(default_model_id=_model(1))
+        again = await _wake(
+            context,
+            "again",
+            code=code_history,
+            settings=ExecutionSettings(default_model_id=_model(1)),
         )
     with closing(sqlite3.connect(tmp_path / "domain.db")) as store:
         ordinals = [

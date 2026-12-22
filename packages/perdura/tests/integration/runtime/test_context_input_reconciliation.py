@@ -1,5 +1,6 @@
 """Retained inputs and scheduling controls through the public Context boundary."""
 
+import json
 from pathlib import Path
 
 import anyio
@@ -14,13 +15,14 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.context_execution import ContextRunLoop
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.invocation_boundary import InvocationTriggerKind
@@ -37,6 +39,7 @@ pytestmark = [
 async def test_resuming_an_idle_context_does_not_invent_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "idle-resume"
     async with scripted_inference(root, monkeypatch, ()) as inference:
         async with open_lane_host(root) as host:
@@ -70,28 +73,37 @@ async def test_resuming_an_idle_context_does_not_invent_work(
 async def test_pausing_a_queued_execution_releases_its_input_for_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "queued-pause"
     starting, release = anyio.Event(), anyio.Event()
     initialize = ContextRunLoop.__init__
     held = False
 
-    def initialize_loop(loop, *, opening_facts, **arguments):
-        async def hold_first_start(**inputs):
+    def initialize_loop(loop, *, execute_inference=None, **arguments):
+        if execute_inference is None:
+            initialize(loop, execute_inference=None, **arguments)
+            return
+
+        async def hold_first_inference(state, run, origin):
             nonlocal held
             if not held:
                 held = True
                 starting.set()
                 await release.wait()
-            return await opening_facts(**inputs)
+            await execute_inference(state, run, origin)
 
-        initialize(loop, opening_facts=hold_first_start, **arguments)
+        initialize(loop, execute_inference=hold_first_inference, **arguments)
 
     monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
-    turn = execute_python_turn(
+    turn = code_tool_turn(
         "Answering the retained input after resume.",
-        'await me.mailbox[me.step][0].reply("retained input handled")\nreturn',
+        """page = await me.dashboard.messages()
+request = next(row for row in page["messages"] if row["data"].get("text") == "Hold until resumed")
+await me.get(request["message_id"]).reply("retained input handled")""",
     )
-    async with scripted_inference(root, monkeypatch, (turn,)):
+    async with scripted_inference(
+        root, monkeypatch, (turn, "The retained input is handled.")
+    ) as inference:
         async with open_lane_host(root) as host:
             owner = await personal_context_id(host)
             message_id = await post_directed_message(host, owner, "Hold until resumed")
@@ -112,12 +124,15 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
                 context_id=owner,
                 predicate=lambda state: bool(state.runs)
                 and state.runs[-1].phase is RunPhase.PAUSED,
-                what="the execution paused before its first Step",
+                what="the queued inference paused before its first CodeRun",
             )
             assert snapshot.steps == ()
+            assert not snapshot.code_runs.records
+            assert inference.request_count == 0
             (pending,) = snapshot.conversation_inputs
             assert str(pending.message_id) == message_id
             assert pending.assigned_run_id is None
+        assert inference.request_count == 0
         async with open_lane_host(root) as restarted:
             state = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             resumed = await restarted.http.post(
@@ -133,8 +148,12 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
                 and state.runs[-1].phase is RunPhase.SUCCEEDED,
                 what="the fresh execution to consume the released input",
             )
-            assert len(settled.steps) == 1
-            assert settled.steps[0].inbox_message_ids.count(pending.message_id) == 1
+            assert not settled.steps
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            (note,) = settled.code_runs.notes
+            assert note.input_message_id == pending.message_id
+            assert inference.request_count == 2
             assert (
                 settled.inbox.deliveries_of_message(pending.message_id)[-1].phase.value
                 == "consumed"
@@ -146,15 +165,18 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
 async def test_a_read_handle_notification_does_not_wake_a_settled_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "read-handle"
-    turn = execute_python_turn(
-        "Read the shell result and end this work.",
+    turn = code_tool_turn(
+        "Read the shell result and end this inference.",
         "session = await shell.new_session()\n"
         'job = session.spawn(["true"])\n'
         "value = await job\n"
-        "await session.close()\nreturn",
+        "await session.close()",
     )
-    async with scripted_inference(root, monkeypatch, (turn,)) as inference:
+    async with scripted_inference(
+        root, monkeypatch, (turn, "The shell result was read.")
+    ) as inference:
         async with open_lane_host(root) as host:
             owner = await permitted_workspace_context(host)
             await post_directed_message(host, owner, "Read the shell result once")
@@ -166,6 +188,8 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
                 what="the execution that read its Handle result to settle",
             )
             assert len(snapshot.runs) == 1
+            (code,) = snapshot.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
         async with open_lane_host(root) as restarted:
             state = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             assert state.json()["status"] == "idle"
@@ -173,26 +197,26 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
                 f"/ui-api/v1/contexts/{owner}/inferences"
             )
             assert len(records.json()["items"]) == 1
-            assert inference.request_count == 1
+            assert inference.request_count == 2
 
 
 @pytest.mark.anyio
 async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "retained-event"
-    subscribe = execute_python_turn(
-        "Subscribe before parking the current work.",
+    subscribe = code_tool_turn(
+        "Subscribe to the file before ending the inference.",
         "subscription = await events.subscribe(\n"
         'source=events.source.file.watch(["signal.txt"], changes=["created"]),\n'
-        ")\nawait suspend()",
+        ")",
     )
-    consume = execute_python_turn(
-        "Read the retained event in its fresh execution.",
-        'firing = next(item for item in me.mailbox[me.step] if item.meta["name"] == "event.fired")\n'
-        'assert firing.gist["event"]["path"] == "signal.txt"\nreturn',
-    )
-    async with scripted_inference(root, monkeypatch, (subscribe, consume)) as inference:
+    async with scripted_inference(
+        root,
+        monkeypatch,
+        (subscribe, "The file watch is active.", "The retained event arrived."),
+    ) as inference:
         async with open_lane_host(root) as host:
             owner = await permitted_workspace_context(host)
             await converse(host, owner, "Watch a signal, then wait for it")
@@ -244,24 +268,42 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             assert settled.runs[-1].phase is RunPhase.SUCCEEDED
             assert len(settled.runs) == 2
             assert settled.runs[-1].invocation.wake_message_id == fire_id
-            assert fire_id in settled.steps[-1].inbox_message_ids
+            assert not settled.steps
+            assert settled.code_runs.notes[-1].input_message_id == fire_id
+            payload = inference.received_payloads[-1]
+            assert isinstance(payload, dict)
+            (recorded,) = [
+                json.JSONDecoder().raw_decode(
+                    str(message["content"]).rsplit("[Input]\n", 1)[1].lstrip()
+                )[0]
+                for message in payload["messages"]
+                if "[Input]\n" in str(message["content"])
+            ]
+            fact = recorded["input"]
+            assert fact["kind"] == "event.fired"
+            assert fact["message_id"] == str(fire_id)
+            assert fact["body"]["source"]["path"] == "signal.txt"
+            assert fact["body"]["subscription_id"] == subscription["event_id"]
             trigger = invocation_trigger(settled, settled.runs[-1])
             assert trigger.kind is InvocationTriggerKind.EVENT
             assert trigger.message_id == fire_id
             assert trigger.subscription_id == subscription["event_id"]
-            assert inference.request_count == 2
+            assert inference.request_count == 3
 
 
 @pytest.mark.anyio
 async def test_an_inspection_survives_a_concurrent_context_control(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "inspection"
-    turn = execute_python_turn("End this execution before the inspection.", "return")
-    async with scripted_inference(root, monkeypatch, (turn,)):
+    turn = code_tool_turn("Record one CodeRun before the inspection.", "None")
+    async with scripted_inference(
+        root, monkeypatch, (turn, "The CodeRun is recorded.")
+    ):
         async with open_lane_host(root) as host:
             owner = await personal_context_id(host)
-            await converse(host, owner, "Record one Step")
+            await converse(host, owner, "Record one CodeRun")
             snapshot = await host_server_state(
                 host.app
             ).services.runtime.context_snapshot(ContextId(owner))

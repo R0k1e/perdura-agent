@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-browser-operation-timeout"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the v7 native operation timeout for browser calls and waits."
+
+[change.contract]
+version = 1
+approved_base = "dee6b1232f865ba2733e43060f2df3a35b22be2b" # pragma: allowlist secret
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native browser members use the shared operation timeout and Playwright enforces the selected limit."
+acceptance = ["Explicit timeout takes precedence over the Context default and the tool default.", "Native waits register the same limit that Playwright enforces; existing Step browser behavior is retained."]
+
+[change.contract.autonomy]
+allowed = ["Change native browser provider time limits and their agent-facing contract."]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Select the limit once at browser dispatch and pass it through driver replay and durable operation registration."

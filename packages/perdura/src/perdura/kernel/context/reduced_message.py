@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.kernel.context.change_views import context_change_views
 from perdura.kernel.context.code_run_shown import record_code_run_shown
@@ -12,6 +13,8 @@ from perdura.kernel.context.conversation_projection import (
     reconcile_settled_conversation_input,
     settle_awaited_inputs,
 )
+from perdura.kernel.context.delegation import AWAIT_WORK_COMPLETION
+from perdura.kernel.context.events.pending_firings import project_pending_event_firings
 from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.state import ContextState
@@ -23,6 +26,7 @@ from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_rece
 from perdura.kernel.run.inbox_lane import settle_special_step_output
 from perdura.kernel.run.inbox_projection import project_run_inbox
 from perdura.kernel.run.messages import RunChanged, StepExitRecorded, StepStarted
+from perdura.kernel.syscall.messages import SyscallRequested
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import LogPosition, SchemaVersion
 from pydantic import BaseModel
@@ -39,6 +43,20 @@ def finish_context_message(
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.reduced_message"
     )
+    if (
+        isinstance(message.data, SyscallRequested)
+        and isinstance(message.data.origin, CodeRunOperationOrigin)
+        and message.data.request.name == AWAIT_WORK_COMPLETION
+    ):
+        operation = context.operations.require(message.data.operation_id)
+        context = context.model_copy(
+            update={
+                "operations": context.operations.replace(
+                    operation.model_copy(update={"request_position": position})
+                )
+            }
+        )
+    context = project_pending_event_firings(context, position=position, message=message)
     context = project_conversation_input(
         context, position=position, message=message, definitions=definitions
     )

@@ -22,7 +22,10 @@ from helpers.aging_context import (
     open_aging_context,
     recover_aging_context,
 )
-from helpers.first_version_store import remove_grounded_write_projection
+from helpers.first_version_store import (
+    remove_grounded_write_projection,
+    remove_pending_event_projection,
+)
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
@@ -97,6 +100,7 @@ def _inline_prompts_and_downgrade(database: Path) -> None:
                 "WHERE partition = ? AND record_key = ?",
                 (unpack_record_payload(packed), partition, key),
             )
+        remove_pending_event_projection(connection)
         remove_grounded_write_projection(connection)
         connection.execute("PRAGMA user_version = 1")
 

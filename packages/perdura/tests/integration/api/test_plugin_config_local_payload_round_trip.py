@@ -13,6 +13,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.json_narrowing import as_dict
 from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object, observed_once
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
@@ -38,6 +39,10 @@ _VERSION = "1.0.0"
 # Complete the opening inference without submitting work, leaving the Context
 # available for configuration edits.
 _OPEN_CONTEXT = "Ready for configuration."
+# Saved IM profiles stay disabled: an enabled one starts a real account
+# connection, and its failure reaches the Context as `event.source_unavailable`,
+# which wakes the Agent at a time the editor round trip does not control.
+_SAVED_PROFILE_ENABLED = False
 
 
 def _canonical(payload: object) -> str:
@@ -50,7 +55,7 @@ def _server(name: str) -> dict[str, object]:
 
 def _profile(name: str, *, token: str) -> dict[str, object]:
     return {
-        "enabled": True,
+        "enabled": _SAVED_PROFILE_ENABLED,
         "name": name,
         "fields": {"poll_timeout": "30", "token": token},
         "secret_refs": {},
@@ -71,7 +76,12 @@ def _profile_for_platform(platform: str, name: str) -> dict[str, object]:
         }
     if platform == "telegram":
         fields = {"token": "123456:ABCDEF", "poll_timeout": "30"}
-    return {"enabled": True, "name": name, "fields": fields, "secret_refs": {}}
+    return {
+        "enabled": _SAVED_PROFILE_ENABLED,
+        "name": name,
+        "fields": fields,
+        "secret_refs": {},
+    }
 
 
 async def _bind_plugin(host: LaneHost, context_id: ContextId, name: str) -> int:
@@ -256,7 +266,7 @@ async def _editors_observation(
                 )
                 assert isinstance(result, Success), result
                 context_id = ContextId(result.unwrap().context_id)
-                await wait_for_context_state(
+                opened = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: any(
@@ -264,6 +274,7 @@ async def _editors_observation(
                     ),
                     what="the configured Context to finish its opening inference",
                 )
+                assert opened.record.lifecycle is ContextLifecycle.OPEN
                 contexts.append(context_id)
             editors, witness = contexts
 

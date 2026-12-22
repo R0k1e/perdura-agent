@@ -78,9 +78,10 @@ try {
   }
 
   const phase = shown(".personal-conversation");
-  await shown('.personal-conversation[data-run-phase="running"]').waitFor({ state: "visible" });
+  const working = shown('.personal-conversation[data-run-phase="running"], .personal-conversation[data-run-phase="queued"]');
+  await working.waitFor({ state: "visible" });
   const phases = [await phase.getAttribute("data-run-phase")];
-  await shown('.personal-conversation[data-run-phase="waiting"]').waitFor({ state: "visible" });
+  await shown('.personal-conversation[data-run-phase="succeeded"]').waitFor({ state: "visible" });
   phases.push(await phase.getAttribute("data-run-phase"));
   const bodyUrlPreserved = page.url() === bodyUrl;
   const terminalResponse = await page.evaluate(async ({ requestedContextId, requestedChannelId }) => {
@@ -91,6 +92,8 @@ try {
     return response.status;
   }, { requestedContextId: contextId, requestedChannelId: defaultChannel.channel_id });
   if (terminalResponse !== 200) throw new Error(`terminal message delivery returned ${terminalResponse}`);
+  await working.waitFor({ state: "visible" });
+  phases.push(await phase.getAttribute("data-run-phase"));
   await shown('.personal-conversation[data-run-phase="succeeded"]').waitFor({ state: "visible" });
   phases.push(await phase.getAttribute("data-run-phase"));
   const input = shown(".task-chat-textarea");

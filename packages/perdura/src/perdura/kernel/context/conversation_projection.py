@@ -65,6 +65,7 @@ from perdura.kernel.context.messages import (
 from perdura.kernel.context.operation_source import calling_code, tells_its_own_end
 from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.notice_ownership import native_delivery_notice
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -96,7 +97,14 @@ OWN_INPUTS = frozenset(
 def conversation_origin_was_admitted(
     state: ContextState, origin: RunCommunicationOrigin
 ) -> bool:
-    return state.has_conversation_origin(origin)
+    """Whether a Run still answers this origin.
+
+    A Run paused before it read its input released that input, so the resume
+    admits a fresh Run for it.
+    """
+
+    run = state.conversation_origin_run(origin)
+    return run is not None and run.phase is not RunPhase.PAUSED
 
 
 def is_completed_blocking_approval_reply(
@@ -493,7 +501,7 @@ def project_conversation_input(
         if missed.owner_context_id != state.record.context_id:
             return state
         return _own_input(state, position=position, message=message)
-    if message.meta.name in OWN_INPUTS:
+    if native_delivery_notice(state, message.data) or message.meta.name in OWN_INPUTS:
         return _own_input(state, position=position, message=message)
     if message.meta.name == INPUT_ROUTED:
         routed = require_closed_frozen_model_instance(

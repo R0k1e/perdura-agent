@@ -29,6 +29,7 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TimezonePolicy,
 )
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
@@ -63,6 +64,13 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
+from perdura.kernel.delivery.transform import native_delivery_projection
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     SEGMENT_SEPARATOR,
@@ -73,6 +81,7 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
     build_data_plane_sections,
     me_binding_lines,
+    model_change_section,
     render_data_plane_sections,
 )
 from perdura.kernel.execution.agent_prompt_rendering import render_memory_lines
@@ -82,6 +91,7 @@ from perdura.kernel.execution.context_state_elements import (
     current_state_entries,
     overridden,
 )
+from perdura.kernel.run.invocation_boundary import previous_conversation_model
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from pydantic import BaseModel, ConfigDict
@@ -386,12 +396,14 @@ def render_inference_prompt(
     budget_chars: int | None = None,
     changed_sources: tuple[ChangedSource, ...] = (),
     facts: InferenceFacts = _NO_FACTS,
+    namespace: AgentDataPlaneNamespaceObservation | None = None,
 ) -> RenderedInference:
     """Build the prompt one inference sends, and the Dashboard shows.
 
     ``budget_chars`` bounds the whole request. Over it, the oldest tail
     entries are left out and named; in Maintenance the first page of the tail
-    is kept instead, so Maintenance always runs.
+    is kept instead, so Maintenance always runs. ``namespace`` is the
+    observed namespace with its Handles as they are now.
     """
 
     view = context_view(state, now=now)
@@ -400,6 +412,7 @@ def render_inference_prompt(
         now=now,
         current_run=execution.admission.origin.run_id,
         workspaces=workspaces,
+        namespace=namespace,
     )
     current_state = overridden(
         current_state_entries(reading),
@@ -410,6 +423,9 @@ def render_inference_prompt(
     system = _system_text(facts)
     agent = _agent_section(state, facts)
     contributed = _contributed_sections(facts)
+    changed_model = model_change_section(
+        previous_conversation_model(state), execution.admission.model_id
+    )
     standing = SEGMENT_SEPARATOR.join(
         filter(
             None,
@@ -441,6 +457,9 @@ def render_inference_prompt(
             None,
             (
                 state_text,
+                render_data_plane_sections((changed_model,), describe=False)
+                if changed_model is not None
+                else "",
                 render_data_plane_sections(
                     tuple(item for item in contributed if not _is_standing(item)),
                     describe=False,
@@ -561,10 +580,20 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
     """One Inbox frame as the model reads it: its kind and committed body."""
 
     frame = input_frame(state, message_id)
+    body = frame.payload
+    if frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+        payload_type = (
+            DeliverySucceeded
+            if frame.meta.name == DELIVERY_SUCCEEDED
+            else DeliveryAbandoned
+        )
+        body = native_delivery_projection(
+            Message(meta=frame.meta, data=payload_type.model_validate(body))
+        ).data
     return {
         "kind": str(frame.meta.name),
         "message_id": str(message_id),
-        "body": frame.payload,
+        "body": body,
     }
 
 

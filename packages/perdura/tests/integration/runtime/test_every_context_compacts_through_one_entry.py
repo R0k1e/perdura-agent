@@ -19,6 +19,8 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_context_completion,
 )
+from helpers.conversation_runs import converse, personal_context_id
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
@@ -32,14 +34,20 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    code_tool_turn,
     execute_python_turn,
+    scripted_inference,
     write_scripted_models,
 )
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneSectionKind,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -538,3 +546,109 @@ async def test_compaction_does_not_copy_an_unprinted_value(
     assert inference.exhausted_requests == 0
     assert inference.compression_requests
     _assert_secret_survives_compaction(inference, token, state)
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason=(
+        "Fixed programs bind a random value, curate context entries, and "
+        "compare the value with the Context's own file."
+    ),
+)
+@pytest.mark.anyio
+async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    summary = "The held value remains available in the namespace."
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn("Bind the held value.", _HELD_SOURCE + "None"),
+            code_tool_turn("Request Maintenance.", "await me.maintain('tidy')"),
+            "Requested.",
+            code_tool_turn(
+                "Keep the relevant history.",
+                "assert all(held not in entry['text'] for entry in me.context.tail)\n"
+                "assert all(held not in entry['text'] for entry in me.context.history)\n"
+                f"me.context.history.append({{'kind': 'history', 'text': {summary!r}}})\n"
+                "me.context.tail[:] = []\nNone",
+            ),
+            "Maintained.",
+            code_tool_turn(
+                "Confirm the held value is unchanged.",
+                f"reveal() == held == Path(me.agentdir, {_HELD_FILE!r}).read_text()",
+            ),
+            "Confirmed.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Bind a value and tidy the context")
+            maintained = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    is_idle_maintenance(run.invocation)
+                    and run.phase in SETTLED_RUN_PHASES
+                    for run in state.runs
+                ),
+                what="Maintenance to publish its revision",
+            )
+            assert [
+                run.phase
+                for run in maintained.runs
+                if is_idle_maintenance(run.invocation)
+            ] == [RunPhase.SUCCEEDED]
+            sections = maintained.context_sections
+            assert sections.head.maintenance is None
+            assert sections.head.published_version > 0
+            assert [entry.text for entry in sections.history] == [summary]
+            raw = await read_test_contextdir_file(
+                tmp_path, ContextId(context), _HELD_FILE
+            )
+            token = raw.decode("utf-8")
+            assert len(token) == 32
+            assert token not in _HELD_SOURCE
+
+            first_maintenance = next(
+                payload
+                for payload in inference.received_payloads
+                if "This inference is Maintenance" in json.dumps(payload)
+            )
+            assert isinstance(first_maintenance, dict)
+            messages = first_maintenance["messages"]
+            assert isinstance(messages, list)
+            contents = [str(message["content"]) for message in messages]
+            (volatile,) = [content for content in contents if "[Tail]\n" in content]
+            before_state, state_heading, after_state = volatile.partition(
+                "[Current state]\n"
+            )
+            current, input_heading, current_input = after_state.partition("[Input]\n")
+            assert state_heading and input_heading
+            assert token in current
+            assert token not in before_state
+            assert token not in current_input
+            assert all(
+                token not in content for content in contents if content != volatile
+            )
+            assert all(
+                token not in entry.text
+                for entry in (*sections.standing, *sections.history, *sections.tail)
+            )
+
+            await converse(host, context, "Check the held value")
+            checked = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context)
+            )
+            latest = checked.code_runs.settled[-1]
+            assert latest.outcome is CodeRunOutcome.SUCCEEDED
+            assert latest.value_excerpt == "True"
+            sections = checked.context_sections
+            assert [entry.text for entry in sections.history] == [summary]
+            assert all(
+                token not in entry.text
+                for entry in (*sections.standing, *sections.history, *sections.tail)
+            )
+            assert inference.exhausted_requests == 0

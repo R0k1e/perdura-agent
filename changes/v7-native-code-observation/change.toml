@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-native-code-observation"
+
+[change.source]
+kind = "human_direction"
+summary = "Retain functional expression, output, namespace, provider completion and synthetic secret-reference evidence through native Runtime convergence."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 Runtime refactor through retirement of the legacy execution path on the trial branch."
+
+[change.contract]
+version = 1
+approved_base = "c2b228854379f16d07b34cf5b8e2dd20f76b6b1b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native CodeRuns preserve the observable Python behavior and the recorded source of each namespace value."
+acceptance = ["A reached expression is evaluated once; intermediate expressions do not produce an implicit value or stdout, and the last expression is recorded as the CodeRun value.", "A CodeRun can print or show text and files beside its value; the model reads all of that output in the next actual request.", "A change beyond a value excerpt updates its namespace writer, an equal value does not, and a removed binding disappears."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Native provider completion shapes preserve the one-code-call execution contract and optional assistant prose."
+acceptance = ["Chat and Responses with several calls run and replay only the first, including a Responses call surfaced twice in its stream.", "Multi-line and empty assistant prose permit execution without prescribing its title, and quoted line breaks are repaired into the recorded executable source."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A synthetic stored secret reference appears by its name and placeholder on the native namespace and Operation result surfaces."
+acceptance = ["A real local scripted Host stores a synthetic fixture value and reports the same opaque reference type and placeholder on the Agent path and Dashboard, without the synthetic plaintext in those result surfaces."]
+
+[change.contract.autonomy]
+allowed = ["Add independent native parity evidence, align the scripted several-call provider transport to the requested tool, and repair confirmed defects within these existing contracts."]
+requires_confirmation = ["Changing the Step-specific historical contracts or expanding the credential handling policy."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Exercise native functional and public observation equivalents and retain the legacy evidence until retirement."

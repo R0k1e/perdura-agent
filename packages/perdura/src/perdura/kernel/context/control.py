@@ -230,6 +230,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                     "control_message_id": message.meta.id,
                     "control_occurred_at": message.meta.at,
                     "control_revision": context.record.control_revision + 1,
+                    "last_cancel_revision": context.record.control_revision + 1
+                    if fact.action is ContextControlAction.CANCEL
+                    else context.record.last_cancel_revision,
                     "paused": True
                     if fact.action is ContextControlAction.PAUSE
                     else False

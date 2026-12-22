@@ -363,7 +363,7 @@ def read_current_state_on(
             partition for partition in omitted_partitions if partition in declared
         ),
         context_goal_revision=(
-            _context_goal_revision(connection, through=high_water)
+            context_goal_revision_on(connection, through=high_water)
             if scope is MessageScope.CONTEXT
             and ActorStatePartition.CONTEXT_CODE_GOAL_REVISION not in declared
             else 0
@@ -371,7 +371,7 @@ def read_current_state_on(
     )
 
 
-def _context_goal_revision(
+def context_goal_revision_on(
     connection: sqlite3.Connection, *, through: LogPosition
 ) -> int:
     # Earlier experimental Hosts started from zero on a legacy store. Their

@@ -24,6 +24,7 @@ from perdura.kernel.context.skill.commands import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import InboxInputKind, input_wakes
+from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.execution.step_report_body import STEP_REPORT
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -66,6 +67,8 @@ def context_input_wakes(
         return False
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
+    if claimed is not None and name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+        return input_wakes(InboxInputKind.DELIVERY_SETTLED)
     if claimed is not None and name in CALL_END_MESSAGE_NAMES:
         # Only a call nobody awaited any more became an input of its own.
         return input_wakes(InboxInputKind.UNAWAITED_RESULT)
