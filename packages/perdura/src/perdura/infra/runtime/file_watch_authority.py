@@ -177,9 +177,6 @@ class AuthorizedFileWatchSource(Protocol):
     ) -> tuple[FileWatchEntry, ...]: ...
     def borrow_directory(self, relative: str = "") -> AbstractContextManager[int]: ...
     def borrow_entry(self, relative: str) -> AbstractContextManager[int]: ...
-    def notification_directory(
-        self, relative: str = ""
-    ) -> AbstractContextManager[int]: ...
     def notification_page(
         self,
         relative: str,
@@ -421,11 +418,6 @@ class _AuthorizedWatch:
                     yield target, readable
                 finally:
                     os.close(readable)
-
-    @contextmanager
-    def notification_directory(self, relative: str = "") -> Iterator[int]:
-        with self._notification_directory(relative) as (_, readable):
-            yield readable
 
     def notification_page(
         self,
