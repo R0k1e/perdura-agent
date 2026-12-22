@@ -134,7 +134,6 @@ from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExec
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
 )
-from perdura.infra.runtime.execution.live_step_context import FilesystemViewLookup
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
@@ -170,6 +169,7 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
