@@ -170,8 +170,11 @@ command run as root is offered only Allow once. The answer can
 select only a scope shown on that card. The pending operation retains its
 original target for rechecking and execution.
 Object answers update the existing object-rule authority on the requesting
-Context: once for Allow once, workspace lifetime for a workspace answer,
-continuing lifetime for Always allow.
+Context: workspace lifetime for a workspace answer, continuing lifetime for
+Always allow. Allow once on a card of code stores no rule. It admits the call
+whose card it is; an approval code asked for with `request_approval` admits the
+first later call that needs it. A card of a Step still leaves a
+workspace-lifetime rule. A child never inherits a rule an Allow once left.
 Changing a recorded NONE is a separate, explicit continuing operator edit of
 the rule on its actual writer. That card does not offer a workspace replacement:
 expiry must not accidentally remove the original refusal. Wider rule scope

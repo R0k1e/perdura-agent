@@ -70,6 +70,24 @@ class ShellCommandOutlivedItsEnd(RuntimeError):
     """A command asked to end did not report its end within the control bound."""
 
 
+class ShellSessionEndedItself(RuntimeError):
+    """The session's bash exited while it was running a command itself.
+
+    A builtin, function, ``source`` or ``eval`` has no process of its own, so
+    what ends a script there, such as a failure under ``set -e``, ends the
+    session with it.
+    """
+
+    def __init__(self, exit_status: int) -> None:
+        super().__init__(
+            f"the session's bash exited with status {exit_status} while it ran a "
+            "command itself, so the session is over. Under `set -e` or `set -u` a "
+            "failure in a sourced script, eval or function does this. Open a new "
+            "session, and run such a script as its own process: ['bash', 'script.sh']."
+        )
+        self.exit_status = exit_status
+
+
 @runtime_checkable
 class ObservedShellInvocation(Protocol):
     def execution_interval(self) -> ShellExecutionInterval | None: ...
@@ -180,14 +198,18 @@ class BoundedShellCapture(Protocol):
 
 
 @dataclass(frozen=True)
-class StepShellLaunchOwner:
-    """The admitted Run whose Step acquires a persistent receiver."""
+class AgentShellLaunchOwner:
+    """The Agent that acquires a persistent receiver for its Context.
 
-    run_id: RunId
+    A Step names its Run; code names none, and its receivers serve every
+    CodeRun of the Context.
+    """
+
+    run_id: RunId | None
 
 
 ContextShellLaunchOwner = AppPortOperationOrigin
-ShellLaunchOwner = StepShellLaunchOwner | ContextShellLaunchOwner
+ShellLaunchOwner = AgentShellLaunchOwner | ContextShellLaunchOwner
 
 
 class ShellLaunchContext(ExecutionFileAdmission, Protocol):
@@ -296,7 +318,7 @@ class OpenOneShotShellProcessPort(Protocol):
         workdir: Path,
         cwd: Path,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         process_boundary: ResolvedProcessBoundary,
         sandbox_profile: SandboxProfile,
         filesystem_plan: ExecutionFilesystemPlan,
@@ -328,4 +350,5 @@ __all__ = [
     "ShellCommandOutlivedItsEnd",
     "ShellInvocationPort",
     "ShellRunningAs",
+    "ShellSessionEndedItself",
 ]

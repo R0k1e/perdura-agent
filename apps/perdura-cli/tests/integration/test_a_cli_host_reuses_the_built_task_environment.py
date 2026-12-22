@@ -30,6 +30,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
     reserve_local_port,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_run_phases import wait_for_served_run_success
@@ -57,10 +58,11 @@ pytestmark = [
 # The uv subcommands that build and populate a sealed runtime.
 _SEED_SUBCOMMANDS = frozenset({"sync", "build"})
 
-_RETURN_CODE = execute_python_turn(
-    "Returning a fixed answer.",
-    '''return "reused"''',
-)
+
+def _return_code():
+    return execute_python_turn(
+        "Returning a fixed answer.", return_expression('"reused"')
+    )
 
 
 _READY_LINE = b"[api] resident ApplicationServices ready"
@@ -161,6 +163,7 @@ async def test_a_cli_host_started_through_the_helper_seeds_no_task_environment(
     monkeypatch: pytest.MonkeyPatch,
     shared_task_environment_cache_root: Path,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     await require_shared_task_environment(shared_task_environment_cache_root)
 
     wrapper_directory = tmp_path / "bin"
@@ -172,13 +175,14 @@ async def test_a_cli_host_started_through_the_helper_seeds_no_task_environment(
     )
 
     store_root = tmp_path / "instance"
-    with QueuedInferenceServer((_RETURN_CODE,)) as inference:
+    with QueuedInferenceServer((_return_code(),)) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         await _run_through_a_started_host(
             store_root,
             host_subprocess_environment(
                 PERDURA_INSTANCE_DIR=str(store_root),
                 OPENAI_API_KEY="local-test-key",  # pragma: allowlist secret
+                PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
             ),
         )
 
@@ -195,6 +199,7 @@ async def test_a_host_on_an_explicit_instance_builds_inside_that_instance(
 ) -> None:
     """With no override the build belongs to the selected instance, whatever HOME holds."""
 
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     home = tmp_path / "home"
     home.mkdir()
     store_root = tmp_path / "instance"
@@ -204,10 +209,11 @@ async def test_a_host_on_an_explicit_instance_builds_inside_that_instance(
 
     environment = host_subprocess_environment(
         HOME=str(home),
+        PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
         OPENAI_API_KEY="local-test-key",  # pragma: allowlist secret
     )
     environment.pop(PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV, None)
-    with QueuedInferenceServer((_RETURN_CODE,)) as inference:
+    with QueuedInferenceServer((_return_code(),)) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         await _run_through_a_started_host(
             store_root, environment, "--instance", str(store_root)

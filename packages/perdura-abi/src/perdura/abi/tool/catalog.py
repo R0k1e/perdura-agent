@@ -575,6 +575,12 @@ def absent_module_statement(absence: AbsentModule) -> str:
     raise AssertionError(absence.reason)
 
 
+def absent_name_statement(name: str, instead: str) -> str:
+    """What the Agent reads about a Tool this process does not have."""
+
+    return f"{name} is not available to code. {instead}"
+
+
 def static_catalog_named_handle_methods(
     snapshot: ToolDocsSnapshot,
 ) -> Mapping[str, frozenset[str]]:

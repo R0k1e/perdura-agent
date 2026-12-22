@@ -11,11 +11,20 @@ from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.recorded_run import run_and_record
 from perdura.primitive.identities import StepId
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("native", (False, True))
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script binds a literal inventory and writes it as a JSON report, with a constant result on both execution paths; it launches no process or dependency installation.",
+)
 async def test_recorded_run_retains_its_report_and_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
 ) -> None:
