@@ -1,11 +1,10 @@
-"""A wake that fails before reading leaves its input for the next wake once.
+"""A wake that fails before reading keeps its input once, for its own retry.
 
 Each case drives one Context through a real ContextActor on SQLite: events
-wake executions that fail before their first Step, and the Messages nobody
-read wait. However many executions fail, each unread Message keeps only the
-delivery it arrived with, because the delivery carried into an execution is
-released when that execution settles; the next wake reads each of them once, and an execution that does read
-receives every one of them.
+wake native Inferences that fail before they read, and the Messages nobody
+read wait. However many Inferences fail, each unread Message stays one input,
+held by the Inference it woke, so only that Inference's continuation reads it;
+a later wake neither reads it nor copies it.
 """
 
 from __future__ import annotations
@@ -18,10 +17,9 @@ from helpers.aging_context import (
     open_aging_context,
     recover_aging_context,
 )
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.execution_input import pending_context_deliveries
-from perdura.primitive.identities import MessageId, RunId
+from perdura.primitive.identities import MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
@@ -34,40 +32,42 @@ def _left(failures: int) -> list[MessageId]:
     return [_event(f"failing-{index}") for index in range(failures)]
 
 
-async def _fail_repeatedly(context: AgingContext, failures: int) -> list[RunId]:
+async def _fail_repeatedly(context: AgingContext, failures: int) -> list[OperationId]:
     await context.read_wake("settled")
     return [await context.failing_wake(f"failing-{index}") for index in range(failures)]
 
 
 @pytest.mark.parametrize("failures", [2, 8])
-async def test_repeated_failing_wakes_keep_one_delivery_per_unread_message(
+async def test_repeated_failing_wakes_keep_one_input_per_unread_message(
     tmp_path: Path, failures: int
 ) -> None:
     async with open_aging_context(tmp_path) as context:
         failed = await _fail_repeatedly(context, failures)
         state = context.state
-        assert all(state.run(run_id).phase is RunPhase.FAILED for run_id in failed)
-
-        deliveries = {
-            message_id: state.inbox.deliveries_of_message(message_id)
-            for message_id in _left(failures)
-        }
-        assert [len(given) for given in deliveries.values()] == [1] * failures
-        assert not [
-            delivery
-            for run_id in failed
-            for delivery in state.inbox.pending(run_id)
-            if state.inbox.first_delivery(delivery.message_id) != delivery
-        ]
-        assert {item.phase for given in deliveries.values() for item in given} == {
-            RunInboxDeliveryPhase.PENDING
-        }
-        assert [item.message_id for item in pending_context_deliveries(state)] == _left(
-            failures
+        assert all(
+            (admission := state.code_runs.inference_admission(inference_id)) is not None
+            and admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.FAILED
+            for inference_id in failed
         )
 
+        left = _left(failures)
+        held = {
+            entry.message_id: entry.claimed_by
+            for entry in state.conversation_inputs
+            if entry.message_id in left
+        }
+        # Each unread Message is one input, held by the Inference it woke.
+        assert list(held) == left
+        assert [
+            None if claim is None else claim.consumer_id for claim in held.values()
+        ] == [str(inference_id) for inference_id in failed]
+        assert not any(state.inbox.has_consumed(message_id) for message_id in left)
+        assert state.inbox.deliveries == ()
+
         recovered = await recover_aging_context(tmp_path, context.definitions)
-        assert recovered.inbox.deliveries == state.inbox.deliveries
+        assert recovered.conversation_inputs == state.conversation_inputs
+        assert recovered.inbox == state.inbox
 
 
 async def test_more_failed_wakes_add_one_delivery_per_message(
@@ -89,7 +89,7 @@ async def test_more_failed_wakes_add_one_delivery_per_message(
     assert deliveries_after - deliveries_before <= frames_after - frames_before
 
 
-async def test_the_execution_that_reads_receives_every_input_the_failures_left(
+async def test_a_later_wake_leaves_the_input_a_failed_inference_holds(
     tmp_path: Path,
 ) -> None:
     failures = 4
@@ -98,10 +98,10 @@ async def test_the_execution_that_reads_receives_every_input_the_failures_left(
         reader = await context.read_wake("reader")
         state = context.state
 
-        (step,) = state.steps_of(reader)
+        admission = state.code_runs.inference_admission(reader)
+        assert admission is not None
         left = _left(failures)
-        assert [
-            message_id for message_id in step.inbox_message_ids if message_id in left
-        ] == left
-        assert all(state.inbox.has_consumed(message_id) for message_id in left)
+        read = (admission.origin.input_message_id, *admission.additional_input_ids)
+        assert not [message_id for message_id in read if message_id in left]
+        assert not any(state.inbox.has_consumed(message_id) for message_id in left)
         assert pending_context_deliveries(state) == ()

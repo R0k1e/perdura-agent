@@ -1,8 +1,8 @@
 """Drive one Context's wakes through a real ContextActor on SQLite.
 
 The commands are the ones the Host submits: a timer event fires, the wake it
-causes is admitted and started, and the execution either reads its input in
-one Step and returns or fails before reading anything.
+causes is admitted as a native Inference, and the Inference either reads its
+input and replies or fails before reading anything.
 """
 
 from collections.abc import AsyncIterator
@@ -13,22 +13,12 @@ from time import perf_counter
 
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
-from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import StepOperationOrigin, SyscallRequest
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-    AgentPromptWindowPolicy,
-    SectionPlacement,
-    TimezonePolicy,
-)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     REGISTER_EVENT_SUBSCRIPTION,
@@ -39,6 +29,8 @@ from perdura.abi.plugin.events import (
     SubscriptionId,
     TimerAtSource,
 )
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.run_configuration import (
     read_stored_run_configuration,
@@ -52,6 +44,12 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.actor import ContextActor
+from perdura.kernel.context.code_run_definitions import (
+    END_INFERENCE,
+    EndInference,
+    InferenceEnded,
+)
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import (
     assemble_context_state,
@@ -59,10 +57,21 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.definitions import (
-    ADMIT_RUN,
+    ADMIT_INFERENCE,
     context_command_definitions,
     context_message_definitions,
     select_context_resources,
+)
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
+from perdura.kernel.context.inference_prompt_record import (
+    RECORD_INFERENCE_PROMPT,
+    InferencePromptPurpose,
+    InferencePromptRecorded,
+    RecordInferencePrompt,
+    prompt_revision,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.presentation_catalog import (
@@ -75,37 +84,11 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt import (
-    AGENT_PROMPT_CONTRACT_VERSION,
-    AgentPromptSnapshot,
-)
-from perdura.kernel.execution.agent_prompt_segments import (
-    ContextPrefix,
-    CurrentState,
-    FullStateReason,
-    StateSegmentForm,
-)
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-    StepTextOutput,
-)
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
-from perdura.kernel.execution.step_interruption import (
-    derive_step_execution_evidence,
-)
-from perdura.kernel.execution.step_prompt_record import (
-    derive_step_prompt_record,
-    recorded_definition_segment,
-)
+from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
+    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
     compose_effective_message_definition_registry,
 )
@@ -115,31 +98,8 @@ from perdura.kernel.messaging.presentation_registry import (
 )
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.commands import (
-    FailRun,
-    RecordStepExit,
-    RunReturn,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    FAIL_RUN,
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-)
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
+from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.syscall.step_decision_command import (
-    RECORD_STEP_DECISION_REQUEST,
-    RecordStepDecisionRequest,
-    digest_retained_input,
-)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -150,20 +110,15 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
-)
-from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
 )
 from returns.result import Result, Success
 
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.runtime_context import runtime_context
 
 CONTEXT_ID = ContextId("aging-personal")
+# Every admitted Inference names a model, which its model requests must match.
+_SETTINGS = ExecutionSettings(default_model_id="aging-model")
 SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -177,45 +132,6 @@ class _Observer:
     ) -> Result[None, ObserverPublishFailure]:
         del through_position
         return Success(None)
-
-
-def decision_snapshot(label: str) -> AgentPromptSnapshot:
-    """A prompt whose mailbox text differs with `label`, as each Step's does."""
-
-    return AgentPromptSnapshot(
-        definition_change_pending=False,
-        observation_is_call_result=False,
-        current_step_index=None,
-        dashboard_assembly=None,
-        current_visible_messages=(),
-        namespace_observation=AgentDataPlaneNamespaceObservation(
-            functions=(), handles=(), variables=(), variable_memory_total_bytes=0
-        ),
-        current_state=CurrentState(
-            form=StateSegmentForm.FULL,
-            full_sections=(),
-            full_reason=FullStateReason.NO_ANCHOR,
-        ),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
-            RetainedTurnWindow.unbounded(), replay_retained_calls=True
-        ),
-        contract_version=AGENT_PROMPT_CONTRACT_VERSION,
-        static_prompt_content="system",
-        context_prefix=ContextPrefix(
-            sections=(
-                {
-                    "kind": "context",
-                    "title": "Context",
-                    "body": "{}",
-                    "placement": SectionPlacement.DEFINITION,
-                },
-            ),
-        ),
-        retained_turns=(),
-        current_mailbox_content=f"user {label} " + "text " * 40,
-        current_inbox_message_ids=(),
-        timezone_policy=TimezonePolicy(),
-    )
 
 
 @dataclass
@@ -291,23 +207,21 @@ class AgingContext:
 
     async def admit(
         self, label: str, wake: MessageId, *, settings: ExecutionSettings | None = None
-    ) -> tuple[RunId, float]:
-        run_id = RunId(f"{label}-run")
+    ) -> tuple[OperationId, float]:
+        inference_id = OperationId(f"{label}-wake")
         lineage = ContextLineage(nodes=(self.state.record,))
         elapsed = await self.ask(
             f"{label}-admit",
-            ADMIT_RUN,
+            ADMIT_INFERENCE,
             AdmitRun(
                 invocation=RunInvocation(
                     context_id=CONTEXT_ID,
-                    run_id=run_id,
-                    operation_id=OperationId(f"{label}-wake"),
+                    run_id=RunId(f"{label}-run"),
+                    operation_id=inference_id,
                     wake_message_id=wake,
                 ),
                 lineage=lineage,
-                configuration=resolve_context(
-                    lineage, defaults=settings or ExecutionSettings()
-                ),
+                configuration=resolve_context(lineage, defaults=settings or _SETTINGS),
                 responsible=read_responsible(self.state),
                 message_id=MessageId(f"{label}-admitted"),
                 occurred_at=self.tick(),
@@ -315,139 +229,77 @@ class AgingContext:
                 system_recovery_ceiling=3,
             ),
         )
-        return run_id, elapsed
+        return inference_id, elapsed
 
-    async def start(self, label: str, run_id: RunId) -> None:
+    async def record_prompt(self, label: str, inference_id: OperationId) -> None:
+        """Commit what the Inference's first model request is about to send."""
+
+        admission = self.state.code_runs.inference_admission(inference_id)
+        assert admission is not None and admission.origin.run_id is not None
+        messages = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": f"user {label} " + "text " * 40},
+        ]
         await self.ask(
-            f"{label}-start",
-            START_RUN,
-            StartRun(
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                message_id=MessageId(f"{label}-started"),
+            f"{label}-prompt",
+            RECORD_INFERENCE_PROMPT,
+            RecordInferencePrompt(
+                message_id=MessageId(f"{label}-prompt-recorded"),
                 occurred_at=self.tick(),
                 source=SOURCE,
-                opening_facts=RunOpeningFacts(),
-                opening_brief_message_ids=opening_brief_message_ids(
-                    CommandId(f"{label}-start")
+                request=InferencePromptRecorded(
+                    context_id=CONTEXT_ID,
+                    run_id=admission.origin.run_id,
+                    purpose=InferencePromptPurpose.REPLY,
+                    inference_id=inference_id,
+                    model_id=admission.model_id,
+                    requested_at=OccurredAt(self.clock),
+                    revision=prompt_revision(messages, []),
+                    messages=messages,
+                    tools=[],
                 ),
             ),
         )
 
-    async def record_decision(self, label: str, run_id: RunId, step_id: StepId) -> None:
-        """Commit the decision request of one started Step, with its prompt."""
+    async def reply(self, label: str, inference_id: OperationId) -> None:
+        """End the Inference with a turn that calls no tool."""
 
-        operation_id = OperationId(
-            derive_operation_id(
-                step_id=str(step_id), operation_ordinal=DECISION_OPERATION_ORDINAL
-            )
-        )
-        snapshot = decision_snapshot(label)
+        admission = self.state.code_runs.inference_admission(inference_id)
+        assert admission is not None
         await self.ask(
-            f"{label}-decision-request",
-            RECORD_STEP_DECISION_REQUEST,
-            RecordStepDecisionRequest(
-                operation_id=operation_id,
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                origin=StepOperationOrigin(step_id=step_id),
-                request=SyscallRequest(
-                    name=MODEL_INFER_SYSCALL,
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={
-                        "driver": self.state.run(run_id).driver.model_dump(mode="json"),
-                        "parser_version": PARSER_VERSION,
-                    },
-                ),
-                retained_input_sha256=digest_retained_input(
-                    snapshot.model_dump(mode="json")
-                ),
-                prompt=derive_step_prompt_record(snapshot, step_id=step_id),
-                definition=recorded_definition_segment(snapshot).model_dump(
-                    mode="json"
-                ),
-                message_id=MessageId(f"{label}-decision-requested"),
-                occurred_at=self.tick(),
-                deadline_at=None,
-            ),
-        )
-
-    async def read_and_return(
-        self, label: str, run_id: RunId, *, decided: bool = False
-    ) -> None:
-        lane = pending_lane_from(self.definitions)
-        run = self.state.run(run_id)
-        step_id = StepId(f"{label}-step")
-        await self.ask(
-            f"{label}-step",
-            START_STEP,
-            StartStep(
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                step_id=step_id,
-                seq=StepSeq(len(self.state.steps)),
-                attempt=1,
-                inbox_message_ids=pending_inbox_ids_for_mode(
-                    self.state, run, StepMode.NORMAL, lane
-                ),
-                wake_message_ids=next_step_wake_message_ids(
-                    self.state, run, lane, self.definitions
-                ),
-                message_id=MessageId(f"{label}-step-started"),
+            f"{label}-reply",
+            END_INFERENCE,
+            EndInference(
+                message_id=MessageId(f"{label}-replied"),
                 occurred_at=self.tick(),
                 source=SOURCE,
-            ),
-        )
-        if decided:
-            await self.record_decision(label, run_id, step_id)
-        value = PythonValueRef(python_value_id=PythonValueId("a" * 64))
-        output = StepOutput(value=value)
-        await self.ask(
-            f"{label}-exit",
-            RECORD_STEP_EXIT,
-            RecordStepExit(
-                context_id=CONTEXT_ID,
-                run_id=run_id,
-                step_id=step_id,
-                attempt=1,
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED, output=output, error=None
+                ended=InferenceEnded(
+                    context_id=CONTEXT_ID,
+                    inference_id=inference_id,
+                    goal_revision=self.state.code_runs.goal_revision.value,
+                    inference_origin=admission.origin,
+                    provider_completion=ModelCompletion(
+                        content="Read.",
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ).model_dump(mode="json"),
                 ),
-                execution=StepExecutionRecord(
-                    execution_ms=0.0,
-                    canonical_code="return 'x'",
-                    runtime_context=runtime_context(
-                        step_index=len(self.state.steps) - 1,
-                        context_id=CONTEXT_ID,
-                        run_id=run_id,
-                        step_id=step_id,
-                    ),
-                    execution_result=output,
-                    text_output=StepTextOutput(),
-                ),
-                transition=RunReturn(value=value),
-                message_id=MessageId(f"{label}-step-ended"),
-                occurred_at=self.tick(),
-                source=SOURCE,
             ),
         )
 
-    async def fail(self, label: str, run_id: RunId) -> float:
+    async def fail(self, label: str, inference_id: OperationId) -> float:
         return await self.ask(
             f"{label}-fail",
-            FAIL_RUN,
-            FailRun(
+            TERMINATE_INFERENCE,
+            TerminateInference(
                 context_id=CONTEXT_ID,
-                run_id=run_id,
-                error=RunFailure(
+                inference_id=inference_id,
+                phase=InferencePhase.FAILED,
+                failure=RunFailure(
                     category=ErrorCategory.SANDBOX_FAILED,
                     developer=DeveloperDiagnostic(summary="wake failed"),
                     agent_sentence="This Agent did not complete.",
                     exit_code=1,
-                ),
-                origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
-                execution_evidence=derive_step_execution_evidence(
-                    (), decision=None, outcome_unknown_operation_ids=()
                 ),
                 message_id=MessageId(f"{label}-failed"),
                 occurred_at=self.tick(),
@@ -455,25 +307,46 @@ class AgingContext:
             ),
         )
 
-    async def read_wake(self, label: str, *, decided: bool = False) -> RunId:
-        """An event wakes an execution, whose one Step reads and returns."""
+    async def read_wake(self, label: str, *, decided: bool = False) -> OperationId:
+        """An event wakes an Inference, which reads it and replies."""
 
         fired, _ = await self.fire(label)
-        run_id, _ = await self.admit(label, fired)
-        await self.start(label, run_id)
-        await self.read_and_return(label, run_id, decided=decided)
-        return run_id
+        inference_id, _ = await self.admit(label, fired)
+        if decided:
+            await self.record_prompt(label, inference_id)
+        await self.reply(label, inference_id)
+        return inference_id
 
     async def failing_wake(
         self, label: str, *, settings: ExecutionSettings | None = None
-    ) -> RunId:
-        """An event wakes an execution, which fails before it reads anything."""
+    ) -> OperationId:
+        """An event wakes an Inference, which fails before it reads anything."""
 
         fired, _ = await self.fire(label)
-        run_id, _ = await self.admit(label, fired, settings=settings)
-        await self.start(label, run_id)
-        await self.fail(label, run_id)
-        return run_id
+        inference_id, _ = await self.admit(label, fired, settings=settings)
+        await self.fail(label, inference_id)
+        return inference_id
+
+
+def _composed_definitions() -> tuple[
+    EffectiveMessageDefinitionRegistry, CommittedMessageDefinitionInstaller
+]:
+    registry = MessageDefinitionRegistry()
+    for definition in context_message_definitions():
+        registry.register(definition)
+    install_context_message_presentations(
+        registry=registry,
+        guide_registry=MessageGuideContributionRegistry(),
+        additional_presentations=(),
+    )
+    registry.close()
+    return compose_effective_message_definition_registry(registry)
+
+
+def aging_definitions() -> EffectiveMessageDefinitionRegistry:
+    """The Message definitions an aging Context's store is read with."""
+
+    return _composed_definitions()[0]
 
 
 @asynccontextmanager
@@ -494,16 +367,7 @@ async def open_aging_context(
             ),
         )
     )
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    install_context_message_presentations(
-        registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
-    )
-    registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions, installer = _composed_definitions()
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
         StepExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -563,7 +427,7 @@ async def open_aging_context(
         yield AgingContext(
             actor=actor,
             definitions=definitions,
-            clock=1 + len(initial.runs) * 10,
+            clock=1 + len(initial.code_runs.admissions) * 10,
         )
     if faults:
         raise faults[0]
