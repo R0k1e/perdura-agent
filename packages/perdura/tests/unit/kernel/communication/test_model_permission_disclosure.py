@@ -57,7 +57,6 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
     PostedCommunicationMessage,
-    TextMessageContent,
 )
 from perdura.kernel.communication.reducer import (
     CommunicationState,
@@ -67,7 +66,6 @@ from perdura.kernel.communication.transform import CommunicationMessagePresentat
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
 from perdura.kernel.delivery.models import (
     DeliveryAbandonReason,
     DeliveryError,
@@ -75,9 +73,7 @@ from perdura.kernel.delivery.models import (
     DeliveryRecord,
     DeliveryState,
 )
-from perdura.kernel.delivery.transform import project_delivery_failure
 from perdura.kernel.execution.agent_projection import (
-    delivery_model_disclosure_bindings,
     message_preview_text,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
@@ -353,55 +349,6 @@ def test_agent_channel_delivery_error_disclosure_preserves_operator_diagnostics(
         assert agent.data.lifecycle.error == operator.data.lifecycle.error
 
 
-@pytest.mark.parametrize("private", (True, False))
-def test_actual_delivery_projection_joins_only_its_canonical_request(
-    private: bool,
-) -> None:
-    posted = _posted(
-        PermissionDisclosureContext(
-            kind=PermissionDisclosure.MODEL_CONFIGURATION, model_id="selected-model"
-        )
-        if private
-        else PermissionDisclosureContext()
-    )
-    state = _failed_delivery_state(posted)
-    delivery = state.delivery.require(DeliveryId("model-delivery"))
-    assert delivery.last_error is not None
-    failure = Message(
-        meta=MessageMeta(
-            id=MessageId("delivery-abandoned"),
-            name=DELIVERY_ABANDONED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                component_id=RuntimeComponentId("delivery"),
-                content_authority=MessageAuthority.RUNTIME,
-            ),
-            at=OccurredAt(2),
-        ),
-        data=DeliveryAbandoned(
-            delivery_id=delivery.delivery_id,
-            message_id=delivery.message_id,
-            reason=DeliveryAbandonReason.TERMINAL_FAILURE,
-            error=delivery.last_error,
-        ),
-    )
-    bindings = delivery_model_disclosure_bindings(state, (failure,))
-    visible = project_delivery_failure(
-        failure, AgentViewContext(delivery_model_disclosures=bindings)
-    )
-    if private:
-        assert visible.data["model_id"] == "selected-model"
-        assert _ENDPOINT not in str(visible.data)
-        assert _REFERENCE not in str(visible.data)
-        assert _PROVIDER_ARGS not in str(visible.data)
-    else:
-        detail = visible.data["error_detail"]
-        assert isinstance(detail, str)
-        assert _ENDPOINT in detail
-    with pytest.raises(KeyError):
-        delivery_model_disclosure_bindings(_state(posted), (failure,))
-
-
 def test_private_disclosure_cannot_be_attached_to_a_confirmation() -> None:
     with pytest.raises(ValueError):
         InteractionRequestContent(
@@ -415,33 +362,3 @@ def test_private_disclosure_cannot_be_attached_to_a_confirmation() -> None:
                 kind=PermissionDisclosure.MODEL_CONFIGURATION, model_id="selected-model"
             ),
         )
-
-
-def test_cross_context_text_still_projects_without_unrelated_delivery_facts() -> None:
-    posted = _posted(PermissionDisclosureContext())
-    state = _state(posted)
-    sender = context_endpoint_id(ContextId("another-context"))
-    message = Message(
-        meta=MessageMeta(
-            id=MessageId("cross-context-text"),
-            name=MESSAGE_POSTED,
-            at=OccurredAt(3),
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=sender
-            ),
-        ),
-        data=MessagePosted(
-            origin=None,
-            channel_id=posted.channel_id,
-            sender_endpoint_id=sender,
-            content=TextMessageContent(
-                kind=MessageContentKind.TEXT, text="Results are ready"
-            ),
-            attachments=(),
-        ),
-    )
-    context = AgentViewContext(
-        delivery_model_disclosures=delivery_model_disclosure_bindings(state, (message,))
-    )
-    visible = CommunicationMessagePresentation()(message, context)
-    assert visible.data["content"]["text"] == "Results are ready"

@@ -28,7 +28,11 @@ from typing import TypedDict
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token, open_test_http_client
 from helpers.queued_inference import (
@@ -46,7 +50,6 @@ from helpers.tool_sandbox_lane_support import (
     owned_context_permissions,
     read_written_json_object,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.plugins.builtin.litellm.sdk import bind as _litellm_bind
 from perdura.primitive.identities import ContextId
@@ -159,7 +162,7 @@ except Exception as _exc:
 )
 def _idle_turn(index: int) -> ExecutePythonTurn:
     return execute_python_turn(
-        "Taking one further Step.", f"later_step_{index} = me.step"
+        "Taking one further CodeRun.", f"later_step_{index} = {index}"
     )
 
 
@@ -236,6 +239,12 @@ class _Endpoint(QueuedInferenceServer):
             if isinstance(text, str):
                 texts.append(text)
         refused = self._refuses in images
+        if (
+            not refused
+            and (answer := super()._answer_outside_the_script(request)) is not None
+        ):
+            # The request after a written report only ends the inference.
+            return answer
         self.requests.append({"images": images, "texts": texts, "refused": refused})
         if not refused:
             return None
@@ -457,8 +466,8 @@ async def test_an_image_the_provider_refuses_is_sent_once_and_then_withdrawn(
     assert _states_vision() is True
 
 
-_PARK = execute_python_turn("Parking until a Message arrives.", "await suspend()")
-_END = execute_python_turn("Ending the Run.", "return True")
+_PARK = execute_python_turn("Parking until a Message arrives.", PARK_PROGRAM)
+_END = execute_python_turn("Ending the inference.", PARK_PROGRAM)
 
 
 @pytest.mark.anyio
@@ -470,8 +479,8 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
     script = (
         _show_turn("accepted.png", _ACCEPTED_PNG, "accepted_show"),
         _show_turn("refused.png", _REFUSED_PNG, "refused_show"),
-        # The request that decides this Step is the first to carry the refused
-        # image: it is rejected, retried, and its completion commits the park.
+        # The request that decides the next CodeRun is the first to carry the
+        # refused image: it is rejected, retried, and its answer parks.
         _PARK,
         _idle_turn(1),
         _END,
@@ -507,18 +516,11 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                 execution_state = await wait_for_context_state(
                     host_server_state(first_host),
                     context_id=str(context_id),
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and (
-                        snapshot.runs[-1].phase is RunPhase.WAITING
-                        or snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                        or run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
-                    ),
-                    what="Context execution to reach WAITING",
+                    predicate=lambda snapshot: parked(snapshot)
+                    and len(snapshot.code_runs.settled) == 3,
+                    what="the first inference to park",
                 )
-                assert execution_state.runs[-1].phase is RunPhase.WAITING, (
-                    execution_state.runs[-1]
-                )
+                assert run_outcome(execution_state).status is RunOutcomeStatus.RETURNED
         sent_by_the_first_host = len(endpoint.requests)
 
         second_host = create_test_http_app(store_root)
@@ -538,18 +540,11 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                 execution_state = await wait_for_context_state(
                     host_server_state(second_host),
                     context_id=str(context_id),
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and (
-                        snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-                        or snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED}
-                        or run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
-                    ),
-                    what="Context execution to reach SUCCEEDED",
+                    predicate=lambda snapshot: parked(snapshot)
+                    and len(snapshot.code_runs.settled) == 5,
+                    what="the woken inference to end",
                 )
-                assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, (
-                    execution_state.runs[-1]
-                )
+                assert run_outcome(execution_state).status is RunOutcomeStatus.RETURNED
         requests = endpoint.requests
 
     before, after = (
@@ -557,7 +552,8 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
         requests[sent_by_the_first_host:],
     )
     assert [request["refused"] for request in before].count(True) == 1
-    assert len(after) == 2
+    # The woken request, the one after its CodeRun and the one after the last.
+    assert len(after) == 3
     for request in after:
         assert request["refused"] is False
         assert request["images"] == ["accepted.png"]

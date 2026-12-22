@@ -15,21 +15,16 @@ from helpers.long_context_history import long_context
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.agent_context import (
-    AgentContext,
     AgentDataPlane,
     AgentDataPlaneContext,
     AgentDataPlaneFilesystem,
     AgentDataPlaneNamespaceObservation,
-    AgentDefinition,
-    AgentPromptWindowPolicy,
     TimezonePolicy,
 )
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.execution.agent_prompt import render_agent_prompt
 from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
     build_data_plane_sections,
     render_data_plane_sections,
@@ -41,15 +36,12 @@ from perdura.kernel.execution.namespace_state import (
 )
 from perdura.kernel.run.models import RunRecord
 from perdura.plugins.builtin.primitives.package import PackagesHandle
-from perdura.primitive.identities import OccurredAt, StepSeq
+from perdura.primitive.identities import OccurredAt
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 _HOST_WORKDIR = "/tmp/host-secret/job/workdir"
-_HOST_PRIVATE = "/tmp/host-secret/job/private"
 _HOST_SHARED = "/tmp/host-secret/job/shared"
-_HOST_MOUNT = "/tmp/host-secret/job/mounts/scratch"
-_MOUNT_NAME = "scratch"
 _RUN_NAME = "Disclose excerpts"
 _RUN_DESCRIPTION = "Name filesystem roots without Host paths."
 _STARTED_AT = OccurredAt(100.0)
@@ -88,38 +80,12 @@ def _context_plane() -> AgentDataPlaneContext:
     )
 
 
-def _plane() -> AgentDataPlane:
-    return AgentDataPlane(
-        context=_context_plane(),
-        filesystem=AgentDataPlaneFilesystem(
-            user_root=_HOST_WORKDIR,
-            workdir=_HOST_WORKDIR,
-            shared=_HOST_SHARED,
-        ),
-        skills=(),
-        contributions=(),
-        code_history=None,
-        timezone_policy=TimezonePolicy(),
-    )
-
-
 def _namespace() -> AgentDataPlaneNamespaceObservation:
     return AgentDataPlaneNamespaceObservation(
         functions=(),
         handles=(),
         variables=(),
         variable_memory_total_bytes=0,
-    )
-
-
-def _me_section() -> str:
-    return render_data_plane_sections(
-        build_data_plane_sections(
-            plane=_plane(),
-            namespace=AgentDataPlaneNamespaceObservation(
-                functions=(), handles=(), variables=(), variable_memory_total_bytes=0
-            ),
-        )
     )
 
 
@@ -139,36 +105,6 @@ def _resolves(binding: object, path: str) -> bool:
         except AttributeError:
             return False
     return True
-
-
-def test_me_filesystem_roots_render_as_excerpts_not_host_paths() -> None:
-    me_section = _me_section()
-    snapshot = render_agent_prompt(
-        context=AgentContext(
-            definition=AgentDefinition(
-                base_instructions=("Follow the committed context.",)
-            ),
-            data_plane=_plane(),
-            visible_messages=(),
-        ),
-        run=_run(),
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=AgentPromptWindowPolicy(
-            observation_window=10,
-            code_context_keep_steps=1,
-            retained_turn_window_mode=RetainedTurnWindowMode.BOUNDED,
-            replay_retained_calls=False,
-        ),
-        namespace=_namespace(),
-    )
-    assembled = snapshot.data_plane_content.split("[Me]\n")[1].split("\n\n")[0]
-    host_roots = (_HOST_WORKDIR, _HOST_PRIVATE, _HOST_SHARED, _HOST_MOUNT)
-    disclosed_host_roots = {root for root in host_roots if root in me_section}
-    assembled_disclosed_host_roots = {root for root in host_roots if root in assembled}
-
-    assert disclosed_host_roots == set()
-    assert assembled_disclosed_host_roots == set()
 
 
 def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(

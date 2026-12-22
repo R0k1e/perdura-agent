@@ -152,6 +152,15 @@ def sandbox_death_statement(crash: SandboxCrashError) -> str:
     Step's recorded output, not part of this sentence.
     """
 
+    return (
+        f"{SANDBOX_DEATH_STEP_ERROR_SUMMARY} The process running this Step's "
+        f"code ended early: {sandbox_process_ending(crash)}."
+    )
+
+
+def sandbox_process_ending(crash: SandboxCrashError) -> str:
+    """How a dead sandbox process ended, from its exit status alone."""
+
     returncode = crash.returncode
     if returncode is None:
         ended = "it stopped answering and its exit status is not known"
@@ -172,10 +181,7 @@ def sandbox_death_statement(crash: SandboxCrashError) -> str:
             pass
         else:
             ended += f" (128 + {name})"
-    return (
-        f"{SANDBOX_DEATH_STEP_ERROR_SUMMARY} The process running this Step's "
-        f"code ended early: {ended}."
-    )
+    return ended
 
 
 def exec_deadline_statement(compute_deadline_seconds: float) -> str:
@@ -292,4 +298,5 @@ __all__ = [
     "runtime_failure_limit",
     "runtime_failure_origin",
     "sandbox_death_statement",
+    "sandbox_process_ending",
 ]

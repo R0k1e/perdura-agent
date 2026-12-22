@@ -1,4 +1,4 @@
-"""Revision 6 to 7: index actual Work terminals and native wait positions."""
+"""Index actual Work terminals and native wait positions, in the revision 6 step."""
 
 from __future__ import annotations
 
@@ -35,7 +35,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import TypeAdapter
 
-from .generation_upgrade import register_generation_migrator
 from .payload_bytes import decode_payload_bytes
 from .record_payload import pack_record_payload, unpack_record_payload
 from .work_terminal import (
@@ -150,7 +149,6 @@ def _materialize_wait_positions(
             )
 
 
-@register_generation_migrator(from_generation=6, to_generation=7)
 def materialize_work_terminal_index(connection: sqlite3.Connection) -> None:
     root = connection.execute(
         "SELECT scope, owner_id, position FROM actor_state_root WHERE singleton = 1"
@@ -160,4 +158,3 @@ def materialize_work_terminal_index(connection: sqlite3.Connection) -> None:
         through = LogPosition(root[2])
         _materialize_terminals(connection, owner, through)
         _materialize_wait_positions(connection, owner, through)
-    connection.execute("PRAGMA user_version = 7")

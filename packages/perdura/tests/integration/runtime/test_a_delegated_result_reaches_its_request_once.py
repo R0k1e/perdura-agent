@@ -21,6 +21,7 @@ from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
@@ -44,7 +45,22 @@ await item.complete(result="built", files=[path])"""
 
 
 def _settled(state: ContextState) -> bool:
+    """The retained Step-era Run ended."""
+
     return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+
+
+def _answered(state: ContextState) -> bool:
+    """The latest native Inference ended and no code waits to run.
+
+    A native Inference is no Run: the Step-era Runs keep the phase they ended in.
+    """
+
+    code = state.code_runs
+    if not code.admissions or code.active_inference() is not None or code.pending:
+        return False
+    lifecycle = code.admissions[-1].lifecycle
+    return lifecycle is not None and lifecycle.phase is not InferencePhase.QUEUED
 
 
 @local_launch_effect(
@@ -91,11 +107,9 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             request = await post_directed_message(host, personal_id, "make-the-app")
 
             def answered(current: ContextState) -> bool:
-                return (
-                    bool(current.delegations and current.delegations[0].outcome)
-                    and not current.code_runs.pending
-                    and _settled(current)
-                )
+                return bool(
+                    current.delegations and current.delegations[0].outcome
+                ) and _answered(current)
 
             personal = await wait_for_context_state(
                 state,
@@ -106,8 +120,7 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             workspace = await wait_for_context_state(
                 state,
                 context_id=workspace_id,
-                predicate=lambda current: not current.code_runs.pending
-                and _settled(current),
+                predicate=_answered,
                 what="the Workspace to go idle",
             )
 
@@ -138,7 +151,11 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert receipt.content.text == "built"
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
             assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
-            assert len(personal.runs) == len(before.runs) + 1
+            assert personal.runs == before.runs
+            assert (
+                len(personal.code_runs.admissions)
+                == len(before.code_runs.admissions) + 1
+            )
             # The awaiting code is the recorded consumer of the result, although
             # it arrived while the inference that ran the code was in flight.
             (result,) = (

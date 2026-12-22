@@ -3,7 +3,6 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
@@ -18,8 +17,6 @@ from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.step_decision_provider import (
-    LiveStepInputProvider,
-    RegistryStepLlm,
     inference_request_failed,
 )
 from perdura.infra.runtime.inference.registry import LLMRegistry
@@ -38,10 +35,8 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.context_state_elements import WorkspaceReading
-from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.handle_state_refresh import handles_as_now
 from perdura.kernel.execution.inference_prompt import (
     ChangedSource,
@@ -52,55 +47,8 @@ from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure
-
-
-@dataclass(frozen=True)
-class ContextStepInputProviderFactory:
-    configurations: ContextRuntimeQueries
-    inference: Callable[[], SystemRuntimeConfig]
-    secret_values: Callable[[], Mapping[str, str]]
-    diagnostics: RuntimeDiagnosticSink
-    capture: CompletionCaptureConfig
-
-    def __call__(
-        self,
-        *,
-        instance_root: Path,
-        activation: RunActivation,
-        filesystem: ContextFilesystemProjection,
-    ) -> LiveStepInputProvider:
-        del instance_root
-        invocation = activation.run.invocation
-        if (filesystem.context_id, filesystem.run_id) != (
-            invocation.context_id,
-            invocation.run_id,
-        ):
-            raise ValueError("Inference filesystem belongs to another Run")
-        registry = self.configurations.runtime_for(
-            activation.run.configuration
-        ).registry
-        return LiveStepInputProvider(
-            llm=RegistryStepLlm(
-                LLMRegistry(
-                    config_reader=self.inference,
-                    provider_registry=registry.provider_registry,
-                    secret_values_reader=self.secret_values,
-                    diagnostic_sink=self.diagnostics,
-                    capture=self.capture,
-                ),
-                context_id=invocation.context_id,
-                run_id=invocation.run_id,
-                chain=contribution_owner_chain(
-                    context_lineage=tuple(
-                        item.context_id for item in activation.run.configuration.lineage
-                    )
-                ),
-                retry=self.inference().retry,
-            )
-        )
 
 
 class GatherInferenceFacts(Protocol):

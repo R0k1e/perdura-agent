@@ -1,4 +1,4 @@
-"""Revision 5 to 6: materialize outstanding native callback firings."""
+"""Materialize outstanding native callback firings, in the revision 6 step."""
 
 from __future__ import annotations
 
@@ -48,7 +48,6 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, TypeAdapter
 
 from .current_state_record import context_goal_revision_on
-from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import reseal_partition_root
 from .payload_bytes import decode_payload_bytes
 from .record_payload import pack_record_payload, unpack_record_payload
@@ -186,7 +185,6 @@ def _outstanding(
         yield pending
 
 
-@register_generation_migrator(from_generation=5, to_generation=6)
 def materialize_pending_event_firings(connection: sqlite3.Connection) -> None:
     """Scan retained fire facts once, on the unpublished upgrade copy."""
     root = connection.execute(
@@ -229,7 +227,6 @@ def materialize_pending_event_firings(connection: sqlite3.Connection) -> None:
             (count, partition.value),
         )
         reseal_partition_root(connection)
-    connection.execute("PRAGMA user_version = 6")
 
 
 __all__ = ["materialize_pending_event_firings"]

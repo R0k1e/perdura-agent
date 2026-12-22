@@ -84,16 +84,6 @@ async def _resident(
     return contexts.resident_state(context_id)
 
 
-class RunNetworkAdmissionFactory(Protocol):
-    def __call__(
-        self,
-        *,
-        activation: RunActivation,
-        filesystem: ContextFilesystemProjection,
-        operation_origin: OperationCommunicationOrigin | None = None,
-    ) -> NetworkPermissionAdmission: ...
-
-
 @dataclass(frozen=True)
 class NetworkMessageContext:
     """A real communication source without a fabricated syscall Operation."""

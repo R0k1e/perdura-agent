@@ -44,13 +44,14 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
     scripted_inference,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     json_object,
     patch_context_permission_rules,
+    read_written_json_object,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_stdio_endpoint
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -65,6 +66,8 @@ from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServ
 from perdura.api.http.deps import HostServerState
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -110,8 +113,7 @@ async def attempt(server, tool, *args, **arguments):
 """
 
 _RETURN_REPORT = execute_python_turn(
-    "Returning what the calls did.",
-    """return report""",
+    "Returning what the calls did.", written_report_return("report")
 )
 
 
@@ -286,8 +288,10 @@ async def _observe(
             observed.append(
                 _Observed(
                     step_details=step_details,
-                    report=json_object(
-                        run.output, context="MCP unknown tool name run output"
+                    report=await read_written_json_object(
+                        store_root,
+                        ContextId(run.context_id),
+                        context="MCP unknown tool name run output",
                     ),
                     listings=sum(
                         1 for request in requests if request["request"] == "list"
@@ -306,8 +310,6 @@ async def _observe(
                         )
                         for operation in state.operations.operations
                         if str(operation.request.name) == "mcp.call"
-                        and operation.run_id
-                        in {item.invocation.run_id for item in state.runs}
                     },
                 )
             )
@@ -320,8 +322,8 @@ async def test_a_misspelled_tool_name_is_refused_at_the_call_and_never_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A session opened with ``mcp.connect`` holds no rows until it is asked;
-    the refused name is never sent, and uncaught it fails its Step as bad
-    input."""
+    the refused name is never sent, and uncaught it fails its CodeRun with the
+    TypeError."""
 
     uncaught_step = 1
     (observed,) = await _observe(
@@ -362,7 +364,7 @@ report = {{
     uncaught = observed.step_details[uncaught_step]
     assert uncaught.code_run.status == "failed"
     assert uncaught.error is not None
-    assert uncaught.error.category == "input_validation"
+    assert uncaught.error.exception_type == "TypeError"
 
 
 _CATALOG_START = execute_python_turn(
@@ -385,14 +387,14 @@ async def operator_checkpoint():
 unknown = type(server)(server_name=server.server_name, session_id="never-acquired")
 report = {{"before": await read_catalog(server), "unknown": await read_catalog(unknown)}}
 checkpoint = await operator_checkpoint()
-await suspend()""",
+None""",
 )
 _CATALOG_DENIED = execute_python_turn(
     "Observe current server NONE without closing the held session.",
     """await checkpoint
 report["blocked_catalog"] = await read_catalog(server)
 checkpoint = await operator_checkpoint()
-await suspend()""",
+None""",
 )
 _CLOSE_DENIED = execute_python_turn(
     "Read the restored catalog and observe current session NONE.",
@@ -409,7 +411,7 @@ except Exception as exc:
         "code": error.code if error is not None else None,
         "requirements": error.details.get("requirements") if error is not None else None}
 checkpoint = await operator_checkpoint()
-await suspend()""",
+None""",
 )
 _CLOSE_RESTORED = execute_python_turn(
     "Remove session NONE and close the actual held session.",
@@ -433,9 +435,9 @@ async def _catalog_checkpoint(
                     ContextId(created.context_id)
                 )
                 failures = [
-                    step.terminal.error
-                    for step in snapshot.steps
-                    if step.terminal is not None and step.terminal.error is not None
+                    settled
+                    for settled in snapshot.code_runs.settled
+                    if settled.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failures, failures
                 messages = (
@@ -445,16 +447,15 @@ async def _catalog_checkpoint(
                         kind="interaction_request",
                     )
                 ).unwrap()
-                if snapshot.runs and snapshot.runs[-1].phase is RunPhase.WAITING:
-                    for message in messages.messages:
-                        data = message.data
-                        if (
-                            isinstance(data, AddressableChannelInteractionRequestData)
-                            and data.request.intent is InteractionIntent.CONFIRMATION
-                            and data.lifecycle.state
-                            is InteractionRequestLifecycleState.AWAITING_RESPONSE
-                        ):
-                            return str(message.channel), str(message.message_id)
+                for message in messages.messages:
+                    data = message.data
+                    if (
+                        isinstance(data, AddressableChannelInteractionRequestData)
+                        and data.request.intent is InteractionIntent.CONFIRMATION
+                        and data.lifecycle.state
+                        is InteractionRequestLifecycleState.AWAITING_RESPONSE
+                    ):
+                        return str(message.channel), str(message.message_id)
                 await subscription.receive()
     finally:
         await subscription.aclose()
@@ -575,7 +576,10 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
             raise AssertionError(
                 (
                     result,
-                    [(run.phase.value, repr(run.error)) for run in snapshot.runs],
+                    [
+                        (fact.phase.value, repr(fact.error))
+                        for fact in inference_read_facts(snapshot)
+                    ],
                     [
                         (
                             str(operation.request.name),
@@ -584,12 +588,16 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
                         )
                         for operation in snapshot.operations.operations
                     ],
-                    [repr(step.terminal) for step in snapshot.steps],
+                    [repr(settled) for settled in snapshot.code_runs.settled],
                 )
             )
         run = result.unwrap()
         assert run.status is RunOutcomeStatus.RETURNED, run
-        report = json_object(run.output, context="MCP current object permissions")
+        report = await read_written_json_object(
+            store_root,
+            ContextId(created.context_id),
+            context="MCP current object permissions",
+        )
     assert report["before"] == {"allowed": True, "names": ["echo", "reveal"]}
     assert report["blocked_catalog"] == report["before"]
     assert report["restored_catalog"] == report["before"]

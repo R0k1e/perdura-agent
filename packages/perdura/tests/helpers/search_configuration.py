@@ -143,16 +143,20 @@ async def configured_search_context(
                 raise TimeoutError("The actual Agent did not reach its first response")
             runtime = host_server_state(app).services.runtime
             snapshot = await runtime.snapshot(ContextId(str(created.context_id)))
-            if len(snapshot.runs) != 1:
+            admitted = snapshot.code_runs.admissions
+            if len(admitted) != 1:
                 raise ValueError(
-                    "The newly admitted search Context must have one actual Run"
+                    "The newly admitted search Context must have one actual Inference"
                 )
-            run = snapshot.runs[0]
+            (inference_admission,) = admitted
             model_id = (
-                run.driver.model_id or run.configuration.settings.default_model_id
+                inference_admission.model_id
+                or snapshot.inference_configuration(
+                    inference_admission.configuration_ref.sha256
+                ).settings.default_model_id
             )
             if model_id is None:
-                raise ValueError("The actual search Run has no selected model")
+                raise ValueError("The actual search Inference has no selected model")
             selected = selected_provider_model_metadata(
                 runtime.state.settings, model_id
             )

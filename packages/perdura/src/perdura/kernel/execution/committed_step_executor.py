@@ -60,8 +60,8 @@ class CommittedStepExecution(BaseModel):
     agent_context: AgentContext
     settings: ExecutionSettings
     prior_turns: tuple[AgentGenerationTurn, ...]
-    # The Step's own recorded window (PROMPT-TAIL-005): render_agent_prompt
-    # retains turns by this value rather than by an executor-level policy
+    # The Step's own recorded window (PROMPT-TAIL-005): the recorded prompt
+    # retained turns by this value rather than by an executor-level policy
     # built once at composition, which is what let a context-overflow
     # recovery Step's two readers of the window disagree.
     window_policy: AgentPromptWindowPolicy

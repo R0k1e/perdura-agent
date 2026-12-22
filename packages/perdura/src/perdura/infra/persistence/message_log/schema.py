@@ -517,7 +517,7 @@ def _validate_store_on_connection(
                 actual_generation=actual_generation,
                 reason="derived_projection_schema_mismatch",
             )
-    if generation >= 7:
+    if generation >= 6:
         owner = connection.execute(
             "SELECT scope FROM actor_state_root WHERE singleton = 1"
         ).fetchone()

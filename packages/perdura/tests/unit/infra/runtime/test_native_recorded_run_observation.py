@@ -6,7 +6,15 @@ Python runtime or product Host, and does not replace Host death/recovery tests.
 
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_completion import context_family, run_outcome
-from helpers.native_external_runs import native_external_runs
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import historical_external_runs, native_external_runs
 from helpers.queued_inference import QueuedInferenceServer
 from helpers.recorded_run import RecordedRun
 from perdura.abi.execution.step_mode import StepMode
@@ -28,8 +36,6 @@ from perdura.kernel.execution.execution_identity import (
     derive_step_terminal_message_id,
 )
 from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -37,8 +43,8 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.commands import RecordStepExit, RunReturn, StartRun, StartStep
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_RUN, START_STEP
+from perdura.kernel.run.commands import RecordStepExit, RunReturn
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -70,7 +76,7 @@ async def test_native_recorded_run_retains_exact_step_and_attempt_after_sqlite_r
     )
     step_id = StepId("opaque-native-step")
     started_message_id = MessageId("opaque-step-started")
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         response = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "recorded-native"},

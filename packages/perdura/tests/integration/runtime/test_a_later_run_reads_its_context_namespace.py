@@ -18,6 +18,7 @@ import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import first_step_full_context
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
+from helpers.historical_step_text import folded_stdout_path
 from helpers.host_context_observation import (
     wait_for_context_state,
 )
@@ -52,7 +53,6 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
     context_shared_root,
     context_workspace_root,
-    folded_stdout_path,
 )
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
 from perdura.infra.runtime.retained_directory import reconcile_retained_children
@@ -60,7 +60,11 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     context_namespace_generations_root,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -98,7 +102,7 @@ class Reduction:
         return (eval, ("{'decoded_pid': __import__('os').getpid()}",))
 value = Reduction()
 bound_pid = os.getpid()
-return {'bound': True}""",
+{'bound': True}  # perdura-test: report returned""",
     )
     read = execute_python_turn(
         "Read the value restored from the previous Run.",
@@ -129,7 +133,8 @@ _BIND_FRAME = execute_python_turn(
     "del installing\nimport pandas\ndf = pandas.DataFrame({'revenue': [3, 5]})",
 )
 _RETURN_ROWS = execute_python_turn(
-    "Returning the row count.", 'report = {"rows": len(df)}\nreturn report'
+    "Returning the row count.",
+    'report = {"rows": len(df)}\nreport  # perdura-test: report returned',
 )
 _FAIL = execute_python_turn("Failing after binding.", 'raise RunFailed("stop here")')
 _WATCH = execute_python_turn(
@@ -181,7 +186,7 @@ async def _run_ids(host: LaneHost, context_id: str) -> tuple[str, ...]:
 
 async def _follow_up(
     host: LaneHost, context_id: str, text: str
-) -> tuple[RunRecord, JsonObject]:
+) -> tuple[InferenceReadFacts, JsonObject]:
     before = frozenset(await _run_ids(host, context_id))
     channel = operator_channel_id(ContextId(context_id))
     posted = await host.http.post(
@@ -194,14 +199,15 @@ async def _follow_up(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda snapshot: any(
-            str(run.invocation.run_id) not in before
-            and run.phase in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
-            for run in snapshot.runs
+            str(fact.inference_id) not in before and fact.phase in SETTLED_RUN_PHASES
+            for fact in inference_read_facts(snapshot)
         ),
         what="the message-admitted execution to settle",
     )
     later = next(
-        run for run in settled.runs if str(run.invocation.run_id) not in before
+        fact
+        for fact in inference_read_facts(settled)
+        if str(fact.inference_id) not in before
     )
     assert later.phase is RunPhase.SUCCEEDED, (
         later.error.developer.summary if later.error is not None else None
@@ -322,7 +328,7 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
             )
             assert later.phase is RunPhase.SUCCEEDED, later.error
             assert later_report == {"total": 8}
-            step = await _first_step(host, context_id, str(later.invocation.run_id))
+            step = await _first_step(host, context_id, str(later.inference_id))
             assert "df" in _variable_names(step)
             assert _recovery_section(step) is None
 
@@ -331,7 +337,7 @@ _BIND_X = execute_python_turn("Binding x.", "x = 1")
 _CREATE_CHILD = execute_python_turn(
     "Starting a child that reports whether it sees x.",
     """child = await agents.create("Report whether x is bound.")
-return {"child_id": str(child.context_id)}""",
+{"child_id": str(child.context_id)}  # perdura-test: report returned""",
 )
 _CHILD_PROBE = execute_python_turn(
     "Reporting whether x is bound.",
@@ -340,7 +346,7 @@ _CHILD_PROBE = execute_python_turn(
 except NameError:
     seen = None
 report = {"seen": seen, "context_id": me.context.context_id}
-return report""",
+report  # perdura-test: report returned""",
 )
 
 
@@ -395,7 +401,7 @@ async def test_a_restore_states_every_handle_it_could_not_keep(
                 host, context_id, "Please track this."
             )
             assert opening.phase is RunPhase.SUCCEEDED, opening.error
-            plain = await _first_step(host, context_id, str(opening.invocation.run_id))
+            plain = await _first_step(host, context_id, str(opening.inference_id))
             assert _recovery_section(plain) is None
             later, later_report = await _follow_up(host, context_id, "How is it going?")
             assert later.phase is RunPhase.SUCCEEDED, later.error
@@ -403,7 +409,7 @@ async def test_a_restore_states_every_handle_it_could_not_keep(
                 "marker": "kept",
                 "work_goal": "Track the follow-up",
             }
-            step = await _first_step(host, context_id, str(later.invocation.run_id))
+            step = await _first_step(host, context_id, str(later.inference_id))
             facts = _recovery_section(step)
             assert facts is not None
             assert facts.body.strip()
@@ -450,7 +456,7 @@ async def test_an_unreadable_head_starts_empty_and_says_why(
             )
             assert later.phase is RunPhase.SUCCEEDED, later.error
             assert later_report == {"seen": False}
-            step = await _first_step(host, context_id, str(later.invocation.run_id))
+            step = await _first_step(host, context_id, str(later.inference_id))
             facts = _recovery_section(step)
             assert facts is not None
             assert facts.body.strip()
@@ -468,7 +474,7 @@ r = helpers_row.Row()
 first_workspace = str(me.workspace)""",
 )
 _RETURN_MODULE = execute_python_turn(
-    "Returning.", 'report = {"bound": True}\nreturn report'
+    "Returning.", 'report = {"bound": True}\nreport  # perdura-test: report returned'
 )
 _READ_MODULE = execute_python_turn(
     "Reading the instance whose class an earlier Run wrote.",
@@ -506,7 +512,7 @@ _DEFINE_TOTAL = execute_python_turn(
     "def total(frame):\n    return sum(frame)\n",
 )
 _RETURN_DEFINED = execute_python_turn(
-    "Returning.", 'report = {"defined": True}\nreturn report'
+    "Returning.", 'report = {"defined": True}\nreport  # perdura-test: report returned'
 )
 _RETURN_DEFINED_AFTER_FAILURE = execute_python_turn(
     "Finishing the later execution.",
@@ -649,27 +655,25 @@ async def test_a_context_keeps_its_newest_two_generations(
             )
             assert third.phase is RunPhase.SUCCEEDED, third.error
             assert third_report == {"marker": 0}
-            step = await _first_step(host, str(context), str(third.invocation.run_id))
+            step = await _first_step(host, str(context), str(third.inference_id))
             facts = _recovery_section(step)
             assert facts is not None
             assert facts.body.strip()
 
 
 @pytest.mark.anyio
-async def test_underscore_names_survive_suspend_and_recovery(
+async def test_underscore_names_survive_later_code_and_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     turns = (
         execute_python_turn(
-            "Bind temporary and durable names, then suspend.",
-            "_underscored = 42\nkept_name = 7\n"
-            "await events.subscribe(source=events.source.timer.after(0.01), "
-            ")\nawait suspend()",
+            "Bind temporary and durable names.",
+            "_underscored = 42\nkept_name = 7",
         ),
         execute_python_turn(
             "Observe the live names after waking.",
-            'report = {"temporary": _underscored, "durable": kept_name}\nreturn report',
+            'report = {"temporary": _underscored, "durable": kept_name}\nreport  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Observe the names after recovery.",

@@ -3094,13 +3094,11 @@ class EventSourceBindingRuntime:
         binding = self._bindings.get(context_id)
         if binding is None:
             self._file_sources.close_context(context_id)
-            await self._file_sources.settle_context(context_id)
             return
         await binding.aclose()
         if self._bindings.get(context_id) is binding:
             del self._bindings[context_id]
         self._file_sources.close_context(context_id)
-        await self._file_sources.settle_context(context_id)
 
     async def close(self) -> None:
         for context_id in tuple(self._bindings):
@@ -3118,7 +3116,6 @@ class EventSourceBindingRuntime:
             if self._bindings.get(binding.context_id) is binding:
                 del self._bindings[binding.context_id]
                 self._file_sources.close_context(binding.context_id)
-                await self._file_sources.settle_context(binding.context_id)
 
 
 __all__ = [

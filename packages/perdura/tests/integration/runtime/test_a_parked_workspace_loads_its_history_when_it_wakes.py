@@ -1,18 +1,18 @@
 """A parked workspace loads its history when it wakes, not when the Host starts.
 
-Personal hands three tasks to three workspaces. Each takes a Step and parks:
-the first and second wait for someone to speak, the third keeps an open Work
-item waiting on a ten-minute timer. After a restart, every workspace is
-supervised from its current state. The timer's next firing wakes the third
-and a message wakes the second; each loads its history once, runs its next
-Step and parks again. The first is never woken and never loads its history.
+Personal hands three tasks to three workspaces. Each takes an inference and
+parks: the first and second wait for someone to speak, the third waits on a
+ten-minute timer. After a restart, every workspace is supervised from its
+current state. The timer's next firing wakes the third and a message wakes the
+second; each loads its history once, runs its next inference and parks again.
+The first is never woken and never loads its history.
 
 The schedule clock is held by the test after the restart: the firing happens
 when the test moves the clock to its due time, which comes before an idle
 workspace is due for maintenance.
 
 Personal also holds the handle of a parked workspace across a restart; its
-next Step refreshes the handle without that workspace loading its history.
+next inference refreshes the handle without that workspace loading its history.
 """
 
 from __future__ import annotations
@@ -28,7 +28,11 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import http_app_token
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -40,7 +44,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
@@ -50,52 +53,53 @@ from perdura.contracts.messaging.cursor import (
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.execution.models import StepTerminalKind
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.identities import ContextId, InferenceAddress, OccurredAt
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
-_PARK = execute_python_turn("Waiting for the person.", "await suspend()")
+# A reply that calls no tool ends the inference; the workspace stays open, idle.
+_PARK = "Waiting for the person."
 
 _WAIT_ON_A_TIMER_AND_PARK = execute_python_turn(
     "Checking the list every ten minutes, then parking.",
     """reminder = await events.subscribe(
     source=events.source.timer.every(600.0, max_fires=24),
 )
-item = await work.create("Keep the reading list", done_when="The list is kept.")
-await item.start()
-await suspend()""",
+"""
+    + PARK_PROGRAM,
 )
 
-_PARK_AGAIN = execute_python_turn("Woken; parking again.", "await suspend()")
+_PARK_AGAIN = "Woken; parking again."
 
 _OPEN_TWO = execute_python_turn(
     "Handing them off.",
     """await workspace.open("Wait for the person")
 await workspace.open("Answer the person")
-return""",
+None  # perdura-test: report returned""",
 )
 
 _OPEN_TIMED = execute_python_turn(
-    "Handing it off.", 'await workspace.open("Keep the reading list")\nreturn'
+    "Handing it off.",
+    'await workspace.open("Keep the reading list")\nNone  # perdura-test: report returned',
 )
 
 _OPEN_HELD = execute_python_turn(
-    "Handing it off.", 'held = await workspace.open("Wait for the person")\nreturn'
+    "Handing it off.",
+    'held = await workspace.open("Wait for the person")\nNone  # perdura-test: report returned',
 )
 
 
-def _parked(state: ContextState) -> bool:
-    return (
-        bool(state.runs)
-        and state.runs[-1].phase is RunPhase.WAITING
-        and not state.has_active_step()
+def _ended_inferences(state: ContextState) -> int:
+    return sum(
+        item.lifecycle is not None and item.lifecycle.phase is not InferencePhase.QUEUED
+        for item in state.code_runs.admissions
     )
 
 
-def _parked_after(seq: int):
-    return lambda state: state.next_step_seq() > seq and _parked(state)
+def _parked_after(ended: int):
+    return lambda state: _ended_inferences(state) > ended and parked(state)
 
 
 def _children(host: LaneHost, parent_id: str) -> tuple[ContextId, ...]:
@@ -118,7 +122,7 @@ async def _hand_off(
     count: int,
     turn: ScriptedTurn,
 ) -> tuple[ContextId, ...]:
-    """One Personal Step opens `count` workspaces; each takes `turn` and parks.
+    """One Personal inference opens `count` workspaces; each takes `turn` and parks.
 
     Every workspace is given the same turn, so the order the workspaces ask
     for theirs does not matter.
@@ -139,8 +143,8 @@ async def _hand_off(
         await wait_for_context_state(
             host_server_state(host.app),
             context_id=str(workspace_id),
-            predicate=lambda state: inference.unserved_turns == 0 and _parked(state),
-            what="the workspace to take its Step and park",
+            predicate=lambda state: inference.unserved_turns == 0 and parked(state),
+            what="the workspace to take its inference and park",
         )
     return opened
 
@@ -190,7 +194,7 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 )
                 runtime = host_server_state(host.app).services.runtime
                 seqs = {
-                    workspace: (await runtime.current(workspace)).next_step_seq()
+                    workspace: _ended_inferences(await runtime.current(workspace))
                     for workspace in (idle, spoken_to, timed)
                 }
 
@@ -290,21 +294,24 @@ async def test_a_held_handle_refreshes_without_loading_its_workspace_history(
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            # Personal's next Step starts with the held handle refreshed and
-            # reads it.
+            # Personal's next inference starts with the held handle refreshed
+            # and reads it.
             inference.enqueue_response(
                 execute_python_turn(
                     "Reading the workspace I opened.",
                     """await held.state()
 assert held.lifecycle.value == "open"
-return""",
+None  # perdura-test: report returned""",
                 )
             )
-            await converse(host, personal_id, "How is the workspace doing?")
+            inference_id = await converse(
+                host, personal_id, "How is the workspace doing?"
+            )
             personal = await runtime.current(ContextId(personal_id))
-            latest = personal.current_steps[-1]
-            assert latest.terminal is not None
-            assert latest.terminal.kind is StepTerminalKind.COMPLETED
+            (read,) = personal.code_runs.records_of(InferenceAddress(inference_id))
+            settlement = personal.code_runs.settlement(read.code_run_id)
+            assert settlement is not None
+            assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement
             assert inference.unserved_turns == 0
 
             assert isinstance(await runtime.current(parked), CurrentContextState)
@@ -349,7 +356,7 @@ async def test_channel_replays_old_step_updates_without_loading_context_history(
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(workspace),
-                    predicate=lambda current: _parked(current)
+                    predicate=lambda current: parked(current)
                     and current.next_step_seq() >= next_step + 3,
                     what="three replay Steps followed by a parked workspace",
                 )
