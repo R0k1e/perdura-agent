@@ -57,6 +57,7 @@ from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
 from perdura.infra.diagnostics.message_log_access import (
     DiagnosticsMessageRecord,
     SqliteDiagnosticsMessageLogReader,
+    inference_ids,
     iter_context_roots,
     run_ids,
 )
@@ -441,7 +442,10 @@ def _message_lines(source: DiagnosticMessageSource) -> Iterator[bytes]:
         for record in reader.iter_records(
             through=context.through, owner_id=context.context_id
         ):
-            if source.run_id is not None and source.run_id not in run_ids((record,)):
+            if source.run_id is not None and source.run_id not in (
+                *run_ids((record,)),
+                *inference_ids((record,)),
+            ):
                 continue
             yield (
                 json.dumps(
