@@ -55,6 +55,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_step_admission import StepAdmissionReplanRequired
+from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_store_root,
@@ -65,6 +66,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
+from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
 from perdura.infra.runtime.execution.run_step_report import run_step_exit_command
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -156,6 +158,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueGraph,
 )
 from perdura.kernel.execution.sandbox_errors import (
+    SandboxCrashError,
     error_category,
     is_dead_residency_error,
 )
@@ -221,11 +224,8 @@ from perdura.kernel.run.generation_recovery import (
     retained_generation_references,
 )
 from perdura.kernel.run.interrupted_step_recovery import (
-    InterruptedOperationRecovery,
-    cancel_unstarted_call,
     cancel_unstarted_operations,
     plan_interrupted_step_recovery,
-    settle_interrupted_operation,
 )
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
@@ -240,6 +240,11 @@ from perdura.kernel.run.runtime_projection import (
     same_runtime_binding,
     submitting_request,
     with_run_security,
+)
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    InterruptedOperationRecovery,
+    cancel_unstarted_call,
+    settle_interrupted_operation,
 )
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
@@ -1866,11 +1871,15 @@ class ContextRunLoop:
         await self._code_work.release_context(self.context_id)
         try:
             state = await self._contexts.current(self.context_id)
+            context_open = state.record.lifecycle is ContextLifecycle.OPEN
             for operation in state.current_operations.operations:
                 if (
                     isinstance(operation, NativeOperationRecord)
                     and isinstance(operation.origin, CodeRunOperationOrigin)
                     and operation.host_handle_source_operation_id is not None
+                    # A setup outlives this Host while its Context stays open;
+                    # the next start of the Context ends it.
+                    and not (context_open and is_code_setup_call(operation))
                 ):
                     decision = self._operation_recovery(
                         operation, occurred_at=self._clock()
@@ -2310,6 +2319,7 @@ class ContextRunLoop:
 
         claim = active.claim
         settled = False
+        stopped_detail = "The CodeRun process stopped"
 
         async def settle(
             settlement: CodeRunSettlement,
@@ -2350,7 +2360,17 @@ class ContextRunLoop:
                 watchers.start_soon(self._remind_code_progress, active, submission)
                 with active.scope:
                     await self._observe_code_cancellation()
-                    await active.execute(submission, claim, settle)
+                    try:
+                        await active.execute(submission, claim, settle)
+                    except SandboxCrashError as crash:
+                        # Publication can lose the sandbox after its code ran.
+                        # Preserve the known cause before the task group wraps
+                        # it, while still using the existing broken-residency
+                        # settlement and reconciliation path.
+                        stopped_detail = (
+                            code_run_peer_loss_detail(crash) or stopped_detail
+                        )
+                        raise
                 watchers.cancel_scope.cancel()
         except Exception:
             logger.exception("Code executor lost its claim: {}", claim.claim_id)
@@ -2378,8 +2398,7 @@ class ContextRunLoop:
                                     if cancelled
                                     else CodeRunOutcome.INTERRUPTED
                                 ),
-                                detail=active.cancellation_detail
-                                or "The CodeRun process stopped",
+                                detail=active.cancellation_detail or stopped_detail,
                                 stopped_at=stopped_at,
                             )
                         )
@@ -2875,7 +2894,8 @@ class ContextExecutionSupervisor:
         and is replaced after the restart policy's doubling delay;
         reconciliation is idempotent from committed state, so the new loop
         recovers what the old one left. A failure before the first start, a
-        stop requested meanwhile, or failures past the bound leave the
+        stop requested meanwhile, a replacement that cannot be built, or
+        failures past the bound leave the
         Context's execution isolated as unavailable, which the last diagnostic
         states. Other Contexts are never affected.
         """
@@ -2912,7 +2932,19 @@ class ContextExecutionSupervisor:
                 await anyio.sleep(delay)
                 if loop._stopping or self._loops.get(context_id) is not loop:
                     break
-                loop = self._new_loop(context_id)
+                try:
+                    replacement = self._new_loop(context_id)
+                except Exception as error:
+                    # The Context cannot be opened again, as when its owner
+                    # failed: its execution stays unavailable with that cause.
+                    logger.exception(
+                        "Context execution could not restart: context_id={}",
+                        context_id,
+                    )
+                    self._publish_execution_failure(context_id, error, delay=None)
+                    self._faults[context_id] = error
+                    break
+                loop = replacement
         finally:
             if self._loops.get(context_id) is loop:
                 self._loops.pop(context_id)

@@ -72,6 +72,7 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
     build_data_plane_sections,
     me_binding_lines,
+    model_change_section,
     render_data_plane_sections,
 )
 from perdura.kernel.execution.agent_prompt_rendering import render_memory_lines
@@ -81,6 +82,7 @@ from perdura.kernel.execution.context_state_elements import (
     current_state_entries,
     overridden,
 )
+from perdura.kernel.run.invocation_boundary import previous_conversation_model
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
@@ -411,6 +413,9 @@ def render_inference_prompt(
     system = _system_text(facts)
     agent = _agent_section(state, facts)
     contributed = _contributed_sections(facts, run)
+    changed_model = model_change_section(
+        previous_conversation_model(state), run.effective_model_id
+    )
     standing = SEGMENT_SEPARATOR.join(
         filter(
             None,
@@ -440,6 +445,9 @@ def render_inference_prompt(
             None,
             (
                 state_text,
+                render_data_plane_sections((changed_model,), describe=False)
+                if changed_model is not None
+                else "",
                 render_data_plane_sections(
                     tuple(item for item in contributed if not _is_standing(item)),
                     describe=False,

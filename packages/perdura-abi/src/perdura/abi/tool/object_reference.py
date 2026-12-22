@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from perdura.abi.json import JsonObject
 from perdura.abi.tool.handle import BaseHandle
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,7 +22,7 @@ class ResolvedObject(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     handle_type: str = Field(min_length=1)
-    fields: dict[str, str | bool]
+    fields: JsonObject
 
 
 # The identity fields that name an object across the Agent surface, in the

@@ -13,11 +13,17 @@ from helpers.conversation_runs import permitted_personal_context, post_directed_
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import observed_once
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.app.context_creation import WORKSPACE_AGENT_ROLE
 from perdura.infra.persistence.context.layout import context_shared_root
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -51,9 +57,14 @@ _INVALID_BODIES: tuple[dict[str, str | None], ...] = (
     LaunchEffect.DATA_ONLY,
     reason="Only scenario-owned Context identifiers and temporary paths are inserted into the fixed workspace-list, authority and file-refusal program.",
 )
+@pytest.mark.parametrize("native", [False, True], ids=["step", "native"])
 async def test_manual_workspace_control_is_explicit_revocable_and_not_file_access(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1" if native else "0")
+    turn = code_tool_turn if native else execute_python_turn
+    work_refs = "" if native else "refs=[me.context], "
+    conclusion = "" if native else "return"
     root = tmp_path / "manual-control"
     async with scripted_inference(root, monkeypatch, ()) as inference:
         async with open_lane_host(root) as host:
@@ -74,12 +85,12 @@ async def test_manual_workspace_control_is_explicit_revocable_and_not_file_acces
             secret.parent.mkdir(parents=True, exist_ok=True)
             secret.write_text("private workspace bytes", encoding="utf-8")
             inference.enqueue_response(
-                execute_python_turn(
+                turn(
                     "Inspect manual work without acquiring its private files.",
                     f"""listed = await workspace.list()
 child = next(item for item in listed if item.context_id == {owner!r})
 assert (await child.state())["lifecycle"] == "open"
-report = await work.create("File boundary", refs=[me.context], done_when="Check isolation")
+report = await work.create("File boundary", {work_refs}done_when="Check isolation")
 await report.start()
 try:
     await report.complete(title="Private bytes", files=[{str(secret)!r}])
@@ -88,15 +99,20 @@ except OperationFailed as error:
 else:
     raise RuntimeError("Control granted private file access")
 await report.cancel()
-await child.send("Continue this manual workspace")
-return""",
+await child.send("Continue this manual" + " workspace")
+{conclusion}""",
                 )
             )
-            inference.enqueue_response(
-                # The manual workspace parks: its grants are edited afterwards,
-                # and a returned workspace nothing uses is reclaimed.
-                execute_python_turn("Hold the requested work.", "await suspend()")
-            )
+            if native:
+                inference.enqueue_response("Manual workspace inspected.")
+                inference.answer_when(
+                    "Continue this manual workspace", "Ready for another request."
+                )
+            else:
+                # Keep the workspace open while the operator edits its grants.
+                inference.enqueue_response(
+                    execute_python_turn("Hold the requested work.", "await suspend()")
+                )
             await post_directed_message(
                 host, personal_id, "Inspect the manually created workspace"
             )
@@ -104,14 +120,19 @@ return""",
             opening_step = await wait_for_context_state(
                 state,
                 context_id=personal_id,
-                predicate=lambda snapshot: bool(snapshot.steps)
-                and snapshot.steps[0].terminal is not None,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                if native
+                else bool(snapshot.steps) and snapshot.steps[0].terminal is not None,
                 what="Personal's manual workspace traversal",
             )
-            assert opening_step.steps[0].terminal is not None
-            assert opening_step.steps[0].terminal.kind.value == "completed", (
-                opening_step.steps[0].model_dump_json()
-            )
+            if native:
+                (opened,) = opening_step.code_runs.settled
+                assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
+            else:
+                assert opening_step.steps[0].terminal is not None
+                assert opening_step.steps[0].terminal.kind.value == "completed", (
+                    opening_step.steps[0].model_dump_json()
+                )
             personal = await wait_for_context_state(
                 state,
                 context_id=personal_id,
@@ -123,7 +144,13 @@ return""",
             child = await wait_for_context_state(
                 state,
                 context_id=owner,
-                predicate=lambda snapshot: bool(snapshot.runs)
+                predicate=lambda snapshot: any(
+                    note.text == "Ready for another request."
+                    for note in snapshot.code_runs.notes
+                )
+                and snapshot.runs[-1].phase.value == "succeeded"
+                if native
+                else bool(snapshot.runs)
                 and snapshot.runs[-1].phase.value in {"waiting", "failed"},
                 what="manual workspace to receive Personal's message",
             )
@@ -157,10 +184,33 @@ return""",
             assert retry.status_code == 200, retry.text
             retained = await host.http.get(path)
             assert retained.json()["resource_grants"] == []
+            native_refusals = (
+                """try:
+    await child.delegate("This delegation must be refused")
+except OperationFailed:
+    pass
+else:
+    raise RuntimeError("Revoked control retained delegation")
+try:
+    await child.reopen()
+except OperationFailed:
+    pass
+else:
+    raise RuntimeError("Revoked control retained reopening")
+try:
+    await child.close()
+except OperationFailed:
+    pass
+else:
+    raise RuntimeError("Revoked control retained closing")
+"""
+                if native
+                else ""
+            )
             inference.enqueue_response(
-                execute_python_turn(
+                turn(
                     "Respect revoked control.",
-                    f"""again = await work.create("File boundary after revoke", refs=[me.context], done_when="Check isolation")
+                    f"""again = await work.create("File boundary after revoke", {work_refs}done_when="Check isolation")
 await again.start()
 try:
     await again.complete(title="Private bytes", files=[{str(secret)!r}])
@@ -175,9 +225,11 @@ except OperationFailed:
     pass
 else:
     raise RuntimeError("Revoked control was retained")
-return""",
+{native_refusals}{conclusion}""",
                 )
             )
+            if native:
+                inference.enqueue_response("Revoked control respected.")
             previous_runs = len(personal.runs)
             await post_directed_message(host, personal_id, "Check revoked control")
             revoked_personal = await wait_for_context_state(
@@ -188,6 +240,13 @@ return""",
                 what="Personal to observe control revocation",
             )
             assert revoked_personal.runs[-1].error is None
+            if native:
+                rejected = revoked_personal.code_runs.settled[-1]
+                assert rejected.outcome is CodeRunOutcome.SUCCEEDED, rejected.traceback
+                after = await state.services.runtime.snapshot(ContextId(owner))
+                assert after.record.lifecycle is ContextLifecycle.OPEN
+                assert after.communication.messages == child.communication.messages
+                assert after.work.items == child.work.items
         async with open_lane_host(root) as host:
             recovered = await host.http.get(path)
             assert recovered.status_code == 200, recovered.text

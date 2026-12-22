@@ -55,7 +55,7 @@ def step_observation_digest(
         }
         for operation in operations
     ]
-    code_digest = None if code is None else _code_digest(code)
+    code_digest = None if code is None else code_observation_digest(code)
     if error is not None:
         signature = failure_signature(error)
         observation: dict[str, object] = {
@@ -90,7 +90,7 @@ def step_observation_digest(
     return sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _code_digest(code: str) -> str:
+def code_observation_digest(code: str) -> str:
     """The code by its syntax tree without positions; unparsable code by its text."""
 
     try:
@@ -100,4 +100,4 @@ def _code_digest(code: str) -> str:
     return sha256(normalised.encode("utf-8")).hexdigest()
 
 
-__all__ = ["step_observation_digest"]
+__all__ = ["code_observation_digest", "step_observation_digest"]

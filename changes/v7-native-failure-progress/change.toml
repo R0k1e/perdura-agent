@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-failure-progress"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the v7 Runtime convergence and Step retirement plan by carrying the failed-code progress verdict regressions into native CodeRun tests."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continued parallel implementation of the v7 Runtime convergence and retirement plan on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "ff1d49b45cdb8e18ad26adbb00677735aad2d3ef" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native CodeRun progress distinguishes repeated failures from materially new attempts and committed external changes."
+acceptance = ["Real Host tests prove that changing namespace values, printed output and exception messages before the same failure do not reset the consecutive no-progress limit.", "Distinct failed code and actual file content changes continue to count as progress.", "All legacy Step assertions remain intact for retirement."]
+
+[change.contract.autonomy]
+allowed = ["Exercise native failure progress invariants and repair confirmed parity defects through existing product authorities."]
+requires_confirmation = ["Changing unrelated behavior or a decision in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Exercise the failed-code variants through the public Host boundary and repair any demonstrated parity gaps."

@@ -286,6 +286,9 @@ timeouts, and package roots. Owner configuration can bind only opaque
 credentials. The Host supports `stdio`, `streamable-http`, and `sse`; it
 creates `PLUGIN_DATA` for each Context and injects `PLUGIN_ROOT` and `PLUGIN_DATA`
 only at launch. No owner configuration can override package launch facts.
+Native code resolves those launch facts from its Context's exact effective
+package configuration. An inherited package retains the declaring Context's
+authority and uses the invoking Context's data root, just as a Step does.
 
 A Codex foreign package's `.app.json` is the other package-owned dynamic tool
 input. Admission validates each app key and opaque `asdk_app_...` identity,

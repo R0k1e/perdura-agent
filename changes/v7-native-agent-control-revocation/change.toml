@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-agent-control-revocation"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue approved v7 convergence and preserve the existing explicit, revocable Context control boundary on native AgentHandle effects. The migrated manual workspace acceptance exposed a message delivered after the operator revoked the grant."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized implementation of the v7 Runtime plan and correction of native control authorization defects in parallel members on the temporary test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native AgentHandle applies current explicit Context control grants to effects, including a retained handle after an operator revokes its grant."
+acceptance = ["Allowed direct-child message delivery succeeds before revocation; after revocation a retained Handle cannot send, delegate, or reopen or change the target. No private file authority follows from the grant. The same operator retry and restart retain the revocation.", "A live native effect checks recorded target ownership, current lineage grant and current request policy under the existing admission hold before restoring or acting on the target."]
+
+[change.contract.autonomy]
+allowed = ["Reuse current Context grant checks at native provider execution, preserve direct-child restrictions and existing permission flags, extend existing integration coverage, and reconcile affected architecture guidance."]
+requires_confirmation = ["Changing control-grant semantics or widening target authority"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Keep the committed operation and control-grant check under the existing admission hold and retain exact positive and negative integration evidence across revocation and recovery."

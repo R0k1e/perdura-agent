@@ -15,6 +15,7 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
     SandboxCodeRunResult,
 )
+from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
@@ -23,6 +24,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     CodeRuntimePreparation,
@@ -40,6 +42,16 @@ from perdura.kernel.execution.sandbox_errors import (
 )
 from perdura.primitive.identities import ContextId, OccurredAt
 from pydantic import ValidationError
+
+
+def code_run_peer_loss_detail(error: SandboxCrashError) -> str | None:
+    """Report the typed lost peer without its internal transport diagnostic."""
+
+    if isinstance(error.__cause__, ZMQPeerUnreachable):
+        return (
+            "The CodeRun was interrupted because the sandbox process became unreachable"
+        )
+    return None
 
 
 class CodeRunSandbox(Protocol):
@@ -78,7 +90,11 @@ class ResidentCodeRunExecutor:
         self._ordinal = 0
 
     async def __call__(
-        self, submission: CodeRunSubmission, claim: CodeRunClaim
+        self,
+        submission: CodeRunSubmission,
+        claim: CodeRunClaim,
+        *,
+        on_namespace_reads: Callable[[tuple[str, ...]], None] | None = None,
     ) -> CodeRunSettlement:
         if (
             submission.context_id != self._context_id
@@ -107,11 +123,19 @@ class ResidentCodeRunExecutor:
             return CodeRunSettlement(
                 claim=claim,
                 outcome=CodeRunOutcome.INTERRUPTED,
-                detail=f"The sandbox process stopped while this CodeRun ran: {error}",
+                detail=code_run_peer_loss_detail(error)
+                or f"The sandbox process stopped while this CodeRun ran: {error}",
                 stopped_at=self._process.code_run_positions().get(token),
             )
+        if on_namespace_reads is not None:
+            on_namespace_reads(result.namespace_reads)
         edit: ContextEdit | None = None
         notes: tuple[str, ...] = ()
+        captured_files = (
+            CapturedFileOperations(writes=(), reads=result.file_reads)
+            if result.file_reads
+            else None
+        )
         if result.context_edit is not None:
             try:
                 edit = ContextEdit.model_validate(result.context_edit)
@@ -129,6 +153,7 @@ class ResidentCodeRunExecutor:
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
                 source_reads=result.source_reads,
+                captured_files=captured_files,
                 context_notes=notes,
             )
         if result.exit is CodeRunExit.CANCELLED:
@@ -140,6 +165,7 @@ class ResidentCodeRunExecutor:
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
                 source_reads=result.source_reads,
+                captured_files=captured_files,
                 context_notes=notes,
             )
         if result.exit is not CodeRunExit.SUCCEEDED:
@@ -161,6 +187,7 @@ class ResidentCodeRunExecutor:
                 stderr_tail=result.stderr_tail,
                 context_edit=edit,
                 source_reads=result.source_reads,
+                captured_files=captured_files,
                 context_notes=notes,
             )
         value = result.value
@@ -186,6 +213,7 @@ class ResidentCodeRunExecutor:
             stderr_tail=result.stderr_tail,
             context_edit=edit,
             source_reads=result.source_reads,
+            captured_files=captured_files,
             context_notes=notes,
         )
 

@@ -43,7 +43,7 @@ def _cut(code: str, keep: int) -> ModelCompletion:
 def test_cut_arguments_show_their_code_even_when_no_prefix_parses() -> None:
     code = 'body = """\nfirst line\nsecond line\n"""\nprint(body)\n'
     completion = _cut(code, len(json.dumps({"code": code})) // 2)
-    shown = salvage_output_limit_code(completion)
+    shown = salvage_output_limit_code(completion, tool_name="execute_python")
     assert shown
     assert code.startswith(shown)
     assert 'body = """\nfirst line' in shown
@@ -52,7 +52,9 @@ def test_cut_arguments_show_their_code_even_when_no_prefix_parses() -> None:
 def test_long_cut_code_is_shown_from_its_beginning_and_bounded() -> None:
     lines = [f"row_{index} = {index}\n" for index in range(2_000)]
     code = "".join(lines)
-    shown = salvage_output_limit_code(_cut(code, len(json.dumps({"code": code})) - 5))
+    shown = salvage_output_limit_code(
+        _cut(code, len(json.dumps({"code": code})) - 5), tool_name="execute_python"
+    )
     assert shown.startswith("".join(lines[:50]))
     assert lines[-10] not in shown
     assert len(shown) < OUTPUT_LIMIT_EXCERPT_CHARS + 200
@@ -65,12 +67,18 @@ def test_escapes_decode_and_an_escape_the_cut_split_is_dropped() -> None:
     completion = ModelCompletion(
         content=raw[:cut_inside_escape], usage=UsageMetrics(), finish_reason="length"
     )
-    assert salvage_output_limit_code(completion) == "name = 'café "
+    assert (
+        salvage_output_limit_code(completion, tool_name="execute_python")
+        == "name = 'café "
+    )
     whole_pair = raw.index("next")
     completion = ModelCompletion(
         content=raw[:whole_pair], usage=UsageMetrics(), finish_reason="length"
     )
-    assert salvage_output_limit_code(completion) == "name = 'café \U0001f600'\n"
+    assert (
+        salvage_output_limit_code(completion, tool_name="execute_python")
+        == "name = 'café \U0001f600'\n"
+    )
 
 
 def test_a_parsed_call_keeps_its_own_source() -> None:
@@ -87,7 +95,7 @@ def test_a_parsed_call_keeps_its_own_source() -> None:
             ),
         ),
     )
-    assert salvage_output_limit_code(completion) == code
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == code
 
 
 @given(content=st.from_regex(r"[a-z_][a-z_0-9]{0,20} = [0-9]{1,8}", fullmatch=True))
@@ -97,7 +105,7 @@ def test_prose_is_not_code(content: str) -> None:
     completion = ModelCompletion(
         content=content, usage=UsageMetrics(), finish_reason="length"
     )
-    assert salvage_output_limit_code(completion) == ""
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == ""
 
 
 def test_a_call_that_is_not_execute_python_is_not_code() -> None:
@@ -113,7 +121,7 @@ def test_a_call_that_is_not_execute_python_is_not_code() -> None:
             ),
         ),
     )
-    assert salvage_output_limit_code(completion) == ""
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == ""
 
 
 def _service(
