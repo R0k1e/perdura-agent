@@ -11,9 +11,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.json_narrowing import as_dict
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object, observed_once
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
@@ -36,12 +35,9 @@ pytestmark = [
 ]
 
 _VERSION = "1.0.0"
-# The Context parks rather than returns: a returned workspace that nothing
-# uses is reclaimed, and configuration edits need it open.
-_OPEN_CONTEXT = execute_python_turn(
-    "Open a Context for native Plugin configuration.",
-    "await suspend()",
-)
+# Complete the opening inference without submitting work, leaving the Context
+# available for configuration edits.
+_OPEN_CONTEXT = "Ready for configuration."
 
 
 def _canonical(payload: object) -> str:
@@ -226,6 +222,7 @@ def _write_generic_package(root: Path) -> Path:
 async def _editors_observation(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> JsonObject:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     source = _write_generic_package(root)
 
     @contextmanager
@@ -262,9 +259,10 @@ async def _editors_observation(
                 await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
-                    predicate=lambda state: bool(state.runs)
-                    and state.runs[-1].phase is RunPhase.WAITING,
-                    what="the configured Context to park",
+                    predicate=lambda state: any(
+                        note.text == _OPEN_CONTEXT for note in state.code_runs.notes
+                    ),
+                    what="the configured Context to finish its opening inference",
                 )
                 contexts.append(context_id)
             editors, witness = contexts

@@ -60,6 +60,39 @@ class ResourceNetworkAdmissionPort(Protocol):
         ...
 
 
+type HeldEndpoints = Callable[[], frozenset[tuple[str, int]]]
+"""The ``(host, port)`` endpoints a resource holds now."""
+
+
+@runtime_checkable
+class HeldEndpointAdmissionPort(Protocol):
+    """An admission that admits what a resource holds as the call that opened it."""
+
+    def holding(self, held: HeldEndpoints) -> NetworkPermissionAdmission: ...
+
+    def allowed_once(self) -> frozenset[tuple[str, int]]:
+        """The endpoints a person allowed once on this call's own cards."""
+        ...
+
+
+@runtime_checkable
+class HeldEndpointEgressPort(Protocol):
+    """An egress route for a resource that holds endpoints.
+
+    A browser page a person allowed once to reach a host holds that host until
+    it goes to another or closes; its traffic there asks nobody again.
+    """
+
+    def holding(self, held: HeldEndpoints) -> NetworkEgressPort: ...
+
+    def allowed_once(self) -> frozenset[tuple[str, int]]:
+        """The endpoints a person allowed once on this call's own cards.
+
+        Only these can a resource go on holding after the call.
+        """
+        ...
+
+
 @runtime_checkable
 class ResourceNetworkEgressPort(Protocol):
     """An egress route that carries a long-lived resource's own activity."""
