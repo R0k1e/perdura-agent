@@ -505,9 +505,10 @@ def project_conversation_input(
     if native_delivery_notice(state, message.data) or message.meta.name in OWN_INPUTS:
         return _own_input(state, position=position, message=message)
     if message.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-        # A Context's input is only its own queued CodeRun send's terminal
-        # outcome. Activation greetings, interaction requests and Dashboard
-        # deliveries report through their own results.
+        # Other delivery outcomes are not inputs: an activation greeting
+        # reports through its activation unless it needs a person's action,
+        # and interaction requests and Dashboard deliveries through their own
+        # results.
         return state
     if message.meta.name == INPUT_ROUTED:
         routed = require_closed_frozen_model_instance(
