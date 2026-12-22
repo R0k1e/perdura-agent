@@ -3,17 +3,32 @@
 from pathlib import Path
 
 import pytest
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    opening_work_reference,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.identities import ContextId
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("public.api")
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script writes local result fixtures, settles a WorkItem and posts Dashboard attachments; it launches no process or dependency installation.",
+)
 async def test_a_private_file_is_delivered_and_survives_source_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -22,7 +37,7 @@ async def test_a_private_file_is_delivered_and_survives_source_removal(
     program = (
         'report = me.agentdir / "report.md"\n'
         f"report.write_text({body!r})\n"
-        'item = await work.create("Inventory downloads", refs=[me.context], '
+        'item = await work.create("Inventory downloads", refs=[opening_request], '
         'done_when="The inventory is handed over")\n'
         f'report.with_name("second.md").write_text({body!r})\n'
         'report.with_name("subdir").mkdir()\n'
@@ -34,16 +49,24 @@ async def test_a_private_file_is_delivered_and_survives_source_removal(
         'await me.dashboard.send("The original inventory.", files=first["result"]["attachments"])\n'
         'await me.dashboard.send("Inventory revised.", files=second["result"]["attachments"])\n'
         'await me.dashboard.send("A draft.", files=[report])\n'
-        "return True"
+        + return_expression("True")
     )
     async with scripted_inference(
         instance,
         monkeypatch,
-        (execute_python_turn("Hand over the inventory.", program),),
+        (
+            execute_python_turn(
+                "Hand over the inventory.", program, opening_reference=True
+            ),
+        ),
     ):
         async with open_lane_host(instance) as host:
             completed = await execute_agent_program(host.sdk, "Inventory downloads")
             owner = completed.context_id
+            state = await host.read(read_test_context_state, ContextId(owner))
+            (item,) = state.work.items
+            opening = opening_work_reference(state)
+            assert tuple(ref.message_id for ref in item.refs) == (opening,)
             results = await host.http.get(f"/ui-api/v1/contexts/{owner}/results")
             assert results.status_code == 200, results.text
             delivered = results.json()["items"]

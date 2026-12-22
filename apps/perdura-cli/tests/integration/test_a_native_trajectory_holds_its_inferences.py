@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import functools
 import json
+import shutil
 from pathlib import Path
+from threading import Event
 from zipfile import ZipFile
 
 import anyio
@@ -27,25 +29,28 @@ from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ExecutePythonTurn,
-    NamingAnswer,
     ProviderRefusal,
     code_tool_turn,
-    execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.app.secret_operations import SecretBindingKey, SecretOperationReceipt
 from perdura.cli.composition.trajectory import run_trajectory_export
 from perdura.infra.config.paths import build_instance_paths
-from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.persistence.context.layout import (
+    context_store_root,
+    context_workspace_root,
+)
+from perdura.infra.persistence.security.secrets.operation_backend import (
+    SecretOperationBackend,
+)
 from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.context.inference_prompt_record import prompt_revision
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import CommandId, ContextId
 from pydantic import JsonValue, TypeAdapter
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
 
-_NATIVE = "PERDURA_EXPERIMENTAL_ASYNC_RUNTIME"
 _STEP_MEMBERS = {
     "canonical/steps.jsonl",
     "canonical/completions.jsonl",
@@ -53,6 +58,11 @@ _STEP_MEMBERS = {
     "canonical/step_prompts.jsonl",
     "canonical/prompt_definitions.jsonl",
 }
+_STEP_HISTORY = (
+    Path(__file__).resolve().parents[4]
+    / "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1"
+)
+_OLD_STEP_CODE = "await workspace.open('tracker-' + 'owner')\nreturn"
 _NO_PROMPT = (
     "the prompt of a model request whose prompt_message_id is null was not persisted"
 )
@@ -141,7 +151,6 @@ async def test_every_model_request_is_one_line_and_is_counted_once(
 ) -> None:
     """A rejected answer, a retried request, a CodeRun and the final text."""
 
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     await _retry_at_once(root)
     script = (
@@ -235,7 +244,6 @@ async def test_every_model_request_is_one_line_and_is_counted_once(
 async def test_a_request_that_failed_names_its_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     await _retry_at_once(root)
     async with scripted_inference(root, monkeypatch, (503, 503)):
@@ -256,7 +264,6 @@ async def test_a_request_that_failed_names_its_calls(
 async def test_the_files_and_work_of_a_code_run_name_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     code = (
         "item = await work.create('Write the note', done_when='it exists')\n"
@@ -299,7 +306,6 @@ async def test_the_files_and_work_of_a_code_run_name_it(
 async def test_a_file_written_from_a_thread_of_code_names_its_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     code = (
         "import asyncio, threading\n"
@@ -342,7 +348,6 @@ def _request_name(row: Row) -> object:
 async def test_each_tool_call_of_a_code_run_is_exported_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     code = (
         "settings = await workspace.settings.read()\n"
@@ -378,7 +383,7 @@ async def test_each_tool_call_of_a_code_run_is_exported_once(
         "tool.result",
         "memory.search_entries",
         "tool.result",
-    ]
+    ], [row["request"] for row in called if _request_name(row) == "file.read"]
     usage = _object(files, "canonical/usage.json")
     # The calls spend no model request; each request is counted once.
     assert usage["request_count"] == received == 2
@@ -386,10 +391,62 @@ async def test_each_tool_call_of_a_code_run_is_exported_once(
     assert (usage["input_tokens"], usage["output_tokens"]) == shown
 
 
+def _hold_the_secret_store(monkeypatch: pytest.MonkeyPatch, release: Event) -> None:
+    original = SecretOperationBackend.set_batch
+
+    def held(
+        self: SecretOperationBackend,
+        command_id: CommandId,
+        fields: tuple[tuple[SecretBindingKey, str], ...],
+    ) -> tuple[SecretOperationReceipt, ...]:
+        release.wait()
+        return original(self, command_id, fields)
+
+    monkeypatch.setattr(SecretOperationBackend, "set_batch", held)
+
+
+async def test_a_call_stopped_at_its_limit_is_exported_as_the_code_saw_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    release = Event()
+    _hold_the_secret_store(monkeypatch, release)
+    code = (
+        "try:\n"
+        "    await workspace.secrets.store('held_key', 'value')\n"
+        "    raised = None\n"
+        "except Exception as failure:\n"
+        "    raised = type(failure).__name__\n"
+        "raised"
+    )
+    script = (code_tool_turn("Store it.", code), "Stored.")
+    try:
+        async with scripted_inference(root, monkeypatch, script):
+            async with open_lane_host(root) as host:
+                context_id = await personal_context_id(host)
+                await converse(host, context_id, "Store the key")
+    finally:
+        release.set()
+    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+
+    (code_run,) = _rows(files, "code_runs.jsonl")
+    settlement = code_run["settlement"]
+    assert isinstance(settlement, dict)
+    assert settlement["value_excerpt"] == "'OperationOutcomeUnknown'"
+    (stored,) = (
+        row
+        for row in _rows(files, "operations.jsonl")
+        if _request_name(row) == "workspace.secrets.store"
+    )
+    assert stored["outcome"] == "outcome_unknown"
+    error = stored["error"]
+    assert isinstance(error, dict)
+    assert (error["category"], error["code"]) == ("timeout", "syscall_ceiling_expired")
+
+
 async def test_a_code_run_still_running_leaves_the_trajectory_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     turn = ExecutePythonTurn(
         "Wait.",
@@ -429,7 +486,6 @@ async def test_a_code_run_still_running_leaves_the_trajectory_incomplete(
 async def test_an_inference_that_ran_full_is_named_by_the_one_that_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     too_long = ProviderRefusal(
         status=400,
@@ -484,7 +540,6 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
 ) -> None:
     """The Host stops before any answer and sends the same turn again."""
 
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     script = ("Never read.", "In yen.")
     async with scripted_inference(root, monkeypatch, script) as inference:
@@ -507,8 +562,8 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                predicate=lambda state: bool(state.code_runs.admissions)
+                and state.code_runs.active_inference() is None,
                 what="the request asked again to be answered",
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
@@ -538,7 +593,6 @@ async def test_a_request_recorded_without_its_prompt_says_so(
     async def unrecorded(*_args: object, **_request: object) -> None:
         return None
 
-    monkeypatch.setenv(_NATIVE, "1")
     monkeypatch.setattr(code_inference, "record_inference_prompt", unrecorded)
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ("Three.",)):
@@ -555,7 +609,6 @@ async def test_a_request_recorded_without_its_prompt_says_so(
 async def test_a_secret_masked_in_the_prompt_record_stays_masked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(_NATIVE, "1")
     root = tmp_path / "instance"
     script = (code_tool_turn("Add.", "1 + 2"), "Noted.")
     async with scripted_inference(root, monkeypatch, script) as inference:
@@ -582,56 +635,60 @@ async def test_a_secret_masked_in_the_prompt_record_stays_masked(
 async def test_old_steps_and_native_work_are_both_exported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Native work on a Personal Context whose old Step an older Host recorded."""
+
+    identities = json.loads((_STEP_HISTORY / "identities.json").read_text())
+    personal_id = str(identities["personal_id"])
     root = tmp_path / "instance"
-    script = (
-        execute_python_turn("Add.", "return 3"),
-        code_tool_turn("Add again.", "total = 4\ntotal"),
-        "Four.",
-    )
+    shutil.copytree(_STEP_HISTORY / "instance", root)
+    # The fixture's empty owned directories have no tracked files.
+    for owner in (personal_id, str(identities["workspace_id"])):
+        directory = context_store_root(root, ContextId(owner))
+        for name in ("workspace", "shared", "resources"):
+            (directory / name).mkdir(exist_ok=True)
+    script = (code_tool_turn("Add again.", "total = 4\ntotal"), "Four.")
     async with scripted_inference(root, monkeypatch, script) as inference:
-        inference.naming_answers.extend(
-            (NamingAnswer("Addition"), NamingAnswer("More addition"))
-        )
-        monkeypatch.delenv(_NATIVE, raising=False)
         async with open_lane_host(root) as host:
-            context_id = await personal_context_id(host)
-            await converse(host, context_id, "Add one and two")
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: bool(state.run_names),
-                what="the first Run to be named",
-            )
-        monkeypatch.setenv(_NATIVE, "1")
-        async with open_lane_host(root) as host:
-            await converse(host, context_id, "Add one more")
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: len(state.run_names) == 2,
-                what="the native Run to be named",
-            )
-            shown = await _dashboard_tokens(host, context_id)
+            assert await personal_context_id(host) == personal_id
+            await converse(host, personal_id, "Add one more")
+            shown = await _dashboard_tokens(host, personal_id)
         received = len(inference.received_payloads)
-    files = await _export(root, context_id, tmp_path / "trajectory.zip")
+    files = await _export(root, personal_id, tmp_path / "trajectory.zip")
 
     assert set(files) >= _STEP_MEMBERS
+    # The old Step keeps its own rows, and its calls name it.
     (step,) = _rows(files, "steps.jsonl")
+    assert step["generated_code"] == _OLD_STEP_CODE
+    step_id = step["step_id"]
+    (completion,) = _rows(files, "completions.jsonl")
+    assert completion["step_id"] == step_id
+    assert completion["assistant_text"] == "Open it."
+    assert [row["step_id"] for row in _rows(files, "step_prompts.jsonl")] == [step_id]
+    old_calls = [row for row in _rows(files, "operations.jsonl") if row["step_id"]]
+    assert {row["step_id"] for row in old_calls} == {step_id}
+    assert {row["code_run_id"] for row in old_calls} == {None}
+    assert "workspace.open" in {_request_name(row) for row in old_calls}
+
+    # The native work is one Inference with its CodeRun, beside the Step.
+    coded, ended = _rows(files, "inferences.jsonl")
+    assert [row["outcome"] for row in (coded, ended)] == ["code", "ended"]
+    assert coded["inference_id"] == ended["inference_id"]
     (code_run,) = _rows(files, "code_runs.jsonl")
-    assert step["generated_code"] == "return 3"
     assert code_run["code"] == "total = 4\ntotal"
-    assert len(_rows(files, "completions.jsonl")) == 1
-    inferences = _rows(files, "inferences.jsonl")
-    assert len(inferences) == 2
-    # Each naming request says which Inference it named; Steps have none.
+    assert code_run["code_run_id"] == coded["code_run_id"]
+    assert code_run["inference_id"] == coded["inference_id"]
+    prompts = _prompts(files)
     assert [
-        prompt["names_inference_id"]
-        for prompt in _prompts(files).values()
-        if prompt["purpose"] == "naming"
-    ] == [None, inferences[0]["inference_id"]]
+        prompts[row["prompt_message_id"]]["inference_id"] for row in (coded, ended)
+    ] == [coded["inference_id"]] * 2
+    # The old Run's naming request names no Inference.
+    (naming,) = (row for row in prompts.values() if row["purpose"] == "naming")
+    assert (naming["inference_id"], naming["names_inference_id"]) == (None, None)
+
     usage = _object(files, "canonical/usage.json")
-    # The requests that named both Runs were spent on this work too.
-    assert received == 3
-    assert usage["request_count"] == received + 2
+    assert received == 2
+    # The native requests and the one the old Host recorded are counted once.
+    assert usage["request_count"] == received + 1
     assert usage["step_count"] == usage["code_run_count"] == 1
+    assert usage["inference_count"] == 1
     assert (usage["input_tokens"], usage["output_tokens"]) == shown

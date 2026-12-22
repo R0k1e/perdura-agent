@@ -40,7 +40,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class ScopedSettingsPatchRejected(ValueError):
@@ -809,7 +809,7 @@ def build_context_settings_document(
     *,
     configuration: ResolvedContext,
     context_id: ContextId,
-    run_id: RunId | None,
+    inference_id: InferenceAddress | None,
     read_only: bool,
     provider_options_catalog: ProviderOptionsCatalogView,
     instance_model_ids: tuple[str, ...],
@@ -881,7 +881,7 @@ def build_context_settings_document(
     return DashboardScopedSettingsDocumentView(
         scope=OwnerScopeKind.CONTEXT,
         context_id=context_id,
-        run_id=run_id,
+        inference_id=inference_id,
         revision=leaf.revision,
         lineage=configuration.lineage,
         read_only=read_only,

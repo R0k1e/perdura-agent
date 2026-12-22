@@ -40,6 +40,7 @@ from perdura.abi.plugin.data_plane import (
     DataPlaneContentPath,
     DataPlaneContentRoot,
     DataPlanePathsSource,
+    DataPlaneResidentContentProvider,
     DataPlaneResidentContentRequest,
 )
 from perdura.abi.plugin.data_plane_binding import (
@@ -50,6 +51,7 @@ from perdura.abi.plugin.data_plane_binding import (
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.execution.memory_filesystem import UnadoptableMemoryDirectory
 from perdura.infra.runtime.execution.memory_runtimes import (
+    BoundMemory,
     MemoryRuntimes,
 )
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
@@ -82,21 +84,33 @@ class MemoryIndexProvider:
 
     async def __call__(self, request: DataPlaneResidentContentRequest) -> str | None:
         memory = self.memory.bound(context_id=request.context_id, run_id=request.run_id)
-        if memory is None:
-            return None
-        indexes: list[str] = []
-        for index, runtime in enumerate(memory.runtimes.values()):
-            title = "Primary memory" if index == 0 else "Shared memory"
-            try:
-                snapshot = await runtime.build_context_snapshot()
-            except UnadoptableMemoryDirectory as refusal:
-                # The Agent's own file write left the store unusable; it reads
-                # why here and its next Step runs, rather than the Run failing.
-                indexes.append(f"{title}\n{refusal}")
-                continue
-            if snapshot.prompt_text.strip():
-                indexes.append(f"{title}\n{_without_frontmatter(snapshot.prompt_text)}")
-        return "\n\n".join(indexes) or None
+        return await _memory_index(memory)
+
+
+@dataclass(frozen=True)
+class InferenceMemoryIndexProvider:
+    memory: BoundMemory | None
+
+    async def __call__(self, request: DataPlaneResidentContentRequest) -> str | None:
+        return await _memory_index(self.memory)
+
+
+async def _memory_index(memory: BoundMemory | None) -> str | None:
+    if memory is None:
+        return None
+    indexes: list[str] = []
+    for index, runtime in enumerate(memory.runtimes.values()):
+        title = "Primary memory" if index == 0 else "Shared memory"
+        try:
+            snapshot = await runtime.build_context_snapshot()
+        except UnadoptableMemoryDirectory as refusal:
+            # The Agent's own file write left the store unusable; it reads
+            # why here and its next Step runs, rather than the Run failing.
+            indexes.append(f"{title}\n{refusal}")
+            continue
+        if snapshot.prompt_text.strip():
+            indexes.append(f"{title}\n{_without_frontmatter(snapshot.prompt_text)}")
+    return "\n\n".join(indexes) or None
 
 
 def _without_frontmatter(text: str) -> str:
@@ -115,7 +129,16 @@ def host_data_plane_declarations(
 ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
     return tuple(
         OwnedDataPlaneSurfaceBinding(owner=HOST_DATA_PLANE_OWNER, declaration=item)
-        for item in _host_declarations(memory)
+        for item in _host_declarations(MemoryIndexProvider(memory))
+    )
+
+
+def inference_data_plane_declarations(
+    memory: BoundMemory | None,
+) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
+    return tuple(
+        OwnedDataPlaneSurfaceBinding(owner=HOST_DATA_PLANE_OWNER, declaration=item)
+        for item in _host_declarations(InferenceMemoryIndexProvider(memory))
     )
 
 
@@ -130,7 +153,7 @@ def register_host_data_plane_declarations(
     and the Memory index ahead of every third-party contribution.
     """
 
-    for declaration in _host_declarations(memory):
+    for declaration in _host_declarations(MemoryIndexProvider(memory)):
         registry.register_data_plane_surface(declaration, owner=HOST_DATA_PLANE_OWNER)
 
 
@@ -333,7 +356,7 @@ def _read_capped(path: Path, continued_by: Callable[[str], str]) -> str:
 
 
 def _host_declarations(
-    memory: MemoryRuntimes,
+    provider: DataPlaneResidentContentProvider,
 ) -> tuple[DataPlaneSurfaceBinding, ...]:
     return (
         DataPlaneSurfaceBinding(
@@ -359,7 +382,7 @@ def _host_declarations(
             section_kind=AgentDataPlaneSectionKind.MEMORY_INDEX,
             title="Memory Index",
             placement=SectionPlacement.STATE,
-            source=DataPlaneProviderBinding(provider=MemoryIndexProvider(memory)),
+            source=DataPlaneProviderBinding(provider=provider),
         ),
     )
 

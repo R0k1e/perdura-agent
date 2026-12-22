@@ -1,48 +1,24 @@
-"""Public Context cancellation preserves canonical Run outcomes."""
+"""Public Context cancellation ends the active native Inference exactly once."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
-
-import anyio
 import pytest
-from helpers.native_active_run import create_native_context
+from helpers.active_inference import admit_active_inference
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
-from helpers.native_run_execution import build_native_execution_supervisor
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextControlAction
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
-from perdura.kernel.run.messages import RUN_CANCEL_REQUESTED, RunChanged
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import ContextId, LogPosition, RunId
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_TERMINATED,
+    InferenceTerminated,
+)
+from perdura.primitive.identities import ContextId, LogPosition
 
 pytestmark = [
     pytest.mark.anyio,
     pytest.mark.contract_family("runtime.execution"),
     pytest.mark.no_dashboard_release_input,
 ]
-
-
-@dataclass
-class _CompletedRun:
-    runs: list[RunRecord] = field(default_factory=list)
-    observed: anyio.Event = field(default_factory=anyio.Event)
-
-    async def __call__(self, run: RunRecord) -> None:
-        self.runs.append(run)
-        self.observed.set()
-
-
-async def _create_context_with_pending_run(
-    opened: NativeExternalRuns, key: str
-) -> tuple[ContextId, RunId]:
-    context_id = await create_native_context(opened, key=key)
-    await opened.conversation.dispatch_pending_context_conversation(context_id)
-    state = await opened.contexts.snapshot(context_id)
-    (run,) = state.runs
-    return context_id, run.invocation.run_id
 
 
 async def _cancel_context(
@@ -58,26 +34,20 @@ async def _cancel_context(
     return response.json()
 
 
-async def _finish_tool_free_run(
-    opened: NativeExternalRuns, tmp_path: Path, context_id: ContextId
-) -> _CompletedRun:
-    completed = _CompletedRun()
-    async with build_native_execution_supervisor(
-        opened.contexts, tmp_path, completed, owner=context_id
-    ) as execution:
-        await execution.start(context_id)
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await completed.observed.wait()
-    return completed
+async def _terminations(opened: NativeExternalRuns, context_id: ContextId):
+    return await opened.contexts.read_by_name(
+        context_id, INFERENCE_TERMINATED, after=LogPosition(0), limit=10
+    )
 
 
-async def test_public_cancel_records_one_idempotent_run_cancellation_fact(
-    tmp_path: Path,
+async def test_public_cancel_records_one_idempotent_inference_cancellation(
+    tmp_path,
 ) -> None:
     async with native_external_runs(tmp_path) as opened:
-        context_id, run_id = await _create_context_with_pending_run(
-            opened, "queued-run-cancel-intent"
+        context_id, admission = await admit_active_inference(
+            opened, key="queued-inference-cancel-intent"
         )
+        inference_id = admission.origin.operation_id
         before = await opened.contexts.snapshot(context_id)
         body = {"expected_revision": before.record.control_revision}
         response = await opened.client.post(
@@ -100,39 +70,31 @@ async def test_public_cancel_records_one_idempotent_run_cancellation_fact(
             context_id, CONTEXT_CONTROLLED, after=LogPosition(0), limit=10
         )
         assert len(controls) == 1
-        assert isinstance(controls[0][2].data, ContextControlled)
-        assert controls[0][2].data.action is ContextControlAction.CANCEL
-        assert controls[0][2].data.execution_id == run_id
+        control = controls[0][2].data
+        assert isinstance(control, ContextControlled)
+        assert control.action is ContextControlAction.CANCEL
+        assert control.inference_id == inference_id
+        assert control.execution_id is None
 
-        completed = await _finish_tool_free_run(opened, tmp_path, context_id)
-        canonical = (await opened.contexts.snapshot(context_id)).run(run_id)
-        assert completed.runs
-        assert all(observed == canonical for observed in completed.runs)
-        assert canonical.phase is RunPhase.CANCELLED
-        assert canonical.error is None
-        events = await opened.contexts.read_by_name(
-            context_id, RUN_CANCEL_REQUESTED, after=LogPosition(0), limit=10
-        )
-        assert len(events) == 1
-        event = events[0][2]
-        assert isinstance(event.data, RunChanged)
-        assert event.data.run.invocation.run_id == run_id
-        assert event.data.run.phase is RunPhase.CANCELLED
+        (termination,) = await _terminations(opened, context_id)
+        assert isinstance(termination[2].data, InferenceTerminated)
+        assert termination[2].data.inference_id == inference_id
+        assert termination[2].data.phase is InferencePhase.CANCELLED
+        assert committed.code_runs.active_inference() is None
+        assert committed.runs == ()
 
 
-async def test_public_cancel_does_not_change_a_succeeded_run(tmp_path: Path) -> None:
+async def test_public_cancel_does_not_change_an_ended_inference(tmp_path) -> None:
     async with native_external_runs(tmp_path) as opened:
-        context_id, run_id = await _create_context_with_pending_run(
-            opened, "succeeded-before-cancel"
-        )
-        completed = await _finish_tool_free_run(opened, tmp_path, context_id)
-        before = await opened.contexts.snapshot(context_id)
-        assert before.run(run_id).phase is RunPhase.SUCCEEDED
-        assert completed.runs
-        assert all(observed == before.run(run_id) for observed in completed.runs)
+        context_id, _ = await admit_active_inference(opened, key="ended-before-cancel")
+        await _cancel_context(opened, context_id, key="first-cancel")
+        ended = await opened.contexts.snapshot(context_id)
+        assert ended.code_runs.active_inference() is None
 
-        await _cancel_context(opened, context_id, key="cancel-after-run-return")
+        await _cancel_context(opened, context_id, key="cancel-after-the-end")
         after = await opened.contexts.snapshot(context_id)
-        assert after.run(run_id) == before.run(run_id)
-        assert after.code_runs == before.code_runs
+        assert after.code_runs == ended.code_runs
         assert after.record.control_action is ContextControlAction.CANCEL
+        assert after.record.control_execution_id is None
+        assert after.record.control_revision == ended.record.control_revision + 1
+        assert len(await _terminations(opened, context_id)) == 1

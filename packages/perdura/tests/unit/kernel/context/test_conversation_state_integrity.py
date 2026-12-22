@@ -46,7 +46,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     ContextCommandRefused,
@@ -136,9 +136,7 @@ def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin(
             ),
         )
 
-    commands = context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=30)
-    )
+    commands = context_commands(ExecutionConfig(runtime_operation_timeout_seconds=30))
     original_request = state.communication.posted_message(MessageId("approval-request"))
     post_definition = next(item for item in commands if item.name == POST_MESSAGE)
     request_y = PostCommunicationMessage(

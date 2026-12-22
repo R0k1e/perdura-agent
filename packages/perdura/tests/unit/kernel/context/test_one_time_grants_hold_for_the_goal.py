@@ -44,7 +44,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -95,7 +95,7 @@ def _apply(state: ContextState, name: str, data: object) -> ContextState:
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )

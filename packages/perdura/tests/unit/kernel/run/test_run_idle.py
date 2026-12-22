@@ -37,7 +37,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
@@ -130,7 +130,7 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
     commands = {
         str(item.name): item
         for item in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
+            ExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,

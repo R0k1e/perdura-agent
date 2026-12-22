@@ -35,7 +35,7 @@ from perdura.abi.notice.agent_context import (
     AgentInterruptedCallOutcome,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
     render_namespace_recovery_section,
@@ -88,7 +88,7 @@ def _apply(state: ContextState, name: str, data: object) -> ContextState:
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )

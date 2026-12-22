@@ -38,7 +38,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
@@ -364,7 +364,7 @@ def _command_definition(name: str) -> CommandDefinition:
     return next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )

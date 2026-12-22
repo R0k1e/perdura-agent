@@ -30,9 +30,9 @@ export function WorkApplicationsRoute({ target, applicationId, onNavigate }: {
   const shown = query.data === undefined ? undefined : applicationId === null ? query.data.items[0] : query.data.items.find((item) => item.id === applicationId);
   useEffect(() => { if (shown !== undefined) markSeen(shown.context_id, "application", shown.id, shown.content_revision); }, [markSeen, shown]);
   if (api === null) return <SourceUnavailable />;
-  const create = target.runId !== null ? null : <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>{t("personal.newApplication")}</Button>;
+  const create = target.inferenceId !== null ? null : <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>{t("personal.newApplication")}</Button>;
   return <Stack gap="loose" className="personal-application-document">
-    {creating && target.runId === null ? <CreateApplicationRequest api={api} target={target} onClose={() => setCreating(false)} onNavigate={onNavigate} /> : null}
+    {creating && target.inferenceId === null ? <CreateApplicationRequest api={api} target={target} onClose={() => setCreating(false)} onNavigate={onNavigate} /> : null}
     <ContextQueryView connectionId={target.connectionId} query={query}>{(applications) => {
       const application = applicationId === null ? applications.items[0] : applications.items.find((item) => item.id === applicationId);
       if (applications.items.length === 0) return <SurfaceEmptyState icon={<Browsers aria-hidden="true" size={24} />} title={t("personal.noApplications")} body={t("personal.noApplicationsBody")} action={create ?? undefined} />;
@@ -47,7 +47,7 @@ export function WorkApplicationsRoute({ target, applicationId, onNavigate }: {
           {create}
         </Cluster>
         {application === undefined ? <SurfaceEmptyState icon={<Browsers aria-hidden="true" size={24} />} title={t("personal.applicationUnavailable")} />
-          : <DashboardFrame key={application.id} api={api} target={{ connectionId: target.connectionId, contextId: application.context_id, runId: application.run_id }}
+          : <DashboardFrame key={application.id} api={api} target={{ connectionId: target.connectionId, contextId: application.context_id, inferenceId: application.inference_id }}
             dashboardId={application.id} pluginName={application.plugin_name} contentRevision={application.content_revision} src={application.src} title={application.title} bridge={application.bridge}
             unavailable={application.unavailable_reason === null ? null : { reason: application.unavailable_reason }} />}
       </>;

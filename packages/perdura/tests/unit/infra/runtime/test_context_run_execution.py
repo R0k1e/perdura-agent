@@ -47,7 +47,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import (
@@ -161,7 +161,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
     definitions, installer = compose_effective_message_definition_registry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5),
+        ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,

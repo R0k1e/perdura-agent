@@ -14,6 +14,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
+    INFERENCE_ADMITTED,
     INSTANCE_PLUGIN_BOUND,
     RUN_ADMITTED,
 )
@@ -66,6 +67,7 @@ class StartupMessageDefinitionLoader(
 def _is_publication(message: Message) -> bool:
     return message.meta.name in {
         CONTEXT_PLUGIN_BOUND,
+        INFERENCE_ADMITTED,
         RUN_ADMITTED,
         INSTANCE_PLUGIN_BOUND,
     }

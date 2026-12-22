@@ -168,7 +168,6 @@ def _step_n_turn(
             context=_context("recorded"),
             run=run,
             namespace=_namespace(),
-            run_started_at=run.started_at,
         ),
     )
 
@@ -181,7 +180,6 @@ def _render(
     return render_agent_prompt(
         context=_context(f"message-{step_index}"),
         run=run,
-        run_started_at=run.started_at,
         step_index=StepSeq(step_index),
         prior_turns=prior_turns,
         window_policy=_policy(),

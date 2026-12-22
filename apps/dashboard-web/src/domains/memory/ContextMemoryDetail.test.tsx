@@ -53,7 +53,7 @@ describe("Context memory detail", () => {
 
   it("states a concept's body, its status and the Job that last wrote it", async () => {
     const container = await render(
-      <ContextMemoryConceptDetail target={{ connectionId: "remote", contextId: "memory-owner", runId: null }} path="preferences/report-format.md" />,
+      <ContextMemoryConceptDetail target={{ connectionId: "remote", contextId: "memory-owner", inferenceId: null }} path="preferences/report-format.md" />,
     );
     const text = container.textContent ?? "";
 
@@ -64,7 +64,7 @@ describe("Context memory detail", () => {
   it("retains a recorded update time when the writer is unknown", async () => {
     const original = memoryState.concept;
     memoryState.concept = { isPending: false, isError: false, data: { description: "Recorded preference", content: "Keep citations", markers: [], generated_by: null, generated_at: "2026-09-30T08:00:00Z" } };
-    const container = await render(<ContextMemoryConceptDetail target={{ connectionId: "remote", contextId: "memory-owner", runId: null }} path="preference.md" />);
+    const container = await render(<ContextMemoryConceptDetail target={{ connectionId: "remote", contextId: "memory-owner", inferenceId: null }} path="preference.md" />);
     expect(container.textContent).toContain(t("personal.memoryWrittenAt", { instant: formatAbsoluteInstant(Date.parse("2026-09-30T08:00:00Z") / 1000) }));
     memoryState.concept = original;
   });

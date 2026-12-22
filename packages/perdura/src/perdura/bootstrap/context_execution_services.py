@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_deliveries import ContextAgentDeliveries
 from perdura.app.context_agent_lifecycle import ContextAgentLifecycle
@@ -58,7 +59,8 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemV
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.primitive.identities import OccurredAt
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import OccurredAt, RunId
 
 
 class WorkspaceDeletionSlot:
@@ -180,6 +182,21 @@ def compose_context_execution_authorities(
             str(model.model_id) for model in instance().settings.models
         ),
     )
+
+    async def execution_secrets(
+        state: ContextState, run_id: RunId | None
+    ) -> SecretResolverPort:
+        configuration = (
+            await configurations.read_configuration(state)
+            if run_id is None
+            else state.run(run_id).configuration
+        )
+        return ConfiguredContextSecretResolvers(
+            configuration,
+            secret_backend,
+            SameRunSecretWrites(contexts.resident_state, secret_backend),
+        )(context_id=state.record.context_id, run_id=run_id)
+
     operations = ContextHostOperations(
         instance=PersonalInstanceAdministration(
             runtime=instance_runtime,
@@ -196,11 +213,7 @@ def compose_context_execution_authorities(
             senders=agent_lifecycle.sender,
             deletion=workspace_deletion,
         ),
-        execution_secrets=lambda state, run_id: ConfiguredContextSecretResolvers(
-            state.run(run_id).configuration,
-            secret_backend,
-            SameRunSecretWrites(contexts.resident_state, secret_backend),
-        )(context_id=state.record.context_id, run_id=run_id),
+        execution_secrets=execution_secrets,
         messages=ContextAgentMessages(
             access=access,
             coordinator=coordinator,

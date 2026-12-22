@@ -51,7 +51,7 @@ from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -193,7 +193,7 @@ def _active_state(registry: PluginRegistry, started_at: float) -> ContextState:
     commands = {
         str(item.name): item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
+            ExecutionConfig(runtime_operation_timeout_seconds=30)
         )
     }
     start = StartRun(

@@ -149,13 +149,13 @@ async def test_a_failed_recurring_workspace_needs_attention_until_try_again(
             failed_run = str(failed.runs[-1].invocation.run_id)
 
             progress = await _progress(host, context_id)
-            assert progress["attention_run_id"] == failed_run
+            assert progress["attention_inference_id"] == failed_run
             listed = await _listed(host, context_id)
-            assert listed["failed_run_count"] == 1
+            assert listed["failed_inference_count"] == 1
             attention = await _read(host, "/ui-api/v1/attention")
-            failed_runs = attention["failed_runs"]
+            failed_runs = attention["failed_inferences"]
             assert isinstance(failed_runs, list)
-            assert [run["run_id"] for run in failed_runs] == [failed_run]
+            assert [run["inference_id"] for run in failed_runs] == [failed_run]
 
             await _retry(host, context_id, "try-again-recurring")
             retried = await wait_for_context_state(
@@ -167,7 +167,7 @@ async def test_a_failed_recurring_workspace_needs_attention_until_try_again(
             )
             assert len(retried.runs) == len(failed.runs) + 1
             progress = await _progress(host, context_id)
-            assert progress["attention_run_id"] is None
+            assert progress["attention_inference_id"] is None
 
 
 async def test_a_moved_workspace_folder_is_named_as_the_cause(
@@ -203,12 +203,12 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
             assert error is not None
             assert error.category is ErrorCategory.WORKSPACE_FOLDER_MISSING
             progress = await _progress(host, context_id)
-            runs = progress["runs"]
+            runs = progress["inferences"]
             assert isinstance(runs, list)
             assert runs[0]["failure_cause"] == "workspace_folder_missing"
-            assert progress["attention_run_id"] == runs[0]["run_id"]
+            assert progress["attention_inference_id"] == runs[0]["inference_id"]
             listed = await _listed(host, context_id)
-            latest = listed["latest_run"]
+            latest = listed["latest_inference"]
             assert isinstance(latest, dict)
             assert latest["failure_cause"] == "workspace_folder_missing"
 
@@ -251,7 +251,7 @@ async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
         assert isinstance(retry, dict)
         assert retry["attempts"] == 1
         assert retry["next_attempt_at"] > progress["observed_at"]
-        runs = progress["runs"]
+        runs = progress["inferences"]
         assert isinstance(runs, list)
         assert runs[0]["phase"] == "running"
 
@@ -259,17 +259,19 @@ async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
 async def test_a_paused_workspace_reads_as_paused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "paused"
-    park = execute_python_turn("Wait for the person.", "await suspend()")
+    park = "Wait for the person."
     async with scripted_inference(root, monkeypatch, (park,)):
         async with open_lane_host(root) as host:
             context_id = await _create(host, "Wait for the person")
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the Run to park",
+                predicate=lambda state: any(
+                    note.text == park for note in state.code_runs.notes
+                ),
+                what="the opening inference to finish",
             )
             assert (await _progress(host, context_id))["paused"] is False
             state = await _read(host, f"/ui-api/v1/contexts/{context_id}/state")

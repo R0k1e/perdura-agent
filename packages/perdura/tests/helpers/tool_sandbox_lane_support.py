@@ -48,9 +48,10 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_context_completion,
 )
-from helpers.execution_path import NoNativeEquivalent, native_execution
+from helpers.execution_path import NoNativeEquivalent
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_state,
     read_test_context_steps,
     read_test_contextdir_file,
     test_operator_http,
@@ -264,7 +265,7 @@ async def scripted_agent_host(
 async def tool_call_outcomes(
     store_root: Path,
     result: RunOutcome,
-) -> frozenset[tuple[str, str]]:
+) -> frozenset[tuple[str, str | None]]:
     """Project durable (tool name, status) pairs recorded by one Context."""
     steps = await read_test_context_steps(store_root, ContextId(result.context_id))
     return frozenset(
@@ -330,34 +331,23 @@ async def read_written_json_object(
     context: str,
     step_index: int | None = None,
 ) -> JsonObject:
-    """Read the JSON object a Step wrote with `written_report_return`.
-
-    The Context's last Step by default, named by its number in the conversation.
-    The file is read through the public files API of a Host on the store. On the
-    native path the latest report replaces the one before, and a report is
-    not addressed by number.
-    """
-    index: int | None
-    if native_execution():
-        if step_index is not None:
+    """Read a live CodeRun report or an explicitly named retained Step report."""
+    name = NATIVE_REPORT_FILE_NAME
+    report = "the latest CodeRun"
+    if step_index is not None:
+        state = await read_test_context_state(store_root, context_id)
+        if not any(int(step.seq) == step_index for step in state.steps):
             raise NoNativeEquivalent(
                 f"The report of Step {step_index}",
-                instead="only the latest report is kept; read it without a number",
+                instead="only the latest CodeRun report is kept; read it without a number",
             )
-        index = None
-        name = NATIVE_REPORT_FILE_NAME
-    else:
-        if step_index is None:
-            steps = await read_test_context_steps(store_root, context_id)
-            index = int(steps[-1].step_seq)
-        else:
-            index = step_index
-        name = step_report_file_name(index)
+        name = step_report_file_name(step_index)
+        report = f"retained Step {step_index}"
     try:
         content = await read_test_contextdir_file(store_root, context_id, name)
     except httpx.HTTPStatusError as error:
         raise AssertionError(
-            f"{context}: {'the latest CodeRun' if index is None else f'Step {index}'} "
+            f"{context}: {report} "
             f"wrote no report file {name!r}; "
             f"status={error.response.status_code} response={error.response.text}"
         ) from error

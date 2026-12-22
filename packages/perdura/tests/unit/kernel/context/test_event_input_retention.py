@@ -19,7 +19,7 @@ from perdura.abi.plugin.events import (
     TimerEventValue,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.events.commands import derive_event_schedule_id
@@ -133,7 +133,7 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.name == ADMIT_RUN
     )

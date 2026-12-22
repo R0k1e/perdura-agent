@@ -12,7 +12,7 @@ runtime:
     namespace_generation_keep: 2
     task_environment_cache_keep: 2
     task_environment_uv_cache_max_bytes: 134217728
-  step_execution:
+  execution:
     # The compute phase's own fixed wall-clock cap (the sandboxed
     # exec_step/exec_block call), separate from the decision phase's
     # deadline: this bounds only sandboxed code execution. Work that cannot
@@ -25,7 +25,7 @@ runtime:
     # bounded and must not inherit
     # compute's shorter default. An overlay that omits this key still
     # resolves it to runtime_operation_timeout_seconds via
-    # StepExecutionConfig's "before" validator.
+    # ExecutionConfig's "before" validator.
     decision_phase_timeout_seconds: 300
     # The most output tokens one model reply may use. A reply that degenerates
     # into repetition otherwise writes until the provider's own maximum. A
@@ -39,17 +39,17 @@ runtime:
     compute_stop_grace_seconds: 5.0
     # Budget to admit and start the append that records a Step's outcome.
     # Once the append starts, its caller waits through settlement.
-    step_settlement_timeout_seconds: 5.0
+    settlement_timeout_seconds: 5.0
     # Consecutive Steps without new input, state change or new observation
     # that end a Run; also consecutive refusals of one continuation.
-    max_steps_without_progress: 5
+    max_code_runs_without_progress: 5
     max_kernel_recovery_attempts: 3
     # How many times a Task may replace an execution attempt its sandbox took
     # down. Counted across attempts, which is what an attempt change resets.
     max_system_recovery_restarts: 3
     # A graceful cancellation whose Step has not settled escalates to hard
     # past decision_phase_timeout_seconds + runtime_operation_timeout_seconds +
-    # compute_stop_grace_seconds + step_settlement_timeout_seconds
+    # compute_stop_grace_seconds + settlement_timeout_seconds
     # (CANCELLED-STEP-011) -- the CANCELLING
     # hard-cancel bound, not a healthy-stream total clock -- which is 370.0
     # at these shipped budgets. It is not stated here on purpose: a stated

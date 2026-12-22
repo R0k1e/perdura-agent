@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     owned_context_permissions,
@@ -65,12 +65,15 @@ async def test_task_reductions_do_not_execute_on_the_host(
         )
         programs = (
             execute_python_turn("Bind a namespace value.", code),
-            execute_python_turn("Return the observation.", "return {'done': True}"),
+            execute_python_turn(
+                "Return the observation.", return_expression("{'done': True}")
+            ),
         )
     else:
         programs = (
             execute_python_turn(
-                "Return an arbitrary Python value.", bind + "return malicious"
+                "Return an arbitrary Python value.",
+                bind + return_expression("malicious"),
             ),
         )
     async with scripted_agent_host(

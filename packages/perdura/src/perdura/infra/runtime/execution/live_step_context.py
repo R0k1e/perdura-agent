@@ -72,11 +72,13 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
+from perdura.app.plugin_host.runtime_config_binding import RuntimeConfigResolver
 from perdura.infra.runtime.execution.host_execution_file_admission import (
     CurrentFilePolicyResolver,
     HostExecutionFileAdmission,
     filesystem_refusal_error,
 )
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.provider_owned_tool_effects import (
     ProviderSessionOwnership,
 )
@@ -84,6 +86,7 @@ from perdura.infra.runtime.filesystem_grant import (
     grant_filesystem_route,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    FilesystemViewLookup,
     HostFilesystemResources,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
@@ -101,21 +104,8 @@ from perdura.primitive.identities import (
 from returns.result import Success
 
 
-class RuntimeConfigResolver(Protocol):
-    async def __call__(self, plugin_name: str) -> ToolRuntimeConfigServicePort: ...
-
-
 class PackageMcpServerResolver(Protocol):
     def __call__(self) -> Awaitable[tuple[PackageMcpServer, ...]]: ...
-
-
-class MemoryRuntimeResolver(Protocol):
-    """Exact Context memory providers and current access for this Run."""
-
-    @property
-    def owners(self) -> tuple[ContextId, ...]: ...
-    async def authorize(self, owner: ContextId, access: FileAccess) -> None: ...
-    def __call__(self, owner: ContextId) -> MemoryRuntime | None: ...
 
 
 class RunOwnedOperationBuilder(Protocol):
@@ -128,34 +118,6 @@ class RunOwnedOperationBuilder(Protocol):
         deadline: LocalDeadline,
         mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
     ) -> RunOwnedOperationPort: ...
-
-
-class CallFilesystemView(Protocol):
-    """The files one execution holds, as a call prepares its targets."""
-
-    @property
-    def ownership(self) -> tuple[PermissionRequirement, ...]: ...
-
-    @property
-    def host_resources(self) -> HostFilesystemResources: ...
-
-    def prepare_target(
-        self,
-        path: str,
-        extent: FilesystemObjectExtent,
-        *,
-        follow_final_symlink: bool = True,
-    ) -> FilesystemTargetPort: ...
-
-    def prepare_creation(self, path: str) -> FilesystemCreationPort: ...
-
-
-class FilesystemViewLookup(Protocol):
-    """Where a call finds the files its execution holds."""
-
-    def lookup(
-        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
-    ) -> CallFilesystemView: ...
 
 
 @dataclass(frozen=True)
@@ -589,8 +551,6 @@ __all__ = [
     "CurrentFilePolicyResolver",
     "LiveStepKernelContext",
     "LiveStepKernelContextFactory",
-    "MemoryRuntimeResolver",
     "PackageMcpServerResolver",
     "RunOwnedOperationBuilder",
-    "RuntimeConfigResolver",
 ]

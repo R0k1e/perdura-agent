@@ -14,12 +14,15 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.context_execution import read_responsible, responsible_descriptor
-from helpers.historical_step_commands import START_STEP, StartStep
-from helpers.native_active_run import start_native_run
-from helpers.native_external_runs import (
-    NativeExternalRuns,
-    historical_external_runs,
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
 )
+from helpers.native_external_runs import NativeExternalRuns, historical_external_runs
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.context import ContextExecutionStatus
@@ -50,7 +53,7 @@ from perdura.app.code_run_facts import inference_code_runs
 from perdura.app.code_run_views import code_run_view
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.contracts.public.context_creation import ContextCreated
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.models import ContextDeclarations
@@ -236,6 +239,63 @@ async def _contained_owner(
         )
     )
     return await _admit(opened, context_id, f"execution-{key}")
+
+
+async def start_native_run(opened, context_id, run_id, *, started_at=4):
+    """Start this file's admitted Run and its first Step, as Step accounting reads."""
+
+    start_id = CommandId(f"{run_id}:start")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=start_id,
+            name=START_RUN,
+            data=StartRun(
+                context_id=context_id,
+                run_id=run_id,
+                message_id=MessageId(f"{run_id}:started"),
+                occurred_at=OccurredAt(started_at),
+                source=_source(),
+                opening_facts=RunOpeningFacts(),
+                opening_brief_message_ids=opening_brief_message_ids(start_id),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    state = await opened.contexts.snapshot(context_id)
+    run = state.run(run_id)
+    lane = pending_lane_from(
+        opened.contexts.artifacts_for(context_id).message_definitions
+    )
+    step_id = StepId(f"{run_id}:active-step")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=CommandId(f"{run_id}:step-start"),
+            name=START_STEP,
+            data=StartStep(
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+                seq=state.next_step_seq(),
+                attempt=run.attempt,
+                inbox_message_ids=pending_inbox_ids_for_mode(
+                    state, run, StepMode.NORMAL, lane
+                ),
+                wake_message_ids=next_step_wake_message_ids(
+                    state,
+                    run,
+                    lane,
+                    opened.contexts.artifacts_for(context_id).message_definitions,
+                ),
+                message_id=MessageId(f"{run_id}:step-started"),
+                occurred_at=OccurredAt(started_at + 1),
+                source=_source(),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    return step_id
 
 
 async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
@@ -594,10 +654,10 @@ async def test_each_context_counts_only_its_own_token_totals(
         view_groups = [await _steps(opened, run) for run in runs]
         views = tuple(view for group in view_groups for view in group)
         identities = tuple(
-            (view.context_id, view.run_id, view.code_run_id) for view in views
+            (view.context_id, view.inference_id, view.code_run_id) for view in views
         )
         assert len(identities) == len(set(identities))
-        assert {(view.context_id, view.run_id) for view in views} == {
+        assert {(view.context_id, view.inference_id) for view in views} == {
             (run.context_id, run.run_id) for run in runs
         }
         assert (await _result(opened, root)).step_count == 1
@@ -707,7 +767,7 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
 ) -> None:
     async with historical_external_runs(
         tmp_path,
-        execution_config=StepExecutionConfig(
+        execution_config=ExecutionConfig(
             runtime_operation_timeout_seconds=5, max_system_recovery_restarts=0
         ),
     ) as opened:

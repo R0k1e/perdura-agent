@@ -21,7 +21,7 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_command_definitions
 from perdura.kernel.context.state import ContextState
@@ -319,7 +319,7 @@ def historical_start_definitions(
 
 
 def historical_run_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[CommandDefinition, ...]:
@@ -332,7 +332,7 @@ def historical_run_command_definitions(
 
 
 def historical_context_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
     **kwargs,

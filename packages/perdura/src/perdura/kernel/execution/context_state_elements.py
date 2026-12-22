@@ -50,6 +50,7 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     OccurredAt,
+    OperationId,
     RunId,
     WorkItemId,
 )
@@ -178,6 +179,8 @@ class StateReading:
 
     ``workspaces`` is Personal's directory, read from the Workspaces' own
     snapshots: the one kind of current fact this Context's state cannot hold.
+    ``namespace`` is the observed namespace with its Handles as they are now;
+    without it the Handles read as their code last observed them.
     """
 
     def __init__(
@@ -186,12 +189,16 @@ class StateReading:
         *,
         now: OccurredAt | None = None,
         current_run: RunId | None = None,
+        current_inference: OperationId | None = None,
         workspaces: tuple[WorkspaceReading, ...] = (),
+        namespace: AgentDataPlaneNamespaceObservation | None = None,
     ) -> None:
         self.state = state
         self.now = now
         self.current_run = current_run
+        self.current_inference = current_inference
         self.workspaces = workspaces
+        self.namespace = namespace
 
 
 def _entry(
@@ -231,6 +238,21 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         else:
             text = f"message {input_id}, waiting for the next inference"
         entries.append(_entry(f"inbox:{input_id}", INBOX_KIND, text, (str(input_id),)))
+    for item in state.conversation_inputs:
+        if (
+            not item.unowned
+            or str(item.message_id) in seen
+            or not state.inbox.has_frame(item.message_id)
+        ):
+            continue
+        frame = input_frame(state, item.message_id)
+        body = json.dumps(frame.payload, ensure_ascii=False, default=str)
+        text = f"{frame.meta.name} {item.message_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+        entries.append(
+            _entry(
+                f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
+            )
+        )
     return tuple(entries)
 
 
@@ -246,6 +268,9 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
             derive_downstream_command_id(settlement.claim.claim_id, _SETTLE_CODE_RUN), 0
         )
         if not state.inbox.has_frame(frame_id) or state.inbox.has_consumed(frame_id):
+            continue
+        input_record = state.conversation_input(frame_id)
+        if input_record is not None and input_record.claimed:
             continue
         if state.inbox.frame(frame_id).meta.name != CODE_RUN_SETTLED:
             continue
@@ -354,7 +379,7 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     head = state.namespace_head
     if view is None or head is None or head.code_run_claim_id != view.claim_id:
         return ()
-    observation = view.observed()
+    observation = view.observed() if reading.namespace is None else reading.namespace
     queue = state.code_runs
     writing: dict[str, list[str]] = {}
     for claim in queue.running:
@@ -486,9 +511,25 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         ),
         None,
     )
+    native_previous = next(
+        (
+            admission.lifecycle.settled_at
+            for admission in reversed(state.code_runs.admissions)
+            if admission.origin.operation_id != reading.current_inference
+            and not admission.maintenance
+            and admission.lifecycle is not None
+            and admission.lifecycle.settled_at is not None
+        ),
+        None,
+    )
+    if native_previous is not None and (previous is None or native_previous > previous):
+        previous = native_previous
     routed = []
     for item in state.conversation_inputs:
-        if item.claimed_by is None or item.claimed_by.kind is InputClaimKind.CODE:
+        if item.claimed_by is None or item.claimed_by.kind in {
+            InputClaimKind.CODE,
+            InputClaimKind.INFERENCE,
+        }:
             continue
         posted = message_by_id(state.communication, item.source_message_id)
         if posted is None or (

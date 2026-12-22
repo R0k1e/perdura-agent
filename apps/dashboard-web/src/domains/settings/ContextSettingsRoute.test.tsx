@@ -8,13 +8,13 @@ vi.mock("./SettingsRouteView", () => ({ SettingsDocumentSurface: ({ contextConfi
 vi.mock("@/domains/resources/ResourceAccess", () => ({ ResourceAccess: ({ resource }: { resource: { kind: string } }) => <section data-resource={resource.kind} /> }));
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: {} }) }));
 
-it.each([null, "frozen-run"])("offers the Context memory access beside the settings of a live Context and states a frozen one (%s)", async (runId) => {
+it.each([null, "frozen-run"])("offers the Context memory access beside the settings of a live Context and states a frozen one (%s)", async (inferenceId) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"); const root = createRoot(container);
   try {
-    await act(async () => root.render(<ContextSettingsRoute target={{ connectionId: "remote", contextId: "owner", runId }} />));
+    await act(async () => root.render(<ContextSettingsRoute target={{ connectionId: "remote", contextId: "owner", inferenceId }} />));
     const surface = container.querySelector("main");
-    if (runId === null) expect(surface?.querySelector("[data-resource]")?.getAttribute("data-resource")).toBe("memory");
+    if (inferenceId === null) expect(surface?.querySelector("[data-resource]")?.getAttribute("data-resource")).toBe("memory");
     else expect(surface?.querySelector('[role="status"]')?.textContent).toBe(t("personal.frozenConfiguration"));
   } finally { await act(async () => root.unmount()); }
 });

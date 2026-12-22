@@ -142,7 +142,7 @@ describe("native projection stream ownership", () => {
     vi.stubGlobal("EventSource", ProjectionSource); ProjectionSource.instances = [];
     connections.entries = [{ id: "one", apiBaseUrl: "https://one" }];
     let sequence = 1;
-    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ filter: "work", sources: [{ context_id: "owner", high_water: sequence }], items: [{ kind: "result_submission", work_item_id: "report-work", context_id: "owner", message_id: `result-${sequence}`, source_seq: sequence, recorded_at: sequence, title: `Report ${sequence}`, version: sequence, source_context_id: null, source_run_id: null, associations: { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } }, detail: { kind: "result", context_id: "owner", result_id: `result-${sequence}`, observation: "current" } }], next_cursor: null }));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ filter: "work", sources: [{ context_id: "owner", high_water: sequence }], items: [{ kind: "result_submission", work_item_id: "report-work", context_id: "owner", message_id: `result-${sequence}`, source_seq: sequence, recorded_at: sequence, title: `Report ${sequence}`, version: sequence, source_context_id: null, source_inference_id: null, associations: { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } }, detail: { kind: "result", context_id: "owner", result_id: `result-${sequence}`, observation: "current" } }], next_cursor: null }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
     const api = createApiClient("https://one");
     function Reader() {
@@ -197,7 +197,7 @@ describe("a mounted activity reader under continuous Context activity", () => {
     const reads: string[] = [];
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname; reads.push(path);
-      if (path.endsWith("/activity/query")) return Response.json({ filter: "work", sources: [], items: [{ kind: "result_submission", work_item_id: "report-work", context_id: "owner", message_id: "result-1", source_seq: 1, recorded_at: 1, title: "Report", version: 1, source_context_id: null, source_run_id: null, associations: { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } }, detail: { kind: "result", context_id: "owner", result_id: "result-1", observation: "current" } }], next_cursor: null });
+      if (path.endsWith("/activity/query")) return Response.json({ filter: "work", sources: [], items: [{ kind: "result_submission", work_item_id: "report-work", context_id: "owner", message_id: "result-1", source_seq: 1, recorded_at: 1, title: "Report", version: 1, source_context_id: null, source_inference_id: null, associations: { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } }, detail: { kind: "result", context_id: "owner", result_id: "result-1", observation: "current" } }], next_cursor: null });
       return Response.json({ observed_at: 1, items: [] });
     });
       vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
@@ -231,7 +231,7 @@ it("catches up missed Context pages through live deltas while retaining loaded o
   connections.entries = [{ id: "one", apiBaseUrl: "https://one" }];
   let advanced = false;
   const reads: string[] = [];
-  const item = (sequence: number) => ({ kind: "result_submission", work_item_id: "plan", context_id: "owner", message_id: `result-${sequence}`, source_seq: sequence, recorded_at: sequence, title: `Report ${sequence}`, version: sequence, source_context_id: null, source_run_id: null, associations: { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } }, detail: { kind: "result", context_id: "owner", result_id: `result-${sequence}`, observation: "current" } });
+  const item = (sequence: number) => ({ kind: "result_submission", work_item_id: "plan", context_id: "owner", message_id: `result-${sequence}`, source_seq: sequence, recorded_at: sequence, title: `Report ${sequence}`, version: sequence, source_context_id: null, source_inference_id: null, associations: { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } }, detail: { kind: "result", context_id: "owner", result_id: `result-${sequence}`, observation: "current" } });
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
     const url = new URL(String(input));
     expect(url.pathname).toBe("/ui-api/v1/contexts/owner/activity");
@@ -245,7 +245,7 @@ it("catches up missed Context pages through live deltas while retaining loaded o
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const api = createApiClient("https://one");
   function Reader() {
-    const query = useContextActivity(api, { connectionId: "one", contextId: "owner", runId: null }, { filter: "results", range: "all", workItemId: "plan", eventId: null });
+    const query = useContextActivity(api, { connectionId: "one", contextId: "owner", inferenceId: null }, { filter: "results", range: "all", workItemId: "plan", eventId: null });
     return <><p>{query.data?.pages.flatMap((page) => page.items).map((entry) => entry.message_id).join(",")}</p><button onClick={() => { void query.fetchNextPage(); }}>Older</button></>;
   }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); const container = document.createElement("div"); const root = createRoot(container);

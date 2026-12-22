@@ -80,6 +80,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     demoted_namespace_generation_dir,
     namespace_generation_dir,
 )
+from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
 )
@@ -93,7 +94,7 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
@@ -161,6 +162,7 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -257,8 +259,9 @@ class Artifacts:
         for definition in command_definitions(
             # Steps these cases record are identical filler; the no-progress
             # limit is not what they are about.
-            StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+            ExecutionConfig(
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             ),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
@@ -1183,8 +1186,10 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         assert interruption.outcome is CodeRunOutcome.INTERRUPTED
 
 
+@pytest.mark.parametrize("peer_unreachable", [False, True], ids=["generic", "peer"])
 async def test_code_transport_loss_settles_effects_before_restart(
     tmp_path: Path,
+    peer_unreachable: bool,
 ) -> None:
     now = OccurredAt(time())
     async with _context(tmp_path) as contexts:
@@ -1194,6 +1199,12 @@ async def test_code_transport_loss_settles_effects_before_restart(
         ) -> CodeRunSettlement:
             assert submission.code_run_id == claim.code_run_id
             await _record_unsettled_code_effects(contexts, claim, now)
+            if peer_unreachable:
+                raise SandboxCrashError(
+                    "private sandbox diagnostic"
+                ) from ZMQPeerUnreachable(
+                    "private routing identity", "private transport diagnostic"
+                )
             raise ConnectionError("Lost sandbox transport")
 
         async with build_native_execution_supervisor(
@@ -1235,6 +1246,16 @@ async def test_code_transport_loss_settles_effects_before_restart(
                 await subscription.aclose()
             (settlement,) = current.code_runs.settled
             assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+            assert settlement.namespace_commit is None
+            reason, separator, code = settlement.detail.partition(". Its code was:\n")
+            assert separator and code == "42"
+            assert "CodeRun" in reason
+            if peer_unreachable:
+                assert "sandbox" in reason and "unreachable" in reason
+                assert "private" not in settlement.detail
+            else:
+                assert "process stopped" in reason
+                assert "unreachable" not in reason
             assert (
                 current.operations.require(OperationId("started-effect")).outcome
                 is OperationOutcome.OUTCOME_UNKNOWN

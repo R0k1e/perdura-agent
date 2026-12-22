@@ -105,7 +105,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
@@ -429,7 +429,6 @@ class _Runtime:
             code_history=self.snapshots.state.conversation.code_history,
         )
         snapshot = render_agent_prompt(
-            run_started_at=OccurredAt(100),
             run=selected,
             context=AgentContext(
                 definition=AgentDefinition(base_instructions=("Act.",)),
@@ -559,7 +558,7 @@ async def runtime(tmp_path: Path) -> AsyncIterator[_Runtime]:
             runtime=_Catalog(),
             configurations=queries,
             secret_backend=secret,
-            plugin_data_root=lambda run, name: root / "plugin-data" / str(name),
+            plugin_data_root=lambda _context_id, name: root / "plugin-data" / str(name),
         )
         harness = _Runtime(
             root,
@@ -1067,7 +1066,7 @@ async def test_the_memory_index_still_renders_under_its_own_kind(
     definitions.close()
     effective, _ = compose_effective_message_definition_registry(definitions)
     services = RunDecisionServices(
-        StepExecutionConfig(runtime_operation_timeout_seconds=60),
+        ExecutionConfig(runtime_operation_timeout_seconds=60),
         pending_lane_from(effective),
         effective,
     )

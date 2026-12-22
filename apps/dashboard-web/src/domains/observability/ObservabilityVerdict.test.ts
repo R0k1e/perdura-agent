@@ -56,7 +56,7 @@ function health(
 
 const failingGroup: DashboardAttentionListResponseOutput[number] = {
   context_id: "context-7",
-  run_id: "run-3",
+  inference_id: "run-3",
   kind: "operation_failure",
   severity: "error",
   subject: "file.show",
@@ -129,14 +129,14 @@ describe("buildVerdict", () => {
     expect(verdict.errorGroupCount).toBe(1);
     expect(verdict.targets[0].selection).toEqual({
       contextId: "context-7",
-      runId: "run-3",
+      inferenceId: "run-3",
       codeRunId: null,
     });
   });
 
   it("states a group that named no Run and opens nothing", () => {
     const verdict = buildVerdict({
-      attention: [{ ...failingGroup, context_id: null, run_id: null, latest_code_run_number: null }],
+      attention: [{ ...failingGroup, context_id: null, inference_id: null, latest_code_run_number: null }],
       health: health([]),
       stats: stats(null),
     });

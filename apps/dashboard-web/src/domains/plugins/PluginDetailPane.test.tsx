@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ error: null, isPending: false, mutate: vi.fn() }),
   useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn() }),
-  useQuery: () => ({ data: { context_id: "child-context", run_id: null, revision: 7, lineage: [], config: mocks.configurationData() }, isPending: false, error: null, refetch: vi.fn() }),
+  useQuery: () => ({ data: { context_id: "child-context", inference_id: null, revision: 7, lineage: [], config: mocks.configurationData() }, isPending: false, error: null, refetch: vi.fn() }),
 }));
 
 // The capabilities region reaches the one frame component for its UI preview,
@@ -101,7 +101,7 @@ const routeApi = {
   url: (path: string) => path,
 };
 
-const CONTEXT_TARGET = { connectionId: "backend-a", contextId: "child-context", runId: null };
+const CONTEXT_TARGET = { connectionId: "backend-a", contextId: "child-context", inferenceId: null };
 const SCOPES = [undefined, CONTEXT_TARGET] as const;
 
 describe("Plugin detail data sections", () => {
@@ -586,7 +586,7 @@ describe("Plugin detail data sections", () => {
   // params are what was read, and no inherited entry becomes local.
   it("writes back exactly the payload this scope already held", async () => {
     mocks.configurationData.mockReturnValue(contextIMConfigurationView());
-    mocks.writeContextConfig.mockResolvedValue({context_id: "child-context", run_id: null, revision: 8, lineage: [], config: contextIMConfigurationView()});
+    mocks.writeContextConfig.mockResolvedValue({context_id: "child-context", inference_id: null, revision: 8, lineage: [], config: contextIMConfigurationView()});
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -626,7 +626,7 @@ describe("Plugin detail data sections", () => {
   // the write restates them locally.
   it("removes one inherited entry without restating its siblings locally", async () => {
     mocks.configurationData.mockReturnValue(contextIMConfigurationView());
-    mocks.writeContextConfig.mockResolvedValue({context_id: "child-context", run_id: null, revision: 8, lineage: [], config: contextIMConfigurationView()});
+    mocks.writeContextConfig.mockResolvedValue({context_id: "child-context", inference_id: null, revision: 8, lineage: [], config: contextIMConfigurationView()});
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -667,7 +667,7 @@ describe("Plugin detail data sections", () => {
         ],
       },
     });
-    mocks.writeContextConfig.mockResolvedValue({context_id: "child-context", run_id: null, revision: 8, lineage: [], config: contextIMConfigurationView()});
+    mocks.writeContextConfig.mockResolvedValue({context_id: "child-context", inference_id: null, revision: 8, lineage: [], config: contextIMConfigurationView()});
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 
 # Shared observation backstop. Readiness and terminal-state helpers return as
 # soon as their public condition settles. Keep this below the enclosing test
@@ -24,7 +24,7 @@ EXECUTING_STEP_WAIT_MULTIPLIER: Final = 2.0
 # The ceiling the shipped configuration states, for a test that derives a Job's
 # execution view from state it folded itself and has no runtime to ask.
 DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS: Final = int(
-    StepExecutionConfig.model_fields["max_system_recovery_restarts"].default
+    ExecutionConfig.model_fields["max_system_recovery_restarts"].default
 )
 
 __all__ = [

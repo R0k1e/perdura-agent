@@ -146,7 +146,7 @@ function spawnFlowRow(id: string, sentAt: number): ChannelFlowSpawnRow {
     sentAtLabel: "09:12",
     spawnedContextId: `task-${id}`,
     spawnedContextLabel: "Collect the changed files",
-    originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "step-1" },
+    originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "step-1" },
   };
 }
 
@@ -226,7 +226,7 @@ function keydownEvent(
 }
 
 function messageEvent(messageId: string): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "Unread message",
     channel: "channel-1",
@@ -252,7 +252,7 @@ function messageEvent(messageId: string): ChannelChatEventViewModel {
 }
 
 function pendingApprovalEvent(): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     channel: "channel:group:planning",
@@ -1210,7 +1210,7 @@ describe("ChannelChatSurface", () => {
     });
   });
 
-  function outsideWriteEvent(messageId: string, path: string, runId = "run-1"): ChannelChatEventViewModel {
+  function outsideWriteEvent(messageId: string, path: string, inferenceId = "run-1"): ChannelChatEventViewModel {
     const event = pendingApprovalEvent();
     const request = event.interactionRequest;
     if (request?.intent !== "approval") throw new Error("Expected an approval request");
@@ -1219,7 +1219,7 @@ describe("ChannelChatSurface", () => {
       ...event,
       id: messageId,
       messageId,
-      interactionOwner: { context_id: event.interactionOwner?.context_id ?? "job-1", run_id: runId },
+      interactionOwner: { context_id: event.interactionOwner?.context_id ?? "job-1", inference_id: inferenceId },
       interactionRequest: {
         ...request,
         always_allow: [{ kind: "write-outside", target: path, extent: "exact" }],
@@ -1236,7 +1236,7 @@ describe("ChannelChatSurface", () => {
     };
   }
 
-  async function renderApprovals(events: ChannelChatEventViewModel[], fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(JSON.stringify({ status: "answered", context_id: "job-1", message_id: "answer", run_id: "run-1" }), {
+  async function renderApprovals(events: ChannelChatEventViewModel[], fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(JSON.stringify({ status: "answered", context_id: "job-1", message_id: "answer", inference_id: "run-1" }), {
     headers: { "Content-Type": "application/json" },
   }))) {
     const container = document.createElement("div");
@@ -1502,7 +1502,7 @@ describe("ChannelChatSurface", () => {
     const busy = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-decision]")).filter(button => button.getAttribute("aria-busy") === "true");
     expect(busy.map(button => button.dataset.decision)).toEqual(["for_task"]);
     expect(container.querySelector('[data-decision="approve"]')?.classList.contains("btn--primary")).toBe(false);
-    await act(async () => release(new Response(JSON.stringify({ status: "ok", context_id: "job-1", message_id: "answer", run_id: "run-1" }), { headers: { "Content-Type": "application/json" } })));
+    await act(async () => release(new Response(JSON.stringify({ status: "ok", context_id: "job-1", message_id: "answer", inference_id: "run-1" }), { headers: { "Content-Type": "application/json" } })));
     expect(container.querySelector(".approval-decision")).not.toBeNull();
     await act(async () => root.unmount());
   });
@@ -1510,7 +1510,7 @@ describe("ChannelChatSurface", () => {
   it("shows why an answer failed and leaves the card answerable", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockImplementationOnce(async () => { throw new TypeError("Failed to fetch"); })
-      .mockImplementation(async () => new Response(JSON.stringify({ status: "ok", context_id: "job-1", message_id: "answer", run_id: "run-1" }), { headers: { "Content-Type": "application/json" } }));
+      .mockImplementation(async () => new Response(JSON.stringify({ status: "ok", context_id: "job-1", message_id: "answer", inference_id: "run-1" }), { headers: { "Content-Type": "application/json" } }));
     const { container, root, sent } = await renderApprovals([kindEvent("plugin")], fetch);
     await act(async () => container.querySelector<HTMLButtonElement>('[data-decision="for_task"]')?.click());
     expect(container.querySelector(".approval-decision")).toBeNull();
@@ -2217,7 +2217,7 @@ describe("ChannelChatSurface", () => {
       sentAtLabel: "09:12",
       spawnedContextId: "task-2",
       spawnedContextLabel: "Collect the changed files",
-      originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "step-1" },
+      originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "step-1" },
     };
     const firingRow: ChannelFlowEventFiringDetailRow = {
       kind: "event_firing", folded: false, id: "flow-firing-only", activityId: "flow-firing-only", sentAt: 2_000, sentAtLabel: "09:13",

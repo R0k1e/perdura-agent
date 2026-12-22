@@ -115,6 +115,7 @@ from perdura.infra.runtime.sandbox.agent_step_refusal import (
     refusing_getattr,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
+    AssertionMarker,
     BoundSyncToolMethod,
     BoundToolMethod,
     invoke_visible_tool_async,
@@ -136,10 +137,10 @@ from perdura.infra.runtime.sandbox.context_handles import (
     build_parent_channel_handle,
 )
 from perdura.infra.runtime.sandbox.core_dump import install_core_dump_signal_handlers
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, _AssertionMarker
 from perdura.infra.runtime.sandbox.function_provenance import (
     ObservedFunction,
     StampedFunction,
+    ToolMaps,
     function_body_fingerprint,
     stamp_function_provenance,
 )
@@ -153,7 +154,10 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_logging import (
     configure_sandbox_process_logging,
 )
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.process_state import (
+    CURRENT_SUBMISSION_SCOPE,
+    SandboxProcessContext,
+)
 from perdura.infra.runtime.sandbox.python_value import (
     materialize_python_arguments,
 )
@@ -917,7 +921,11 @@ class TaskExecutionNamespace(dict):
         if super().__contains__(key):
             val = super().__getitem__(key)
             self._var_step[key] = self._current_step
-            self._read_step_names.add(key)
+            scope = CURRENT_SUBMISSION_SCOPE.get()
+            if scope is not None and scope.code_run is not None:
+                scope.namespace_reads.add(key)
+            else:
+                self._read_step_names.add(key)
             if is_mutable_like(val):
                 self._memory_dirty.add(key)
                 self._stamp_variable_changed(key)
@@ -1135,9 +1143,12 @@ class TaskExecutionNamespace(dict):
         # Plugin Handle whose class a restoring process has not imported, so
         # the copy names it by reference and the restore leaves it unset.
         binding = self._kernel_ns.get("me")
-        packages = getattr(binding, "packages", None)
-        if isinstance(packages, BaseHandle):
-            nested_handle_paths.setdefault(id(packages), []).append(("me", "packages"))
+        if isinstance(binding, StepRuntimeBinding) and isinstance(
+            binding.packages, BaseHandle
+        ):
+            nested_handle_paths.setdefault(id(binding.packages), []).append(
+                ("me", "packages")
+            )
         self._checkpoint_omissions = {}
         dumped = complete_value_graph(
             items,
@@ -1579,6 +1590,7 @@ class TaskExecutionNamespace(dict):
             previous=self._previous_functions,
             observed=self._observed_functions(),
             step_id=step_id,
+            writers=self._var_changed_step,
         )
         self._previous_functions = stamped
         return AgentDataPlaneNamespaceObservation(
@@ -2228,7 +2240,7 @@ def build_system_namespace(
     Built-in modules are injected from module_groups (pkgutil-discovered).
     Top-level tools such as `man` are pre-injected standalone.
     """
-    system_ns: dict[str, Any] = {"__perdura_assert__": _AssertionMarker(ctx)}
+    system_ns: dict[str, Any] = {"__perdura_assert__": AssertionMarker(ctx)}
     builtins_copy, set_namespace_binding = _build_runtime_bridge_builtins(
         ctx, system_ns
     )

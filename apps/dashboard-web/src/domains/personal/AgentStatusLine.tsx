@@ -45,12 +45,12 @@ type AgentStatusFacts = Readonly<{
  */
 export function presentedAgentStatus(progress: DashboardContextProgressViewOutput | undefined, lifecycle?: string | null): PresentedAgentStatus | null {
   if (progress === undefined) return null;
-  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.runs), needsAttention: progress.attention_run_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
+  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.inferences), needsAttention: progress.attention_inference_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
 }
 
 /** The same statement for a listed workspace: its directory item carries the one wait fact the statement reads. */
 export function presentedDirectoryStatus(item: DashboardContextDirectoryItemViewOutput): PresentedAgentStatus {
-  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_run == null ? [] : [item.latest_run], needsAttention: (item.failed_run_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
+  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_inference == null ? [] : [item.latest_inference], needsAttention: (item.failed_inference_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
 }
 
 /** The tone of the dot beside a presented status, wherever a Work is listed. */

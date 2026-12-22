@@ -34,7 +34,7 @@ export function ContextPluginSettingsRoute({ target }: { target: ContextTarget }
 }
 function ContextPluginDocument({ target }: { target: ContextTarget }) {
   const { api } = useConnectionApi(target.connectionId);
-  const query = useQuery({ queryKey: queryKeys.contextPlugins(target.connectionId, target.contextId, target.runId), queryFn: ({ signal }) => dashboardContextPlugins(target.contextId, { run_id: target.runId }, { signal }, requireApiClient(api, "contextPlugins").fetch), enabled: api !== null });
+  const query = useQuery({ queryKey: queryKeys.contextPlugins(target.connectionId, target.contextId, target.inferenceId), queryFn: ({ signal }) => dashboardContextPlugins(target.contextId, { inference_id: target.inferenceId }, { signal }, requireApiClient(api, "contextPlugins").fetch), enabled: api !== null });
   if (api === null) return <SourceUnavailable />;
   return <ContextQueryView connectionId={target.connectionId} query={query}>{(document) => <ContextPluginBindings target={target} api={api} document={document} />}</ContextQueryView>;
 }
@@ -46,8 +46,8 @@ function ContextPluginBindings({ target, api, document }: { target: ContextTarge
   const [selected, setSelected] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<BindingIntent | null>(null);
-  const mutation = useMutation({ mutationFn: (intent: BindingIntent) => dashboardPatchContextPluginBinding(target.contextId, intent.name, intent.body, mutationRequestOptions(intent), api.fetch), onSuccess: async (updated) => { client.setQueryData(queryKeys.contextPlugins(target.connectionId, target.contextId, target.runId), updated); await client.invalidateQueries({ queryKey: queryKeys.contextScope(target.connectionId, target.contextId) }); } });
-  const readOnly = target.runId !== null || document.read_only;
+  const mutation = useMutation({ mutationFn: (intent: BindingIntent) => dashboardPatchContextPluginBinding(target.contextId, intent.name, intent.body, mutationRequestOptions(intent), api.fetch), onSuccess: async (updated) => { client.setQueryData(queryKeys.contextPlugins(target.connectionId, target.contextId, target.inferenceId), updated); await client.invalidateQueries({ queryKey: queryKeys.contextScope(target.connectionId, target.contextId) }); } });
+  const readOnly = target.inferenceId !== null || document.read_only;
   function decide(name: string, decision: ContextPluginBindingRequest["decision"], version?: string) {
     if (readOnly) return;
     const intent = createMutationIntent({ name, body: { expected_revision: document.revision, decision, ...(version === undefined ? {} : { version }) } });
@@ -58,7 +58,7 @@ function ContextPluginBindings({ target, api, document }: { target: ContextTarge
     else mutation.mutate(intent);
   }
   return <ContextQueryView connectionId={target.connectionId} query={catalog}>{(packages) => <>
-    <PluginSettingsBrowser scope={target.runId === null ? "context" : "run"} detailOpen={detailOpen} toolbar={<>
+    <PluginSettingsBrowser scope={target.inferenceId === null ? "context" : "run"} detailOpen={detailOpen} toolbar={<>
       <FailureNote failure={mutation.error} />
       {mutation.isError && mutation.variables !== undefined ? <Button onClick={() => mutation.mutate(mutation.variables)}>{t("personal.retry")}</Button> : null}
       </>} list={packages.packages.length === 0 && document.bindings.length === 0 ? <SurfaceEmptyState icon={<PuzzlePiece aria-hidden="true" size={20} />} title={t("plugins.settings.noneAvailable")} body={t("plugins.settings.noneAvailableHelp")} action={!readOnly && activeConnection?.id === target.connectionId ? <Button size="sm" onClick={() => openCenter("settings", "push", { settingsSection: "plugins", pluginTarget: null })}>{t("plugins.settings.browseCatalog")}</Button> : undefined} /> : <PluginCatalogList families={packages.packages} versionLabel={(name) => { const binding = document.bindings.find((item) => item.name === name); return binding?.disabled ? t("plugins.externalImport.disabled") : binding?.binding == null ? t("plugins.settings.notBound") : t("plugins.settings.boundVersion", { version: binding.binding.version }); }} unavailableNames={document.bindings.filter((binding) => !packages.packages.some((family) => family.name === binding.name)).map((binding) => binding.name)} selectedName={selected ?? packages.packages[0]?.name ?? document.bindings[0]?.name ?? null} onSelect={(name) => { setSelected(name); setDetailOpen(true); }} />} detail={<>

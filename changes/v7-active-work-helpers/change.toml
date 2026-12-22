@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-active-work-helpers"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member rebuilds the shared active-work test helpers on native Inference admission so the Step runtime can be removed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "7d53fcb5cdb0ed1fe01c3a4759b38612374551ce" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "tests/helpers/active_inference.py and tests/helpers/native_active_run.py build active native work through Inference admission, without StartRun, StartStep, RunOpeningFacts or opening_brief."
+acceptance = ["Every caller of the two helpers passes; the helpers import nothing the Step retirement deletes."]
+
+[change.contract.autonomy]
+allowed = ["Change the shared test helpers and their callers"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Rewrite the two helpers on AdmitInference and the native lifecycle, then their callers."

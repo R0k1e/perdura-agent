@@ -267,7 +267,7 @@ async def _initial_execution(
     page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
     assert len(page.json()["items"]) == 1, page.text
-    return str(page.json()["items"][0]["run_id"])
+    return str(page.json()["items"][0]["inference_id"])
 
 
 def _always_allow_entries(document: dict[str, object]) -> list[object]:
@@ -366,7 +366,7 @@ async def _await_later_runs_settled(
     )
     page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
-    return [row for row in page.json()["items"] if row["run_id"] != earlier]
+    return [row for row in page.json()["items"] if row["inference_id"] != earlier]
 
 
 @pytest.mark.anyio
@@ -478,12 +478,10 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
                 for run in later:
                     outcome = await _outcome(host, context_id)
                     run_diagnostics.append(repr((outcome.status, outcome.error)))
-                    run_path = (
-                        f"/ui-api/v1/contexts/{context_id}/inferences/{run['run_id']}"
-                    )
+                    run_path = f"/ui-api/v1/contexts/{context_id}/inferences/{run['inference_id']}"
                     run_detail = await host.http.get(run_path)
                     steps = await host.http.get(
-                        f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run['run_id']}"
+                        f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run['inference_id']}"
                     )
                     run_diagnostics.extend((run_detail.text, steps.text))
                     if steps.status_code == 200:
@@ -500,11 +498,11 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
             assert later[0]["context_id"] == context_id
             for run_id, im_disabled in (
                 (initial_run_id, False),
-                (later[0]["run_id"], True),
+                (later[0]["inference_id"], True),
             ):
                 configuration = await host.http.get(
                     f"/ui-api/v1/contexts/{context_id}/plugins",
-                    params={"run_id": run_id},
+                    params={"inference_id": run_id},
                 )
                 assert configuration.status_code == 200, configuration.text
                 for name in ("im", "weixin"):
@@ -522,8 +520,9 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
                 if row["message_id"] == message_id
             )
             assert [
-                delivery["run_id"] for delivery in message["run_inbox_deliveries"]
-            ] == [later[0]["run_id"]]
+                delivery["inference_id"]
+                for delivery in message["inference_inbox_deliveries"]
+            ] == [later[0]["inference_id"]]
             assert [
                 row["data"]["text"]
                 for row in history.json()["messages"]
@@ -1048,17 +1047,17 @@ async def _late_answer_case(
                 later = [
                     row
                     for row in runs.json()["items"]
-                    if row["run_id"] not in answered_runs
+                    if row["inference_id"] not in answered_runs
                 ]
                 assert len(later) == 1, (facet, runs.text)
-                answered_runs.add(later[0]["run_id"])
+                answered_runs.add(later[0]["inference_id"])
                 expected_phase = (
                     "succeeded" if index == len(responses) - 1 else "waiting"
                 )
                 if later[0]["phase"] != expected_phase:
                     run_path = f"/ui-api/v1/contexts/{context_id}/code-runs"
                     step_page = await host.http.get(
-                        f"{run_path}?run_id={later[0]['run_id']}"
+                        f"{run_path}?inference_id={later[0]['inference_id']}"
                     )
                     assert step_page.status_code == 200, step_page.text
                     failures = []
@@ -1101,12 +1100,12 @@ async def _late_answer_case(
                     == request["message_id"]
                 ), facet
                 assert [
-                    (item["run_id"], item["phase"])
-                    for item in answer["run_inbox_deliveries"]
-                ] == [(later[0]["run_id"], "consumed")], facet
+                    (item["inference_id"], item["phase"])
+                    for item in answer["inference_inbox_deliveries"]
+                ] == [(later[0]["inference_id"], "consumed")], facet
                 if expected_output is not None or expected_mailbox_answer:
                     received = await _reported_value(
-                        host, context_id, later[0]["run_id"], history_path
+                        host, context_id, later[0]["inference_id"], history_path
                     )
                     assert received == (
                         {
@@ -1155,16 +1154,18 @@ async def _late_answer_case(
                     if row["message_id"] == answered.json()["message_id"]
                 )
                 assert (
-                    restored_answer["run_inbox_deliveries"]
-                    == answer["run_inbox_deliveries"]
+                    restored_answer["inference_inbox_deliveries"]
+                    == answer["inference_inbox_deliveries"]
                 )
                 restored_runs = await host.http.get(
                     f"/ui-api/v1/contexts/{context_id}/inferences"
                 )
                 assert restored_runs.status_code == 200, restored_runs.text
-                assert {row["run_id"] for row in restored_runs.json()["items"]} == {
+                assert {
+                    row["inference_id"] for row in restored_runs.json()["items"]
+                } == {
                     initial_run_id,
-                    later[0]["run_id"],
+                    later[0]["inference_id"],
                 }
 
 
@@ -1333,7 +1334,9 @@ async def test_answer_committing_before_settlement_is_not_stranded(
             )
             later = await _await_later_runs_settled(host, context_id, old_run)
             assert len(later) == 2, later
-            answer_run = next(row for row in later if row["run_id"] != receiving_run)
+            answer_run = next(
+                row for row in later if row["inference_id"] != receiving_run
+            )
             assert all(row["phase"] == "succeeded" for row in later), later
             final_history = await host.http.get(_dashboard_history_path(history_path))
             assert final_history.status_code == 200, final_history.text
@@ -1343,13 +1346,14 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                 if row["message_id"] == posted.json()["message_id"]
             )
             assert [
-                (row["run_id"], row["phase"]) for row in answer["run_inbox_deliveries"]
+                (row["inference_id"], row["phase"])
+                for row in answer["inference_inbox_deliveries"]
             ] == [
                 (receiving_run, "pending"),
-                (answer_run["run_id"], "consumed"),
+                (answer_run["inference_id"], "consumed"),
             ]
             old_steps = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={old_run}"
+                f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={old_run}"
             )
             assert old_steps.status_code == 200, old_steps.text
             assert inference.request_count == 3
@@ -1452,12 +1456,14 @@ async def _late_approval_receiver_case(
             )
             page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert page.status_code == 200, page.text
-            later = [row for row in page.json()["items"] if row["run_id"] != old_run_id]
+            later = [
+                row for row in page.json()["items"] if row["inference_id"] != old_run_id
+            ]
             assert all(row["phase"] == "succeeded" for row in later), page.text
             assert inference.request_count == 3
             for run in later:
                 step_page = await host.http.get(
-                    f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run['run_id']}"
+                    f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run['inference_id']}"
                 )
                 assert step_page.status_code == 200, step_page.text
                 if len(step_page.json()["items"]) != 1:
@@ -1486,11 +1492,11 @@ async def _late_approval_receiver_case(
             )
             consumed = next(
                 row
-                for row in answer["run_inbox_deliveries"]
+                for row in answer["inference_inbox_deliveries"]
                 if row["phase"] == "consumed"
             )
             receiving_result = await _reported_value(
-                host, context_id, consumed["run_id"], history_path
+                host, context_id, consumed["inference_id"], history_path
             )
             # Once the first request spent it, the plugin is already disabled.
             assert receiving_result == {"refused": spend_before_return}
@@ -1741,11 +1747,11 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             parked = await host.http.get(run_path)
             assert parked.status_code == 200, parked.text
             parked_steps = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run_id}"
+                f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run_id}"
             )
             assert parked_steps.status_code == 200, parked_steps.text
             parked_items = parked_steps.json()["items"]
-            if parked.json()["run"]["phase"] != "waiting":
+            if parked.json()["inference"]["phase"] != "waiting":
                 detail_text = parked_steps.text
                 if parked_items:
                     detail = await host.http.get(
@@ -1791,17 +1797,17 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             )
             assert answered.status_code == 200, answered.text
             later = await _await_later_runs_settled(host, context_id, run_id)
-            resumed_steps = await run_steps(host, context_id, later[0]["run_id"])
+            resumed_steps = await run_steps(host, context_id, later[0]["inference_id"])
             assert len(later) == 1 and later[0]["phase"] == "succeeded", [
                 row["error"] for row in resumed_steps
             ]
             historical = await host.http.get(run_path)
             assert historical.status_code == 200, historical.text
-            assert historical.json()["run"]["phase"] == "waiting", historical.text
+            assert historical.json()["inference"]["phase"] == "waiting", historical.text
             final = await _outcome(host, context_id)
             assert final.status is RunOutcomeStatus.RETURNED, final.error
             assert final.output == {"name": "Ada"}
-            resumed_steps = await run_steps(host, context_id, later[0]["run_id"])
+            resumed_steps = await run_steps(host, context_id, later[0]["inference_id"])
             assert len(resumed_steps) == 2
             assert inference.request_count == 3
 
@@ -1998,7 +2004,7 @@ def _leave_answer_pending_in_private_host(
                 for row in pending.json()["messages"]
                 if row["message_id"] == response.json()["message_id"]
             )
-            assert [row["phase"] for row in answer["run_inbox_deliveries"]] == [
+            assert [row["phase"] for row in answer["inference_inbox_deliveries"]] == [
                 "pending"
             ]
             Path(readiness).write_text(
@@ -2122,7 +2128,7 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             )
             consumed = [
                 row
-                for row in answer["run_inbox_deliveries"]
+                for row in answer["inference_inbox_deliveries"]
                 if row["phase"] == "consumed"
             ]
             plugins = await restarted.http.get(f"/ui-api/v1/contexts/{owner}/plugins")
@@ -2131,10 +2137,10 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
                 row for row in plugins.json()["bindings"] if row["name"] == "email"
             )["disabled"]
             assert await _reported_value(
-                restarted, owner, consumed[0]["run_id"], evidence["history_path"]
+                restarted, owner, consumed[0]["inference_id"], evidence["history_path"]
             ) == {"refused": True}
             assert len(consumed) == 1
-            assert consumed[0]["run_id"] != evidence["old_run"]
+            assert consumed[0]["inference_id"] != evidence["old_run"]
             old = await _outcome(restarted, owner)
             assert old.status is RunOutcomeStatus.RETURNED, old.error
             assert inference.request_count == 3
@@ -2245,9 +2251,9 @@ async def _post_while_receiver_step_is_held(
         pending = next(
             row for row in history.json()["messages"] if row["message_id"] == message_id
         )
-        delivery = pending["run_inbox_deliveries"]
+        delivery = pending["inference_inbox_deliveries"]
         assert len(delivery) == 1 and delivery[0]["phase"] == "pending", pending
-        receiver_id = delivery[0]["run_id"]
+        receiver_id = delivery[0]["inference_id"]
     finally:
         inference.release.set()
     return context_id, path, message_id, receiver_id
@@ -2313,7 +2319,7 @@ async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
             ]
             page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert page.status_code == 200, page.text
-            phases = {row["run_id"]: row["phase"] for row in page.json()["items"]}
+            phases = {row["inference_id"]: row["phase"] for row in page.json()["items"]}
             assert phases[receiver_id] == receiver_phase, page.text
             assert len(originated) == 1
             new_run_id = str(originated[0].invocation.run_id)
@@ -2327,7 +2333,8 @@ async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
                 if row["message_id"] == message_id
             )
             assert [
-                (row["run_id"], row["phase"]) for row in message["run_inbox_deliveries"]
+                (row["inference_id"], row["phase"])
+                for row in message["inference_inbox_deliveries"]
             ] == [(receiver_id, "pending"), (new_run_id, "consumed")]
             assert [
                 row["data"]["text"]
@@ -2567,13 +2574,15 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert page.status_code == 200, page.text
             receivers = [
-                row for row in page.json()["items"] if row["run_id"] != initial_run_id
+                row
+                for row in page.json()["items"]
+                if row["inference_id"] != initial_run_id
             ]
             assert len(receivers) == 1, page.text
-            failed_id = receivers[0]["run_id"]
+            failed_id = receivers[0]["inference_id"]
             assert failed_receivers == [failed_id]
             failed_steps = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={failed_id}"
+                f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={failed_id}"
             )
             assert failed_steps.status_code == 200, failed_steps.text
             assert failed_steps.json()["items"] == []
@@ -2584,8 +2593,8 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 for row in history.json()["messages"]
                 if row["message_id"] == str(answer_id)
             )
-            assert len(pending_answer["run_inbox_deliveries"]) == 1
-            assert pending_answer["run_inbox_deliveries"][0]["phase"] == "pending"
+            assert len(pending_answer["inference_inbox_deliveries"]) == 1
+            assert pending_answer["inference_inbox_deliveries"][0]["phase"] == "pending"
         monkeypatch.setattr(
             ContextRuntimeQueries, "require_context_access", original_start
         )
@@ -2673,10 +2682,12 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             )
             consumed = [
                 row
-                for row in answer["run_inbox_deliveries"]
+                for row in answer["inference_inbox_deliveries"]
                 if row["phase"] == "consumed"
             ]
-            assert len(consumed) == 1 and consumed[0]["run_id"] == str(receiver_id)
+            assert len(consumed) == 1 and consumed[0]["inference_id"] == str(
+                receiver_id
+            )
             state = host_server_state(restarted.app).services.runtime.resident_state(
                 ContextId(context_id)
             )

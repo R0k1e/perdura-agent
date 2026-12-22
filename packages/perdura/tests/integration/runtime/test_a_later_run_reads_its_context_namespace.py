@@ -176,7 +176,7 @@ async def _outcome(host: LaneHost, context_id: str) -> RunOutcome:
 async def _run_ids(host: LaneHost, context_id: str) -> tuple[str, ...]:
     response = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert response.status_code == 200, response.text
-    return tuple(item["run_id"] for item in response.json()["items"])
+    return tuple(item["inference_id"] for item in response.json()["items"])
 
 
 async def _follow_up(

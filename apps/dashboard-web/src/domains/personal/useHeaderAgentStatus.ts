@@ -8,7 +8,7 @@ import { presentedAgentStatus, type PresentedAgentStatus } from "./AgentStatusLi
 /** The key every message send to a conversation's Agent runs under, so the header can follow it. */
 export const conversationSendKey = (connectionId: string, contextId: string) => ["conversation-send", connectionId, contextId] as const;
 
-const runsSignature = (progress: DashboardContextProgressViewOutput | undefined) => progress === undefined ? null : progress.runs.map(run => `${run.run_id}:${run.phase}`).join(",");
+const runsSignature = (progress: DashboardContextProgressViewOutput | undefined) => progress === undefined ? null : progress.inferences.map(run => `${run.inference_id}:${run.phase}`).join(",");
 
 /**
  * The header's status for one conversation. A message the person just sent

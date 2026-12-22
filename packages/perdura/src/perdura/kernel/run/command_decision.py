@@ -11,7 +11,7 @@ from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
@@ -178,7 +178,7 @@ def decide_run_command(
     state: BaseModel,
     resolved: BaseModel | None = None,
     *,
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     pending_lane: PendingLaneClassifier,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[Message, ...]:

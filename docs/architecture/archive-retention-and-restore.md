@@ -31,8 +31,10 @@ revision. The ownership fact preserves the cascade's revision and descendants
 and prevents messages from implicitly restoring the workspace.
 The close settlement runs under the admission hold on every log
 advance and at Host start. It cancels the Context's running CodeRuns with
-standard asyncio cancellation and its grace period, starts no further inference,
-and submits `context.request_close` to every OPEN descendant, each under an
+standard asyncio cancellation and its grace period. A submitted CodeRun
+that never started receives a cancellation-only claim and settlement, and
+no code is dispatched for it. Closing starts no further inference and submits
+`context.request_close` to every OPEN descendant, each under an
 identity derived from the closing Context's revision. A Context commits
 `context.closed` only when its CodeRuns are settled, its residency is released and
 every descendant is CLOSED, so a CLOSED Context never has an open descendant.

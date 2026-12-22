@@ -42,8 +42,8 @@ function textMessage({
     phase: "pending" | "reserved" | "consumed";
     code_run_id: string | null;
     context_id: string;
-    run_id: string;
-    run_failed: boolean;
+    inference_id: string;
+    inference_failed: boolean;
   }>;
   text?: string;
   transportLabel?: string | null;
@@ -70,7 +70,7 @@ function textMessage({
     },
     data: { kind: "text", text },
     attachments: [],
-    run_inbox_deliveries: runInboxDeliveries,
+    inference_inbox_deliveries: runInboxDeliveries,
     created_at: createdAt,
   });
 }
@@ -97,7 +97,7 @@ function interactionRequestMessage(): ChannelMessageViewOutput {
     data: {
       kind: "interaction_request",
       context_id: "owner",
-      run_id: "request-run",
+      inference_id: "request-run",
       lifecycle: {
         state: "awaiting_response",
         delivery_id: "delivery-1",
@@ -116,7 +116,7 @@ function interactionRequestMessage(): ChannelMessageViewOutput {
       },
     },
     attachments: [],
-    run_inbox_deliveries: [],
+    inference_inbox_deliveries: [],
     created_at: 1_717_000_210,
   });
 }
@@ -155,7 +155,7 @@ function interactionResponseMessage(): ChannelMessageViewOutput {
       },
     },
     attachments: [],
-    run_inbox_deliveries: [],
+    inference_inbox_deliveries: [],
     created_at: 1_717_000_220,
   });
 }
@@ -163,7 +163,7 @@ function interactionResponseMessage(): ChannelMessageViewOutput {
 function toEvent(message: ChannelMessageViewOutput): ChannelChatEventViewModel {
   return toChannelChatEvent(message, {
     apiRootUrl: "http://localhost:8000",
-    target: { connectionId: "connection-1", contextId: "owner", runId: null },
+    target: { connectionId: "connection-1", contextId: "owner", inferenceId: null },
   });
 }
 
@@ -190,16 +190,16 @@ describe("channelChatViewModel", () => {
       ...base,
       meta: {
         ...base.meta,
-        origin: { kind: "code_run" as const, context_id: "source", run_id: "run-7", code_run_id: "code-run-7" },
+        origin: { kind: "code_run" as const, context_id: "source", inference_id: "run-7", code_run_id: "code-run-7" },
       },
     };
     const event = toChannelChatEvent(message, {
       apiRootUrl: "http://localhost:8000",
-      target: { connectionId: "connection-1", contextId: "owner", runId: null },
+      target: { connectionId: "connection-1", contextId: "owner", inferenceId: null },
       workItemIdsByCodeRunId: new Map([[JSON.stringify(["source", "run-7", "code-run-7"]), ["work-1", "work-2"]]]),
     });
 
-    expect(event.originatingCodeRun).toEqual({ kind: "code_run" as const, context_id: "source", run_id: "run-7", code_run_id: "code-run-7" });
+    expect(event.originatingCodeRun).toEqual({ kind: "code_run" as const, context_id: "source", inference_id: "run-7", code_run_id: "code-run-7" });
     expect(event.workItemIds).toEqual(["work-1", "work-2"]);
   });
 
@@ -209,24 +209,24 @@ describe("channelChatViewModel", () => {
       endpointKind: "im",
       isUser: true,
       runInboxDeliveries: [
-        { phase: "pending", code_run_id: null, context_id: "owner", run_id: "run-1", run_failed: false },
-        { phase: "reserved", code_run_id: "code-run-8", context_id: "owner", run_id: "run-2", run_failed: true },
+        { phase: "pending", code_run_id: null, context_id: "owner", inference_id: "run-1", inference_failed: false },
+        { phase: "reserved", code_run_id: "code-run-8", context_id: "owner", inference_id: "run-2", inference_failed: true },
       ],
     });
     const message = {
       ...base,
       meta: {
         ...base.meta,
-        origin: { kind: "code_run" as const, context_id: "source", run_id: "run-source", code_run_id: "code-run-authored" },
+        origin: { kind: "code_run" as const, context_id: "source", inference_id: "run-source", code_run_id: "code-run-authored" },
       },
     };
 
     const event = toEvent(message);
 
-    expect(event.originatingCodeRun).toEqual({ kind: "code_run" as const, context_id: "source", run_id: "run-source", code_run_id: "code-run-authored" });
+    expect(event.originatingCodeRun).toEqual({ kind: "code_run" as const, context_id: "source", inference_id: "run-source", code_run_id: "code-run-authored" });
     expect(event.runInboxDeliveries).toEqual([
-      { phase: "pending", contextId: "owner", runId: "run-1", runFailed: false },
-      { phase: "reserved", contextId: "owner", runId: "run-2", runFailed: true },
+      { phase: "pending", contextId: "owner", inferenceId: "run-1", runFailed: false },
+      { phase: "reserved", contextId: "owner", inferenceId: "run-2", runFailed: true },
     ]);
   });
 
@@ -375,7 +375,7 @@ describe("formatChannelChatTime", () => {
 });
 
 it.each(["answered", "unanswerable", "delivery_failed"] as const)("excludes canonical %s requests from pending attention without requiring loaded replies", (state) => {
-  const request = toChannelChatEvent(interactionRequestMessage(), { apiRootUrl: "http://localhost", target: { connectionId: "local", contextId: "owner", runId: null } });
+  const request = toChannelChatEvent(interactionRequestMessage(), { apiRootUrl: "http://localhost", target: { connectionId: "local", contextId: "owner", inferenceId: null } });
   const historical = { ...request, interactionLifecycle: { state, delivery_id: "delivery-1", provider_message_id: "", error: null } };
   expect(pendingInteractionMessageIds([historical])).toEqual([]);
 });

@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from helpers.active_inference import admit_active_inference
 from helpers.context_execution import read_responsible
 from helpers.historical_step_commands import (
     START_RUN,
@@ -11,10 +12,9 @@ from helpers.historical_step_commands import (
     StartRun,
     opening_brief_message_ids,
 )
-from helpers.native_active_run import native_active_run
 from helpers.native_external_runs import historical_external_runs
-from helpers.python_values import python_value_ref
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -22,8 +22,13 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.app.context_run_closing import ContextRunClosing
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import AdmitRun, ContextCommandRefused
 from perdura.kernel.context.definitions import ADMIT_RUN
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
@@ -31,15 +36,14 @@ from perdura.kernel.context.lifecycle_commands import (
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.models import (
     CancellationMode,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
+    ErrorCategory,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunReturn
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
+from perdura.kernel.run.commands import CancelRun
+from perdura.kernel.run.definitions import CANCEL_RUN
+from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
@@ -176,7 +180,7 @@ async def test_close_gracefully_cancels_each_nonterminal_own_run_once(
 
 
 @pytest.mark.parametrize("settles_before_cancel", [True, False])
-async def test_close_rereads_the_exact_execution_after_cancellation_is_refused(
+async def test_close_rereads_the_exact_inference_after_cancellation_is_refused(
     tmp_path: Path, settles_before_cancel: bool
 ) -> None:
     source = RuntimeMessageSource(
@@ -184,7 +188,9 @@ async def test_close_rereads_the_exact_execution_after_cancellation_is_refused(
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test.close-race"),
     )
-    async with native_active_run(tmp_path) as (opened, owner, run_id, step_id):
+    async with historical_external_runs(tmp_path) as opened:
+        owner, admission = await admit_active_inference(opened)
+        inference_id = admission.origin.operation_id
         before = await opened.contexts.snapshot(owner)
         await opened.commands.submit(
             owner,
@@ -203,6 +209,12 @@ async def test_close_rereads_the_exact_execution_after_cancellation_is_refused(
         )
         closing_state = await opened.contexts.snapshot(owner)
         refusal = ContextCommandRefused("The cancellation was refused")
+        failure = RunFailure(
+            category=ErrorCategory.POLICY_DENIED,
+            developer=DeveloperDiagnostic(summary="Ended before close"),
+            agent_sentence="Ended before close",
+            exit_code=1,
+        )
 
         class InterleavedCloseCommands:
             async def submit_held(
@@ -212,28 +224,21 @@ async def test_close_rereads_the_exact_execution_after_cancellation_is_refused(
                 *,
                 deadline: LocalDeadline,
             ) -> AppendReceipt:
-                assert command.name == CANCEL_RUN
+                assert command.name == TERMINATE_INFERENCE
                 if not settles_before_cancel:
                     raise refusal
-                value = python_value_ref("close-race-return")
-                # Native Step settlement can commit while close holds admission.
+                # The Inference can end on its own while close holds admission.
                 await opened.contexts.submit(
                     context_id,
                     Command(
-                        command_id=CommandId("return-before-close-cancel"),
-                        name=RECORD_STEP_EXIT,
-                        data=RecordStepExit(
+                        command_id=CommandId("ended-before-close-cancel"),
+                        name=TERMINATE_INFERENCE,
+                        data=TerminateInference(
                             context_id=owner,
-                            run_id=run_id,
-                            step_id=step_id,
-                            attempt=before.run(run_id).attempt,
-                            terminal=StepTerminal(
-                                kind=StepTerminalKind.COMPLETED,
-                                output=StepOutput(value=value),
-                                error=None,
-                            ),
-                            transition=RunReturn(value=value),
-                            message_id=MessageId("returned-before-close-cancel"),
+                            inference_id=inference_id,
+                            phase=InferencePhase.FAILED,
+                            failure=failure,
+                            message_id=MessageId("ended-before-close-cancel"),
                             occurred_at=OccurredAt(7),
                             source=source,
                         ),
@@ -264,15 +269,11 @@ async def test_close_rereads_the_exact_execution_after_cancellation_is_refused(
 
         await closing(owner)
         settled = await opened.contexts.snapshot(owner)
-        assert settled.run(run_id).phase is RunPhase.SUCCEEDED
-        terminal = settled.step(step_id).terminal
-        assert terminal is not None
-        assert terminal.kind is StepTerminalKind.COMPLETED
-        assert terminal.output == StepOutput(
-            value=python_value_ref("close-race-return")
-        )
-        assert terminal.error is None
-        assert settled.run(run_id).cancellation_mode is None
+        assert settled.code_runs.active_inference() is None
+        ended = settled.code_runs.inference_admission(inference_id)
+        assert ended is not None and ended.lifecycle is not None
+        assert ended.lifecycle.phase is InferencePhase.FAILED
+        assert ended.lifecycle.failure == failure
         await closing(owner)
         assert await opened.contexts.snapshot(owner) == settled
         assert wake.owners == [owner, owner]

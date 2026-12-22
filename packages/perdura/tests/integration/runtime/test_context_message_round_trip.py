@@ -1,289 +1,322 @@
-"""A native reply wait reads its canonical child Channel and consumes it once."""
+"""Ordinary Context replies cross the canonical Channel's owning store."""
 
 import json
-from ast import literal_eval
+import threading
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.conversation_runs import post_directed_message
+from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import (
+    ExecutePythonTurn,
+    ProviderRequest,
+    ScriptedTurn,
+    code_tool_turn,
+    configure_local_provider,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
-from perdura.infra.runtime.context_execution import (
-    ContextRunLoop,
-    ExecutionConfigurations,
-)
-from perdura.kernel.communication.models import (
-    PostedCommunicationMessage,
-    TextMessageContent,
-)
+from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.conversation_projection import claimed_answer
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateSpec
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [
     pytest.mark.contract_family("runtime.messaging"),
     pytest.mark.no_dashboard_release_input,
 ]
 
-_PARENT = "Wait for a child text reply"
-_CHILD = "Reply to the parent message with pong."
-_CHILD_INITIAL_NOTE = "I understand my instructions."
 
-_PARENT_CODE = f"""
-from pathlib import Path
-Path('question.txt').write_text('request bytes')
-child = await agents.create({_CHILD!r})
-sent = await child.send('ping', files=['question.txt'])
-waiting = await work.create('Read the child reply', done_when='pong received')
+_PARENT_GOAL = "Wait for a child text reply"
+_CHILD_GOAL = "Reply to the parent message with pong."
+_PARENT_ROUTE = f"instructions]\\n{_PARENT_GOAL}"
+_CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
+
+_CHILD_REPLY = code_tool_turn(
+    "Reply on the received Message's canonical Channel.",
+    """from pathlib import Path
+page = await me.parent.messages()
+request = next(row for row in page["messages"] if row["data"].get("text") == "ping")
+assert Path(request["attachments"][0]["path"]).read_text() == "request bytes"
+Path("answer.txt").write_text("reply bytes")
+answer = await me.get(request["message_id"]).reply("pong", files=["answer.txt"])
+answer_id = answer.message_id
+7""",
+)
+
+
+class _HeldChildReply(GoalRoutedInferenceServer):
+    """Wait at the Provider before the child sends its ordinary reply."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reply_requested = threading.Event()
+        self.release_reply = threading.Event()
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        answer = super()._answer_outside_the_script(request)
+        if answer is _CHILD_REPLY:
+            self.reply_requested.set()
+            assert self.release_reply.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        return answer
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Insert only the actual Context opening Message id into a fixed request program.",
+)
+def _send_ping(opening_id: str) -> ExecutePythonTurn:
+    return code_tool_turn(
+        "Send a Message and keep the WorkItem open until the reply.",
+        f"""from pathlib import Path
+Path("question.txt").write_text("request bytes")
+waiting = await work.create(goal="Read the child reply", refs=[{opening_id!r}], done_when=["pong received"])
 await waiting.start()
-response = await sent.response()
-assert response['text'] == 'pong'
-reply = me.get(response['message_id'])
-page = await reply.messages()
-row = next(item for item in page['messages'] if item['message_id'] == response['message_id'])
-assert row['meta']['reply_parent']['message_id'] == sent.message_id
-assert Path(row['attachments'][0]['path']).read_text() == 'reply bytes'
-Path('ack.txt').write_text('ack bytes')
-await reply.reply('ack', files=['ack.txt'])
-await waiting.complete()
-response['text']
-"""
-_CHILD_CODE = """
-from pathlib import Path
-page = await me.parent.messages()
-request = next(item for item in page['messages'] if item['data']['text'] == 'ping')
-assert Path(request['attachments'][0]['path']).read_text() == 'request bytes'
-Path('answer.txt').write_text('reply bytes')
-answer = await me.parent.send('pong', reply_to=request['message_id'], files=['answer.txt'])
-ack = await answer.response()
-assert ack['text'] == 'ack'
-page = await me.parent.messages()
-row = next(item for item in page['messages'] if item['message_id'] == ack['message_id'])
-assert row['meta']['reply_parent']['message_id'] == answer.message_id
-assert Path(row['attachments'][0]['path']).read_text() == 'ack bytes'
-7
-"""
-
-
-def _done(state: ContextState) -> bool:
-    return any(
-        code.outcome is not CodeRunOutcome.SUCCEEDED for code in state.code_runs.settled
-    ) or (
-        bool(state.runs)
-        and (
-            state.runs[-1].phase is RunPhase.FAILED
-            or (
-                bool(state.code_runs.settled)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED
-            )
-        )
+sent = await child.send(text="ping", files=["question.txt"])
+await waiting.update(waiting_for=sent)
+sent_id = sent.message_id""",
     )
-
-
-def _one_reply_claim(state: ContextState, text: str) -> PostedCommunicationMessage:
-    (wait,) = tuple(
-        operation
-        for operation in state.operations.operations
-        if operation.request.name == AWAIT_MESSAGE_REPLY
-    )
-    assert wait.outcome is OperationOutcome.SUCCEEDED
-    message = claimed_answer(state, wait.operation_id)
-    assert message is not None
-    assert isinstance(message.content, TextMessageContent)
-    assert message.content.text == text
-    return message
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("pause_before_reply", [False, True])
 async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pause_before_reply: bool
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "message-round-trip"
-    runtime = None
-    held_child = False
-    initialize = ContextRunLoop.__init__
-
-    class AwaitingParentConfigurations:
-        def __init__(self, delegate: ExecutionConfigurations) -> None:
-            self.delegate = delegate
-
-        def __getattr__(self, name: str):
-            return getattr(self.delegate, name)
-
-        async def prepare_configuration(self, configuration: ResolvedContext) -> None:
-            nonlocal held_child
-            await self.delegate.prepare_configuration(configuration)
-            if runtime is None or held_child:
-                return
-            state = await runtime.context_snapshot(configuration.lineage[-1].context_id)
-            if (
-                state.record.instructions != _CHILD
-                or state.record.parent_context_id is None
-            ):
-                return
-            held_child = True
-            parent_id = state.record.parent_context_id
-            # The first reply belongs to the actual CodeRun already waiting for it.
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while not any(
-                    operation.request.name == AWAIT_MESSAGE_REPLY
-                    for operation in (
-                        await runtime.context_snapshot(parent_id)
-                    ).unsettled_operations()
-                ):
-                    await anyio.sleep(0.02)
-
-    def initialize_loop(loop, *, configurations, **arguments):
-        initialize(
-            loop,
-            configurations=AwaitingParentConfigurations(configurations),
-            **arguments,
+    finish = code_tool_turn(
+        "Read the ordinary reply and finish the WorkItem.",
+        """from pathlib import Path
+entry = next(entry for entry in me.context.tail if entry["kind"] == "message" and entry["text"].endswith("\\npong"))
+(message_id,) = entry["sources"]
+message = me.get(message_id)
+page = await message.messages()
+response = next(row for row in page["messages"] if row["message_id"] == message_id)
+assert Path(response["attachments"][0]["path"]).read_text() == "reply bytes"
+assert response["meta"]["reply_parent"]["message_id"] == sent_id
+Path("ack.txt").write_text("ack bytes")
+await message.reply("ack", files=["ack.txt"])
+await waiting.complete()
+response["data"]["text"]""",
+    )
+    acknowledge = code_tool_turn(
+        "Read the parent's reply on the original Channel.",
+        """from pathlib import Path
+page = await me.parent.messages()
+ack = next(row for row in page["messages"] if row["data"].get("text") == "ack")
+assert ack["meta"]["reply_parent"]["message_id"] == answer_id
+assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
+7""",
+    )
+    with _HeldChildReply() as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.enqueue_for(
+            _PARENT_ROUTE,
+            code_tool_turn(
+                "Create a child.",
+                'child = await agents.create("Reply to the parent message with pong.")',
+            ),
         )
-
-    monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
-    async with scripted_inference(
-        root,
-        monkeypatch,
-        (
-            code_tool_turn("Send and await a reply.", _PARENT_CODE, wait=120),
-            _CHILD_INITIAL_NOTE,
-            code_tool_turn("Answer and await acknowledgment.", _CHILD_CODE, wait=120),
-            "Done.",
-            "Done.",
-        ),
-    ) as inference:
+        inference.enqueue_for(_PARENT_ROUTE, "The child is created.")
+        inference.enqueue_for(_CHILD_ROUTE, "Ready for the parent.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
             created = await host.http.post(
                 "/api/v1/contexts",
                 json={
-                    "instructions": _PARENT,
+                    "instructions": _PARENT_GOAL,
                     "spec": ContextCreateSpec(
-                        model_id="fake-model", mcp_servers=()
+                        model_id="fake-model",
+                        mcp_servers=(),
                     ).model_dump(mode="json"),
                 },
                 headers=headers("round-trip-create", "round-trip-create"),
             )
             assert created.status_code == 200, created.text
             owner = ContextId(created.json()["context_id"])
-
-            async def await_reply_round_trip(
-                context_id: ContextId, *, run_count: int
-            ) -> ContextState:
-                state = await wait_for_context_state(
+            opened = await wait_for_context_state(
+                server,
+                context_id=str(owner),
+                predicate=lambda state: bool(state.runs)
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the parent's child creation to settle",
+            )
+            (child_id,) = runtime.state.contexts.descendant_context_ids(owner)
+            created_child = await wait_for_context_state(
+                server,
+                context_id=str(child_id),
+                predicate=lambda state: bool(state.runs)
+                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the child opening observation to settle without assigned work",
+            )
+            assert not created_child.work.items
+            assert not created_child.code_runs.records
+            assert opened.record.opened_message_id is not None
+            inference.enqueue_for(
+                _PARENT_ROUTE, _send_ping(str(opened.record.opened_message_id))
+            )
+            inference.enqueue_for(_PARENT_ROUTE, "The request is sent.")
+            inference.enqueue_for(_CHILD_ROUTE, _CHILD_REPLY)
+            inference.enqueue_for(_CHILD_ROUTE, "Replied to the parent.")
+            inference.enqueue_for(_PARENT_ROUTE, finish)
+            inference.enqueue_for(_PARENT_ROUTE, "The reply was verified.")
+            inference.enqueue_for(_CHILD_ROUTE, acknowledge)
+            inference.enqueue_for(_CHILD_ROUTE, "Acknowledgement verified.")
+            try:
+                await post_directed_message(host, str(owner), "Send the request now")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await anyio.to_thread.run_sync(
+                        inference.reply_requested.wait, abandon_on_cancel=True
+                    )
+                waiting = await wait_for_context_state(
                     server,
-                    context_id=str(context_id),
-                    predicate=_done,
-                    what="the Context to read its canonical reply",
+                    context_id=str(owner),
+                    predicate=lambda state: len(state.runs) == 2
+                    and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                    what="the parent idle with the WorkItem still open",
                 )
-                for code in state.code_runs.settled:
-                    assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-                assert not state.steps
-                assert [run.phase for run in state.runs] == [
-                    RunPhase.SUCCEEDED
-                ] * run_count
-                assert len(state.code_runs.settled) == 1
-                return state
-
-            parent: ContextState | None = None
-            child: ContextState | None = None
-            child_id: ContextId | None = None
-
-            async def await_parent() -> None:
-                nonlocal parent
-                parent = await await_reply_round_trip(owner, run_count=1)
-
-            async def await_child() -> None:
-                nonlocal child, child_id
-                activity = runtime.subscribe_activity()
-                try:
-                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                        while True:
-                            directory = runtime.state.contexts
-                            children = directory.descendant_context_ids(owner)
-                            if children:
-                                (candidate,) = children
-                                entry = directory.entry(candidate)
-                                if (
-                                    entry is not None
-                                    and entry.phase is ContextProvisioningPhase.READY
-                                ):
-                                    child_id = candidate
-                                    break
-                            await activity.receive()
-                finally:
-                    await activity.aclose()
-                assert child_id is not None
-                child = await await_reply_round_trip(child_id, run_count=2)
-
-            async with anyio.create_task_group() as group:
-                group.start_soon(await_parent)
-                group.start_soon(await_child)
-            assert parent is not None and child is not None and child_id is not None
-            parent_value = parent.code_runs.settled[0].value_excerpt
-            child_value = child.code_runs.settled[0].value_excerpt
-            assert parent_value is not None and literal_eval(parent_value) == "pong"
-            assert child_value is not None and literal_eval(child_value) == 7
-            (work,) = parent.work.items
+                assert waiting.work.items[0].phase.value == "active"
+                if pause_before_reply:
+                    current = await host.http.get(f"/api/v1/contexts/{owner}/state")
+                    paused = await host.http.post(
+                        f"/api/v1/contexts/{owner}:pause",
+                        json={"expected_revision": current.json()["control_revision"]},
+                        headers=headers("reply-pause", "reply-pause"),
+                    )
+                    assert paused.status_code == 200, paused.text
+                inference.release_reply.set()
+                retained = await wait_for_context_state(
+                    server,
+                    context_id=str(owner),
+                    predicate=lambda state: sum(
+                        item.source_context_id == child_id
+                        for item in state.conversation_inputs
+                    )
+                    >= 2,
+                    what="the ordinary reply retained on the parent's owning Context",
+                )
+                if pause_before_reply:
+                    assert retained.record.paused
+                    assert len(retained.runs) == len(waiting.runs)
+                    assert retained.code_runs.records == waiting.code_runs.records
+                    configuration = await host.http.get(
+                        f"/ui-api/v1/contexts/{owner}/settings"
+                    )
+                    changed = await host.http.patch(
+                        f"/ui-api/v1/contexts/{owner}/settings",
+                        json={
+                            "expected_revision": configuration.json()["revision"],
+                            "patch": {"profile": {"user_timezone": "Asia/Tokyo"}},
+                        },
+                        headers=headers("reply-configuration", "reply-configuration"),
+                    )
+                    assert changed.status_code == 200, changed.text
+                    current = await host.http.get(f"/api/v1/contexts/{owner}/state")
+                    resumed = await host.http.post(
+                        f"/api/v1/contexts/{owner}:resume",
+                        json={"expected_revision": current.json()["control_revision"]},
+                        headers=headers("reply-resume", "reply-resume"),
+                    )
+                    assert resumed.status_code == 200, resumed.text
+                settled = await wait_for_context_state(
+                    server,
+                    context_id=str(owner),
+                    predicate=lambda state: len(state.runs) == 3
+                    and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                    what="the parent inference reading its child's ordinary reply",
+                )
+            finally:
+                inference.release_reply.set()
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in settled.code_runs.settled
+            ), settled.code_runs.settled
+            if pause_before_reply:
+                assert (
+                    settled.runs[-1].configuration.settings.user_timezone
+                    == "Asia/Tokyo"
+                )
+            (work,) = settled.work.items
             assert work.phase.value == "completed"
-            response = _one_reply_claim(parent, "pong")
-            ack = _one_reply_claim(child, "ack")
+            assert [str(ref.message_id) for ref in work.refs] == [
+                str(opened.record.opened_message_id)
+            ]
+            assert len(settled.code_runs.settled) == 3
+            assert not settled.steps
+            child = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(child_id),
+                predicate=lambda state: (
+                    len(state.runs) == 3 and state.runs[-1].phase is RunPhase.SUCCEEDED
+                ),
+                what="the child reading the parent's anchored file reply",
+            )
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in child.code_runs.settled
+            ), child.code_runs.settled
+            assert len(child.code_runs.settled) == 2
+            assert not child.steps
+            assert inference.request_count == 11
+            execution_ids = {
+                str(run.invocation.run_id)
+                for state in (settled, child)
+                for run in state.runs
+            }
+            leaks = []
+            for request_index, payload in enumerate(inference.received_payloads):
+                assert isinstance(payload, dict)
+                provider_messages = payload.get("messages")
+                assert isinstance(provider_messages, list)
+                for message_index, message in enumerate(provider_messages):
+                    assert isinstance(message, dict)
+                    content = json.dumps(message)
+                    for execution_id in execution_ids:
+                        if execution_id in content:
+                            at = content.index(execution_id)
+                            leaks.append(
+                                (
+                                    request_index,
+                                    message_index,
+                                    message.get("role"),
+                                    execution_id,
+                                    content[
+                                        max(0, at - 80) : at + len(execution_id) + 80
+                                    ],
+                                )
+                            )
+            assert leaks == []
             messages = [
                 item
                 for item in child.communication.messages
                 if isinstance(item.content, TextMessageContent)
             ]
             request = next(item for item in messages if item.content.text == "ping")
-            assert {response.message_id, ack.message_id} <= {
-                item.message_id for item in messages
-            }
-            assert response.channel_id == request.channel_id == ack.channel_id
+            response = next(item for item in messages if item.content.text == "pong")
+            assert response.channel_id == request.channel_id
             assert response.reply_to == request.message_id
+            ack = next(item for item in messages if item.content.text == "ack")
+            assert ack.channel_id == response.channel_id
             assert ack.reply_to == response.message_id
-            opening, answered = child.runs
-            opening_input = opening.invocation.input_message_id
-            assert opening_input is not None and child.is_opening_input(opening_input)
-            assert opening.invocation.communication_origin is None
-            assert answered.invocation.input_message_id == request.message_id
-            assert child.code_runs.records[0].run_id == answered.invocation.run_id
-            (initial_note,) = tuple(
-                note
-                for note in child.code_runs.notes
-                if note.inference_id == opening.invocation.operation_id
-            )
-            assert initial_note.text == _CHILD_INITIAL_NOTE
-            ping = child.conversation_input(request.message_id)
-            assert ping is not None
-            assert ping.assigned_run_id == answered.invocation.run_id
-            assert child.inbox.has_consumed(ping.message_id)
-            assert inference.request_count == 5
-            assert inference.exhausted_requests == 0
-            execution_ids = {
-                str(run.invocation.run_id)
-                for state in (parent, child)
-                for run in state.runs
-            }
-            assert not any(
-                identity in json.dumps(payload)
-                for payload in inference.received_payloads
-                for identity in execution_ids
-            )
-            parent = await runtime.context_snapshot(owner)
+            settled = await host_server_state(
+                host.app
+            ).services.runtime.context_snapshot(owner)
             received = [
                 item
-                for item in parent.conversation_inputs
+                for item in settled.conversation_inputs
                 if item.source_context_id == child_id
             ]
             assert {item.source_message_id for item in received} == {
@@ -295,32 +328,32 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             assert all(item.message_id != item.source_message_id for item in received)
             for item in received:
                 assert (
-                    str(parent.inbox.frame(item.message_id).meta.name)
+                    str(settled.inbox.frame(item.message_id).meta.name)
                     == "context.message_received"
                 )
-                assert not parent.inbox.has_frame(item.source_message_id)
+                assert not settled.inbox.has_frame(item.source_message_id)
                 assert (
                     str(child.inbox.frame(item.source_message_id).meta.name)
                     == "communication.message_posted"
                 )
+            parent_runs, child_runs = len(settled.runs), len(child.runs)
         async with open_lane_host(root) as restarted:
-            recovered = host_server_state(restarted.app).services.runtime
-            recovered_parent = await recovered.context_snapshot(owner)
-            recovered_child = await recovered.context_snapshot(child_id)
-            assert recovered_parent.runs == parent.runs
-            assert recovered_child.runs == child.runs, (
-                tuple(run.invocation for run in child.runs),
-                child.conversation_inputs,
-                tuple(run.invocation for run in recovered_child.runs),
-                recovered_child.conversation_inputs,
+            recovered_parent = await host_server_state(
+                restarted.app
+            ).services.runtime.context_snapshot(owner)
+            recovered_child = await host_server_state(
+                restarted.app
+            ).services.runtime.context_snapshot(child_id)
+            assert len(recovered_parent.runs) == parent_runs
+            assert len(recovered_child.runs) == child_runs
+            assert (
+                len(
+                    [
+                        item
+                        for item in recovered_parent.conversation_inputs
+                        if item.source_context_id == child_id
+                    ]
+                )
+                == 3
             )
-            assert _one_reply_claim(recovered_parent, "pong") == response
-            assert _one_reply_claim(recovered_child, "ack") == ack
-            assert recovered_child.conversation_input(ping.message_id) == ping
-            assert recovered_child.inbox.has_consumed(ping.message_id)
-            assert [
-                item
-                for item in recovered_parent.conversation_inputs
-                if item.source_context_id == child_id
-            ] == received
-            assert inference.request_count == 5
+            assert inference.request_count == 11

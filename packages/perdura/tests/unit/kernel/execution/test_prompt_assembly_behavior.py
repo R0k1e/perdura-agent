@@ -97,7 +97,7 @@ from perdura.kernel.communication.models import MediaMessageContent, MessageCont
 from perdura.kernel.communication.transform import (
     CommunicationMessagePresentation,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
@@ -373,7 +373,6 @@ def _recorded_front(context: AgentContext | None = None) -> RetainedDefinitionSe
         context=_context(text="recorded") if context is None else context,
         run=_run(),
         namespace=_namespace(),
-        run_started_at=OccurredAt(100.0),
     )
 
 
@@ -413,7 +412,6 @@ def test_prompt_boundary_orders_committed_turns_and_current_mailbox() -> None:
         ),
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(2),
@@ -438,7 +436,6 @@ def test_prompt_boundary_orders_committed_turns_and_current_mailbox() -> None:
 def test_prompt_boundary_freezes_recall_and_visible_context() -> None:
     context = _context(text="selected", memory="recall: durable fact")
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -447,7 +444,6 @@ def test_prompt_boundary_freezes_recall_and_visible_context() -> None:
         namespace=_namespace(),
     )
     replayed = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -467,7 +463,6 @@ def test_prompt_abbreviates_execution_text_without_mutating_mailbox_data() -> No
     complete_text = "a" * 3000 + "middle" + "z" * 3000
     context = _context(text=complete_text)
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -515,7 +510,6 @@ def test_prompt_abbreviates_execution_text_without_mutating_mailbox_data() -> No
         update={"visible_messages": (execution_message,)}
     )
     execution_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100),
         context=execution_context,
         run=_run(),
         step_index=StepSeq(0),
@@ -548,7 +542,6 @@ def test_prompt_boundary_rejects_stale_or_duplicate_prior_steps() -> None:
     )
     with pytest.raises(ValueError, match="strictly ordered"):
         render_agent_prompt(
-            run_started_at=OccurredAt(100.0),
             context=_context(text="current"),
             run=_run(),
             step_index=StepSeq(1),
@@ -570,7 +563,6 @@ def test_prompt_boundary_uses_latest_step_window_after_restart() -> None:
         for index in range(3)
     )
     restarted = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="latest mailbox"),
         run=_run(),
         step_index=StepSeq(3),
@@ -588,7 +580,6 @@ def test_prompt_boundary_uses_latest_step_window_after_restart() -> None:
 
 def test_prompt_boundary_captures_inference_freshness_at_the_current_step() -> None:
     first = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="first"),
         run=_run(),
         step_index=StepSeq(4),
@@ -597,7 +588,6 @@ def test_prompt_boundary_captures_inference_freshness_at_the_current_step() -> N
         namespace=_namespace(),
     )
     later = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="later", message_id="mailbox-later"),
         run=_run(),
         step_index=StepSeq(5),
@@ -614,7 +604,6 @@ def test_prompt_boundary_captures_inference_freshness_at_the_current_step() -> N
 def test_prompt_boundary_freezes_mailbox_at_step_start() -> None:
     started = _context(text="at step start", message_id="start")
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=started,
         run=_run(),
         step_index=StepSeq(7),
@@ -680,7 +669,6 @@ def test_prompt_boundary_projects_each_data_plane_fact_once() -> None:
     )
     context = base.model_copy(update={"data_plane": data_plane})
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -760,7 +748,6 @@ def test_skills_and_instruction_contributions_share_one_attributed_section() -> 
     )
     context = base.model_copy(update={"data_plane": data_plane})
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(0),
@@ -802,7 +789,6 @@ def test_a_contribution_section_title_is_its_declared_title() -> None:
         }
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=base.model_copy(update={"data_plane": data_plane}),
         run=_run(),
         step_index=StepSeq(0),
@@ -845,7 +831,6 @@ def test_two_contributions_sharing_one_kind_both_render_in_declaration_order() -
         }
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=base.model_copy(update={"data_plane": data_plane}),
         run=_run(),
         step_index=StepSeq(0),
@@ -883,7 +868,6 @@ def test_a_plugin_declared_kind_outside_the_builtin_enum_survives_the_snapshot()
         }
     )
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=base.model_copy(update={"data_plane": data_plane}),
         run=_run(),
         step_index=StepSeq(0),
@@ -902,7 +886,6 @@ def test_no_contribution_renders_no_contributed_section() -> None:
 
     base = _context(text="no overlay")
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=base,
         run=_run(),
         step_index=StepSeq(0),
@@ -959,7 +942,6 @@ def test_prompt_boundary_fork_and_restart_reconstruct_the_same_context_once() ->
     original = _context(text="durable context", message_id="durable")
     reconstructed = original.model_copy(deep=True)
     original_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=original,
         run=_run(),
         step_index=StepSeq(2),
@@ -968,7 +950,6 @@ def test_prompt_boundary_fork_and_restart_reconstruct_the_same_context_once() ->
         namespace=_namespace(),
     )
     reconstructed_snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=reconstructed,
         run=_run(),
         step_index=StepSeq(2),
@@ -1013,7 +994,6 @@ def test_prompt_boundary_fork_and_restart_reconstruct_the_same_context_once() ->
 
 def test_prompt_boundary_keeps_stable_prefix_bytes_when_only_mailbox_changes() -> None:
     first = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="tail-one", message_id="one"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1022,7 +1002,6 @@ def test_prompt_boundary_keeps_stable_prefix_bytes_when_only_mailbox_changes() -
         namespace=_namespace(),
     )
     second = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="tail-two", message_id="two"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1557,7 +1536,7 @@ def _apply_run_command(
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if item.input_model is type(data)
     )
@@ -1746,7 +1725,6 @@ def test_an_unbounded_window_retains_every_prior_turn() -> None:
     )
 
     bounded = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(5),
@@ -1755,7 +1733,6 @@ def test_an_unbounded_window_retains_every_prior_turn() -> None:
         namespace=_namespace(),
     )
     unbounded = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(5),
@@ -1801,7 +1778,6 @@ def test_a_compacted_transcript_leads_the_turns_it_did_not_replace() -> None:
     )
 
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=with_summary,
         run=_run(),
         step_index=StepSeq(4),
@@ -1820,7 +1796,6 @@ def test_a_compacted_transcript_leads_the_turns_it_did_not_replace() -> None:
 
 def test_the_complete_runtime_renders_no_compacted_transcript_section() -> None:
     snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(0),
@@ -1887,7 +1862,6 @@ def test_an_interpreter_that_carried_nothing_describes_no_namespace() -> None:
     """
 
     carried = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1896,7 +1870,6 @@ def test_an_interpreter_that_carried_nothing_describes_no_namespace() -> None:
         namespace=_populated_namespace(),
     )
     fresh = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1922,7 +1895,6 @@ def test_withdrawing_the_namespace_moves_no_other_section_and_no_cache_prefix() 
     """
 
     carried = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(1),
@@ -1931,7 +1903,6 @@ def test_withdrawing_the_namespace_moves_no_other_section_and_no_cache_prefix() 
         namespace=_populated_namespace(),
     )
     fresh = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=_context(text="current"),
         run=_run(),
         step_index=StepSeq(1),

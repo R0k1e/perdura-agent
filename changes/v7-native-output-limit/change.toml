@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-output-limit"
+
+[change.source]
+kind = "human_direction"
+summary = "Retain the output-limit, rejected-answer progress and Maintenance continuation invariants in the native Runtime before Step retirement."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 Runtime refactor through retirement of the legacy execution path on the trial branch."
+
+[change.contract]
+version = 1
+approved_base = "0e8288da69d8b084b2352988a2c4f12f85a2f4f6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An unfinished native model answer neither runs code nor completes the inference as a successful answer, and the provider receives an informative bounded correction."
+acceptance = ["Real Chat and Responses provider transports reject cut calls and text, including parseable calls, and no cut code changes the sandbox.", "The subsequent request shows the bounded beginning of cut code, and respects the existing output caps and tool offer policy.", "Configured no-progress limits close the code tool and an unfinished answer after closure fails with the no-progress cause; a finished text answer may complete the inference."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Maintenance preserves the progress chain of the inference it continues, including the limit that closes the code tool."
+acceptance = ["A successful or failed Maintenance after provider context overflow does not reset the rejected-answer streak of the continued inference.", "A continuation of an inference whose code tool already closed retains that closed tool offer."]
+
+[change.contract.autonomy]
+allowed = ["Add native real-provider parity tests, update the scripted provider fixtures for native tool and naming recognition, and repair confirmed defects in rejected-answer presentation and progress continuation."]
+requires_confirmation = ["Changing legacy Step behavior or introducing another model execution mode."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Exercise the preserved invariants on real provider transports, repair observed native defects, and verify the old path remains available."

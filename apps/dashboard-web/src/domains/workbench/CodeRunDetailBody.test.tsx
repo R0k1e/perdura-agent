@@ -70,7 +70,7 @@ describe("CodeRunDetailBody", () => {
   const operation = (id: string) => host.querySelector<HTMLElement>(`[data-operation="${id}"]`);
 
   it("opens the Inference that submitted it", async () => {
-    await render({ detail: recordedCodeRunDetail({ run_id: "compare" }) });
+    await render({ detail: recordedCodeRunDetail({ inference_id: "compare" }) });
     await act(async () => button(t("workbench.codeRun.inferenceLabel", { name: "Compare quotes" }))?.click());
     expect(openInference).toHaveBeenCalledWith("compare");
   });
@@ -205,7 +205,7 @@ describe("CodeRunDetailBody", () => {
     });
 
     it("omits the model and its tokens for code no model wrote", async () => {
-      await render({ detail: recordedCodeRunDetail({ origin: "subscription", run_id: null, subscription_id: "sub-1", usage: null }) });
+      await render({ detail: recordedCodeRunDetail({ origin: "subscription", inference_id: null, subscription_id: "sub-1", usage: null }) });
       expect([...host.querySelectorAll("dt")].map((item) => item.textContent)).not.toContain(t("workbench.codeRun.tokens"));
       expect(button(t("workbench.codeRun.loadPrompt"))).toBeUndefined();
     });

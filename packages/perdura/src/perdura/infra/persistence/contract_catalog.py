@@ -337,6 +337,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/definitions.py",
     "packages/perdura/src/perdura/kernel/context/events/messages.py",
     "packages/perdura/src/perdura/kernel/context/events/models.py",
+    "packages/perdura/src/perdura/kernel/context/events/pending_firings.py",
     "packages/perdura/src/perdura/kernel/context/events/source_failure.py",
     "packages/perdura/src/perdura/kernel/context/export_commands.py",
     "packages/perdura/src/perdura/kernel/context/lifecycle_commands.py",
@@ -354,6 +355,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/state.py",
     "packages/perdura/src/perdura/kernel/context/work/models.py",
     "packages/perdura/src/perdura/kernel/context/work/records.py",
+    "packages/perdura/src/perdura/kernel/context/work/terminal.py",
     "packages/perdura/src/perdura/kernel/delivery/messages.py",
     "packages/perdura/src/perdura/kernel/delivery/models.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_cache.py",
@@ -519,6 +521,10 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             fixture_patterns=(
                 "packages/perdura/tests/fixtures/persisted/message_log_generation_1/**",
                 "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
+                "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1/**",
+                "packages/perdura/tests/fixtures/persisted/native_inference_pre_authority_1/**",
+                "packages/perdura/tests/fixtures/persisted/context_step_history_1/**",
+                "packages/perdura/tests/fixtures/persisted/step_era_work_1/**",
             ),
             fixture_versions=(1,),
             schemas=(
@@ -535,11 +541,19 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             compatibility_test_patterns=(
                 "packages/perdura/tests/integration/api/test_dashboard_observability_analysis.py",
                 "packages/perdura/tests/integration/runtime/"
+                "test_a_retained_native_inference_recovers_its_authority.py",
+                "packages/perdura/tests/integration/runtime/"
                 "test_current_store_admission.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_store_writer_restarts.py",
                 "packages/perdura/tests/integration/runtime/"
+                "test_a_delegated_result_reaches_its_request_once.py",
+                "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_timer_transaction_restarts.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_context_receipt_recovery.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_old_work_reaches_a_native_inference.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_large_syscall_results_share_resource_bytes.py",
                 "packages/perdura/tests/integration/runtime/"
@@ -550,6 +564,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_step_observation_storage.py",
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
+                "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",
+                "packages/perdura/tests/unit/infra/persistence/test_settled_input_upgrade.py",
             ),
         ),
         PersistedContractOwner(

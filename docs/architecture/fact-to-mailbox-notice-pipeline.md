@@ -69,8 +69,10 @@ up commits `communication.delivery_abandoned`. Both name the message by the
 one also lists in `refused_recipients` each recipient the server refused while
 accepting the rest, with the server's reply, which is always empty for an IM
 delivery's single recipient. A coroutine awaiting the sent message's Handle
-claims the outcome; otherwise it is an Inbox input of the sending Context. A
-Dashboard delivery is the Host's own ledger and reaches no Agent; an
+claims the outcome; otherwise it is an Inbox input of the sending Context.
+An ordinary CodeRun send returns a queued receipt. Its provider later commits
+the outcome as the sender's own Inbox input, whose visible body also enters
+the context tail. A Dashboard delivery is the Host's own ledger and reaches no Agent; an
 interaction request is answered by its response and an IM activation greeting
 by its activation Handle, so neither reaches the Agent as a second outcome. A
 message to another Context has no provider delivery: it is in that Context

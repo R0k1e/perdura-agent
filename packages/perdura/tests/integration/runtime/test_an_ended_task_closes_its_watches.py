@@ -212,7 +212,7 @@ async def _opened(
     if no_progress_limit is not None:
         write_runtime_overlay(
             store_root,
-            {"step_execution": {"max_steps_without_progress": no_progress_limit}},
+            {"execution": {"max_code_runs_without_progress": no_progress_limit}},
         )
     async with scripted_inference(store_root, monkeypatch, programs):
         app = create_test_http_app(store_root)
@@ -495,3 +495,38 @@ pytestmark = [
     pytest.mark.contract_family("runtime.handles"),
     pytest.mark.no_dashboard_release_input,
 ]
+
+
+@pytest.mark.anyio
+async def test_archiving_a_native_workspace_releases_its_file_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    subscribe = execute_python_turn(
+        "Watch for arrivals.",
+        'await events.subscribe(source=events.source.file.watch(["arrivals/*.txt"], changes=["created"]))',
+    )
+    async with _opened(tmp_path, monkeypatch, (subscribe, "Watching.")) as session:
+        run = await session.start("native:watch-context-close")
+        await wait_for_context_state(
+            session.host,
+            context_id=str(run.context_id),
+            predicate=lambda current: bool(current.runs)
+            and current.runs[-1].settled_at is not None
+            and any(
+                record.subscription.origin is EventSubscriptionOrigin.AGENT
+                and record.status is EventSubscriptionStatus.ACTIVE
+                for record in current.events.subscriptions
+            ),
+            what="the native workspace to settle with its watch active",
+        )
+        await _assert_context_watcher_is_armed(run)
+        revision = run.snapshot().record.revision
+        closed = await session.client.workspaces.archive(
+            SDKContextId(str(run.context_id)),
+            PublicWorkspaceArchiveRequest(expected_revision=revision),
+            wait_for_archived=True,
+            idempotency_key=IdempotencyKey("native:watch-context-close"),
+        )
+        assert isinstance(closed, Success), closed
+        await _assert_no_watcher(session.watches)

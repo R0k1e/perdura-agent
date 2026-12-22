@@ -23,8 +23,8 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** When the CodeRun started, how long it took, which model wrote it and what it cost, then who submitted it and any state other than a plain finish. */
-function CodeRunMetadata({ codeRun, inferenceName, onOpenInference }: { codeRun: DashboardCodeRunViewOutput; inferenceName: string | null; onOpenInference: (runId: string) => void }) {
-  const runId = codeRun.run_id;
+function CodeRunMetadata({ codeRun, inferenceName, onOpenInference }: { codeRun: DashboardCodeRunViewOutput; inferenceName: string | null; onOpenInference: (inferenceId: string) => void }) {
+  const inferenceId = codeRun.inference_id;
   const started = formatLifecycleTimestamp(codeRun.started_at ?? codeRun.submitted_at);
   const duration = codeRunDurationMs(codeRun);
   const { usage } = codeRun;
@@ -39,7 +39,7 @@ function CodeRunMetadata({ codeRun, inferenceName, onOpenInference }: { codeRun:
       </Grid>
       <Text as="p" role="metadata" className="code-run-meta-facts">
         {codeRun.status === "succeeded" ? null : <Text role="tag" tone="tertiary" weight="regular" className={`code-run-status-state is-${codeRunTone(codeRun.status)}`}>{codeRunStatusLabel(codeRun.status)}</Text>}
-        {runId != null && inferenceName !== null ? <Button variant="link" size="sm" onClick={() => onOpenInference(runId)}>{t("workbench.codeRun.inferenceLabel", { name: inferenceName })}</Button> : codeRun.origin === "inference" ? null : <span>{t(`workbench.codeRun.origin.${codeRun.origin}`)}</span>}
+        {inferenceId != null && inferenceName !== null ? <Button variant="link" size="sm" onClick={() => onOpenInference(inferenceId)}>{t("workbench.codeRun.inferenceLabel", { name: inferenceName })}</Button> : codeRun.origin === "inference" ? null : <span>{t(`workbench.codeRun.origin.${codeRun.origin}`)}</span>}
         {codeRun.inference_ms == null ? null : <span>{t("workbench.codeRun.thinking", { duration: formatMeasuredWallTime(codeRun.inference_ms) })}</span>}
         {codeRun.execution_ms == null ? null : <span>{t("workbench.codeRun.execution", { duration: formatMeasuredWallTime(codeRun.execution_ms) })}</span>}
       </Text>
@@ -159,7 +159,7 @@ function CodeRunIdentity({ codeRun }: { codeRun: DashboardCodeRunViewOutput }) {
     <DisclosurePanel summary={<Text role="metadata" weight="regular">{t("workbench.codeRun.identifiers")}</Text>}>
       <Grid as="dl" columns="implicit" gap="tight-loose" className="code-run-identity-grid">
         <dt>{t("workbench.codeRun.heading")}</dt><dd><IdentityChip value={codeRun.code_run_id} /></dd>
-        {codeRun.run_id === null ? null : <><dt>{t("workbench.codeRun.inference")}</dt><dd><IdentityChip value={codeRun.run_id} /></dd></>}
+        {codeRun.inference_id === null ? null : <><dt>{t("workbench.codeRun.inference")}</dt><dd><IdentityChip value={codeRun.inference_id} /></dd></>}
         {codeRun.subscription_id == null ? null : <><dt>{t("workbench.codeRun.subscription")}</dt><dd><IdentityChip value={codeRun.subscription_id} /></dd></>}
       </Grid>
     </DisclosurePanel>
@@ -171,7 +171,7 @@ export function CodeRunDetailRecords({ connectionId, codeRun, inferenceName, onO
   connectionId: string;
   codeRun: DashboardCodeRunViewOutput;
   inferenceName: string | null;
-  onOpenInference: (runId: string) => void;
+  onOpenInference: (inferenceId: string) => void;
   locatedLine: number | null;
   onLocateLine: (line: number) => void;
   promptQuery: CodeRunRead<DashboardCodeRunPromptViewOutput>;

@@ -15,7 +15,7 @@ describe("shared work pin controls", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     const onAction = vi.fn();
-    await act(async () => root.render(<NoticeStoreProvider><header><WorkPinControl onAction={onAction} target={{ connectionId: "local", contextId: "research", runId: "run" }} /></header><article><WorkPinControl onAction={onAction} target={{ connectionId: "local", contextId: "research", runId: null }} /></article><Notices /></NoticeStoreProvider>));
+    await act(async () => root.render(<NoticeStoreProvider><header><WorkPinControl onAction={onAction} target={{ connectionId: "local", contextId: "research", inferenceId: "run" }} /></header><article><WorkPinControl onAction={onAction} target={{ connectionId: "local", contextId: "research", inferenceId: null }} /></article><Notices /></NoticeStoreProvider>));
     const controls = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
     await act(async () => controls[0]?.click());
     expect(controls.map((control) => control.getAttribute("aria-pressed"))).toEqual(["true", "true"]);

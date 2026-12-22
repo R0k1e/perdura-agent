@@ -28,7 +28,7 @@ vi.mock("@/app/providers", () => ({
 }));
 
 function eventBase(overrides: Partial<ChannelChatEventViewModel>): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     id: "msg-1",
@@ -274,9 +274,9 @@ describe("ChannelFlow — conversation-only parity", () => {
             eventBase({
               id: "m-1",
               body: "Hello",
-              originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "code-run-1" },
+              originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-1" },
               workItemIds: ["work:x:H"],
-              runInboxDeliveries: [{ phase: "consumed", contextId: "job-1", runId: "task-9", runFailed: false }],
+              runInboxDeliveries: [{ phase: "consumed", contextId: "job-1", inferenceId: "task-9", runFailed: false }],
             }),
           ),
         ]}

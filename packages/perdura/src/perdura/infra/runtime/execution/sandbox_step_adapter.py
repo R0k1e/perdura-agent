@@ -4,29 +4,21 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from enum import StrEnum, unique
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
 
 from anyio import to_thread
 from opentelemetry import trace
-from perdura.abi.execution.file_read_capture import CapturedFileRead
-from perdura.abi.execution.file_write_capture import CapturedFileWrite
-from perdura.abi.execution.python_value import HandleResultRef
-from perdura.abi.execution.run_wait_reason import RunWaitReason
 from perdura.abi.execution.sandbox import OnSyscallCallback
-from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.runtime.execution.long_text_spill import spill_json_value
 from perdura.infra.runtime.execution.python_result import admit_python_result
 from perdura.infra.runtime.execution.step_text_output import build_step_text_output
-from perdura.kernel.context.code_run_state import CodeDecisionRequest
+from perdura.infra.runtime.sandbox import process_contract
 from perdura.kernel.execution.directives import StepExecutionReport
 from perdura.kernel.execution.models import (
     StepCompletedExit,
-    StepError,
     StepErroredExit,
     StepExecutionRecord,
     StepExitKind,
@@ -39,9 +31,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_state import StepRuntimePreparation
-from perdura.kernel.execution.public_value_projection import PythonValuePublicProjection
 from perdura.kernel.execution.python_value import (
-    PythonValueGraph,
     PythonValueProducer,
     PythonValueProducerId,
     PythonValueProducerKind,
@@ -56,27 +46,12 @@ from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import OperationDeadline
 from perdura.kernel.run.commands import RunContinue, RunFail, RunReturn, RunWait
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId, OccurredAt, RunId, StepId, StepSeq
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
-from pydantic import BaseModel, ConfigDict, Field
 
 
-class SandboxResourceUsage(BaseModel):
-    """Sandbox process cost of one Step, as reported by the sandbox.
-
-    Telemetry only: absent when the peer did not report it or reported it
-    malformed, and never part of any Step decision.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    user_cpu_ms: float | None = None
-    system_cpu_ms: float | None = None
-    max_rss_kb: float | None = None
-
-
-def _record_resource_usage(usage: SandboxResourceUsage | None) -> None:
+def _record_resource_usage(usage: process_contract.SandboxResourceUsage | None) -> None:
     """Attach the sandbox process cost of this Step to the execution span.
 
     The adapter call runs inside the Step's execute span, so the figures land
@@ -94,135 +69,12 @@ def _record_resource_usage(usage: SandboxResourceUsage | None) -> None:
         span.set_attribute("sandbox.max_rss_kb", usage.max_rss_kb)
 
 
-@unique
-class SandboxOutcomeKind(StrEnum):
-    CONTINUE = "continue"
-    FINISH = "finish"
-    WAIT = "wait"
-    FAILED = "failed"
-
-
-class SandboxContinueOutcome(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[SandboxOutcomeKind.CONTINUE] = SandboxOutcomeKind.CONTINUE
-    output: StepOutput
-    text_output: str
-    resource_usage: SandboxResourceUsage | None = None
-    assert_executed: bool = False
-    tool_calls: tuple[ToolCallRecord, ...] = ()
-    captured_file_writes: tuple[CapturedFileWrite, ...] = ()
-    captured_file_reads: tuple[CapturedFileRead, ...] = ()
-    workdir_delta: WorkdirSnapshotDelta = WorkdirSnapshotDelta()
-
-
-class SandboxFinishOutcome(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
-
-    kind: Literal[SandboxOutcomeKind.FINISH] = SandboxOutcomeKind.FINISH
-    return_value: PythonValueGraph | HandleResultRef
-    returned_string: str | None = None
-    # Taken in the sandbox while `return_value` was still a live object.
-    value_excerpt: str | None = None
-    public_projection: PythonValuePublicProjection | None = None
-    text_output: str
-    resource_usage: SandboxResourceUsage | None = None
-    assert_executed: bool = False
-    tool_calls: tuple[ToolCallRecord, ...] = ()
-    captured_file_writes: tuple[CapturedFileWrite, ...] = ()
-    captured_file_reads: tuple[CapturedFileRead, ...] = ()
-    workdir_delta: WorkdirSnapshotDelta = WorkdirSnapshotDelta()
-
-
-class SandboxWaitOutcome(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[SandboxOutcomeKind.WAIT] = SandboxOutcomeKind.WAIT
-    output: StepOutput
-    text_output: str
-    reason: RunWaitReason
-    resource_usage: SandboxResourceUsage | None = None
-    assert_executed: bool = False
-    tool_calls: tuple[ToolCallRecord, ...] = ()
-    captured_file_writes: tuple[CapturedFileWrite, ...] = ()
-    captured_file_reads: tuple[CapturedFileRead, ...] = ()
-    workdir_delta: WorkdirSnapshotDelta = WorkdirSnapshotDelta()
-
-
-class SandboxFailedOutcome(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[SandboxOutcomeKind.FAILED] = SandboxOutcomeKind.FAILED
-    step_error: StepError
-    run_error: RunFailure
-    run_failure: bool = False
-    code_decision: CodeDecisionRequest | None = None
-    text_output: str
-    resource_usage: SandboxResourceUsage | None = None
-    assert_executed: bool = False
-    tool_calls: tuple[ToolCallRecord, ...] = ()
-    captured_file_writes: tuple[CapturedFileWrite, ...] = ()
-    captured_file_reads: tuple[CapturedFileRead, ...] = ()
-    workdir_delta: WorkdirSnapshotDelta = WorkdirSnapshotDelta()
-
-
-SandboxStepOutcome = Annotated[
-    SandboxContinueOutcome
-    | SandboxFinishOutcome
-    | SandboxWaitOutcome
-    | SandboxFailedOutcome,
-    Field(discriminator="kind"),
-]
-
-
-class SandboxStepProcess(Protocol):
-    """The sole subprocess capability consumed by SandboxStepAdapter."""
-
-    async def start(self) -> None: ...
-
-    async def exec_step(
-        self,
-        *,
-        step_id: StepId,
-        step_index: StepSeq,
-        canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
-    ) -> SandboxStepOutcome: ...
-
-    def set_syscall_handler(self, handler: OnSyscallCallback | None) -> None: ...
-
-    async def dump_current_task_namespace(
-        self, *, held_buffers: frozenset[NamespacePayloadChecksum] = frozenset()
-    ) -> bytes | None: ...
-
-    async def restore_current_task_namespace(self, payload: bytes) -> None: ...
-
-    def bind_python_value_repository(
-        self,
-        repository: PythonValueRepository,
-    ) -> None: ...
-
-    async def prepare_step_runtime(
-        self,
-        preparation: StepRuntimePreparation,
-    ) -> AgentDataPlaneNamespaceObservation: ...
-
-    async def apply_handle_states(
-        self,
-        assignments: tuple[HandleStateAssignment, ...],
-    ) -> None: ...
-
-    async def aclose(self) -> None: ...
-
-
 class SandboxStepAdapter:
     """Bind lifecycle, execution, effects, and namespace to one subprocess."""
 
     def __init__(
         self,
-        process: SandboxStepProcess,
+        process: process_contract.SandboxStepProcess,
         *,
         context_id: ContextId,
         run_id: RunId,
@@ -358,7 +210,7 @@ class SandboxStepAdapter:
             self._process.set_syscall_handler(None)
         _record_resource_usage(outcome.resource_usage)
         tool_calls = self._spill_tool_calls(outcome.tool_calls)
-        if isinstance(outcome, SandboxContinueOutcome):
+        if isinstance(outcome, process_contract.SandboxContinueOutcome):
             return StepExecutionReport(
                 exit=StepCompletedExit(
                     kind=StepExitKind.COMPLETED, output=outcome.output
@@ -379,7 +231,7 @@ class SandboxStepAdapter:
                 captured_file_reads=outcome.captured_file_reads,
                 workdir_delta=outcome.workdir_delta,
             )
-        if isinstance(outcome, SandboxFinishOutcome):
+        if isinstance(outcome, process_contract.SandboxFinishOutcome):
             admit_result = partial(
                 admit_python_result,
                 outcome.return_value,
@@ -436,7 +288,7 @@ class SandboxStepAdapter:
                 captured_file_reads=outcome.captured_file_reads,
                 workdir_delta=outcome.workdir_delta,
             )
-        if isinstance(outcome, SandboxWaitOutcome):
+        if isinstance(outcome, process_contract.SandboxWaitOutcome):
             return StepExecutionReport(
                 exit=StepCompletedExit(
                     kind=StepExitKind.COMPLETED, output=outcome.output
@@ -520,13 +372,4 @@ class SandboxStepAdapter:
         await self._process.aclose()
 
 
-__all__ = [
-    "SandboxContinueOutcome",
-    "SandboxFailedOutcome",
-    "SandboxFinishOutcome",
-    "SandboxOutcomeKind",
-    "SandboxStepAdapter",
-    "SandboxStepOutcome",
-    "SandboxStepProcess",
-    "SandboxWaitOutcome",
-]
+__all__ = ["SandboxStepAdapter"]

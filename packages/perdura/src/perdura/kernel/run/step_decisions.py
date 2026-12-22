@@ -73,7 +73,7 @@ def decide_record_step_exit(
     data, no_progress_since = admit_progress(
         data,
         context,
-        max_steps_without_progress=execution_config.max_steps_without_progress,
+        max_steps_without_progress=execution_config.max_code_runs_without_progress,
     )
     if data.terminal.kind is StepTerminalKind.ERROR and not isinstance(
         data.transition, RunFail

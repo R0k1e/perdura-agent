@@ -31,11 +31,15 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardWorkTransitionKind,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
-from perdura.kernel.context.code_run_state import CodeRunId, NamespaceWriter
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    NamespaceWriter,
+    code_run_public_execution_id,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
 from perdura.kernel.execution.usage import turn_duration_ms
-from perdura.primitive.identities import OccurredAt, StepId
+from perdura.primitive.identities import InferenceAddress, OccurredAt, StepId
 
 _TRANSITIONS = {
     WorkOperation.CREATE: DashboardWorkTransitionKind.CREATED,
@@ -58,7 +62,7 @@ def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunVie
         context_id=fact.context_id,
         code_run_id=fact.code_run_id,
         number=fact.number,
-        run_id=fact.run_id,
+        inference_id=fact.inference_id,
         subscription_id=fact.subscription_id,
         origin=fact.origin,
         title=fact.title,
@@ -172,7 +176,7 @@ def namespace_view(
             if record is None
             else DashboardCodeRunRef(
                 context_id=state.record.context_id,
-                run_id=record.run_id,
+                inference_id=code_run_public_execution_id(record),
                 code_run_id=DashboardCodeRunId(str(record.code_run_id)),
             ),
             writers=writers,
@@ -202,7 +206,7 @@ def _writer_ref(state: ContextState, writer: NamespaceWriter) -> DashboardCodeRu
     record = state.code_runs.record(CodeRunId(str(writer.code_run_id)))
     return DashboardCodeRunRef(
         context_id=state.record.context_id,
-        run_id=None if record is None else record.run_id,
+        inference_id=None if record is None else code_run_public_execution_id(record),
         code_run_id=DashboardCodeRunId(str(writer.code_run_id)),
     )
 
@@ -221,7 +225,7 @@ def _step_writers(
             writers[str(identity)] = (
                 DashboardCodeRunRef(
                     context_id=step.context_id,
-                    run_id=step.run_id,
+                    inference_id=InferenceAddress(str(step.run_id)),
                     code_run_id=DashboardCodeRunId(str(step.step_id)),
                 ),
                 None if step.execution is None else step.execution.intent_summary,

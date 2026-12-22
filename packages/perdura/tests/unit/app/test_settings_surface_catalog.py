@@ -29,7 +29,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 def _config(tmp_path: Path):
@@ -74,7 +74,7 @@ def _context_document():
     document = build_context_settings_document(
         configuration=resolved,
         context_id=child.context_id,
-        run_id=RunId("run"),
+        inference_id=InferenceAddress("run"),
         read_only=False,
         provider_options_catalog=ProviderOptionsCatalogView(protocol_details=()),
         instance_model_ids=(),
@@ -212,7 +212,7 @@ def test_context_catalog_projects_instance_defaults_from_resolver_provenance() -
     document = build_context_settings_document(
         configuration=resolved,
         context_id=context.context_id,
-        run_id=RunId("run"),
+        inference_id=InferenceAddress("run"),
         read_only=False,
         provider_options_catalog=ProviderOptionsCatalogView(protocol_details=()),
         instance_model_ids=(),

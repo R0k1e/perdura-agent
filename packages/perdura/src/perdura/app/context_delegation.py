@@ -17,6 +17,7 @@ after a retry or a Host restart, repeats nothing:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
@@ -57,7 +58,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation import (
@@ -97,13 +98,13 @@ from perdura.kernel.context.routing import (
     RouteInput,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkParentRef,
     WorkPhase,
 )
 from perdura.kernel.context.work.returns import require_return_schema
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
@@ -115,6 +116,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -133,16 +135,6 @@ Attach = Callable[[CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, .
 
 class DelegationRefused(PermissionError):
     """A delegation the caller may not make; nothing was delegated."""
-
-
-def _outcome(item: WorkItemRecord) -> DelegationOutcome | None:
-    if not item.phase.is_terminal or item.terminal_message_id is None:
-        return None
-    return DelegationOutcome(
-        terminal_message_id=item.terminal_message_id,
-        phase=item.phase,
-        cancellation=item.cancellation_outcome,
-    )
 
 
 def delegation_result(item: WorkItemRecord) -> JsonObject:
@@ -170,11 +162,15 @@ def delegation_result(item: WorkItemRecord) -> JsonObject:
     }
 
 
-def terminal_result(ended: WorkCompleted | WorkCancelled) -> JsonObject:
+def terminal_result(ended: WorkTerminal) -> JsonObject:
     """How a WorkItem ended at one committed transition, reopened since or not."""
 
-    if isinstance(ended, WorkCancelled):
-        return {"outcome": ended.result.value, "returned": None, "note": ended.note}
+    if ended.cancellation is not None:
+        return {
+            "outcome": ended.cancellation.value,
+            "returned": None,
+            "note": ended.cancellation_note,
+        }
     return {
         "outcome": "completed",
         "returned": None
@@ -238,31 +234,56 @@ def idle_work_reminder(state: ContextState) -> Command | None:
     if (
         state.record.lifecycle is not ContextLifecycle.OPEN
         or state.record.paused
-        or not state.runs
         or state.code_runs.pending
     ):
         return None
-    last = state.runs[-1]
-    if last.phase not in SETTLED_RUN_PHASES or last.step_ids:
-        # Only an Agent on the CodeRun runtime is reminded: its executions
-        # record no Steps.
-        return None
-    woken_by = last.invocation.wake_message_id
-    if woken_by is not None and state.inbox.has_frame(woken_by):
-        if state.inbox.frame(woken_by).meta.name == WORK_IDLE_REMINDED:
+    after_run_id = None
+    after_inference_id = None
+    if state.code_runs.admissions:
+        last_admission = state.code_runs.admissions[-1]
+        lifecycle = last_admission.lifecycle
+        if (
+            lifecycle is None
+            or lifecycle.phase is InferencePhase.QUEUED
+            or lifecycle.settled_at is None
+        ):
             return None
+        after_inference_id = last_admission.origin.operation_id
+        after_id = after_inference_id
+        settled_at = lifecycle.settled_at
+        woken_by = last_admission.request_message_id
+    elif state.runs:
+        last = state.runs[-1]
+        if (
+            last.phase not in SETTLED_RUN_PHASES
+            or last.step_ids
+            or last.transitioned_at is None
+        ):
+            return None
+        after_run_id = last.invocation.run_id
+        after_id = after_run_id
+        settled_at = last.transitioned_at
+        woken_by = last.invocation.wake_message_id
+    else:
+        return None
+    if (
+        woken_by is not None
+        and state.inbox.has_frame(woken_by)
+        and state.inbox.frame(woken_by).meta.name == WORK_IDLE_REMINDED
+    ):
+        return None
     forgotten = tuple(
         item.work_item_id
         for item in state.work.open_items(state.record.context_id)
         if item.waiting_for is None
     )
-    if not forgotten or last.transitioned_at is None:
+    if not forgotten:
         return None
     command_id = CommandId(
         derive_intent_digest(
             "work.remind_idle",
             str(state.record.context_id),
-            str(last.invocation.run_id),
+            str(after_id),
         )
     )
     return Command(
@@ -271,21 +292,42 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         data=RemindIdleWork(
             reminder=WorkIdleReminded(
                 context_id=state.record.context_id,
-                after_run_id=last.invocation.run_id,
+                after_run_id=after_run_id,
+                after_inference_id=after_inference_id,
                 open_work_item_ids=forgotten,
             ),
             message_id=derive_message_id(command_id, 0),
-            occurred_at=last.transitioned_at,
+            occurred_at=settled_at,
             source=_SOURCE,
         ),
     )
+
+
+class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
+    async def first_work_terminal_after(
+        self,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        *,
+        after: LogPosition,
+        through: LogPosition,
+    ) -> WorkTerminal | None: ...
+
+    async def read_work_terminal(
+        self,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        terminal_message_id: MessageId,
+        *,
+        through: LogPosition,
+    ) -> WorkTerminal | None: ...
 
 
 class ContextDelegations:
     def __init__(
         self,
         *,
-        contexts: ContextCommandActorPort,
+        contexts: ContextDelegationActorPort,
         commands: ContextCommandAdmission,
         configurations: ContextRuntimeQueries,
         deadline: Callable[[], LocalDeadline],
@@ -459,11 +501,7 @@ class ContextDelegations:
                 )
         for item in state.work.items:
             delegation = item.delegation
-            if (
-                delegation is None
-                or delegation.delegator_context_id is None
-                or _outcome(item) is None
-            ):
+            if delegation is None or delegation.delegator_context_id is None:
                 continue
             try:
                 delegator = await self._contexts.current(
@@ -505,18 +543,21 @@ class ContextDelegations:
             or own.terminal_message_id is None
         ):
             return
-        cancelled = await self._contexts.get_message(
-            delegator.record.context_id, own.terminal_message_id
+        cancelled = await self._contexts.read_work_terminal(
+            delegator.record.context_id,
+            own.work_item_id,
+            own.terminal_message_id,
+            through=delegator.log_position,
         )
         if cancelled is None:
-            return
+            raise ValueError("Cancelled WorkItem has no committed terminal projection")
         await self.request_cancel_held(
             delegator.record.context_id,
             record.receiver_context_id,
             record.work_item_id,
             intent=f"parent-cancelled:{own.terminal_message_id}",
             reason="The WorkItem this delegation was for was cancelled",
-            occurred_at=cancelled[2].meta.at,
+            occurred_at=cancelled.occurred_at,
         )
 
     async def _settle(
@@ -526,15 +567,51 @@ class ContextDelegations:
         receiver: ContextState,
         item: WorkItemRecord,
     ) -> None:
-        outcome = _outcome(item)
-        if outcome is None or record.outcome == outcome:
-            return
-        terminal = await self._contexts.get_message(
-            receiver.record.context_id, outcome.terminal_message_id
+        delegation = item.delegation
+        if delegation is None or (
+            delegation.delegation_id != record.delegation_id
+            or delegation.delegator_context_id != delegator.record.context_id
+            or delegation.request_message_id != record.request_message_id
+            or record.receiver_context_id != receiver.record.context_id
+            or item.work_item_id != record.work_item_id
+        ):
+            raise DelegationRefused("WorkItem delegation has another owner or request")
+        after = LogPosition(0)
+        if record.outcome is not None:
+            delivered = await self._contexts.read_work_terminal(
+                receiver.record.context_id,
+                item.work_item_id,
+                record.outcome.terminal_message_id,
+                through=receiver.log_position,
+            )
+            if delivered is None:
+                raise ValueError("Delegation outcome has no committed owner terminal")
+            after = delivered.position
+        terminal = await self._contexts.first_work_terminal_after(
+            receiver.record.context_id,
+            item.work_item_id,
+            after=after,
+            through=receiver.log_position,
         )
         if terminal is None:
+            if item.phase.is_terminal and (
+                record.outcome is None
+                or record.outcome.phase is not item.phase
+                or item.terminal_message_id
+                not in {None, record.outcome.terminal_message_id}
+            ):
+                raise ValueError(
+                    "Current delegated WorkItem has no committed owner terminal"
+                )
             return
-        at = terminal[2].meta.at
+        # Each source settlement advances its ledger and schedules the next
+        # reconciliation. Reopened items cannot skip an earlier terminal.
+        outcome = DelegationOutcome(
+            terminal_message_id=terminal.terminal_message_id,
+            phase=terminal.phase,
+            cancellation=terminal.cancellation,
+        )
+        at = terminal.occurred_at
         delegator_id = delegator.record.context_id
         command_id = CommandId(
             derive_intent_digest(
@@ -543,7 +620,7 @@ class ContextDelegations:
                 str(outcome.terminal_message_id),
             )
         )
-        await self._post_receipt(delegator, record, receiver, item, outcome, at)
+        await self._post_receipt(delegator, record, receiver, item, terminal)
         await self._commands.submit_held(
             delegator_id,
             Command(
@@ -570,8 +647,7 @@ class ContextDelegations:
         record: DelegationRecord,
         receiver: ContextState,
         item: WorkItemRecord,
-        outcome: DelegationOutcome,
-        at: OccurredAt,
+        terminal: WorkTerminal,
     ) -> None:
         """Post what a delegation brought back under the person's request.
 
@@ -595,22 +671,18 @@ class ContextDelegations:
             derive_intent_digest(
                 "work.delegation_receipt",
                 str(record.delegation_id),
-                str(outcome.terminal_message_id),
+                str(terminal.terminal_message_id),
             )
         )
         message_id = derive_message_id(command_id, 0)
         if message_by_id(personal.communication, message_id) is not None:
             return
         receiver_id = receiver.record.context_id
+        at = terminal.occurred_at
         text = item.goal
         attachments: list[ResourceAttachment] = []
-        completion = await self._contexts.get_message(
-            receiver_id, outcome.terminal_message_id
-        )
-        publication = getattr(
-            None if completion is None else completion[2].data, "publication", None
-        )
-        if outcome.phase is WorkPhase.COMPLETED and publication is not None:
+        publication = terminal.publication
+        if terminal.phase is WorkPhase.COMPLETED and publication is not None:
             text = publication.title or text
             source = self._resources(receiver_id)
             target = self._resources(personal_id)
@@ -632,17 +704,17 @@ class ContextDelegations:
                 attachments.append(
                     ResourceAttachment(resource_id=resource_id, name=resource.name)
                 )
-        elif outcome.phase is WorkPhase.CANCELLED:
+        elif terminal.phase is WorkPhase.CANCELLED:
             ended = (
                 "abandoned"
-                if outcome.cancellation is None
-                else outcome.cancellation.value
+                if terminal.cancellation is None
+                else terminal.cancellation.value
             )
             text = f"{text} ({ended})"
-            if item.cancellation_note:
-                text = f"{text}: {item.cancellation_note}"
-        if outcome.phase is WorkPhase.COMPLETED:
-            said = None if item.returned is None else item.returned.value
+            if terminal.cancellation_note:
+                text = f"{text}: {terminal.cancellation_note}"
+        if terminal.phase is WorkPhase.COMPLETED:
+            said = None if terminal.returned is None else terminal.returned.value
             if isinstance(said, str) and said.strip():
                 text = said
             elif not attachments:

@@ -42,9 +42,18 @@ def test_two_calls_to_one_tool_read_differently() -> None:
     assert "Alpha" in first and "Beta" in second
 
 
-@pytest.mark.parametrize("entered", [True, False])
-def test_a_guard_expiry_names_its_call(entered: bool) -> None:
-    budget = SyscallBudget.at(LocalDeadline(100.0), SyscallCeiling.INLINE, 0.0)
+@pytest.mark.parametrize(
+    ("remaining", "entered", "code"),
+    [
+        (100.0, True, "syscall_ceiling_expired"),
+        (100.0, False, "syscall_ceiling_expired"),
+        (0.5, False, "syscall_refused_before_start"),
+    ],
+)
+def test_a_guard_expiry_names_its_call(
+    remaining: float, entered: bool, code: str
+) -> None:
+    budget = SyscallBudget.at(LocalDeadline(remaining), SyscallCeiling.INLINE, 0.0)
     expiry = KernelOperationTimeoutError(
         "web.request", tool="web.request", budget=budget, entered=entered
     )
@@ -54,9 +63,9 @@ def test_a_guard_expiry_names_its_call(entered: bool) -> None:
     )
 
     assert error.agent_sentence.startswith(_LABEL)
-    assert error.code == (
-        "syscall_ceiling_expired" if entered else "syscall_refused_before_start"
-    )
+    # Only a call its Step has no time left for is refused; one that waited
+    # past its limit before it started reached its ceiling.
+    assert error.code == code
 
 
 def test_a_deferred_approval_and_an_operator_cancel_name_their_call() -> None:

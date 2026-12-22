@@ -40,7 +40,7 @@ from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import plan_initial_context_state
@@ -207,7 +207,7 @@ async def _seed(
     definitions, installer = compose_effective_message_definition_registry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         commands.register(definition)
     for definition in resource_command_definitions(

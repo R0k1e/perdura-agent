@@ -111,6 +111,7 @@ from perdura.infra.runtime.sandbox.process import (
     SandboxProcess,
     SandboxProcessState,
 )
+from perdura.infra.runtime.sandbox.process_contract import SandboxFinishOutcome
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.communication.context_opening import operator_channel_id

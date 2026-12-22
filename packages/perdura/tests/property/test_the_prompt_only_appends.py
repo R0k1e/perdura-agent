@@ -76,7 +76,6 @@ from perdura.kernel.execution.step_report import StepReport, StepReportOutcome
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     RuntimeComponentId,
     StepId,
     StepSeq,
@@ -359,7 +358,6 @@ def _render_sequence(
         )
         # An answered call's report is its result, not a Mailbox item.
         snapshot = render_agent_prompt(
-            run_started_at=OccurredAt(100.0),
             context=_context(
                 f"message-{index}", 0 if answered is not None else sizes[index]
             ),

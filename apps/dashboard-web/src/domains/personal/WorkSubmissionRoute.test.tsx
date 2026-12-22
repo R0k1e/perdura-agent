@@ -16,9 +16,9 @@ vi.mock("@/app/useConnectionApi", async () => {
 describe("committed submission review", () => {
   it("opens recorded work associations at their receiving Context without borrowing source ownership", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const submission = { context_id: "receiving-owner", result_id: "submission", source_context_id: "source-owner", source_run_id: "source-run", title: "Reviewed report", resources: [{ resource_id: "immutable-report", name: "report.pdf", media_type: "application/pdf" }], primary_resource_id: null, work_item_id: "review-item", version: 1, committed_at: 1 };
+    const submission = { context_id: "receiving-owner", result_id: "submission", source_context_id: "source-owner", source_inference_id: "source-run", title: "Reviewed report", resources: [{ resource_id: "immutable-report", name: "report.pdf", media_type: "application/pdf" }], primary_resource_id: null, work_item_id: "review-item", version: 1, committed_at: 1 };
     const titles = new Map([["review-item", "Review the evidence"]]);
-    const progress = { context_id: "receiving-owner", cursor: "progress-cursor", observed_at: 1, pending_requests: [], runs: [], plan_counts: null, attention_run_id: null, continuation_conditions: [], work_items: [...titles].map(([work_item_id, goal]) => ({ context_id: "receiving-owner", work_item_id, goal, phase: "active", done_when: null, result_ids: [], refs: [], wait: null, codeRuns: [] })) };
+    const progress = { context_id: "receiving-owner", cursor: "progress-cursor", observed_at: 1, pending_requests: [], inferences: [], plan_counts: null, attention_inference_id: null, continuation_conditions: [], work_items: [...titles].map(([work_item_id, goal]) => ({ context_id: "receiving-owner", work_item_id, goal, phase: "active", done_when: null, result_ids: [], refs: [], wait: null, codeRuns: [] })) };
     URL.createObjectURL = vi.fn(() => "blob:report");
     URL.revokeObjectURL = vi.fn();
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => String(input).includes("/resources/") ? new Response("PDF", { headers: { "Content-Type": "application/pdf" } }) : Response.json(String(input).endsWith("/progress") ? progress : { context_id: "receiving-owner", cursor: "cursor", observed_at: 1, submission, versions: [] }));
@@ -28,7 +28,7 @@ describe("committed submission review", () => {
     document.body.append(container);
     const root = createRoot(container);
     const navigate = vi.fn();
-    const target = { connectionId: "remote", contextId: "receiving-owner", runId: null };
+    const target = { connectionId: "remote", contextId: "receiving-owner", inferenceId: null };
     try {
       await act(async () => root.render(<QueryClientProvider client={client}><WorkSubmissionDialog target={target} submissionId="submission" onNavigate={navigate} onClose={vi.fn()} /></QueryClientProvider>));
       await untilSettled(client);
@@ -60,13 +60,13 @@ describe("committed submission review", () => {
     const runtimeDefaultEndpointName = "Assistant";
     const workspaceName = "Price watch";
     const instructions = "Watch daily prices for all the listed suppliers and record each change. ".repeat(15);
-    const submission = (source: string) => ({ context_id: source, result_id: `from-${source}`, source_context_id: source, source_run_id: "run", title: "Weekly report", resources: [{ resource_id: "report", name: "report.pdf", media_type: "application/pdf" }], primary_resource_id: null, work_item_id: "item", version: 1, committed_at: 1 });
+    const submission = (source: string) => ({ context_id: source, result_id: `from-${source}`, source_context_id: source, source_inference_id: "run", title: "Weekly report", resources: [{ resource_id: "report", name: "report.pdf", media_type: "application/pdf" }], primary_resource_id: null, work_item_id: "item", version: 1, committed_at: 1 });
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith("/personal-context")) return Response.json({ context_id: "personal", responsible: null });
       if (path.endsWith("/workspaces")) return Response.json({ observed_at: 1, items: [{ context_id: "workspace", title: workspaceName, title_is_fallback: false, instructions, layer: "workspace", parent_context_id: "personal", lifecycle: "open", revision: 1, availability: "available" }] });
       const source = path.split("/contexts/")[1]?.split("/")[0] ?? "";
-      if (path.endsWith("/progress")) return Response.json({ context_id: source, cursor: "1", observed_at: 1, pending_requests: [], runs: [], plan_counts: null, attention_run_id: null, continuation_conditions: [], work_items: [] });
+      if (path.endsWith("/progress")) return Response.json({ context_id: source, cursor: "1", observed_at: 1, pending_requests: [], inferences: [], plan_counts: null, attention_inference_id: null, continuation_conditions: [], work_items: [] });
       if (path.includes("/results/")) return Response.json({ context_id: source, cursor: "1", observed_at: 1, submission: submission(source), versions: [] });
       return Response.json({ context_id: source, layer: "workspace", parent_context_id: null, title: "Watch prices", instructions: "Watch prices", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: { endpoint_id: `context:${source}`, display_name: runtimeDefaultEndpointName, role: "Workspace agent", driver: { model_id: null, description: "" } } });
     });
@@ -75,7 +75,7 @@ describe("committed submission review", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    const dialog = (source: string) => <QueryClientProvider client={client}><WorkSubmissionDialog target={{ connectionId: "remote", contextId: source, runId: null }} submissionId={`from-${source}`} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>;
+    const dialog = (source: string) => <QueryClientProvider client={client}><WorkSubmissionDialog target={{ connectionId: "remote", contextId: source, inferenceId: null }} submissionId={`from-${source}`} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>;
     const head = () => document.querySelector(".result-dialog")?.textContent ?? "";
     try {
       await act(async () => root.render(dialog("workspace")));

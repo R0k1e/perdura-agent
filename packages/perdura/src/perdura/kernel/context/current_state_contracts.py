@@ -22,6 +22,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
+    InferenceAdmission,
     InferenceNote,
     InferenceTurnRecord,
     NamespaceView,
@@ -40,6 +41,7 @@ from perdura.kernel.context.current_state_records import (
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import (
     ContextDefinitionPin,
     ContextMetadata,
@@ -50,6 +52,7 @@ from perdura.kernel.context.scheduling.models import ScheduleRecord
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.delivery.models import CircuitBreakerRecord, DeliveryRecord
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionRecord
 from perdura.kernel.execution.step_prompt_record import StepPromptRecord
@@ -84,6 +87,7 @@ from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
+from perdura.primitive.json import canonical_json
 from pydantic import BaseModel, TypeAdapter
 
 
@@ -123,6 +127,11 @@ CONTEXT_INFERENCE_TURN = keyed_partition_contract(
     ActorStatePartition.CONTEXT_INFERENCE_TURN,
     InferenceTurnRecord,
     lambda item: actor_state_record_key(str(item.message_id)),
+)
+CONTEXT_INFERENCE_ADMISSION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_INFERENCE_ADMISSION,
+    InferenceAdmission,
+    lambda item: actor_state_record_key(str(item.origin.operation_id)),
 )
 CONTEXT_INFERENCE_NOTE = keyed_partition_contract(
     ActorStatePartition.CONTEXT_INFERENCE_NOTE,
@@ -165,6 +174,13 @@ CONTEXT_SCHEDULE = keyed_partition_contract(
     ActorStatePartition.CONTEXT_SCHEDULE,
     ScheduleRecord,
     lambda item: actor_state_record_key(str(item.schedule_id)),
+)
+CONTEXT_GROUNDED_WRITE_VERSION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION,
+    GroundedWriteVersion,
+    lambda item: actor_state_record_key(
+        sha256(canonical_json([item.path, item.sha256]).encode("utf-8")).hexdigest()
+    ),
 )
 CONTEXT_OPERATION = keyed_partition_contract(
     ActorStatePartition.CONTEXT_OPERATION,
@@ -213,6 +229,11 @@ CONTEXT_EVENT_SUBSCRIPTION = keyed_partition_contract(
     ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION,
     EventSubscriptionRecord,
     lambda item: actor_state_record_key(str(item.subscription.subscription_id)),
+)
+CONTEXT_PENDING_EVENT_FIRING = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_PENDING_EVENT_FIRING,
+    PendingEventFiring,
+    lambda item: actor_state_record_key(str(item.message_id)),
 )
 CONTEXT_METADATA = singleton_partition_contract(
     ActorStatePartition.CONTEXT_METADATA, ContextMetadata
@@ -396,6 +417,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CURRENT_STEP,
             CONTEXT_NAMESPACE_HEAD,
             CONTEXT_EVENT_SUBSCRIPTION,
+            CONTEXT_PENDING_EVENT_FIRING,
             CONTEXT_RUN_INBOX_FRAME,
             CONTEXT_RUN_INBOX_DELIVERY,
             CONTEXT_WORK_ITEM,
@@ -408,6 +430,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CODE_RUN_RECORD,
             CONTEXT_INFERENCE_NOTE,
             CONTEXT_INFERENCE_TURN,
+            CONTEXT_INFERENCE_ADMISSION,
             CONTEXT_NAMESPACE_VIEW,
             CONTEXT_RECLAIM_ARCHIVE,
             CONTEXT_DELEGATION,
@@ -415,6 +438,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_SECTIONS_HEAD,
             CONTEXT_SECTION_ENTRY,
             CONTEXT_SCHEDULE,
+            CONTEXT_GROUNDED_WRITE_VERSION,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,
             CONTEXT_HISTORY_BLOB,

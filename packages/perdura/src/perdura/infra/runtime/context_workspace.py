@@ -95,6 +95,25 @@ class CurrentRunFilesystem:
             configuration.workspace_id,
         )
 
+    async def authorized_context_projection_held(
+        self, configuration: ResolvedContext
+    ) -> ContextFilesystemProjection:
+        self._coordinator.require_held()
+        context_id = configuration.lineage[-1].context_id
+        state = await self._contexts.current(context_id)
+        await self._configurations.require_context_access_held(context_id)
+        lineage = await self._configurations.lineage_for_held(state)
+        current = self._projection(
+            context_id,
+            None,
+            lineage.nodes[0].context_id,
+            workspace_of((node.context_id, node.layer) for node in lineage.nodes),
+        )
+        admitted = self.context_projection_held(configuration)
+        if current != admitted:
+            raise PermissionError("Context directory ownership changed")
+        return admitted
+
     async def authorized_projection_held(
         self, run: RunRecord
     ) -> ContextFilesystemProjection:

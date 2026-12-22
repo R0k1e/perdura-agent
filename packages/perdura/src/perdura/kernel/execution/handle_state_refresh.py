@@ -9,7 +9,6 @@ composed behind that port, so the function names no Handle type.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -30,16 +29,22 @@ from perdura.abi.tool.handle_status import (
     SessionState,
     handle_state_summary,
 )
+from perdura.kernel.context.observation import ContextObservationMessages
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_authorities import (
+    CONTEXT_HANDLE_TYPE,
     DurableControlAuthority,
     ResourceAuthorityIndex,
+)
+from perdura.kernel.execution.handle_recovery import (
+    context_state_durable_control_authorities,
 )
 from perdura.kernel.execution.handle_registry import (
     HandleClassRegistry,
     handle_spec_for_class,
 )
 from perdura.kernel.execution.namespace_generation import HandleStateAssignment
-from perdura.kernel.operation.result_read import operation_result_was_read
+from perdura.kernel.operation.handle_state import operation_handle_state
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
 from pydantic import BaseModel, ConfigDict
 
@@ -53,7 +58,7 @@ class HandleStateQuestion(BaseModel):
     identity: JsonObject
     reported: HandleStates
     step_started_at: OccurredAt
-    holding_run_id: RunId
+    holding_run_id: RunId | None
 
 
 class HandleStateAnswer(BaseModel):
@@ -101,34 +106,14 @@ class OperationRecordStateSource:
                     update={"reference": ReferenceState.GONE}
                 )
             )
-        measured_to = (
-            question.step_started_at
-            if record.outcome is None
-            else record.terminal_clock
-        )
         return HandleStateAnswer(
             states=HandleStates(
                 reference=ReferenceState.PRESENT,
                 session=question.reported.session,
                 result=result_state_for_operation_outcome(record.outcome),
             ),
-            operation=AgentDataPlaneHandleOperation(
-                outcome=record.outcome,
-                elapsed_seconds=max(
-                    0, math.floor(float(measured_to) - float(record.requested_at))
-                ),
-                deadline_seconds=(
-                    None
-                    if record.deadline_at is None
-                    else max(
-                        1,
-                        round(float(record.deadline_at) - float(record.requested_at)),
-                    )
-                ),
-                read=operation_result_was_read(
-                    self.operations,
-                    operation_id=raw_id,
-                ),
+            operation=operation_handle_state(
+                self.operations, record, observed_at=question.step_started_at
             ),
         )
 
@@ -262,7 +247,7 @@ async def refresh_handle_observations(
     source: HandleStateSource,
     *,
     step_started_at: OccurredAt,
-    holding_run_id: RunId,
+    holding_run_id: RunId | None,
 ) -> HandleStateRefresh:
     """Replace every observed Handle's states with its authority's answer.
 
@@ -325,3 +310,53 @@ async def refresh_handle_observations(
         observation=observation.model_copy(update={"handles": tuple(refreshed)}),
         assignments=tuple(assignments.values()),
     )
+
+
+@dataclass(frozen=True)
+class _OneSnapshot:
+    """One Context's committed state, as an inference reads it."""
+
+    state: ContextState
+
+    def resident_state(self, context_id: ContextId) -> ContextState:
+        if context_id != self.state.record.context_id:
+            raise ValueError("A snapshot answers only for its own Context")
+        return self.state
+
+
+async def handles_as_now(
+    observation: AgentDataPlaneNamespaceObservation,
+    state: ContextState,
+    *,
+    handle_classes: HandleClassRegistry,
+    messages: ContextObservationMessages,
+    observed_at: OccurredAt,
+    holding_run_id: RunId | None,
+) -> AgentDataPlaneNamespaceObservation:
+    """The namespace a settlement observed, its Handles as this snapshot has them.
+
+    Code observes its Handles when it settles, and what they hold goes on
+    changing in the Context: a timer fires, a WorkItem ends, an Operation
+    settles. Each Handle whose object this Context's state holds reads it
+    from the snapshot; an Agent Handle reads another Context and keeps what
+    code observed.
+    """
+
+    authorities = context_state_durable_control_authorities(
+        _OneSnapshot(state), state.record.context_id, messages=messages
+    )
+    del authorities[CONTEXT_HANDLE_TYPE]
+    refreshed = await refresh_handle_observations(
+        observation,
+        FirstAnswerHandleStateSource(
+            sources=(
+                OperationRecordStateSource(operations=state.operations),
+                DurableControlStateSource(
+                    authorities=authorities, handle_classes=handle_classes
+                ),
+            )
+        ),
+        step_started_at=observed_at,
+        holding_run_id=holding_run_id,
+    )
+    return refreshed.observation

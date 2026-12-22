@@ -11,10 +11,10 @@ from perdura.app.config.provider_app_registry import (
     ProviderAppConfigEntry,
 )
 from perdura.kernel.config import (
+    ExecutionConfig,
     ResidencyConfig,
     RuntimeConfig,
     SecurityConfig,
-    StepExecutionConfig,
     SyscallLimitConfig,
     default_syscall_limits,
 )
@@ -45,7 +45,7 @@ class FinalRuntimeBootstrapConfig(BaseModel, frozen=True, extra="forbid"):
     """Closed projection of the sole kernel RuntimeConfig."""
 
     residency: ResidencyConfig = _RESIDENCY_DEFAULTS
-    step_execution: StepExecutionConfig
+    execution: ExecutionConfig
     mailbox_queue_maxsize: int = _MAILBOX_QUEUE_MAXSIZE_DEFAULT
     ingress_queues: IngressQueuesConfig = _INGRESS_QUEUE_DEFAULTS
     syscall_limits: tuple[FinalSyscallLimitEntry, ...] = Field(

@@ -145,6 +145,10 @@ async def _run_with_an_edit_during_the_first_step(
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script reads current capability names while the test applies an operator permission edit; it launches no process or dependency acquisition.",
+)
 async def test_permissions_edited_while_a_step_awaits_the_model_keep_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -176,6 +180,10 @@ async def test_permissions_edited_while_a_step_awaits_the_model_keep_the_run(
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script reads current capability names after runtime preparation and an operator permission edit; it launches no process or dependency acquisition.",
+)
 async def test_permissions_edited_while_a_step_is_prepared_keep_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

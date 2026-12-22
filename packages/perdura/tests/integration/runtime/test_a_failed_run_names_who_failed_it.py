@@ -111,7 +111,7 @@ async def _shared_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
     observation: JsonObject = {}
     turns = tuple(turn for responses in _SHARED_RUNS.values() for turn in responses)
     write_runtime_overlay(
-        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+        store_root, {"execution": {"max_code_runs_without_progress": 3}}
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_test_http_client(store_root) as client:

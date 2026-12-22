@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-mailbox-events-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the approved P7 non-IM and non-email Mailbox test migration after its first dialogue and timer cohort."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continued parallel implementation of the v7 refactor and its native-path test migration on the async Runtime trial branch."
+
+[change.contract]
+version = 1
+approved_base = "fecb49ef3595a794426268ce39e79f469e311418" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Non-IM and non-email event, conversation and handle tests retain their behavioral assertions on the native execution path."
+acceptance = ["Retained event payload and message anchoring, authorization, wait and delivery behavior is observed through the real Host and provider inputs or CodeRun outcomes."]
+ 
+[change.contract.autonomy]
+allowed = ["Migrate the next coherent group of non-IM and non-email Mailbox tests and their local fixtures."]
+requires_confirmation = ["Changing a v7 architectural decision or dropping evidence of a retained behavior."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Replace Step-era scripts and observations with native CodeRun, Inbox and Message cases and validate the affected files."

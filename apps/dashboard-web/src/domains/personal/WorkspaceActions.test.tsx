@@ -24,7 +24,7 @@ vi.mock("@/app/useConnectionApi", async () => {
 const openPersonalPage = vi.hoisted(() => vi.fn());
 vi.mock("@/app/useWorkspaceNavigation", () => ({ useWorkspaceNavigation: () => ({ openPersonalPage }) }));
 afterEach(() => { vi.unstubAllGlobals(); openPersonalPage.mockClear(); useWorkspaceStore.setState({ selectedContextTarget: null, activeCenterKind: "home" }); });
-const target = { connectionId: "remote", contextId: "owner", runId: null };
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
 
 it("moves keyboard focus through workspace menu actions and returns Escape to its opener", async () => {
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }

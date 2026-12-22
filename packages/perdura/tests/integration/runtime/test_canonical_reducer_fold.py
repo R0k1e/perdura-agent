@@ -62,7 +62,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageReducer
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
@@ -150,8 +150,9 @@ def _run_fold_harness() -> _RunFoldHarness:
         for definition in run_command_definitions(
             # The generated Steps are identical filler for the fold; the
             # no-progress limit is not what this property is about.
-            StepExecutionConfig(
-                runtime_operation_timeout_seconds=5, max_steps_without_progress=1_000
+            ExecutionConfig(
+                runtime_operation_timeout_seconds=5,
+                max_code_runs_without_progress=1_000,
             ),
             message_definitions=message_definitions,
         )

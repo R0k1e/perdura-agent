@@ -18,6 +18,7 @@ from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission import resolve_run_configuration
+from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
@@ -40,7 +41,13 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    OperationId,
+    RunId,
+)
 
 if TYPE_CHECKING:
     from perdura.app.plugin_host.registry import PluginRegistry
@@ -156,10 +163,15 @@ class ContextRuntimeQueries:
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
         read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
+        read_inference_configuration: Callable[
+            [ContextId, OperationId], Awaitable[ResolvedContext]
+        ]
+        | None = None,
         settled_run: Callable[[RunRecord], ResolvedContext] | None = None,
     ) -> None:
         self._port = port
         self._read_run = read_run
+        self._read_inference_configuration = read_inference_configuration
         self._settled_run = settled_run
         self._security_stamp = security_stamp
         if security is None:
@@ -255,7 +267,7 @@ class ContextRuntimeQueries:
         )
 
     async def plugin_configuration(
-        self, context_id: ContextId, run_id: RunId | None
+        self, context_id: ContextId, run_id: RunId | InferenceAddress | None
     ) -> ResolvedContext:
         if self._coordinator.held_by_current_task():
             return await self.configuration_for_held(
@@ -381,7 +393,7 @@ class ContextRuntimeQueries:
             raise ContextLineageNotOpen(refusal) from refusal
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.configuration_for_held(state, run_id)
@@ -400,7 +412,7 @@ class ContextRuntimeQueries:
         return resolve_context(lineage, defaults=self._default_settings())
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Read coherently while the caller holds this graph's admission coordinator."""
         configuration = await self.read_configuration_held(state, run_id)
@@ -431,13 +443,13 @@ class ContextRuntimeQueries:
         return configuration
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.read_configuration_held(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Resolve canonical declarations without acquiring Plugin resources."""
         self._coordinator.require_held()
@@ -451,12 +463,21 @@ class ContextRuntimeQueries:
                 await self._lineage(current), defaults=self._default_settings()
             )
         else:
+            admission = current.code_runs.inference_for_public_id(run_id)
+            if admission is not None:
+                return await self.inference_configuration(
+                    current, admission.origin.operation_id
+                )
             run = next(
-                (item for item in current.runs if item.invocation.run_id == run_id),
+                (
+                    item
+                    for item in current.runs
+                    if item.invocation.run_id == RunId(str(run_id))
+                ),
                 None,
             )
             if run is None:
-                raise LookupError("Run does not belong to the requested Context")
+                raise LookupError("Execution does not belong to the requested Context")
             configuration = await self.run_configuration(run)
         return configuration
 
@@ -467,6 +488,38 @@ class ContextRuntimeQueries:
         """
 
         return self._in_effect(await self.run_with_configuration(run))
+
+    async def inference_configuration(
+        self, state: ContextState, inference_id: OperationId
+    ) -> ResolvedContext:
+        """Read a native Inference's exact recorded configuration without acquiring resources."""
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        try:
+            configuration = state.inference_configuration(
+                admission.configuration_ref.sha256
+            )
+        except StoredRunConfigurationInvalid:
+            if self._read_inference_configuration is None:
+                raise
+            configuration = await self._read_inference_configuration(
+                state.record.context_id, inference_id
+            )
+        if configuration_digest(configuration) != admission.configuration_ref.sha256:
+            raise StoredRunConfigurationInvalid(admission.configuration_ref.sha256)
+        return configuration
+
+    async def inference_execution(
+        self, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        """Read the frozen authority of one committed native Inference."""
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        configuration = await self.inference_configuration(state, inference_id)
+        await self._materializer.ensure(configuration)
+        return InferenceExecution(admission=admission, configuration=configuration)
 
     def resident_run_configuration(self, run: RunRecord) -> ResolvedContext:
         """`run_configuration` for a synchronous decision, after a read prepared it.
@@ -513,7 +566,10 @@ class ContextRuntimeQueries:
         its configuration is lost the state says so, and `run_flags` answers.
         """
 
-        if run_id is None or state.run(run_id).request_flags is not None:
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or state.run(run_id).request_flags is not None
+        ):
             return state
         run = state.run(run_id)
         try:

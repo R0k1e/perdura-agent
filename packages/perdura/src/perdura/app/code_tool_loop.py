@@ -258,6 +258,7 @@ def render_code_tool_result(
     collisions: tuple[CodeRunNameCollision, ...] = (),
     calls_not_run: int = 0,
     shown: tuple[CodeRunShown, ...] = (),
+    skill_update: str = "",
 ) -> str | tuple[JsonObject, ...]:
     """The code tool's result: the outcome, or that it runs on.
 
@@ -285,6 +286,8 @@ def render_code_tool_result(
         **_collision_notice(collisions),
         **_unrun_calls_notice(calls_not_run),
     }
+    if skill_update:
+        body["instructions"] = skill_update
     if settlement.value_excerpt is not None:
         body["value"] = settlement.value_excerpt
     if settlement.stdout_tail:

@@ -19,7 +19,7 @@ import pytest
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )

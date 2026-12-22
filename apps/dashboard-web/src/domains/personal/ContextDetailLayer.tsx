@@ -32,14 +32,14 @@ export function ContextDetailLayer({ target, focus, onNavigate, onClose, headerA
   if (focus?.kind === "code_run") {
     // Moving to another CodeRun replaces where the dialog points rather than adding history, so
     // one close leaves the dialog however many CodeRuns were read in it.
-    const selectCodeRun = (codeRunId: string, runId: string | null) => {
+    const selectCodeRun = (codeRunId: string, inferenceId: string | null) => {
       const current = snapshotFromWorkspace();
-      if (current.preview?.focus.kind === "code_run") commitWorkspaceSnapshot({ ...current, preview: { target: { ...current.preview.target, runId }, focus: { ...current.preview.focus, codeRunId } } }, "replace");
-      else commitWorkspaceSnapshot({ ...current, contextTarget: current.contextTarget === null ? null : { ...current.contextTarget, runId }, contextFocus: { ...focus, codeRunId } }, "replace");
+      if (current.preview?.focus.kind === "code_run") commitWorkspaceSnapshot({ ...current, preview: { target: { ...current.preview.target, inferenceId }, focus: { ...current.preview.focus, codeRunId } } }, "replace");
+      else commitWorkspaceSnapshot({ ...current, contextTarget: current.contextTarget === null ? null : { ...current.contextTarget, inferenceId }, contextFocus: { ...focus, codeRunId } }, "replace");
     };
     return <Suspense fallback={<AppDialog open onClose={close} title={t("workbench.codeRun.heading")} heightTier="document"><LoadingIndicator layout="block" label={t("app.router.pendingLabel")} /></AppDialog>}><CodeRunDetailDialog key={JSON.stringify([target.connectionId, target.contextId])} target={target} codeRunId={focus.codeRunId} onNavigate={onNavigate} onClose={close} onSelectCodeRun={selectCodeRun} headerActions={headerActions} /></Suspense>;
   }
-  if (focus?.kind === "memory" && target.runId === null) return <AppDialog open headerActions={headerActions} onClose={close} title={focus.path} heightTier="document" peek><Suspense fallback={<LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />}><ContextMemoryConceptDetail target={target} path={focus.path} onOpenConcept={(path) => onNavigate(target, "files", { kind: "memory", path })} /></Suspense></AppDialog>;
+  if (focus?.kind === "memory" && target.inferenceId === null) return <AppDialog open headerActions={headerActions} onClose={close} title={focus.path} heightTier="document" peek><Suspense fallback={<LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />}><ContextMemoryConceptDetail target={target} path={focus.path} onOpenConcept={(path) => onNavigate(target, "files", { kind: "memory", path })} /></Suspense></AppDialog>;
   if (focus?.kind === "event") return <ContextEventDetail key={JSON.stringify([target.contextId, focus.eventId, focus.activityId])} target={target} eventId={focus.eventId} activityId={focus.activityId} onNavigate={onNavigate} onClose={close} headerActions={headerActions} />;
   if (focus?.kind === "work_item") return <AppDialog open headerActions={headerActions} onClose={close} title={t("personal.plan")} heightTier="document" peek><ContextWorkItemDetail key={focus.workItemId} target={target} workItemId={focus.workItemId} onNavigate={onNavigate} /></AppDialog>;
   if (focus?.kind === "receipt") return <ContextReceiptPreview key={JSON.stringify([target.connectionId, target.contextId, focus.workItemId])} target={{ ...target, workItemId: focus.workItemId }} onClose={close} onNavigate={onNavigate} />;

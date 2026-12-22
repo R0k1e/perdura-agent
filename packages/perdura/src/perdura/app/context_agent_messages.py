@@ -10,7 +10,6 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
     context_caller,
 )
-from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import (
@@ -20,7 +19,6 @@ from perdura.abi.plugin.channel import (
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.permission import PermissionLevel, PermissionRequirement
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.prepared_communication_targets import (
@@ -45,11 +43,11 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.operation_source import caller_endpoint, calling_code
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
-from perdura.kernel.run.runtime_projection import run_flags
+from perdura.kernel.run.runtime_projection import code_call_security, run_flags
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -96,8 +94,7 @@ class ContextChannelSender(Protocol):
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
-        source_files: AgentSubmissionFiles,
-        native_request_flags: RequestFlags | None,
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None: ...
 
 
@@ -346,8 +343,7 @@ class ContextAgentMessages:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
-        source_files: AgentSubmissionFiles,
-        native_request_flags: RequestFlags | None,
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         if self._coordinator.held_by_current_task():
             return await self._send_channel_held(
@@ -356,8 +352,7 @@ class ContextAgentMessages:
                 expected_owner=expected_owner,
                 delivery_targets=delivery_targets,
                 expected_members=expected_members,
-                source_files=source_files,
-                native_request_flags=native_request_flags,
+                publications=publications,
             )
         async with self._coordinator.hold():
             return await self._send_channel_held(
@@ -366,8 +361,7 @@ class ContextAgentMessages:
                 expected_owner=expected_owner,
                 delivery_targets=delivery_targets,
                 expected_members=expected_members,
-                source_files=source_files,
-                native_request_flags=native_request_flags,
+                publications=publications,
             )
 
     async def _send_channel_held(
@@ -378,8 +372,7 @@ class ContextAgentMessages:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
-        source_files: AgentSubmissionFiles,
-        native_request_flags: RequestFlags | None,
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         self._coordinator.require_held()
         source = await self._access.validate_channel_send(caller, intent)
@@ -409,8 +402,7 @@ class ContextAgentMessages:
             else None,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
-            source_files=source_files,
-            native_request_flags=native_request_flags,
+            publications=publications,
             alert=intent.alert,
         )
 
@@ -427,10 +419,14 @@ class ContextAgentMessages:
         delivery_targets: tuple[DirectDeliveryTarget, ...] = (),
         expected_members: tuple[EndpointId, ...] | None = None,
         expected_sender: EndpointId | None = None,
-        source_files: AgentSubmissionFiles | None = None,
-        native_request_flags: RequestFlags | None = None,
+        publications: AgentSubmissionFiles | None = None,
         alert: bool = False,
     ) -> JsonObject:
+        """Post one message into another Context.
+
+        ``publications`` reads the files a call of code attaches, from the
+        files its own process holds; a Step's call reads its Step's.
+        """
         command_id = CommandId(
             derive_intent_digest(
                 "context.send", caller.model_dump_json(), str(context_id)
@@ -472,26 +468,18 @@ class ContextAgentMessages:
         ):
             return receipt
         operation = source.operations.require(caller.operation_id)
+        origin: CommunicationOrigin | None = None
         if caller.run_id is None:
-            claim = calling_code(source, operation)
-            if claim is None or source_files is None:
-                raise PermissionError("Context send requires its canonical CodeRun")
-            origin = None
-            code_run_id = str(claim.code_run_id)
-            request_flags = (
-                native_request_flags if target.record.layer is AgentRole.CHILD else None
-            )
+            # Code speaks as its Agent: the message names no Run or Step.
+            flags = code_call_security(source, operation)
         else:
             step_id = source.operations.origin_step_id(operation)
             if step_id is None:
                 raise ValueError("Context send requires its canonical originating Step")
             origin = CommunicationOrigin(
-                context_id=caller.context_id,
-                run_id=caller.run_id,
-                step_id=step_id,
+                context_id=caller.context_id, run_id=caller.run_id, step_id=step_id
             )
-            code_run_id = None
-            request_flags = run_flags(source.run(caller.run_id))
+            flags = run_flags(source.run(caller.run_id))
         occurred_at = self._clock()
         attachments = []
         seen = set()
@@ -508,7 +496,7 @@ class ContextAgentMessages:
                 media_type = resources.resolve_record(attachment.resource_id).media_type
                 name = attachment.name
             else:
-                item = await (source_files or self._files).read_held(caller, path)
+                item = await (publications or self._files).read_held(caller, path)
                 key = item.canonical_path or path
                 if key in seen:
                     continue
@@ -542,8 +530,7 @@ class ContextAgentMessages:
                     delivery_targets=delivery_targets,
                     expected_members=expected_members,
                     origin=origin,
-                    code_run_id=code_run_id,
-                    request_flags=request_flags,
+                    request_flags=flags,
                     alert=alert,
                 ),
             ),

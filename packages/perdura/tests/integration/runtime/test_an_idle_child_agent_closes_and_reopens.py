@@ -84,7 +84,6 @@ def _closed_after(tasks: int):
 async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with DelegatedWorkInference("Ready.", tasks=_TASKS) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:

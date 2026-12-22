@@ -43,7 +43,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -246,7 +246,7 @@ def test_live_context_registry_cannot_admit_historical_steps() -> None:
     names = {
         definition.name
         for definition in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
     }
     assert START_RUN not in names
@@ -270,7 +270,7 @@ def test_an_unopened_context_cannot_authorize_a_run_before_its_opening() -> None
     definition = next(
         definition
         for definition in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if definition.name == ADMIT_RUN
     )

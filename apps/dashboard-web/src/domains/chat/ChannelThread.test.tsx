@@ -24,7 +24,7 @@ vi.mock("@/app/providers", () => ({
 }));
 
 function eventBase(overrides: Partial<ChannelChatEventViewModel>): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     id: "msg-1",
@@ -248,7 +248,7 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          events={[eventBase({ body: "see [report](report.md)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", run_id: "run-42", code_run_id: "code-run-42" } })]}
+          events={[eventBase({ body: "see [report](report.md)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } })]}
           onJumpToSenderFile={onJumpToSenderFile}
         />,
       );
@@ -258,7 +258,7 @@ describe("ChannelThread", () => {
       container.querySelector<HTMLAnchorElement>(".markdown-block a")?.click();
     });
 
-    expect(onJumpToSenderFile).toHaveBeenCalledWith({ context_id: "context-42", run_id: "run-42", code_run_id: "code-run-42" }, "report.md");
+    expect(onJumpToSenderFile).toHaveBeenCalledWith({ context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" }, "report.md");
     expect(container.querySelectorAll("button")).not.toContainEqual(expect.objectContaining({ textContent: "report.md" }));
     await act(async () => root.unmount());
   });
@@ -270,7 +270,7 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          events={[eventBase({ body: "[x](../../etc/passwd)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", run_id: "run-42", code_run_id: "code-run-42" } })]}
+          events={[eventBase({ body: "[x](../../etc/passwd)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } })]}
           onJumpToSenderFile={onJumpToSenderFile}
         />,
       );
@@ -307,7 +307,7 @@ describe("ChannelThread", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
         events={[
-          eventBase({ body: "[docs](https://example.com/a)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", run_id: "run-42", code_run_id: "code-run-42" } }),
+          eventBase({ body: "[docs](https://example.com/a)", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } }),
         ]}
         onJumpToSenderFile={vi.fn()}
       />,
@@ -324,7 +324,7 @@ describe("ChannelThread", () => {
     await act(async () => {
       root.render(
         <ChannelThread interactionContext={interactionContext}
-          events={[eventBase({ body: "done", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", run_id: "run-42", code_run_id: "code-run-42" } })]}
+          events={[eventBase({ body: "done", senderContextId: "context-42", originatingCodeRun: { context_id: "context-42", inference_id: "run-42", code_run_id: "code-run-42" } })]}
           onJumpToSenderContext={onJumpToSenderContext}
         />,
       );
@@ -355,7 +355,7 @@ describe("ChannelThread", () => {
       <ChannelThread interactionContext={interactionContext}
         events={[
           eventBase({
-            originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "code-run-7" },
+            originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-7" },
             workItemIds: ["work:default-greeting:JOBHASH", "work:scope-code:JOBHASH"],
           }),
         ]}
@@ -384,7 +384,7 @@ describe("ChannelThread", () => {
       <ChannelThread interactionContext={interactionContext}
         events={[
           eventBase({
-            originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "code-run-9" },
+            originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-9" },
             workItemIds: ["work:default-greeting:JOBHASH"],
           }),
         ]}
@@ -504,8 +504,8 @@ describe("ChannelThread", () => {
             id: "user-delivery",
             kind: "user",
             runInboxDeliveries: [
-              { phase: "pending", contextId: "job-1", runId: "task-1", runFailed: false },
-              { phase: "consumed", contextId: "job-1", runId: "task-2", runFailed: false },
+              { phase: "pending", contextId: "job-1", inferenceId: "task-1", runFailed: false },
+              { phase: "consumed", contextId: "job-1", inferenceId: "task-2", runFailed: false },
             ],
           }),
         ]}
@@ -531,7 +531,7 @@ describe("ChannelThread", () => {
               id: "user-received",
               kind: "user",
               runInboxDeliveries: [
-                { phase: "reserved", contextId: "job-1", runId: "task-2", runFailed: false },
+                { phase: "reserved", contextId: "job-1", inferenceId: "task-2", runFailed: false },
               ],
             }),
           ]}
@@ -556,7 +556,7 @@ describe("ChannelThread", () => {
     const markup = renderToStaticMarkup(
       <ChannelThread interactionContext={interactionContext}
         events={[
-          eventBase({ interactionOwner: { context_id: "job-1", run_id: "run-1" },
+          eventBase({ interactionOwner: { context_id: "job-1", inference_id: "run-1" },
             id: "req-1",
             messageKind: "request",
             tagLabel: "request",
@@ -590,7 +590,7 @@ describe("ChannelThread", () => {
           eventBase({
             id: "choice-request",
             messageId: "choice-request",
-            originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "code-run-9" },
+            originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "code-run-9" },
             workItemIds: ["work:verify-contract:JOBHASH"],
             interactionRequest: {
               intent: "choose_one",

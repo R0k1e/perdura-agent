@@ -45,8 +45,8 @@ from perdura.kernel.communication.policy import (
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.admission import admit_run
+from perdura.kernel.config import ExecutionConfig
+from perdura.kernel.context.admission import admit_run, validate_admission
 from perdura.kernel.context.aggregate_reduction import (
     reduce_context_event,
     reduce_context_observation,
@@ -66,7 +66,9 @@ from perdura.kernel.context.code_run_definitions import (
     code_run_message_definitions,
 )
 from perdura.kernel.context.commands import (
+    AdmitConversationInference,
     AdmitConversationRun,
+    AdmitInference,
     AdmitRun,
     AssignConversationInput,
     ContextCommandRefused,
@@ -106,6 +108,15 @@ from perdura.kernel.context.events.definitions import (
 from perdura.kernel.context.export_commands import (
     export_command_definitions,
     export_message_definitions,
+)
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_ADMITTED,
+    admitted_inference_fact,
+    inference_admission_message_definition,
+    inference_admission_message_id,
+    inference_termination_command_definition,
+    inference_termination_message_definition,
+    native_admission_fact,
 )
 from perdura.kernel.context.inference_prompt_record import (
     inference_prompt_command_definition,
@@ -154,6 +165,7 @@ from perdura.kernel.context.received_message import (
     received_message_definitions,
 )
 from perdura.kernel.context.reduced_message import finish_context_message
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.result_delivered import (
     result_delivered_command_definition,
     result_delivered_message_definition,
@@ -180,6 +192,8 @@ from perdura.kernel.context.skill.commands import (
     RUN_SKILL_ACTIVATED,
     ActivateRunSkill,
     SkillAvailability,
+    inference_skill_command_definitions,
+    inference_skill_message_definitions,
     skill_command_definitions,
     skill_message_definitions,
 )
@@ -209,6 +223,7 @@ from perdura.kernel.execution.observation_shown_messages import (
     observation_shown_message_definition,
 )
 from perdura.kernel.execution.opening_brief import run_opening_brief_message_definition
+from perdura.kernel.execution.skill import ExecutionSkillPin
 from perdura.kernel.execution.step_check_receipt import (
     step_check_receipt_message_definition,
 )
@@ -262,6 +277,8 @@ from pydantic import BaseModel
 
 OPEN_CONTEXT = CommandName("context.open")
 ADMIT_RUN = CommandName("context.admit_run")
+ADMIT_INFERENCE = CommandName("context.admit_inference")
+ADMIT_CONVERSATION_INFERENCE = CommandName("context.admit_conversation_inference")
 ASSIGN_CONVERSATION_INPUT = CommandName("context.assign_conversation_input")
 ADMIT_CONVERSATION_RUN = CommandName("context.admit_conversation_run")
 
@@ -332,7 +349,9 @@ def _decide_open(
 
 def _authorize_run(data: BaseModel, state: BaseModel) -> bool:
     request = require_closed_frozen_model_instance(
-        data, model_type=AdmitRun, location="context.admit_run.input"
+        data,
+        model_type=AdmitInference if isinstance(data, AdmitInference) else AdmitRun,
+        location="context.admit_run.input",
     )
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.admit_run.state"
@@ -344,11 +363,77 @@ def _authorize_run(data: BaseModel, state: BaseModel) -> bool:
 
 
 def _continued_skills(context: ContextState) -> tuple[InitialRunSkill, ...]:
-    if not context.runs:
+    if context.code_runs.admissions:
+        pins = context.code_runs.admissions[-1].effective_skills
+    elif context.runs:
+        pins = context.runs[-1].execution_skills
+    else:
         return context.record.creation_skills
     return tuple(
-        InitialRunSkill(plugin_name=pin.plugin_name, name=pin.name)
-        for pin in context.runs[-1].execution_skills
+        InitialRunSkill(plugin_name=pin.plugin_name, name=pin.name) for pin in pins
+    )
+
+
+def _inference_skills(
+    selections: tuple[InitialRunSkill, ...],
+    configuration: ResolvedContext,
+    skill_is_effective: SkillAvailability,
+    message_id: MessageId,
+) -> tuple[ExecutionSkillPin, ...]:
+    return tuple(
+        ExecutionSkillPin(
+            plugin_name=item.plugin_name,
+            name=item.name,
+            activation_message_id=message_id,
+        )
+        for item in sorted(selections, key=lambda selected: selected.name)
+        if skill_is_effective(configuration, item.plugin_name, item.name)
+    )
+
+
+def _decide_inference(
+    data: BaseModel, state: BaseModel, *, skill_is_effective: SkillAvailability
+) -> tuple[Message, ...]:
+    request = require_closed_frozen_model_instance(
+        data, model_type=AdmitInference, location="context.admit_inference.input"
+    )
+    context = require_closed_frozen_model_instance(
+        state, model_type=ContextState, location="context.admit_inference.state"
+    )
+    if request.invocation.communication_origin is not None:
+        raise ContextCommandRefused(
+            "Conversation input requires atomic conversation admission"
+        )
+    if context.code_runs.active_inference() is not None:
+        raise ContextCommandRefused("A Context already owns an active Inference")
+    try:
+        endpoint = validate_admission(
+            context,
+            request.invocation,
+            request.lineage,
+            configuration=request.configuration,
+            responsible=request.responsible,
+        )
+    except ValueError as error:
+        raise ContextCommandRefused(str(error)) from error
+    return (
+        native_admission_fact(
+            context,
+            invocation=request.invocation,
+            configuration=request.configuration,
+            model_id=request.responsible.driver.model_id
+            or request.configuration.settings.default_model_id,
+            endpoint_id=endpoint,
+            skills=_inference_skills(
+                _continued_skills(context),
+                request.configuration,
+                skill_is_effective,
+                request.message_id,
+            ),
+            message_id=request.message_id,
+            occurred_at=request.occurred_at,
+            source=request.source,
+        ),
     )
 
 
@@ -401,9 +486,21 @@ def _decide_run(
         ),
     )
     current: BaseModel = admitted
+    authority = admitted_inference_fact(
+        admitted,
+        admitted.runs[-1],
+        run_admission_id=request.message_id,
+        occurred_at=request.occurred_at,
+        source=request.source,
+    )
+    for fact in authority:
+        current = message_definitions.resolve_current(fact.meta.name).reducer(
+            current, fact
+        )
+    messages = (*messages, *authority)
     for index, selection in enumerate(_continued_skills(context)):
         if not skill_is_effective(
-            admitted.runs[-1], selection.plugin_name, selection.name
+            admitted.runs[-1].configuration, selection.plugin_name, selection.name
         ):
             continue
         activation = ActivateRunSkill(
@@ -428,7 +525,11 @@ def _decide_run(
 
 def _authorize_conversation(data: BaseModel, state: BaseModel) -> bool:
     request = require_closed_frozen_model_instance(
-        data, model_type=AdmitConversationRun, location="conversation.admit"
+        data,
+        model_type=AdmitConversationInference
+        if isinstance(data, AdmitConversationInference)
+        else AdmitConversationRun,
+        location="conversation.admit",
     )
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="conversation.state"
@@ -475,22 +576,29 @@ async def _resolve_conversation_message_ids(
     data: BaseModel, message_log: MessageLog
 ) -> None:
     request = require_closed_frozen_model_instance(
-        data, model_type=AdmitConversationRun, location="conversation.message_ids"
+        data,
+        model_type=AdmitConversationInference
+        if isinstance(data, AdmitConversationInference)
+        else AdmitConversationRun,
+        location="conversation.message_ids",
     )
     identities = [request.message_id]
+    if isinstance(request, AdmitConversationRun):
+        identities.append(inference_admission_message_id(request.message_id))
     if request.imported_history is not None:
         identities.extend(request.imported_history.fact_message_ids)
     if request.instruction is not None:
         identities.append(request.instruction.message_id)
     identities.extend(item.message_id for item in request.additional_inputs)
-    identities.extend(
-        _initial_skill_message_id(request.message_id, index)
-        for index in range(len(request.initial_skills))
-    )
-    identities.extend(
-        _initial_input_assignment_message_id(request.message_id, index)
-        for index in range(len(request.additional_inputs))
-    )
+    if isinstance(request, AdmitConversationRun):
+        identities.extend(
+            _initial_skill_message_id(request.message_id, index)
+            for index in range(len(request.initial_skills))
+        )
+        identities.extend(
+            _initial_input_assignment_message_id(request.message_id, index)
+            for index in range(len(request.additional_inputs))
+        )
     if await message_log.get_many(tuple(identities)):
         raise ContextCommandRefused(
             "Conversation admission Message identity is already committed"
@@ -511,7 +619,11 @@ def _decide_conversation(
 ) -> tuple[Message, ...]:
     del resolved
     request = require_closed_frozen_model_instance(
-        data, model_type=AdmitConversationRun, location="conversation.admit"
+        data,
+        model_type=AdmitConversationInference
+        if isinstance(data, AdmitConversationInference)
+        else AdmitConversationRun,
+        location="conversation.admit",
     )
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="conversation.state"
@@ -621,10 +733,46 @@ def _decide_conversation(
     ):
         raise ContextCommandRefused("Conversation configuration is stale")
     if (
-        context.run_position(request.invocation.run_id) is not None
-        or context.run_for_operation(request.invocation.operation_id) is not None
+        context.run_for_operation(request.invocation.operation_id) is not None
+        or context.code_runs.inference_admission(request.invocation.operation_id)
+        is not None
+        or (
+            isinstance(request, AdmitConversationRun)
+            and context.run_position(request.invocation.run_id) is not None
+        )
     ):
-        raise ContextCommandRefused("Conversation Run identity is already admitted")
+        raise ContextCommandRefused(
+            "Conversation execution identity is already admitted"
+        )
+    if isinstance(request, AdmitConversationInference):
+        if context.code_runs.active_inference() is not None:
+            raise ContextCommandRefused("A Context already owns an active Inference")
+        selections = request.initial_skills or _continued_skills(context)
+        append(
+            (
+                native_admission_fact(
+                    context,
+                    invocation=request.invocation,
+                    configuration=request.configuration,
+                    model_id=request.responsible.driver.model_id
+                    or request.configuration.settings.default_model_id,
+                    endpoint_id=endpoint_id,
+                    skills=_inference_skills(
+                        selections,
+                        request.configuration,
+                        skill_is_effective,
+                        request.message_id,
+                    ),
+                    additional_input_ids=tuple(
+                        item.message_id for item in request.additional_inputs
+                    ),
+                    message_id=request.message_id,
+                    occurred_at=request.occurred_at,
+                    source=request.source,
+                ),
+            )
+        )
+        return tuple(messages)
     run = RunRecord(
         permission_goal_epoch=context.record.permission_goal_epoch,
         request_flags=explicit_run_security(request.configuration),
@@ -648,6 +796,19 @@ def _decide_conversation(
         )
     )
 
+    admitted = require_closed_frozen_model_instance(
+        current, model_type=ContextState, location="conversation.inference_admission"
+    )
+    append(
+        admitted_inference_fact(
+            admitted,
+            admitted.run(request.invocation.run_id),
+            run_admission_id=request.message_id,
+            occurred_at=request.occurred_at,
+            source=request.source,
+        )
+    )
+
     if origin is None:
         raise ValueError("Conversation admission requires its origin")
 
@@ -657,7 +818,7 @@ def _decide_conversation(
             current, model_type=ContextState, location="conversation.skills"
         )
         if not request.initial_skills and not skill_is_effective(
-            admitted_state.run(request.invocation.run_id),
+            admitted_state.run(request.invocation.run_id).configuration,
             selection.plugin_name,
             selection.name,
         ):
@@ -960,6 +1121,8 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
         inference_prompt_message_definition(),
+        inference_admission_message_definition(),
+        inference_termination_message_definition(),
         *context_editing_message_definitions(),
         carried_steps_message_definition(),
         workspace_handoff_message(),
@@ -970,6 +1133,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),
         *skill_message_definitions(),
+        *inference_skill_message_definitions(),
         *communication_message_definitions(
             reduce_context_communication, scope=MessageScope.CONTEXT
         ),
@@ -992,7 +1156,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
 
 
 def context_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
     skill_is_effective: SkillAvailability,
@@ -1068,6 +1232,7 @@ def context_command_definitions(
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
         inference_prompt_command_definition(),
+        inference_termination_command_definition(),
         *delegation_command_definitions(),
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),
@@ -1078,6 +1243,7 @@ def context_command_definitions(
         ),
         *plugin_command_definitions(),
         *skill_commands,
+        *inference_skill_command_definitions(skill_is_effective=skill_is_effective),
         CommandDefinition(
             name=OPEN_CONTEXT,
             actor_scope=ActorScope.CONTEXT,
@@ -1090,6 +1256,43 @@ def context_command_definitions(
                 CHANNEL_CREATED,
                 MEMBER_ADDED,
                 CONTEXT_OPENED,
+            ),
+        ),
+        CommandDefinition(
+            name=ADMIT_INFERENCE,
+            actor_scope=ActorScope.CONTEXT,
+            input_model=AdmitInference,
+            fingerprint_projector=default_fingerprint_projector(AdmitInference),
+            authorizer=_authorize_run,
+            decision=partial(_decide_inference, skill_is_effective=skill_is_effective),
+            emitted_message_names=(INFERENCE_ADMITTED,),
+        ),
+        CommandDefinition(
+            name=ADMIT_CONVERSATION_INFERENCE,
+            actor_scope=ActorScope.CONTEXT,
+            input_model=AdmitConversationInference,
+            fingerprint_projector=default_fingerprint_projector(
+                AdmitConversationInference
+            ),
+            authorizer=_authorize_conversation,
+            resolver=_resolve_conversation_message_ids,
+            decision=partial(
+                _decide_conversation,
+                skill_activation=skill_activation,
+                skill_is_effective=skill_is_effective,
+                post_input=post_input,
+                import_history=import_history,
+                assign_input=assign_input,
+                message_definitions=message_definitions,
+            ),
+            emitted_message_names=tuple(
+                dict.fromkeys(
+                    (
+                        INFERENCE_ADMITTED,
+                        *post_input.emitted_message_names,
+                        *import_history.emitted_message_names,
+                    )
+                )
             ),
         ),
         CommandDefinition(
@@ -1112,6 +1315,7 @@ def context_command_definitions(
                 dict.fromkeys(
                     (
                         RUN_ADMITTED,
+                        INFERENCE_ADMITTED,
                         RUN_SKILL_ACTIVATED,
                         CONVERSATION_INPUT_ASSIGNED,
                         *post_input.emitted_message_names,
@@ -1132,6 +1336,10 @@ def context_command_definitions(
                 skill_is_effective=skill_is_effective,
                 message_definitions=message_definitions,
             ),
-            emitted_message_names=(RUN_ADMITTED, RUN_SKILL_ACTIVATED),
+            emitted_message_names=(
+                RUN_ADMITTED,
+                INFERENCE_ADMITTED,
+                RUN_SKILL_ACTIVATED,
+            ),
         ),
     )

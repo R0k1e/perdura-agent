@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from helpers.work_result_facts import recorded_result
+from perdura.abi.context import ContextControlAction
 from perdura.abi.context_resources import (
     ContextGrantExtent,
     ContextResourceGrant,
@@ -240,6 +243,40 @@ def materialize(plan: ActorStateInitialPlan) -> ActorCurrentStateMaterialization
             for record in delta.upserts
         ),
     )
+
+
+@pytest.mark.parametrize("last_cancel_revision", (0, 2))
+def test_control_revision_roundtrips_with_or_without_latest_cancel(
+    last_cancel_revision: int,
+) -> None:
+    original = state()
+    original = original.model_copy(
+        update={
+            "record": original.record.model_copy(
+                update={
+                    "control_revision": 3,
+                    "control_action": ContextControlAction.RESUME,
+                    "control_message_id": MessageId("resumed"),
+                    "control_occurred_at": OccurredAt(3),
+                    "last_cancel_revision": last_cancel_revision,
+                }
+            )
+        }
+    )
+    persisted = materialize(plan_initial_context_state(original))
+    (metadata,) = (
+        json.loads(record.payload_json)
+        for record in persisted.records
+        if record.partition is ActorStatePartition.CONTEXT_METADATA
+    )
+    if last_cancel_revision:
+        assert metadata["last_cancel_revision"] == last_cancel_revision
+    else:
+        # This is the metadata shape written by Hosts before the projection.
+        assert "last_cancel_revision" not in metadata
+    restored = assemble_context_state(persisted)
+    assert restored.record.control_revision == 3
+    assert restored.record.last_cancel_revision == last_cancel_revision
 
 
 def test_context_current_state_roundtrips_its_declarations() -> None:

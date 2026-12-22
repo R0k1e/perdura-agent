@@ -32,6 +32,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
+from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.context_reference_delivery import version_delivery
 from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_capabilities,
@@ -49,28 +50,35 @@ from perdura.infra.runtime.execution.attachment_materialization import (
     materialize_context_attachments,
 )
 from perdura.infra.runtime.execution.data_plane_resolution import (
-    host_data_plane_declarations,
+    inference_data_plane_declarations,
     resolve_data_plane_content,
 )
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_connected_ahead_lines,
     mcp_servers_connected_ahead,
 )
+from perdura.infra.runtime.execution.memory_runtimes import BoundMemory
 from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt_instruction_entries import (
+    instruction_changes_body,
+    render_instruction_entries,
+    skill_instruction_entry,
+)
 from perdura.kernel.execution.inference_prompt import InferenceFacts
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.memory.message_recall import recall_text_memory
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.runtime_projection import (
     instance_flags,
     submitted_now_security,
 )
-from perdura.primitive.identities import MessageId, OccurredAt, PluginName
+from perdura.primitive.identities import MessageId, OccurredAt, PluginName, RunId
 
 # What a Provider reads as an image. Another file is named with its path, and
 # code opens it.
@@ -151,7 +159,7 @@ class ContextInferenceFacts:
     async def __call__(
         self,
         state: ContextState,
-        run: RunRecord,
+        inference: InferenceExecution,
         input_message_id: MessageId,
         *,
         anchor: MessageId | None,
@@ -160,16 +168,15 @@ class ContextInferenceFacts:
     ) -> InferenceFacts:
         runtime = self.runtime
         async with runtime.coordinator.hold():
-            authority = await host_file_authority_held(
-                runtime,
+            security = submitted_now_security(
                 state,
-                security=submitted_now_security(
-                    state,
-                    run,
-                    instance=instance_flags(
-                        await runtime.configurations.runtime_file_policy(state)
-                    ),
+                inference.admission.request_flags,
+                instance=instance_flags(
+                    await runtime.configurations.runtime_file_policy(state)
                 ),
+            )
+            authority = await host_file_authority_held(
+                runtime, state, security=security
             )
             references = await runtime.authorities.references.deliver_held(
                 state, delivery=version_delivery
@@ -187,7 +194,18 @@ class ContextInferenceFacts:
             )
         )
         policy = authority.policy
-        plane = await self._plane(state, run, authority, references, tool_docs)
+        memory = await runtime.memory.native_binding(
+            NativeMemoryCaller(
+                context_id=inference.admission.context_id,
+                configuration=inference.configuration,
+                permission_goal_epoch=inference.admission.permission_goal_epoch,
+                security=security,
+                inference=inference.admission,
+            )
+        )
+        plane = await self._plane(
+            state, inference, authority, references, tool_docs, memory
+        )
         messages = (
             ()
             if maintenance
@@ -212,7 +230,7 @@ class ContextInferenceFacts:
             recalled=()
             if maintenance
             else await self._recalled(
-                run, _input_text(state, input_message_id, messages), now=now
+                memory, _input_text(state, input_message_id, messages), now=now
             ),
             media=tuple(self._images(state, authority, messages)),
             mcp_connected_ahead=mcp_connected_ahead_lines(
@@ -228,13 +246,34 @@ class ContextInferenceFacts:
             ),
         )
 
+    def skill_update(
+        self,
+        inference: InferenceExecution,
+        previous: tuple[ExecutionSkillPin, ...],
+        current: tuple[ExecutionSkillPin, ...],
+    ) -> str:
+        """Render the exact changes from a committed CodeRun's Skill pins."""
+
+        def body(pins: tuple[ExecutionSkillPin, ...]) -> str:
+            return render_instruction_entries(
+                tuple(
+                    skill_instruction_entry(name=item.name, content=item.content)
+                    for item in self.runtime.capabilities.skills_for_configuration(
+                        configuration=inference.configuration, pins=pins
+                    )
+                )
+            )
+
+        return instruction_changes_body(body(previous), body(current))
+
     async def _plane(
         self,
         state: ContextState,
-        run: RunRecord,
+        inference: InferenceExecution,
         authority: HostFileAuthority,
         references: tuple[StepReferenceInput, ...],
         tool_docs: ToolDocsSnapshot,
+        memory: BoundMemory | None,
     ) -> AgentDataPlane:
         """``me``, instruction files, Skills, memory index and Plugin content.
 
@@ -242,19 +281,19 @@ class ContextInferenceFacts:
         Context's sections, so they are not repeated here.
         """
 
-        memory = self.runtime.memory
         filesystem = authority.filesystem
-        registry = self.runtime.configurations.runtime_for(run.configuration).registry
-        await memory.binding(run)
+        registry = self.runtime.configurations.runtime_for(
+            inference.configuration
+        ).registry
         content = await resolve_data_plane_content(
             (
-                *host_data_plane_declarations(memory),
+                *inference_data_plane_declarations(memory),
                 *registry.list_data_plane_surface_declarations(),
             ),
             context_shared_root=filesystem.shared_root,
             run_workdir_root=filesystem.workdir,
             context_id=state.record.context_id,
-            run_id=run.invocation.run_id,
+            run_id=RunId(str(inference.admission.origin.operation_id)),
             continued_by=lambda path: f"open({path!r}).read()",
         )
         return AgentDataPlane(
@@ -280,8 +319,10 @@ class ContextInferenceFacts:
                 ),
                 *content.contributions,
             ),
-            skills=self.runtime.capabilities.active_skills(
-                run=run, tool_docs=tool_docs
+            skills=self.runtime.capabilities.skills_for_configuration(
+                configuration=inference.configuration,
+                pins=inference.admission.effective_skills,
+                tool_docs=tool_docs,
             ),
             timezone_policy=TimezonePolicy(
                 user_timezone=authority.configuration.settings.user_timezone
@@ -289,11 +330,8 @@ class ContextInferenceFacts:
         )
 
     async def _recalled(
-        self, run: RunRecord, text: str, *, now: OccurredAt
+        self, memory: BoundMemory | None, text: str, *, now: OccurredAt
     ) -> tuple[AgentVisibleMessageMemoryHit, ...]:
-        memory = self.runtime.memory.bound(
-            context_id=run.invocation.context_id, run_id=run.invocation.run_id
-        )
         if memory is None:
             return ()
         return await recall_text_memory(

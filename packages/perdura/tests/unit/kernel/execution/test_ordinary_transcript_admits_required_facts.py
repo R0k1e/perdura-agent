@@ -67,7 +67,6 @@ from perdura.kernel.execution.step_prompt_record import (
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
     RuntimeComponentId,
     StepId,
     StepSeq,
@@ -248,7 +247,6 @@ def _render(
     invocation: InvocationBoundary | None = None,
 ) -> AgentPromptSnapshot:
     return render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
         context=context,
         run=_run(),
         step_index=StepSeq(step_index),

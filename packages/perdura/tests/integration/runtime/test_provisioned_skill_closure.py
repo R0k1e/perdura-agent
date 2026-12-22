@@ -114,8 +114,8 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
         write_runtime_overlay(
             store_root,
             {
-                "step_execution": {
-                    "max_steps_without_progress": 1,
+                "execution": {
+                    "max_code_runs_without_progress": 1,
                     "max_system_recovery_restarts": 1,
                 }
             },

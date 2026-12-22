@@ -99,7 +99,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -249,7 +249,7 @@ class _Snapshots:
         definition = next(
             item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=30)
+                ExecutionConfig(runtime_operation_timeout_seconds=30)
             )
             if str(item.name) == "run.start"
         )
@@ -276,7 +276,7 @@ class _Snapshots:
         step_definition = next(
             item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=30)
+                ExecutionConfig(runtime_operation_timeout_seconds=30)
             )
             if str(item.name) == "run.start_step"
         )

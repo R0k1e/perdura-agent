@@ -9,10 +9,10 @@ from perdura.contracts.public.filesystem.root import FilesystemRoot
 from perdura.contracts.public.filesystem.tree import NodeKind
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,7 +39,7 @@ class DashboardFilesystemRootView(BaseModel):
 class DashboardFilesystemRootsView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     cursor: MessageLogCursor
     observed_at: OccurredAt
     roots: tuple[DashboardFilesystemRootView, ...]
@@ -57,7 +57,7 @@ class DashboardFileTreeNodeView(BaseModel):
 class DashboardFilesystemTreeView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     cursor: MessageLogCursor
     observed_at: OccurredAt
     nodes: tuple[DashboardFileTreeNodeView, ...]

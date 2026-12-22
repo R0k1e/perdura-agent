@@ -30,13 +30,15 @@ class InputClaimKind(StrEnum):
     SUBSCRIPTION = "subscription"
     # The router passed it on to the Agent its reply chain names.
     ROUTED = "routed"
+    # The admitted model request is the one consumer of its input.
+    INFERENCE = "inference"
 
 
 class InputClaim(BaseModel):
     """The one consumer that claimed an input, recorded with the claim.
 
     ``consumer_id`` is the awaiting Operation, the subscription, or the Agent
-    the input was routed to.
+    the input was routed to, or the admitted Inference identity.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

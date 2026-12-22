@@ -39,7 +39,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
@@ -139,7 +139,7 @@ async def _actor(root: Path, *, current_only: bool = False):
     definitions, installer = compose_effective_message_definition_registry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=30),
+        ExecutionConfig(runtime_operation_timeout_seconds=30),
         message_definitions=definitions,
         skill_is_effective=_available,
         delivery_policies=fixture_delivery_policy,

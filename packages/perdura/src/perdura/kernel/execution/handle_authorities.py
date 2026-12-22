@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.resource_driver import HeldResource
@@ -28,6 +29,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.observation import (
     ContextObservationMessages,
     context_read_observation,
@@ -354,30 +356,14 @@ class EventSubscriptionAuthority:
                 f"subscription_id; context_id={self.context_id!r} "
                 f"identity={dict(identity)!r}"
             )
-        records = self.reader.resident_state(self.context_id).events.subscriptions
-        found = next(
-            (
-                record
-                for record in records
-                if str(record.subscription.subscription_id) == raw_id
-            ),
-            None,
+        found = self.reader.resident_state(self.context_id).events.get(
+            SubscriptionId(raw_id)
         )
         if found is None:
             return None
-        subscription = found.subscription
         return DurableControlObservation(
             refresh_details=True,
-            data={
-                "status": found.status.value,
-                "fire_count": found.fire_count,
-                "subscription_id": raw_id,
-                "source": subscription.source.model_dump(mode="json"),
-                "action": None
-                if subscription.action is None
-                else subscription.action.model_dump(mode="json"),
-                "notify": subscription.notify.value,
-            },
+            data=subscription_handle_row(found),
         )
 
 

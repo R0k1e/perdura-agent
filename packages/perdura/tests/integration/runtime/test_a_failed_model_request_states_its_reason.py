@@ -59,7 +59,7 @@ async def test_a_refused_step_carries_its_code_and_the_upstream_words(
         assert runs.status_code == 200, runs.text
         (run,) = [item for item in runs.json()["items"] if item["phase"] == "failed"]
         steps = await host.http.get(
-            f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run['run_id']}",
+            f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run['inference_id']}",
             headers=dashboard,
         )
         assert steps.status_code == 200, steps.text
