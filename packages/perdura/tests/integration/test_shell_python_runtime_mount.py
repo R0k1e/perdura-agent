@@ -12,7 +12,7 @@ from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.process_environment import HostExecutionPolicy
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_runtime_cache_key,
@@ -88,7 +88,7 @@ async def test_task_python_runtime_is_absent_from_real_shell_boundary(
                         workdir=execution_workdir,
                         shared_dir=None,
                         context_id=ContextId("shell-python-context"),
-                        owner=StepShellLaunchOwner(RunId("shell-python-run")),
+                        owner=AgentShellLaunchOwner(RunId("shell-python-run")),
                         process_registry=process_registry,
                         process_boundary=boundary,
                         sandbox_profile=_shell_launch.plan.profile,

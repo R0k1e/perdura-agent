@@ -1,8 +1,11 @@
-"""What a recorded Step was, for the tests that drive the Step executor.
+"""What a recorded Step or CodeRun was, for the tests that drive Agent work.
 
-A Step is served as a CodeRun, and `RecordedStep` reads it there. The prompt a
-Step's decision was given is not served in parts, so `RecordedStepPrompt` reads
-it from the committed Context state with the assembler every reader uses.
+A Step is served as a CodeRun, and `RecordedStep` reads either there. The
+prompt a Step's decision was given is not served in parts, so
+`RecordedStepPrompt` reads it from the committed Context state with the
+assembler every reader uses. On the native path the model read Provider
+messages and nothing structured: `native_code_run_prompt` keeps those
+messages, and a structured part raises `NoNativeEquivalent`.
 """
 
 from __future__ import annotations
@@ -16,7 +19,9 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneVariable,
 )
 from perdura.abi.notice.message_transform import AgentVisibleMessage
+from perdura.abi.plugin.provider import ModelToolCall
 from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunPromptView,
     DashboardCodeRunStatus,
     DashboardCodeRunView,
     DashboardOperationView,
@@ -28,9 +33,12 @@ from perdura.kernel.execution.agent_prompt import (
     render_agent_provider_messages,
 )
 from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
+from perdura.kernel.execution.agent_provider_message import AgentProviderRole
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
+
+from helpers.execution_path import NoNativeEquivalent
 
 
 class RecordedStep(BaseModel, frozen=True):
@@ -100,14 +108,27 @@ class PinnedSkill(BaseModel, frozen=True):
 
 
 class RecordedStepPrompt(BaseModel, frozen=True):
-    """The prompt one Step's decision was given."""
+    """The prompt one Step's decision, or one CodeRun's inference, was given.
+
+    `step_snapshot` is the structured prompt of a Step and absent for a
+    CodeRun; every part read from it raises `NoNativeEquivalent` there.
+    """
 
     context_id: ContextId
     run_id: RunId
     step_id: StepId
     step_seq: int
-    snapshot: AgentPromptSnapshot
+    step_snapshot: AgentPromptSnapshot | None
     full_context: tuple[AgentProviderMessage, ...]
+
+    @property
+    def snapshot(self) -> AgentPromptSnapshot:
+        if self.step_snapshot is None:
+            raise NoNativeEquivalent(
+                "A structured prompt snapshot",
+                instead="read the Provider messages in full_context",
+            )
+        return self.step_snapshot
 
     @property
     def data_plane_sections(self) -> tuple[AgentDataPlaneSection, ...]:
@@ -188,8 +209,40 @@ def step_decision_prompt(state: ContextState, step_id: StepId) -> RecordedStepPr
         run_id=step.run_id,
         step_id=step_id,
         step_seq=int(step.seq),
-        snapshot=snapshot,
+        step_snapshot=snapshot,
         full_context=render_agent_provider_messages(snapshot),
+    )
+
+
+def native_code_run_prompt(
+    code_run: RecordedStep, prompt: DashboardCodeRunPromptView
+) -> RecordedStepPrompt:
+    """The Provider messages the inference read before it submitted a CodeRun."""
+
+    messages = prompt.messages
+    assert messages is not None, f"no prompt was recorded for CodeRun {code_run}"
+    return RecordedStepPrompt(
+        context_id=code_run.context_id,
+        run_id=code_run.run_id,
+        step_id=code_run.step_id,
+        step_seq=code_run.step_seq,
+        step_snapshot=None,
+        full_context=tuple(
+            AgentProviderMessage(
+                role=AgentProviderRole(message.role.value),
+                content=message.content,
+                tool_calls=tuple(
+                    ModelToolCall(
+                        call_id=call.call_id,
+                        name=call.name,
+                        arguments={"code": call.code},
+                    )
+                    for call in message.tool_calls
+                ),
+                tool_call_id=message.tool_call_id,
+            )
+            for message in messages
+        ),
     )
 
 
@@ -197,5 +250,6 @@ __all__ = [
     "MailboxItem",
     "RecordedStep",
     "RecordedStepPrompt",
+    "native_code_run_prompt",
     "step_decision_prompt",
 ]
