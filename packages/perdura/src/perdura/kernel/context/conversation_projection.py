@@ -90,7 +90,14 @@ OWN_INPUTS = frozenset(
 def conversation_origin_was_admitted(
     state: ContextState, origin: RunCommunicationOrigin
 ) -> bool:
-    return state.has_conversation_origin(origin)
+    """Whether a Run still answers this origin.
+
+    A Run paused before it read its input released that input, so the resume
+    admits a fresh Run for it.
+    """
+
+    run = state.conversation_origin_run(origin)
+    return run is not None and run.phase is not RunPhase.PAUSED
 
 
 def is_completed_blocking_approval_reply(
