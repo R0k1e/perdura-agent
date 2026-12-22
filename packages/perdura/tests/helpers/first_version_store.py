@@ -119,7 +119,7 @@ def _first_record(
 
 
 def remove_work_terminal_projection(connection: sqlite3.Connection) -> None:
-    """Stores through revision six lacked terminals and native wait positions."""
+    """Stores through revision five lacked terminals and native wait positions."""
     connection.execute("DROP TABLE IF EXISTS work_terminal")
     for partition in (
         ActorStatePartition.CONTEXT_OPERATION,

@@ -10,6 +10,9 @@ from perdura.infra.persistence.message_log.grounded_write_upgrade import (
 from perdura.infra.persistence.message_log.inference_admission_upgrade import (
     materialize_inference_admissions,
 )
+from perdura.infra.persistence.message_log.native_runtime_upgrade import (
+    upgrade_to_native_runtime,
+)
 from perdura.infra.persistence.message_log.packed_history_upgrade import (
     pack_history_and_current_steps,
 )
@@ -44,4 +47,5 @@ __all__ = [
     "pack_history_and_current_steps",
     "release_settled_input_and_prompt_copies",
     "retire_waits_and_event_actions",
+    "upgrade_to_native_runtime",
 ]
