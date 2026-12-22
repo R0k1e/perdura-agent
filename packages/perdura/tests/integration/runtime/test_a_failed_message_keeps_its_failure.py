@@ -3,9 +3,9 @@
 A temporary Host with scripted inference lets the Run one message starts take
 one CodeRun, holds its next model request and then refuses it, so the failure
 ends the inference after the CodeRun that took the message in. A newer message's
-Run is answered. The Dashboard's open channel event stream and its message
-read state, on each message's delivery, whether the Run that took it in failed
-for good.
+Run is answered, and its inference claims the message the failed one left. The
+Dashboard's open channel event stream and its message read state, on each
+message's delivery, whether the Run that took it in failed for good.
 """
 
 from __future__ import annotations
@@ -165,5 +165,9 @@ async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
             inference.refusal_released.set()
 
     assert later_run != failed_run
-    assert _deliveries(_message(page, "Please do the thing")) == {(failed_run, True)}
+    # The next inference claims the input the failed one left, and reads it.
+    assert _deliveries(_message(page, "Please do the thing")) == {
+        (failed_run, True),
+        (later_run, False),
+    }
     assert _deliveries(_message(page, "Then do this instead")) == {(later_run, False)}

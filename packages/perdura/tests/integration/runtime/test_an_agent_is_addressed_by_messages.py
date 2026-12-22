@@ -1011,7 +1011,8 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
             workspace_state = await wait_for_context_state(
                 server,
                 context_id=str(workspace_row["context_id"]),
-                predicate=lambda state: len(state.runs) == 3
+                # Opening, the delegated task, the idle reminder and the result.
+                predicate=lambda state: len(state.runs) == 4
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Workspace to observe precisely one delegated worker result notification",
             )
@@ -1031,4 +1032,4 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
                     for code in state.code_runs.settled
                 ), state.code_runs.settled
                 assert not state.steps
-            assert inference.request_count == 15
+            assert inference.request_count == 16
