@@ -27,6 +27,7 @@ from helpers.http_app import (
 from helpers.queued_inference import (
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -146,7 +147,8 @@ import json
 )
 await first.cancel()
 await second.cancel()
-return True""",
+"""
+        + return_expression("True"),
     )
 
 

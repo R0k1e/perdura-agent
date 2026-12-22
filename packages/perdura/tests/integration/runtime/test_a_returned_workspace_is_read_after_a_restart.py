@@ -1,10 +1,10 @@
 """A returned workspace is read by its opener and answers the person after a restart.
 
 Personal opens a workspace and keeps its handle. The workspace keeps an hourly
-timer, so Perdura keeps it open, and its Run returns. After a Host restart the
-workspace reopens with its current state only. Personal's next Step reads the
-kept handle, which states the workspace is still open, and a message the
-person sends the workspace starts its next Step.
+timer, and its inference ends. After a Host restart the workspace reopens with
+its current state only. Personal's next inference reads the kept handle, which
+states the workspace is still open, and a message the person sends the
+workspace starts its next inference.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
@@ -75,9 +76,22 @@ def _children(host: LaneHost, parent_id: str) -> set[str]:
 
 
 def _settled(state: ContextState) -> bool:
-    return bool(state.runs) and all(
-        run.phase in SETTLED_RUN_PHASES for run in state.runs
+    facts = inference_read_facts(state)
+    return (
+        bool(facts)
+        and all(fact.phase in SETTLED_RUN_PHASES for fact in facts)
+        and state.code_runs.active_inference() is None
+        and not state.code_runs.pending
     )
+
+
+def _inference(state: ContextState, inference_id: str):
+    (fact,) = [
+        item
+        for item in inference_read_facts(state)
+        if str(item.inference_id) == str(inference_id)
+    ]
+    return fact
 
 
 @local_launch_effect(
@@ -103,7 +117,7 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
                 predicate=lambda state: inference.unserved_turns == 0
                 and run_outcome(state).status is RunOutcomeStatus.RETURNED
                 and _settled(state),
-                what="the workspace's Run to return",
+                what="the workspace's inference to end",
             )
             subscriptions = tuple(
                 record.subscription.subscription_id
@@ -133,16 +147,19 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
 
             asked = await converse(host, personal_id, "Is the reading list kept?")
             personal = await runtime.current(ContextId(personal_id))
-            assert personal.run(asked).phase is RunPhase.SUCCEEDED, personal.run(asked)
+            asked_fact = _inference(personal, asked)
+            assert asked_fact.phase is RunPhase.SUCCEEDED, asked_fact
 
+            before = len(opened.code_runs.admissions)
             await post_directed_message(host, workspace_id, "Is it still kept?")
             answered = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace_id,
                 predicate=lambda state: inference.unserved_turns == 0
                 and _settled(state)
-                and len(state.runs) >= 2,
+                and len(state.code_runs.admissions) > before,
                 what="the workspace to answer the person",
             )
-            assert answered.runs[-1].phase is RunPhase.SUCCEEDED, answered.runs[-1]
+            latest = inference_read_facts(answered)[-1]
+            assert latest.phase is RunPhase.SUCCEEDED, latest
         assert inference.request_count == 2 + 2 * int(native_execution())

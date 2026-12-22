@@ -123,18 +123,6 @@ class CurrentRunFilesystem:
             raise PermissionError("Run directory ownership changed")
         return admitted
 
-    def provision_run_directories_held(self, run: RunRecord) -> None:
-        self._coordinator.require_held()
-        projection = self._projection(
-            run.invocation.context_id,
-            run.invocation.run_id,
-            run.configuration.lineage[0].context_id,
-            run.configuration.workspace_id,
-        )
-        self.provision_context_directories_held(
-            projection, run.configuration.workspace_id
-        )
-
     def provision_context_directories_held(
         self, projection: ContextFilesystemProjection, owner: ContextId | None
     ) -> None:

@@ -124,15 +124,6 @@ def _without_frontmatter(text: str) -> str:
     return text
 
 
-def host_data_plane_declarations(
-    memory: MemoryRuntimes,
-) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-    return tuple(
-        OwnedDataPlaneSurfaceBinding(owner=HOST_DATA_PLANE_OWNER, declaration=item)
-        for item in _host_declarations(MemoryIndexProvider(memory))
-    )
-
-
 def inference_data_plane_declarations(
     memory: BoundMemory | None,
 ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:

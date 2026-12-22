@@ -65,7 +65,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.security_commands import ContextSecretChanged
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.webhooks import (
@@ -429,7 +429,10 @@ def _webhook_fire_dump(
     ]
     return {
         "context_lifecycle": snapshot.record.lifecycle.value,
-        "execution_phases": [run.phase.value for run in snapshot.runs],
+        "inference_phases": [
+            None if item.lifecycle is None else item.lifecycle.phase.value
+            for item in snapshot.code_runs.admissions
+        ],
         "endpoint_found": record is not None,
         "deliver_only": None if record is None else record.config.deliver_only,
         "targets": (
@@ -497,9 +500,10 @@ async def _wait_for_fire(
                     and str(item.subscription.source.endpoint_id) == endpoint_id
                     and item.last_fired_message_id is not None
                     and any(
-                        run.invocation.wake_message_id == item.last_fired_message_id
-                        and run.phase is RunPhase.SUCCEEDED
-                        for run in snapshot.runs
+                        admission.origin.input_message_id == item.last_fired_message_id
+                        and admission.lifecycle is not None
+                        and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+                        for admission in snapshot.code_runs.admissions
                     )
                     for item in snapshot.events.subscriptions
                 ):
@@ -1012,7 +1016,7 @@ async def test_pending_delivery_fires_once_after_host_restart(
     async with _open_host(store_root, monkeypatch, ()) as (app, _client, _inference):
         runtime = host_server_state(app).services.runtime
         context = await runtime.context_snapshot(context_id)
-        assert len(context.runs) == len(woke.runs)
+        assert len(context.code_runs.admissions) == len(woke.code_runs.admissions)
         subscription = next(
             item
             for item in context.events.subscriptions

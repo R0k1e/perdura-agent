@@ -26,7 +26,6 @@ from perdura.kernel.execution.python_value import (
     PythonValueRepository,
 )
 from perdura.kernel.run.failure import RunFailure
-from perdura.primitive.identities import OccurredAt, StepId, StepSeq
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -129,17 +128,6 @@ class SandboxStepProcess(Protocol):
     """The sole subprocess capability consumed by SandboxStepAdapter."""
 
     async def start(self) -> None: ...
-
-    async def exec_step(
-        self,
-        *,
-        step_id: StepId,
-        step_index: StepSeq,
-        canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
-    ) -> SandboxStepOutcome: ...
 
     def set_syscall_handler(self, handler: OnSyscallCallback | None) -> None: ...
 

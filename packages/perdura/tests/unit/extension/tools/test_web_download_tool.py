@@ -19,6 +19,7 @@ from helpers.network_egress import (
     configured_transport_egress,
 )
 from helpers.published_model import published_model
+from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from helpers.web_request_execution import WebRequestExecution, web_request_execution
@@ -1486,13 +1487,13 @@ def test_a_search_row_is_the_query_and_every_result_with_its_snippet() -> None:
     )
 
     assert value["results"] == results, "the code receives every snippet"
-    assert WebSearchHandle.result_gist(value) == value
+    assert result_gist(WebSearchHandle, value) == value
 
 
 def test_a_download_row_is_the_saved_path() -> None:
     path = "/workdir/.perdura/downloads/paper.pdf"
 
-    assert WebDownloadHandle.result_gist(path) == path
+    assert result_gist(WebDownloadHandle, path) == path
 
 
 async def _request_materialization_echo(

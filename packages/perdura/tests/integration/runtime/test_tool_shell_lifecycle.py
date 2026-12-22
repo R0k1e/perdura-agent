@@ -31,14 +31,14 @@ from helpers.context_completion import (
 from helpers.grounded_work_prelude import GROUNDED_WORK_PRELUDE_STEPS, grounded_programs
 from helpers.host_context_observation import (
     describe_context_progress,
+    parked,
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
+    read_test_context_state,
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -53,7 +53,6 @@ from helpers.subprocess_environment import subprocess_environment
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     json_field,
-    json_object,
     observed_once,
     owned_context_permissions,
     read_written_json_object,
@@ -67,7 +66,6 @@ from perdura.abi.execution.network import (
     TaskSessionNetworkRoutes,
 )
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
@@ -93,7 +91,7 @@ from perdura.primitive.idempotency import IdempotencyKey as RuntimeIdempotencyKe
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
-from perdura.primitive.identities import PrincipalId, RequestId
+from perdura.primitive.identities import OperationId, PrincipalId, RequestId
 from perdura.sdk import (
     ApprovalDecision,
     ApprovalResponse,
@@ -161,13 +159,13 @@ stream_job = session.spawn(
     ["bash", "-c", "printf started; sleep 5; printf done"]
 )
 observation = await stream_job.observe()
-await suspend()""",
+None""",
 )
 
 # KEEP: named_wake — this park consumes the early Handle notices; the next Provider turn is a new Step.
 _SHELL_LIFECYCLE_FAILURE_OBSERVED_PROGRAM = execute_python_turn(
     "Consume the early Handle notifications while the batch is still pending.",
-    """await suspend()""",
+    """None""",
 )
 
 # KEEP: named_wake — denied spawn parks; the next Provider turn is a new Step.
@@ -194,7 +192,7 @@ except BaseException as exc:
 denied_job = session.spawn(
     ["bash", "-c", "cat /home/perdura-unreachable/secret"]
 )
-await suspend()""",
+None""",
 )
 
 # The last Step: it closes the session, writes the report and returns. The
@@ -253,11 +251,6 @@ await scenario_work.complete()
     + written_report_return("observation_report"),
 )
 
-# KEEP: next-Step mailbox of ShellInvocationHandle.get is the unique assertion.
-_SHELL_REPORT_PROGRAM = execute_python_turn(
-    "Executing the requested step.", """return observation_report"""
-)
-
 
 def _instructions_with_arguments(instructions: str, arguments: JsonObject) -> str:
     """Instructions whose last line carries what the scripted program reads."""
@@ -300,7 +293,9 @@ await session.close()
 observation_report = {
     "denied": denied,
     "invocation_operation_id": invocation_operation_id,
-}""",
+}
+"""
+    + written_report_return("observation_report"),
 )
 
 # KEEP: named_wake — wait then suspend(); the next Provider turn is a new Step.
@@ -336,7 +331,7 @@ grandchild_probe = session.spawn([
     "bash", "-c",
     "p=$(cat grandchild.pid); for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $p 2>/dev/null || { printf gone; break; }; sleep 0.2; done",
 ])
-await suspend()""",
+None""",
 )
 
 # KEEP: named_wake — the first readiness wakes this Step, which awaits every
@@ -372,7 +367,7 @@ await session.close()
 none_timeout_session = await shell.new_session()
 none_timeout_job = none_timeout_session.spawn(
     ["bash", "-c", "sleep 3"], timeout=None)
-await suspend()""",
+None""",
 )
 
 _EXTENDED_LIFECYCLE_AFTER_NONE_TIMEOUT_PROGRAM = execute_python_turn(
@@ -401,13 +396,31 @@ observation_report = {
 )
 
 
+def _native_inputs(
+    inference: QueuedInferenceServer, first_request: int
+) -> list[dict[str, object]]:
+    """The inputs of the requests the model received from `first_request` on."""
+
+    inputs: list[dict[str, object]] = []
+    for payload in inference.received_payloads[first_request:]:
+        assert isinstance(payload, dict)
+        content = str(payload["messages"][-1]["content"])
+        if "[Input]\n" not in content:
+            continue
+        current, _ = json.JSONDecoder().raw_decode(
+            content.rsplit("[Input]\n", 1)[1].lstrip()
+        )
+        assert isinstance(current, dict)
+        inputs.append(current)
+    return inputs
+
+
 async def _lifecycle_facet(
     client: Client,
     store_root: Path,
     inference: QueuedInferenceServer,
     dashboard: httpx.AsyncClient,
 ) -> JsonObject:
-    del inference
     run = await execute_agent_program(
         client,
         "exercise the public shell lifecycle",
@@ -417,66 +430,37 @@ async def _lifecycle_facet(
     report = await read_written_json_object(
         store_root, context_id, context="shell lifecycle report"
     )
-    run_steps = await read_test_context_steps(store_root, context_id)
-    step_contexts = [
-        await read_test_context_step_context(store_root, context_id, step.step_id)
-        for step in run_steps
-    ]
-    if any(context.mailbox_items is None for context in step_contexts):
-        raise AssertionError(
-            "shell lifecycle observation requires the recorded structured mailbox"
-        )
-    mailbox_messages = tuple(
-        item.message
-        for context in step_contexts
-        for item in context.mailbox_items or ()
-    )
-    report["mailbox_has_handle_ready"] = any(
-        str(message.meta.name) == "handle.ready" for message in mailbox_messages
-    )
-    # A succeeded readiness delivers the value its get() returns, so it owes
-    # no call and carries no guide (READY-DELIVERS-THE-RESULT and
-    # READY-GUIDES-ONLY-TO-A-REMAINING-CALL).
-    report["mailbox_has_delivered_result"] = any(
-        str(message.meta.name) == "handle.ready"
-        and message.data.get("status") == "succeeded"
-        and isinstance(message.data.get("result"), dict)
-        and message.guide == ()
-        for message in mailbox_messages
-    )
-    # The Step that closed the session records the close among its own calls.
-    report["closing_step_recorded_close"] = ("shell.session.close", "succeeded") in {
-        (call.name, call.outcome) for call in run_steps[-1].tool_calls
+    state = await read_test_context_state(store_root, context_id)
+    # The CodeRun that closed the session records the close among its own
+    # Operations.
+    closing = state.code_runs.settlement(state.code_runs.records[-1].code_run_id)
+    assert closing is not None
+    report["closing_step_recorded_close"] = ("shell.close", "succeeded") in {
+        (str(item.name), item.outcome and item.outcome.value)
+        for item in closing.operations
     }
-    # MBX-004 replaced handle.ready's internal `identity` (a session_id an
-    # Agent cannot act on) with the Handle's own `operation_id`. Preserving
-    # identity now means each ready item names one Handle by an id no other
-    # ready item of this session shares, not a session_id round trip.
-    ready_operation_ids = [
-        message.data.get("operation_id")
-        for message in mailbox_messages
-        if str(message.meta.name) == "handle.ready"
-    ]
     invocation_operation_ids = report.pop("invocation_operation_ids")
     if not isinstance(invocation_operation_ids, list):
         raise AssertionError("shell lifecycle report requires invocation operation ids")
-    # The command that exits 7 answered with its exit status: its readiness
-    # states the succeeded outcome its Operation recorded.
-    report["nonzero_ready_statuses"] = [
-        message.data.get("status")
-        for message in mailbox_messages
-        if str(message.meta.name) == "handle.ready"
-        and message.data.get("operation_id") == invocation_operation_ids[2]
+    invocations = [
+        state.operations.get(OperationId(str(operation_id)))
+        for operation_id in invocation_operation_ids
     ]
+    # The command that exits 7 answered with its exit status: its Operation
+    # recorded the succeeded outcome.
+    nonzero = invocations[2]
+    report["nonzero_ready_statuses"] = (
+        [] if nonzero is None or nonzero.outcome is None else [nonzero.outcome.value]
+    )
+    # Each Handle names its own Operation by an id no other Handle of this
+    # session shares.
     report["mailbox_preserves_session_identity"] = (
-        len(ready_operation_ids) == 7
-        and set(ready_operation_ids)
-        == {str(operation_id) for operation_id in invocation_operation_ids}
+        len(invocation_operation_ids) == 7
+        and len(set(invocation_operation_ids)) == 7
         and all(
-            isinstance(operation_id, str) and operation_id
-            for operation_id in ready_operation_ids
+            item is not None and str(item.request.name) == "shell.invocation"
+            for item in invocations
         )
-        and len(set(ready_operation_ids)) == len(ready_operation_ids)
     )
     report["step_count"] = run.step_count
     return report
@@ -507,7 +491,7 @@ async def _denial_read_facet(
     inference: QueuedInferenceServer,
     dashboard: httpx.AsyncClient,
 ) -> JsonObject:
-    del inference
+    first_request = len(inference.received_payloads)
     temporary_parent = Path("/var/tmp")
     if platform.system() == "Darwin":
         discovered = await anyio.run_process(
@@ -545,20 +529,15 @@ async def _denial_read_facet(
         interaction_requests = await _interaction_requests_for_context(
             client, ContextId(run.context_id)
         )
-        report = json_object(run.output, context="shell denial read run output")
-        steps = await read_test_context_steps(
-            store_root, _runtime_context_id(run.context_id)
+        report = await read_written_json_object(
+            store_root, ContextId(run.context_id), context="shell denial read report"
         )
-        read_guides: list[JsonValue] = []
-        for step in steps:
-            context = await read_test_context_step_context(
-                store_root, _runtime_context_id(run.context_id), step.step_id
-            )
-            read_guides.extend(
-                list(item.message.guide)
-                for item in context.mailbox_items or ()
-                if item.message.data.get("tool") == "ShellInvocationHandle.get"
-            )
+        # No input the model was given guides it to read the denial again.
+        read_guides: list[JsonValue] = [
+            current
+            for current in _native_inputs(inference, first_request)
+            if "ShellInvocationHandle.get" in json.dumps(current)
+        ]
         return {
             "report": report,
             "read_guides": read_guides,
@@ -768,7 +747,7 @@ def _shell_lifecycle_scenarios() -> tuple[
         ),
         (
             "denial_read",
-            (_READ_A_DENIAL_PROGRAM, _SHELL_REPORT_PROGRAM),
+            (_READ_A_DENIAL_PROGRAM,),
             _denial_read_facet,
         ),
         ("history", (_HISTORY_READBACK_PROGRAM,), _history_facet),
@@ -915,10 +894,8 @@ async def test_public_shell_session_and_job_lifecycle_is_observable(
     assert report["observation_status"] == "pending"
     assert report["stream_stdout"] == "starteddone"
 
-    # Closing a session leaves exact structured identity, and a succeeded
-    # readiness delivers its result.
-    assert report["mailbox_has_handle_ready"] is True
-    assert report["mailbox_has_delivered_result"] is True
+    # Closing a session leaves exact structured identity. The CodeRun that
+    # awaits a Handle reads its result, so no readiness wakes the model.
     assert report["closing_step_recorded_close"] is True
     assert report["mailbox_preserves_session_identity"] is True
 
@@ -1122,20 +1099,22 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
             "none_timeout_survived": True,
         }
 
-        steps = await read_test_context_steps(
+        state = await read_test_context_state(
             store_root, _runtime_context_id(lifecycle.context_id)
         )
-
         operations = {
-            (tool.name, tool.outcome) for step in steps for tool in step.tool_calls
+            (str(item.name), item.outcome and item.outcome.value)
+            for record in state.code_runs.records
+            if (settled := state.code_runs.settlement(record.code_run_id))
+            for item in settled.operations
         }
 
-        assert ("shell.session.spawn", "succeeded") in operations
+        assert ("shell.invocation", "succeeded") in operations
 
-        # Readiness wakes its Run unconditionally, so a Step that awaits every
-        # Handle it left pending fixes the turn count however readiness
-        # notices group under load: setup, three scenario turns.
-        assert inference.request_count == 5
+        # Each CodeRun awaits every Handle it left pending, so the turn count
+        # is fixed however readiness groups under load: the two setup turns,
+        # three scenario turns and the reply that ends the inference.
+        assert inference.request_count == 6
         assert unbounded == [None, None]
 
 
@@ -1208,7 +1187,8 @@ async def test_public_shell_session_and_invocation_history_read_back_as_structur
         "invocation_history_first_stream": "stdout",
     }
 
-    assert observed["provider_requests"] == 1
+    # The program's request and the one that reads its written report.
+    assert observed["provider_requests"] == 2
 
 
 @local_launch_effect(
@@ -1345,12 +1325,7 @@ async def _wait_for_shell_terminal_context(
     finished = await wait_for_context_state(
         state,
         context_id=started.context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and all(
-            item.assigned_run_id is not None for item in snapshot.conversation_inputs
-        )
-        and snapshot.runs[-1].phase
-        in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+        predicate=parked,
         what="the Context's current shell execution finished",
     )
     return run_outcome(finished)
@@ -1409,7 +1384,8 @@ async def _wait_for_shell_approval(
         snapshot = state.services.runtime.resident_state(runtime_context_id)
         raise AssertionError(
             "no awaiting shell approval request reached Context "
-            f"{describe_context_progress(snapshot)}"
+            f"{describe_context_progress(snapshot)}; code_runs="
+            f"{[(item.outcome, item.detail, item.exception_type, item.traceback, [(op.name, op.outcome) for op in item.operations]) for item in snapshot.code_runs.settled]}"
         )
     return found
 
@@ -1707,10 +1683,9 @@ async def _approval_flows_observation(
 ) -> JsonObject:
     """Each approval flow's canonical request, invocation count and report.
 
-    One Run per flow, on one Host. A flow's request program runs first. Its
-    shell call posts the canonical card. The decision-reading program stays
-    held until that request step has recovered the card and the test has
-    answered it, so ``approval.get()`` observes the committed decision.
+    One Context per flow, on one Host. A flow's one program makes the shell
+    call, which posts the canonical card and waits in the same CodeRun until
+    the test has answered it; the program then writes the call's result.
     """
 
     store_root = module_temp_root / "shell-approval" / "instance"
@@ -1719,13 +1694,7 @@ async def _approval_flows_observation(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (
-            flows[0][1][0],
-            execute_python_turn(
-                "Return the observed original call result after reading its mailbox.",
-                written_report_return("observation_report"),
-            ),
-        ),
+        (flows[0][1][0],),
     ) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -1743,12 +1712,6 @@ async def _approval_flows_observation(
                     _require_script_covers_requests(inference)
                     if position > 0:
                         inference.enqueue_response(program)
-                        inference.enqueue_response(
-                            execute_python_turn(
-                                "Return the original call result after reading its mailbox.",
-                                written_report_return("observation_report"),
-                            )
-                        )
                     started_result = await client.contexts.create(
                         _shell_context_request(
                             f"answer the exact shell request of {name}",
@@ -1788,7 +1751,7 @@ async def _approval_flows_observation(
                         blocked = state.services.runtime.resident_state(
                             _runtime_context_id(started.context_id)
                         )
-                        assert blocked.steps[-1].terminal is None
+                        assert blocked.code_runs.running, blocked.code_runs
                         await _respond_shell_approval(
                             client,
                             started,
@@ -2026,12 +1989,6 @@ def _build_apt_repository(root: Path) -> None:
 
 
 _APT_SETUP_CODE = 'apt_root = str(me.workspace / "apt-root")\napt_options = [\n    "-o", f"Dir={apt_root}",\n    "-o", f"Dir::Etc::sourcelist={apt_root}/sources.list",\n    "-o", "Dir::Etc::sourceparts=-",\n    "-o", "APT::Get::List-Cleanup=0",\n    "-o", "APT::Sandbox::User=root",\n    "-o", "Acquire::Languages=none",\n    "-o", "Acquire::CompressionTypes::Order::=uncompressed",\n]\nsession = await shell.new_session()\nsetup = session.spawn([\n    "bash", "-c",\n    \'set -eu; root=$1; sources=$2; \'\n    \'mkdir -p "$root/etc/apt" "$root/var/lib/apt/lists/partial" \'\n    \'"$root/var/cache/apt/archives/partial" "$root/var/lib/dpkg" "$root/var/log/apt"; \'\n    \'printf "%s" "$sources" >"$root/sources.list"; \'\n    \': >"$root/var/lib/dpkg/status"\',\n    "apt-fixture", apt_root, __APT_SOURCES__,\n])\nsetup_result = await setup\nif setup_result["exit_code"] != 0:\n    diagnostic = session.spawn(["bash", "-c", \'id; namei -l "$1"; stat -c "%a %u %g %n" .; true\', "apt-diagnostic", apt_root])\n    try:\n        diagnostic_result = await diagnostic\n    except OperationFailed as error:\n        diagnostic_result = error.error.details\n    raise RuntimeError(f"controlled apt setup failed: {setup_result[\'stderr\']}; {diagnostic_result}")\n'
-
-
-_LIFT_THE_READ_DENIAL = execute_python_turn(
-    "Wait for the answer to the endpoint card the refused apt invocation created.",
-    """await suspend()""",
-)
 
 
 async def _build_brew_fixture(
@@ -2333,7 +2290,7 @@ async def _approve_original_package_calls(
         snapshot = state.services.runtime.resident_state(
             _runtime_context_id(started.context_id)
         )
-        assert snapshot.steps[-1].terminal is None
+        assert snapshot.code_runs.running, snapshot.code_runs
         assert snapshot.record.declarations.permissions.rules == ()
         # Repeating an answer is idempotent; the waiting call itself continues.
         for _ in range(2):

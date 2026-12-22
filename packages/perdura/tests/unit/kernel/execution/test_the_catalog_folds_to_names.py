@@ -1,6 +1,6 @@
 """The static catalog names calls by module and Handle type; man() signs them.
 
-Rendered from the real loaded prompt definition and the real builtin registry
+Rendered as the native prompt lists capabilities, from the real builtin registry
 for each role: Personal (depth 1), a workspace (depth 2) and a worker (depth 3).
 Assertions read structure -- entry kinds, names, nesting -- never prose.
 """
@@ -11,26 +11,21 @@ import re
 
 import pytest
 from helpers.builtin_plugins import builtin_registry
-from perdura.abi.notice.agent_context import (
-    AgentDataPlane,
-    AgentDataPlaneContext,
-    AgentDefinition,
-    TimezonePolicy,
-)
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.catalog import (
+    project_callable_capabilities,
+    render_capability_catalog,
+)
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.agent_capability_block import render_static_prompt
-from perdura.kernel.execution.agent_projection import (
-    load_agent_definition,
-    project_agent_definition,
-)
 from perdura.plugins.tool.docs import render_info
 from perdura.primitive.identities import ContextId
 
 _ROLE_DEPTHS = (1, 2, 3)
 _CHANNEL_TYPES = ("ChannelHandle",)
+# The order the Host lists modules in.
+_MODULE_ORDER = ("workspace", "agents", "comms")
 
 
 def _snapshot(depth: int) -> ToolDocsSnapshot:
@@ -50,32 +45,12 @@ def _snapshot(depth: int) -> ToolDocsSnapshot:
     return builtin_registry().build_context_tool_docs_snapshot(configuration)
 
 
-def _definition(snapshot: ToolDocsSnapshot) -> AgentDefinition:
-    loaded = load_agent_definition(step_compute_seconds=60)
-    return project_agent_definition(
-        base_instructions=(),
-        capability_instruction=loaded.capability_instruction,
-        tool_docs_snapshot=snapshot,
-        module_order=loaded.module_order,
-    )
-
-
-def _capabilities(snapshot: ToolDocsSnapshot) -> str:
-    prompt = render_static_prompt(
-        _definition(snapshot),
-        data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id="agent-0", instructions="Work"),
-            skills=(),
-            timezone_policy=TimezonePolicy(),
-        ),
-    )
-    _, _, capabilities = prompt.partition("[Capabilities]\n")
-    return capabilities
-
-
 def _catalog_lines(snapshot: ToolDocsSnapshot) -> list[str]:
-    _, _, entries = _capabilities(snapshot).partition("\n\n")
-    return entries.splitlines()
+    return list(
+        render_capability_catalog(
+            project_callable_capabilities(snapshot, module_order=_MODULE_ORDER)
+        )
+    )
 
 
 def _introduced_types(lines: list[str]) -> list[str]:
@@ -171,22 +146,6 @@ def test_the_unqualified_index_is_the_same_folded_catalog(depth: int) -> None:
 
     assert len(introduced) == len(set(introduced))
     assert set(introduced) == set(_introduced_types(_catalog_lines(snapshot)))
-
-
-def _head(snapshot: ToolDocsSnapshot) -> str:
-    head, _, _ = _capabilities(snapshot).partition("\n\n")
-    return head
-
-
-def test_every_catalog_opens_with_the_same_read_man_rule() -> None:
-    """Every role's system message sends unknown names to man()."""
-
-    heads = {_head(_snapshot(depth)) for depth in _ROLE_DEPTHS}
-
-    assert len(heads) == 1
-    (head,) = heads
-    assert re.search(r"await man\('[^']+'\)", head)
-    assert "signature" in head
 
 
 @pytest.mark.parametrize("depth", (2, 3))

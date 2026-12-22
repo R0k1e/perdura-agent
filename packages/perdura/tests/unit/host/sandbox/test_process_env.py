@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from helpers.host_environment import real_host_execution_snapshot
-from helpers.runtime_registries import build_test_provider_registry
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
     SANDBOX_TEMPORARY_DIRECTORY,
@@ -17,7 +16,6 @@ from perdura.abi.execution.process_environment import (
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.module_reference import PluginModulePackage
-from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.abi.plugin.sandbox_bindings import BuiltinModuleSpec, CallableBindingSpec
 from perdura.infra.runtime.sandbox.patches import SandboxComputeCeilings
 from perdura.infra.runtime.sandbox.process_env import (
@@ -37,11 +35,11 @@ from perdura.primitive.logging import LogLevel
 from perdura.primitive.sdk_environment import (
     LOCAL_MODEL_COST_MAP_ENV,
     LOCAL_MODEL_COST_MAP_VALUE,
+    configure_litellm_environment,
 )
 
-_PROVIDER_ENV_MUTATORS = build_test_provider_registry().sandbox_env_mutators(
-    chain=INSTANCE_CONFIGURATION_CHAIN
-)
+# The builtin LiteLLM Provider is the one that declares a sandbox env mutator.
+_PROVIDER_ENV_MUTATORS = (configure_litellm_environment,)
 
 
 def test_full_access_forwards_outer_proxy_values() -> None:

@@ -241,9 +241,9 @@ has a bound of its own. A producer that authors its own row measures it with
 `mailbox_gist_characters` and spends its budget against the same limit.
 
 Which entries a full section keeps is one declared property of the entry, not
-a rule inferred from guide presence. `mailbox_row_protection`
+a rule inferred from guide presence. `context_entry_protection`
 (`kernel/execution/agent_prompt_mailbox_protection.py`) is a pure function of
-an entry, and it protects exactly the items that must stay visible: the
+an entry's kind, and it protects exactly the items that must stay visible: the
 instructions, the open WorkItems the Agent owns, running code, unanswered
 cards and questions, and pending `NeedsDecision` settlements. Protected
 entries are admitted first and evicted last, and an Agent edit that removes

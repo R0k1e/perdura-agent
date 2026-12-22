@@ -4,27 +4,20 @@ from __future__ import annotations
 
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.agent_context import (
-    AgentContext,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
-    AgentPromptWindowPolicy,
     SectionPlacement,
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryRecord
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt import render_agent_prompt
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.code_history import CodeHistoryState
 from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
 from perdura.kernel.execution.step_prompt_record import (
     definition_segment_digest,
-    recorded_definition_segment,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
 from perdura.primitive.identities import (
     CommandId,
@@ -33,32 +26,11 @@ from perdura.primitive.identities import (
     RunId,
     SchemaVersion,
     StepId,
-    StepSeq,
 )
 
 from helpers.long_context_history import LongContext
 
 SECOND_STATIC_PROMPT = '{"base_instructions":["Be exact.","Name what changed."]}'
-
-
-def capture_definition(
-    *,
-    context: AgentContext,
-    run: RunRecord,
-    namespace: AgentDataPlaneNamespaceObservation,
-) -> RetainedDefinitionSegment:
-    """Capture the actual rendered front for a synthetic current history."""
-    snapshot = render_agent_prompt(
-        context=context,
-        run=run,
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
-            RetainedTurnWindow.unbounded(), replay_retained_calls=False
-        ),
-        namespace=namespace,
-    )
-    return recorded_definition_segment(snapshot)
 
 
 def run_request_records(
@@ -183,7 +155,6 @@ def as_compression_step(state: ContextState, step_id: StepId) -> ContextState:
 __all__ = [
     "SECOND_STATIC_PROMPT",
     "as_compression_step",
-    "capture_definition",
     "run_request_records",
     "summarized_through",
     "with_second_front",

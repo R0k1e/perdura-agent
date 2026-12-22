@@ -235,7 +235,7 @@ account = await comms.email.connect("vendor")
             refused
             + """original = await account.open("INBOX", "7")
 message = await original.read()
-assert "return the onboarding" in message["text"]
+assert "the onboarding  # perdura-test: report returned" in message["text"]
 first = await refused_send(subject="Onboarding", to="supplier@example.test", body="Ready")
 second = await refused_send(subject="Onboarding", to="SUPPLIER@example.test", body="Ready")
 assert first == second"""
@@ -265,11 +265,11 @@ await refused_send(subject="Reviewer evidence", to="supplier@example.test", cc="
         ),
         execute_python_turn(
             "Complete onboarding after mail acceptance.",
-            "await onboarding.cancel()\nreturn",
+            "await onboarding.cancel()\nNone  # perdura-test: report returned",
         ),
         execute_python_turn(
             "Later work in this workspace reuses its recipient grant.",
-            'await account.send(subject="New onboarding", to="supplier@example.test", body="Next batch")\nreturn',
+            'await account.send(subject="New onboarding", to="supplier@example.test", body="Next batch")\nNone  # perdura-test: report returned',
         ),
     )
 

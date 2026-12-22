@@ -13,6 +13,15 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    historical_context_command_definitions,
+    opening_brief_message_ids,
+)
 from helpers.instance_state import build_empty_instance_state
 from helpers.long_context_reads import call_context
 from helpers.plugin_message_package import stored_message_declarations
@@ -105,8 +114,6 @@ from perdura.kernel.context.definitions import (
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
@@ -120,8 +127,6 @@ from perdura.kernel.resource.definitions import (
     resource_command_definitions,
 )
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope
-from perdura.kernel.run.commands import StartRun, StartStep
-from perdura.kernel.run.definitions import START_RUN, START_STEP
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -164,8 +169,9 @@ class _NoPackageResources:
 
 
 class _Artifacts:
-    def __init__(self, instance_root: Path):
+    def __init__(self, instance_root: Path, *, historical: bool = False):
         self.instance_root = instance_root
+        self.historical = historical
 
     def verify_resource(self, record: ResourceRecord, state: BaseModel) -> bool:
         if not isinstance(state, ContextState):
@@ -185,8 +191,13 @@ class _Artifacts:
         )
         definitions = messages.message_definitions
         commands = CommandDefinitionRegistry()
+        command_definitions = (
+            historical_context_command_definitions
+            if self.historical
+            else context_command_definitions
+        )
         for definition in (
-            *context_command_definitions(
+            *command_definitions(
                 ExecutionConfig(runtime_operation_timeout_seconds=5),
                 message_definitions=definitions,
                 skill_is_effective=no_effective_skills,
@@ -376,12 +387,12 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
 
     activity = LogAdvanceHub(location="conversation-test")
 
-    def supervisor():
+    def supervisor(*, historical: bool = False):
         return ContextSupervisor(
             diagnostics=BindableRuntimeDiagnosticSink(),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path),
+            artifacts=_Artifacts(tmp_path, historical=historical),
             activity=activity,
             clock=lambda: OccurredAt(1),
             mailbox_capacity=8,
@@ -389,7 +400,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             shutdown_timeout_seconds=5,
         )
 
-    async with supervisor().running() as contexts:
+    async with supervisor(historical=True).running() as contexts:
         opened = await contexts.ensure_context(directory.entries[0])
         directory = acknowledge_context_ready(
             directory, context_id, MessageId("provisioned"), opened
@@ -1066,12 +1077,12 @@ async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_r
     directory = ContextDirectory()
     activity = LogAdvanceHub(location="parent-conversation-test")
 
-    def supervisor():
+    def supervisor(*, historical: bool = False):
         return ContextSupervisor(
             diagnostics=BindableRuntimeDiagnosticSink(),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=_Artifacts(tmp_path),
+            artifacts=_Artifacts(tmp_path, historical=historical),
             activity=activity,
             clock=lambda: OccurredAt(1),
             mailbox_capacity=8,
@@ -1084,7 +1095,7 @@ async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_r
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("parent-conversation-test"),
     )
-    async with supervisor().running() as contexts:
+    async with supervisor(historical=True).running() as contexts:
         for owner, ancestor in ((parent, None), (child, parent)):
             intent = ContextProvisioningIntent(
                 context_id=owner,

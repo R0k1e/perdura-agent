@@ -17,6 +17,7 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId
 
+from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
 from helpers.runtime_budgets import (
     EXECUTING_STEP_WAIT_MULTIPLIER,
     RUNTIME_OBSERVATION_BUDGET_SECONDS,
@@ -190,18 +191,29 @@ async def wait_for_run_phase(
         )
 
 
-# A Context a test keeps using parks instead of returning: Perdura reclaims a
-# returned workspace that nothing still uses.
-PARK_PROGRAM = "await suspend()"
+# A Context a test keeps using parks: its code ends, and the scripted model
+# answers that CodeRun's settlement with a reply that calls no tool, so the
+# inference ends and the Context stays open with nothing running.
+PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
+
+
+def parked(snapshot: ContextState) -> bool:
+    """Whether an inference ended and nothing runs or waits to run since."""
+
+    return (
+        any(item.lifecycle is not None for item in snapshot.code_runs.admissions)
+        and snapshot.code_runs.active_inference() is None
+        and not snapshot.code_runs.pending
+        and not snapshot.code_runs.running
+    )
 
 
 async def wait_for_parked(state: HostServerState, *, context_id: str) -> ContextState:
-    """Wait until the Context's latest execution parked, keeping it open."""
+    """Wait until the Context's latest inference ended, keeping it open."""
 
     return await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase is RunPhase.WAITING,
+        predicate=parked,
         what="the Context to park",
     )

@@ -10,13 +10,12 @@ from helpers.declared_waker_fixtures import (
     state_with_active_step,
     state_with_prior_run,
 )
+from helpers.historical_step_commands import recorded_empty_opening
 from perdura.abi.notice.message import Message, MessageMeta
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
-    assemble_run_opening_brief,
 )
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.run.inbox_projection import (
     message_is_inbox_eligible,
     project_run_inbox,
@@ -32,10 +31,7 @@ from perdura.primitive.identities import (
 
 
 def _brief_message(owner_run_id: RunId) -> Message:
-    payload = assemble_run_opening_brief(
-        run_id=owner_run_id,
-        facts=RunOpeningFacts(),
-    )[0]
+    payload = recorded_empty_opening(owner_run_id)
     return Message(
         meta=MessageMeta(
             id=MessageId(f"brief-{owner_run_id}"),

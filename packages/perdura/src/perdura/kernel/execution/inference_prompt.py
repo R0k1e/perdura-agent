@@ -91,7 +91,7 @@ from perdura.kernel.execution.context_state_elements import (
     current_state_entries,
     overridden,
 )
-from perdura.kernel.run.invocation_boundary import previous_conversation_model
+from perdura.kernel.execution.conversation_model import previous_conversation_model
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from pydantic import BaseModel, ConfigDict

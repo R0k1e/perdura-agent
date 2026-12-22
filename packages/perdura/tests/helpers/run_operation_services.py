@@ -11,8 +11,10 @@ from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import PluginOperation, SkillOperation
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.plugin.channel import ChannelSendIntent
 from perdura.abi.plugin.resource import MediaType
 from perdura.app.config.ports import ConfigStorage
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -24,7 +26,7 @@ from perdura.app.context_runtime_queries import (
 )
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.app.work_result_files import SubmissionFile
+from perdura.app.work_result_files import AgentSubmissionFiles, SubmissionFile
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
@@ -32,8 +34,8 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOperationServices,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
@@ -42,7 +44,13 @@ from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OccurredAt, ResourceId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    EndpointId,
+    OccurredAt,
+    ResourceId,
+    RunId,
+)
 
 from helpers.native_run_communication import (
     FamilyContext,
@@ -109,9 +117,24 @@ class IsolatedContextMessages:
         del caller
 
     async def send_channel(
-        self, caller: ContextCaller, arguments: JsonObject
+        self,
+        caller: ContextCaller,
+        intent: ChannelSendIntent,
+        *,
+        expected_owner: ContextId,
+        delivery_targets: tuple[DirectDeliveryTarget, ...],
+        expected_members: tuple[EndpointId, ...],
+        source_files: AgentSubmissionFiles,
+        native_request_flags: RequestFlags | None,
     ) -> JsonObject | None:
-        del arguments
+        del (
+            intent,
+            expected_owner,
+            delivery_targets,
+            expected_members,
+            source_files,
+            native_request_flags,
+        )
         if any(
             item.source_context_id != caller.context_id
             for item in self.state.conversation_inputs
@@ -159,7 +182,6 @@ def file_watch_authority(
     coordinator: ContextAdmissionCoordinator,
     directories: ContextDirectories,
     instance: Callable[[], InstanceState],
-    views: NativeFilesystemViews,
 ) -> FileWatchAuthority:
     """Use the fixture's live state and actual source registries without substitutes."""
     return FileWatchAuthority(
@@ -174,7 +196,6 @@ def file_watch_authority(
         ),
         directories=directories,
         instance=instance,
-        views=views,
         profile=watch_storage_profile(directories.instance_root),
         approval_grants=HostApprovalGrants(),
     )
@@ -221,7 +242,6 @@ def isolated_run_services(
         coordinator=admission,
         directories=directories,
         instance=lambda: instance,
-        views=NativeFilesystemViews(),
     )
     return RunOperationServices(
         requester_targets=UnexpectedRequesterApprovalTargets(),
