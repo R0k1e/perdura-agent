@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from perdura.abi.execution.context import StepKernelCtx, originating_run
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import (
@@ -321,7 +321,7 @@ class EmailExecutionProvider:
                 name=connection.name,
                 certificate_selection=connection.certificate_selection,
                 execution=EmailExecutionOwner(
-                    context_id=ctx.context_id, run_id=originating_run(ctx)
+                    context_id=ctx.context_id, run_id=ctx.run_id
                 ),
             ),
             sender=_canonical_address(EmailAddress(address=connection.email_address)),
@@ -553,9 +553,7 @@ async def email_operation_context(
         raise TypeError("Email operations require exact configuration provenance")
     return EmailOperationContext(
         config=config,
-        execution=EmailExecutionOwner(
-            context_id=ctx.context_id, run_id=originating_run(ctx)
-        ),
+        execution=EmailExecutionOwner(context_id=ctx.context_id, run_id=ctx.run_id),
         owner=resolve_im_profile_owner(
             config.read_plugin_config_value_sources(), name=name
         ),

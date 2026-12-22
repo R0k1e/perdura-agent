@@ -473,9 +473,7 @@ async def test_one_unreachable_server_does_not_block_a_reachable_one() -> None:
     ),
 )
 @pytest.mark.anyio
-async def test_eager_public_name_sanitizes_server_names(
-    name: str, expected: str
-) -> None:
+async def test_mcp_public_name_sanitizes_server_names(name: str, expected: str) -> None:
     kernel = _kernel(
         servers=[{"name": name, "command": "stub", "args": [], "env": {}}],
         connect=[{"session_id": "session"}],
