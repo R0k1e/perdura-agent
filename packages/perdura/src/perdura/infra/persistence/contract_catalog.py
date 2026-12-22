@@ -521,6 +521,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
                 "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1/**",
                 "packages/perdura/tests/fixtures/persisted/native_inference_pre_authority_1/**",
+                "packages/perdura/tests/fixtures/persisted/context_step_history_1/**",
             ),
             fixture_versions=(1,),
             schemas=(
@@ -556,6 +557,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_step_observation_storage.py",
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
+                "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",
+                "packages/perdura/tests/unit/infra/persistence/test_settled_input_upgrade.py",
             ),
         ),
         PersistedContractOwner(
