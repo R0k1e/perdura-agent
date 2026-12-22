@@ -1373,7 +1373,9 @@ items listed.
 
 Handle state reads return the declared flat fields. Messages include their text,
 reply count and delivery state; subscriptions include their status, firing count,
-source, action and notify. Rendered Handle rows retain the same declared fields before
+source, action and notify. A native subscription Handle's state reads the retained
+record in its owning Context's snapshot, including cancelled and exhausted
+subscriptions. Rendered Handle rows retain the same declared fields before
 and after settlement. Session close is idempotent after either closure or loss.
 Agent calls expose public operation failures, `TimeoutError`, `StaleSource`,
 the documented verify.CheckFailed with its report, or built-in argument errors;
