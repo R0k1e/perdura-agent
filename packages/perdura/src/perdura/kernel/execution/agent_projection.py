@@ -22,31 +22,22 @@ from perdura.abi.notice.message import Message, require_closed_frozen_model_inst
 from perdura.abi.notice.message_transform import (
     DeliveryModelDisclosureBinding,
     HandleNameBinding,
-    IMActivationUserAction,
     IMActivationUserActionBinding,
 )
 from perdura.abi.plugin.channel import (
     AgentInteractionRequest,
     ModelPermissionRequestView,
 )
-from perdura.abi.plugin.delivery import DeliveryErrorCategory
-from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import PermissionDisclosure
 from perdura.abi.tool.catalog import project_callable_capabilities
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.abi.tool.taught_passage import (
     TaughtPassage,
     require_passages_occur,
     without_withdrawn_passages,
 )
-from perdura.kernel.communication.messages import (
-    ImDeliveryTarget,
-    PreparedAccountDeliveryBinding,
-)
 from perdura.kernel.communication.models import (
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MediaMessageContent,
@@ -69,6 +60,7 @@ from perdura.kernel.delivery.messages import (
     DeliveryAbandoned,
     DeliveryFailed,
 )
+from perdura.kernel.delivery.notice_ownership import pending_activation_user_action
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
     DashboardWorkItem,
     DashboardWorkItemAssembly,
@@ -79,7 +71,6 @@ from perdura.kernel.execution.code_history_state import (
 )
 from perdura.kernel.execution.instruction_parameters import fill_instruction_parameters
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.text import clip_cell
@@ -340,53 +331,16 @@ def im_activation_user_action_bindings(
     for message in messages:
         if message.meta.name != DELIVERY_ABANDONED:
             continue
-        abandoned = require_closed_frozen_model_instance(
-            message.data,
-            model_type=DeliveryAbandoned,
-            location="agent_projection.im_activation_user_action",
+        binding = pending_activation_user_action(
+            state,
+            require_closed_frozen_model_instance(
+                message.data,
+                model_type=DeliveryAbandoned,
+                location="agent_projection.im_activation_user_action",
+            ),
         )
-        if (
-            abandoned.error.category is not DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
-            or abandoned.error.possibly_delivered
-        ):
-            continue
-        delivery = state.delivery.require(abandoned.delivery_id)
-        target = delivery.provider_target
-        if (
-            not isinstance(target, ImDeliveryTarget)
-            or not target.setup_person
-            or not isinstance(target.binding, PreparedAccountDeliveryBinding)
-        ):
-            continue
-        if any(
-            isinstance((descriptor := row.endpoint.descriptor), ImEndpointDescriptor)
-            and descriptor.session is not None
-            and descriptor.setup_person == target.setup_person
-            and descriptor.setup_account == target.binding.account
-            for row in state.communication.endpoints
-        ):
-            continue
-        pending = any(
-            operation.request.name == IMOperation.ACTIVATION.value
-            and operation.outcome is None
-            and isinstance(
-                (identity := handle_public_identity(operation)), IMActivationIdentity
-            )
-            and identity.delivery is not None
-            and identity.delivery.message_id == delivery.message_id
-            and identity.delivery.setup_person == target.setup_person
-            for operation in state.operations.operations
-        )
-        if pending:
-            bindings.append(
-                IMActivationUserActionBinding(
-                    delivery_id=delivery.delivery_id,
-                    action=IMActivationUserAction(
-                        platform=target.provider,
-                        name=target.binding.account.profile_name,
-                    ),
-                )
-            )
+        if binding is not None:
+            bindings.append(binding)
     return tuple(bindings)
 
 

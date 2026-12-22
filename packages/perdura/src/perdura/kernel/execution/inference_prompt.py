@@ -589,7 +589,7 @@ def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object
             else DeliveryAbandoned
         )
         body = native_delivery_projection(
-            Message(meta=frame.meta, data=payload_type.model_validate(body))
+            Message(meta=frame.meta, data=payload_type.model_validate(body)), state
         ).data
     return {
         "kind": str(frame.meta.name),

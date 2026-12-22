@@ -400,7 +400,7 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
                 kind="delivery",
                 text=f"{name}: "
                 + json.dumps(
-                    native_delivery_projection(message).data, ensure_ascii=False
+                    native_delivery_projection(message, state).data, ensure_ascii=False
                 ),
                 sources=(str(data.message_id),),
             )
