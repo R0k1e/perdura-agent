@@ -38,7 +38,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -58,8 +58,9 @@ from perdura.infra.setup.constants import (
     SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
     SETUP_PROVIDER_TEST_INSTRUCTIONS,
 )
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
+from perdura.primitive.identities import MessageId, PrincipalId, RequestId
 from returns.result import Failure
 
 from helpers.execution_path import native_execution
@@ -89,12 +90,15 @@ class ExecutePythonTurn:
     summary: str
     code: str
     raw_arguments: str | None = None
+    opening_reference: bool = False
 
     def replace(self, old: str, new: str, count: int = -1) -> ExecutePythonTurn:
         """Return a copy whose code has one substring replaced."""
 
         return ExecutePythonTurn(
-            summary=self.summary, code=self.code.replace(old, new, count)
+            summary=self.summary,
+            code=self.code.replace(old, new, count),
+            opening_reference=self.opening_reference,
         )
 
     def replacing(self, old: str, new: str) -> ExecutePythonTurn:
@@ -103,14 +107,48 @@ class ExecutePythonTurn:
         return self.replace(old, new)
 
 
-def execute_python_turn(summary: str, code: str) -> ExecutePythonTurn:
-    """Build one native execute_python turn from summary text and code."""
+_OPENING_REFERENCE_SLOT = "refs=[opening_request]"
+
+
+def execute_python_turn(
+    summary: str, code: str, *, opening_reference: bool = False
+) -> ExecutePythonTurn:
+    """Build one scripted turn; optionally cite the actual opening Message.
+
+    Tests explicitly mark that citation as `refs=[opening_request]`. The
+    Step owns it as `me.context`; native code receives the Message identity
+    in the model's opening input.
+    """
 
     if not summary.strip():
         raise ValueError("execute_python_turn: summary must be non-empty")
     if not code.strip():
         raise ValueError("execute_python_turn: code must be non-empty")
-    return ExecutePythonTurn(summary=summary, code=code)
+    if opening_reference:
+        if _OPENING_REFERENCE_SLOT not in code:
+            raise ValueError("opening_reference requires an opening_request citation")
+        if not native_execution():
+            code = code.replace(_OPENING_REFERENCE_SLOT, "refs=[me.context]")
+            opening_reference = False
+    return ExecutePythonTurn(
+        summary=summary, code=code, opening_reference=opening_reference
+    )
+
+
+def opening_work_reference(state: ContextState) -> MessageId:
+    """The exact opening citation used in the Context's first execution.
+
+    Legacy `me.context` is the ContextOpened identity. A native inference
+    cites the first Run's actual input, which may be the creation Message.
+    """
+
+    if native_execution():
+        message_id = state.original_invocation(state.runs[0]).input_message_id
+        assert message_id is not None and state.is_opening_input(message_id)
+        return message_id
+    message_id = state.record.opened_message_id
+    assert message_id is not None
+    return message_id
 
 
 def code_tool_turn(
@@ -722,6 +760,49 @@ def _is_naming_request(payload: object) -> bool:
     return not is_setup_provider_test_request(payload)
 
 
+def _opening_reference_from_request(payload: object) -> str | None:
+    """Read the opening Message id from the current native Provider input."""
+
+    if not isinstance(payload, dict):
+        return None
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        messages = payload.get("input")
+    if not isinstance(messages, list):
+        return None
+
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [
+                part["text"]
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ]
+        else:
+            continue
+        for text in reversed(texts):
+            _, marker, body = text.rpartition("[Input]\n")
+            if not marker:
+                continue
+            try:
+                current, _ = json.JSONDecoder().raw_decode(body.lstrip())
+            except ValueError:
+                return None
+            if not isinstance(current, dict):
+                return None
+            opening = current.get("opening")
+            if not isinstance(opening, dict):
+                return None
+            identity = opening.get("message_id")
+            return identity if isinstance(identity, str) and identity else None
+    return None
+
+
 def _answers_a_report_return(payload: object) -> bool:
     """Whether a request's last message is the result of a native report call."""
 
@@ -1053,6 +1134,24 @@ class QueuedInferenceServer:
                     if not outer._responses:
                         outer.all_scripted_responses_sent.set()
                     return
+                if isinstance(content, ExecutePythonTurn) and content.opening_reference:
+                    reference = _opening_reference_from_request(request_payload)
+                    if reference is None:
+                        outer.exhausted_requests += 1
+                        outer.refused_observations.append(
+                            "the opening Message was absent from the Provider input"
+                        )
+                        self.send_error(
+                            400, "script requires an opening Message citation"
+                        )
+                        return
+                    content = replace(
+                        content,
+                        code=content.code.replace(
+                            _OPENING_REFERENCE_SLOT, f"refs=[{reference!r}]"
+                        ),
+                        opening_reference=False,
+                    )
                 raw_arguments = (
                     content.raw_arguments
                     if isinstance(content, ExecutePythonTurn)
@@ -1737,6 +1836,7 @@ __all__ = [
     "StalledInferenceServer",
     "configure_local_provider",
     "execute_python_turn",
+    "opening_work_reference",
     "reserve_local_port",
     "return_expression",
     "scripted_inference",
