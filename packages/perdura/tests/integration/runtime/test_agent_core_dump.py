@@ -1,10 +1,10 @@
-"""An abnormal agent exit leaves a core dump, observed end to end.
+"""An abnormal end of Agent code stays the end of that code, observed end to end.
 
-Every test drives the public Context API against a real instance, a real inference
-peer and a real sandbox subprocess. A core dump is written by the dying process
-itself, so nothing about it is observable through a stand-in: the assertions
-read the file the sandbox left in its own Run workspace and the diagnosis archive
-the Host later builds from it.
+Every test drives the public Context API against a real instance, a real
+inference peer and a real sandbox subprocess. A CPU ceiling ends the process
+running the code, and the inference continues in a new one; code that raises
+`SystemExit` or an ordinary exception fails in place and the process that
+raised it runs the next code.
 """
 
 from __future__ import annotations
@@ -13,9 +13,7 @@ import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from zipfile import ZipFile
 
-import anyio
 import pytest
 import yaml
 from helpers.context_completion import (
@@ -26,32 +24,20 @@ from helpers.context_completion import (
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_state,
-    read_test_context_steps,
 )
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import observed_once
-from perdura.abi.execution.agent_signal import AgentSignal
-from perdura.abi.json import JsonObject, validate_json_object_projection
+from perdura.abi.json import JsonObject
 from perdura.bootstrap import application_host
-from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.config.paths import instance_config_path
-from perdura.infra.diagnostics.bundle import (
-    DiagnosticManifest,
-    DiagnosticRedactionStatus,
-    build_diagnostic_bundle,
-    write_diagnostic_bundle,
-)
 from perdura.infra.persistence.context.layout import (
-    context_runtime_artifacts_root,
     context_workspace_root,
 )
 from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.termination import CoreDump, core_dump_path
-from perdura.kernel.run.failure import RunFailureClaimOrigin
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
@@ -83,28 +69,14 @@ while time.time() < wall_deadline:
 {{"spins": spins}}""",
 )
 
-# SIGABRT is catchable, so the dying process still observes its own death. The
-# signal ends the process on the line that raises it, so nothing after it is
-# reached and the block does not return -- see _BURN_CPU_CODE for why it may
-# not.
-_ABORT_CODE = execute_python_turn(
-    "Aborting the sandbox process.",
-    f"""import signal
-api_key = "{_PLAINTEXT_CREDENTIAL}"
-survey_marker = "abort-marker"
-signal.raise_signal(signal.SIGABRT)
-{{"survey_marker": survey_marker}}""",
+# The CPU ceiling interrupts its CodeRun and the inference continues in a new
+# process; it settles only after this later return.
+_AFTER_CPU_CEILING_RETURN = execute_python_turn(
+    "Returning after the CPU ceiling.",
+    """"after-cpu-ceiling"  # perdura-test: report returned""",
 )
-
-# SIGABRT is a sandbox death: the Step fails and the Run CONTINUES on a
-# rebound residency. The Run settles only after this later return.
-_AFTER_ABORT_RETURN = execute_python_turn(
-    "Returning after the sandbox death.",
-    '''return "after-abort"''',
-)
-
-# An Agent-raised BaseException is an ordinary Step failure, not a death: the
-# process that raised it answers the next Step. The process id is compared
+# An Agent-raised BaseException is an ordinary CodeRun failure, not a death: the
+# process that raised it runs the next CodeRun. The process id is compared
 # rather than trusted to the namespace alone, because a restarted runtime may
 # restore bindings but cannot keep its process.
 _AGENT_SYSTEM_EXIT_CODE = execute_python_turn(
@@ -133,13 +105,13 @@ after_exit_report = {
 _ORDINARY_FAILURE_CODE = execute_python_turn(
     "Failing the ordinary way.",
     """survey_marker = "ordinary-failure-marker"
-raise ValueError("an ordinary Step failure")""",
+raise ValueError("an ordinary failure")""",
 )
 
 _ORDINARY_SUCCESS_CODE = execute_python_turn(
     "Succeeding the ordinary way.",
     """survey_marker = "ordinary-success-marker"
-return True""",
+True  # perdura-test: report returned""",
 )
 
 
@@ -158,13 +130,7 @@ def _cpu_ceiling_overlay() -> dict[str, object]:
 
 
 def _no_system_restart_overlay() -> dict[str, object]:
-    """Keep attempt-level replacement off so a SIGABRT is observed as CONTINUE.
-
-    A SIGABRT is a sandbox death. The Step fails and the Task CONTINUES on a
-    rebound residency of the same attempt. Attempt replacement is a different
-    ceiling; this overlay leaves it at zero so the extra turn is the next
-    Step, not a new Task attempt.
-    """
+    """Keep system recovery restarts off, so each turn is the next CodeRun."""
     return {"execution": {"max_system_recovery_restarts": 0}}
 
 
@@ -218,26 +184,8 @@ async def _execute(
             yield await _run(client, task)
 
 
-def _read_core_dump(store_root: Path, context_id: ContextId, run_id: RunId) -> CoreDump:
-    path = _core_dump_file(store_root, context_id, run_id)
-    assert path.is_file(), (
-        f"no core dump at {path}; "
-        f"runtime root holds {sorted(child.name for child in path.parent.iterdir())}"
-        if path.parent.is_dir()
-        else f"no core dump at {path}; runtime root {path.parent} does not exist"
-    )
-    return CoreDump.model_validate_json(path.read_text(encoding="utf-8"))
-
-
-def _core_dump_file(store_root: Path, context_id: ContextId, run_id: RunId) -> Path:
-    return core_dump_path(
-        context_runtime_artifacts_root(store_root.resolve(), context_id),
-        derive_run_runtime_identity(context_id, run_id, 1),
-    )
-
-
 @pytest.mark.anyio
-async def test_cpu_ceiling_death_leaves_the_dying_agents_own_frame(
+async def test_a_cpu_ceiling_death_interrupts_only_its_code(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -246,34 +194,20 @@ async def test_cpu_ceiling_death_leaves_the_dying_agents_own_frame(
     async with _execute(
         store_root,
         monkeypatch,
-        responses=(_BURN_CPU_CODE,),
+        responses=(_BURN_CPU_CODE, _AFTER_CPU_CEILING_RETURN),
         runtime=_cpu_ceiling_overlay(),
         task="exceed the sandbox CPU ceiling",
     ) as exhausted:
-        assert exhausted.error is not None
-        assert exhausted.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT, (
-            exhausted.output
+        # The ceiling interrupts the code that burned the CPU; the Agent goes on.
+        assert exhausted.status is RunOutcomeStatus.RETURNED, exhausted.error
+        assert exhausted.output == "after-cpu-ceiling"
+        state = await read_test_context_state(
+            store_root, ContextId(exhausted.context_id)
         )
-        execution_id = (
-            (await read_test_context_state(store_root, ContextId(exhausted.context_id)))
-            .runs[0]
-            .invocation.run_id
-        )
-        dump = _read_core_dump(
-            store_root, ContextId(exhausted.context_id), execution_id
-        )
-        assert dump.run_id == str(execution_id)
-        assert dump.exit_signal is AgentSignal.SIGXCPU
-        assert dump.step_seq == 0
-        assert "SIGXCPU" in dump.reason
-        assert dump.timestamp > 0.0
-        assert dump.traceback is not None
-        assert "<agent>" in dump.traceback
-        assert dump.locals_snapshot["survey_marker"] == "'cpu-ceiling-marker'"
-        assert "spins" in dump.locals_snapshot
-        assert dump.last_syscalls
-        assert all(entry.operation_id for entry in dump.last_syscalls)
-        assert len(dump.last_syscalls) <= 20
+        burned = state.code_runs.settlement(state.code_runs.records[0].code_run_id)
+        assert burned is not None
+        assert burned.outcome is CodeRunOutcome.INTERRUPTED, burned
+        assert "SIGXCPU" in burned.detail, burned.detail
 
 
 async def _no_death_observation(
@@ -294,32 +228,32 @@ async def _no_death_observation(
         runtime=_no_system_restart_overlay(),
         task="exit from agent code, fail the ordinary way, and then carry on",
     ) as completed:
-        execution_id = (
-            (await read_test_context_state(store_root, ContextId(completed.context_id)))
-            .runs[0]
-            .invocation.run_id
+        state = await read_test_context_state(
+            store_root, ContextId(completed.context_id)
         )
-        steps = await read_test_context_steps(store_root, completed.context_id)
+        settled = [
+            state.code_runs.settlement(record.code_run_id)
+            for record in state.code_runs.records
+        ]
         return {
             "status": completed.status.value,
             "error": None if completed.error is None else repr(completed.error),
             "output": completed.output,
-            "steps": [
+            "code_runs": [
                 {
-                    "status": step.status,
-                    "error": step.error,
+                    "outcome": None if item is None else item.outcome.value,
+                    "error": None
+                    if item is None
+                    else f"{item.exception_type}: {item.detail}",
                 }
-                for step in steps
+                for item in settled
             ],
-            "after_exit": json.loads(
-                (
-                    context_workspace_root(store_root, completed.context_id)
-                    / "after_exit.json"
-                ).read_text(encoding="utf-8")
-            ),
-            "core_dump_written": _core_dump_file(
-                store_root, ContextId(completed.context_id), execution_id
-            ).exists(),
+            "after_exit": json.loads(after_exit.read_text(encoding="utf-8"))
+            if (
+                after_exit := context_workspace_root(store_root, completed.context_id)
+                / "after_exit.json"
+            ).is_file()
+            else None,
         }
 
 
@@ -333,14 +267,14 @@ async def _no_death(
     )
     assert observation["status"] == RunOutcomeStatus.RETURNED.value, (
         observation["error"],
-        observation["steps"],
+        observation["code_runs"],
     )
     return observation
 
 
 @pytest.mark.anyio
 @pytest.mark.xdist_group("agent-core-dump-no-death")
-async def test_an_agent_raised_system_exit_is_an_ordinary_step_failure(
+async def test_an_agent_raised_system_exit_is_an_ordinary_failure(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -348,142 +282,32 @@ async def test_an_agent_raised_system_exit_is_an_ordinary_step_failure(
     assert observation["after_exit"] == {
         "survey_marker": "system-exit-marker",
         "same_process": True,
-    }
-    steps = observation["steps"]
-    assert isinstance(steps, list)
-    exited = steps[0]
+    }, observation["code_runs"]
+    code_runs = observation["code_runs"]
+    assert isinstance(code_runs, list)
+    exited = code_runs[0]
     assert isinstance(exited, dict)
-    assert exited["status"] == DashboardCodeRunStatus.FAILED.value, exited
+    assert exited["outcome"] == CodeRunOutcome.FAILED.value, exited
     error = exited["error"]
     assert isinstance(error, str)
     assert "SystemExit" in error, error
-    assert observation["core_dump_written"] is False
 
 
 @pytest.mark.anyio
 @pytest.mark.xdist_group("agent-core-dump-no-death")
-async def test_ordinary_step_outcomes_leave_no_core_dump(
+async def test_ordinary_outcomes_fail_and_succeed_in_place(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observation = await _no_death(module_temp_root, monkeypatch)
-    steps = observation["steps"]
-    assert isinstance(steps, list)
-    # The ordinary failure fails its own Step; the Step after it succeeds.
-    assert [step["status"] for step in steps[2:]] == [
-        DashboardCodeRunStatus.FAILED.value,
-        DashboardCodeRunStatus.SUCCEEDED.value,
-    ], steps
+    code_runs = observation["code_runs"]
+    assert isinstance(code_runs, list)
+    # The ordinary failure fails its own CodeRun; the code after it succeeds.
+    assert [item["outcome"] for item in code_runs[2:]] == [
+        CodeRunOutcome.FAILED.value,
+        CodeRunOutcome.SUCCEEDED.value,
+    ], code_runs
     assert observation["output"] is True
-    assert observation["core_dump_written"] is False
-
-
-async def _abort_observation(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
-    root.mkdir(parents=True, exist_ok=True)
-    store_root = root / "instance"
-    async with _execute(
-        store_root,
-        monkeypatch,
-        responses=(_ABORT_CODE, _AFTER_ABORT_RETURN),
-        runtime=_no_system_restart_overlay(),
-        task="abort the sandbox process and hand it to the diagnosis archive",
-    ) as aborted:
-        execution_id = (
-            (await read_test_context_state(store_root, ContextId(aborted.context_id)))
-            .runs[0]
-            .invocation.run_id
-        )
-        dump = _read_core_dump(store_root, ContextId(aborted.context_id), execution_id)
-        output = root / "diagnosis.zip"
-        bundle = await anyio.to_thread.run_sync(
-            lambda: build_diagnostic_bundle(
-                store_root=store_root,
-                context_id=str(aborted.context_id),
-                run_id=str(execution_id),
-            )
-        )
-        write_diagnostic_bundle(bundle, output)
-    with ZipFile(output) as archive:
-        members = sorted(archive.namelist())
-        core_dumps_bytes = archive.read("core-dumps.json")
-        manifest = validate_json_object_projection(
-            json.loads(archive.read("manifest.json").decode("utf-8")),
-            location="diagnostic bundle manifest",
-        )
-    return validate_json_object_projection(
-        {
-            "run_id": str(execution_id),
-            "status": aborted.status.value,
-            "output": aborted.output,
-            "dump": dump.model_dump(mode="json"),
-            "members": members,
-            "manifest": manifest,
-            "core_dumps_size": len(core_dumps_bytes),
-            "credential_in_core_dumps": _PLAINTEXT_CREDENTIAL.encode("utf-8")
-            in core_dumps_bytes,
-            "core_dumps": json.loads(core_dumps_bytes.decode("utf-8")),
-        },
-        location="core dump observation",
-    )
-
-
-async def _abort(module_temp_root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
-    return await observed_once(
-        module_temp_root,
-        "agent-core-dump-abort",
-        lambda attempt_root: _abort_observation(attempt_root, monkeypatch),
-    )
-
-
-@pytest.mark.anyio
-@pytest.mark.xdist_group("agent-core-dump-abort")
-async def test_abort_signal_death_leaves_a_core_dump(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observation = await _abort(module_temp_root, monkeypatch)
-    assert observation["status"] == RunOutcomeStatus.RETURNED.value, observation[
-        "output"
-    ]
-    assert observation["output"] == "after-abort"
-    dump = CoreDump.model_validate(observation["dump"])
-    assert dump.exit_signal is AgentSignal.SIGABRT
-    assert dump.step_seq == 0
-    assert "SIGABRT" in dump.reason
-    assert dump.traceback is not None
-    assert "<agent>" in dump.traceback
-    assert dump.locals_snapshot["survey_marker"] == "'abort-marker'"
-
-
-@pytest.mark.anyio
-@pytest.mark.xdist_group("agent-core-dump-abort")
-async def test_core_dump_joins_the_diagnostics_bundle_redacted(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observation = await _abort(module_temp_root, monkeypatch)
-    members = observation["members"]
-    assert isinstance(members, list)
-    assert "core-dumps.json" in members
-    manifest = DiagnosticManifest.model_validate(observation["manifest"])
-    indexed = {entry.relative_path: entry for entry in manifest.files}
-    assert (
-        indexed["core-dumps.json"].redaction_status
-        is DiagnosticRedactionStatus.REDACTED
-    )
-    assert indexed["core-dumps.json"].byte_size == observation["core_dumps_size"]
-
-    # The same redaction the other members use removes the credential the agent
-    # held, and leaves a member that still parses.
-    assert observation["credential_in_core_dumps"] is False
-    archived = observation["core_dumps"]
-    assert isinstance(archived, dict)
-    dumps = archived["core_dumps"]
-    assert len(dumps) == 1
-    assert dumps[0]["run_id"] == observation["run_id"]
-    locals_snapshot = dumps[0]["dump"]["locals_snapshot"]
-    assert locals_snapshot["api_key"] == "<redacted:credential>"
-    assert locals_snapshot["survey_marker"] == "'abort-marker'"
 
 
 pytestmark = [

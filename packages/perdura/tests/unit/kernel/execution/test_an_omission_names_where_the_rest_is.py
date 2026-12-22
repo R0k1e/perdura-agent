@@ -37,10 +37,7 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.plugin.file_shown import FILE_SHOWN, FileShownFact
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK, upstream_error_text
 from perdura.abi.tool.handle_ready import ShellInvocationIdentity
-from perdura.infra.persistence.context.layout import folded_stdout_path
 from perdura.infra.runtime.execution.long_text_spill import spill_json_value
-from perdura.infra.runtime.execution.step_text_output import folded_stdout_agent_place
-from perdura.infra.runtime.execution.task_environment import stderr_text
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -284,25 +281,3 @@ async def test_a_long_completion_cause_is_recoverable_at_its_gist() -> None:
     assert len(shown) == 1
     assert shown[0].target == f"{_COORDINATE}.gist"
     assert shown[0].recovery is RecoveryKind.PLACE
-
-
-def test_agent_visible_stderr_is_recoverable_at_the_step_stdout_path(
-    tmp_path: Path,
-) -> None:
-    text = "e" * 5_000
-    path = folded_stdout_path(tmp_path, 4)
-    place = folded_stdout_agent_place(4)
-
-    excerpt = stderr_text(text.encode(), recovery=(path, place))
-
-    assert path.read_text(encoding="utf-8") == text
-    assert excerpt.endswith(text[-4_000:])
-    shown = _omissions(excerpt)
-    assert len(shown) == 1
-    assert shown[0].recovery is RecoveryKind.PLACE
-    assert shown[0].target == place
-
-    short_path = folded_stdout_path(tmp_path, 5)
-    short = stderr_text(b"uv: ok", recovery=(short_path, folded_stdout_agent_place(5)))
-    assert short == "uv: ok"
-    assert not short_path.exists()

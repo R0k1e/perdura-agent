@@ -31,10 +31,6 @@ from perdura.infra.persistence.context.layout import (
     context_workspace_root,
 )
 from perdura.infra.process.managed_process import ManagedProcess
-from perdura.infra.runtime.sandbox.held_filesystem_view import (
-    NativeFilesystemViews,
-    NativeFilesystemViewUnavailable,
-)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem_sources import source_binding
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -125,7 +121,6 @@ async def test_task_imports_wait_for_the_native_view_ack(tmp_path: Path) -> None
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
         bootstrap_site=site,
         before_ack=before_ack,
         after_ack=after_ack,
@@ -147,7 +142,6 @@ async def test_an_alias_none_refuses_an_otherwise_owned_native_read(
     (real / "report.txt").write_bytes(b"private report")
     alias = root / "alias"
     alias.symlink_to(real, target_is_directory=True)
-    views = NativeFilesystemViews()
     async with acquired_native_filesystem_view(
         bindings=(
             source_binding(
@@ -163,9 +157,8 @@ async def test_an_alias_none_refuses_an_otherwise_owned_native_read(
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=views,
     ) as view:
-        target = views.lookup(_INSTANCE, _CONTEXT, _RUN).prepare_target(
+        target = view.prepare_target(
             str(alias / "report.txt"), FilesystemObjectExtent.EXACT
         )
         try:
@@ -212,8 +205,6 @@ async def test_an_alias_none_refuses_an_otherwise_owned_native_read(
             assert target.read_bytes(route_for(target), limit=100) == b"private report"
         finally:
             target.close()
-    with pytest.raises(NativeFilesystemViewUnavailable):
-        views.lookup(_INSTANCE, _CONTEXT, _RUN)
 
 
 @pytest.mark.asyncio
@@ -243,7 +234,6 @@ async def test_native_reads_refuse_a_replaced_prepared_route(
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         target = view.prepare_target(str(alias), FilesystemObjectExtent.EXACT)
         try:
@@ -283,7 +273,6 @@ async def test_host_service_prepares_an_ungranted_host_resource_without_native_f
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         with pytest.raises(PermissionError):
             view.prepare_target(str(external), FilesystemObjectExtent.EXACT)
@@ -330,7 +319,6 @@ async def test_host_service_preserves_constructor_task_identity_and_none(
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         target = view.host_resources.prepare_target(str(root / "secret.txt"))
         try:
@@ -384,7 +372,6 @@ async def test_a_future_host_leaf_does_not_grant_or_create_its_missing_ancestors
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         creation = view.host_resources.prepare_creation(str(destination))
         try:
@@ -457,7 +444,6 @@ async def test_retained_directory_keeps_its_source_after_the_registering_process
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         target = view.host_resources.prepare_target(
             str(root), FilesystemObjectExtent.DIRECTORY
@@ -556,7 +542,6 @@ async def test_explicit_none_precedes_host_presence_or_bad_prefix_metadata(
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         # A filesystem none does not hide host metadata or refuse the read.
         if state == "present":
@@ -623,7 +608,6 @@ async def test_host_named_none_does_not_relabel_a_constructed_task_resource(
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
     ) as view:
         target = view.host_resources.prepare_host_target(str(file), proposal_veto=veto)
         try:
@@ -686,7 +670,6 @@ async def test_all_read_write_cannot_write_private_store_or_birth_receipt_but_wo
         instance_id=_INSTANCE,
         context_id=_CONTEXT,
         run_id=_RUN,
-        views=NativeFilesystemViews(),
         profile=profile,
     ) as view:
         for protected in (receipt, database, alias):

@@ -29,8 +29,6 @@ from perdura.abi.notice.message_transform import (
     DeliveredHandleResult,
     HandleNameBinding,
     HandleResultBinding,
-    MessageGuideContribution,
-    MessagePresentation,
 )
 from perdura.abi.tool.handle_ready import (
     BrowserWaitIdentity,
@@ -45,11 +43,9 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.context.presentation_catalog import HANDLE_READY_VISIBILITY
 from perdura.kernel.operation.handle_ready import (
     HandleReadyPresentation,
     handle_ready_guide,
-    handle_ready_message_definition,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -59,7 +55,6 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
 )
-from support.rendered_item import render_one_item
 
 _MCP = McpCallIdentity(
     call_id="call-1",
@@ -129,26 +124,6 @@ def _ready(
     )
 
 
-def _render(message: Message) -> str:
-    contribution = MessageGuideContribution(
-        target=message.meta.name,
-        contributor_id="readiness",
-        contributor=handle_ready_guide,
-        injection_rule="Describe the result of this readiness.",
-    )
-    return render_one_item(
-        definition=handle_ready_message_definition(lambda state, _message: state),
-        presentation=MessagePresentation(projector=HandleReadyPresentation()),
-        visibility=HANDLE_READY_VISIBILITY,
-        message=message,
-        context=AgentViewContext(
-            timezone_policy=TimezonePolicy(),
-            tool_docs_snapshot=_snapshot(),
-        ),
-        guide_contributions=((contribution, "core"),),
-    )
-
-
 def _guide_of(text: str) -> str:
     return text.split("# guide\n", maxsplit=1)[1].strip()
 
@@ -199,44 +174,6 @@ def test_every_kind_reads_the_same_succeeded_guide(
     reached = guide(identity, operation)
     assert reached
     assert reached == guide(_SHELL, "shell.invocation")
-
-
-def test_a_failed_ready_item_preserves_its_recorded_failure() -> None:
-    text = _render(
-        _ready(identity=_MCP, operation="mcp.call", status=OperationOutcome.FAILED)
-    )
-
-    gist = text.split("# guide\n", maxsplit=1)[0]
-    assert "failed" in gist
-    assert "recorded preview" in gist
-
-
-def test_two_ready_items_of_identical_handles_differ_only_by_operation_id() -> None:
-    def render(operation_id: str) -> str:
-        return _render(
-            _ready(
-                identity=_SHELL,
-                operation="shell.invocation",
-                status=OperationOutcome.SUCCEEDED,
-                operation_id=operation_id,
-            )
-        )
-
-    first = render("operation-1")
-    second = render("operation-2")
-
-    assert first != second
-    assert first.replace("operation-1", "operation-2") == second
-
-
-def test_a_ready_items_gist_carries_operation_id_status_and_error_sentence() -> None:
-    text = _render(
-        _ready(identity=_MCP, operation="mcp.call", status=OperationOutcome.FAILED)
-    )
-
-    gist = text.split("# guide\n", maxsplit=1)[0]
-    assert "failed" in gist
-    assert "recorded preview" in gist
 
 
 # A readiness states this key only when it delivers its Handle's value, so its

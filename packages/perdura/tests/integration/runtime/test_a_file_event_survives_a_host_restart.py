@@ -20,6 +20,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.host_context_observation import parked as inference_parked
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -32,9 +33,10 @@ from perdura.abi.plugin.events import EventSubscriptionStatus, FileEventSource
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.event_source_binding import FILE_SETTLE_SECONDS
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -122,8 +124,14 @@ def _fire_count(snapshot: ContextState, pattern: str) -> int:
     return _file_subscription(snapshot, pattern).fire_count
 
 
+def _latest(snapshot: ContextState) -> InferenceAdmission:
+    return max(snapshot.code_runs.admissions, key=lambda item: float(item.admitted_at))
+
+
 def _parked_on_inbox(snapshot: ContextState) -> bool:
-    if not snapshot.runs or snapshot.runs[-1].phase is not RunPhase.SUCCEEDED:
+    if not inference_parked(snapshot) or inference_read_facts(snapshot)[
+        -1
+    ].phase is not (RunPhase.SUCCEEDED):
         return False
     return (
         _file_subscription(snapshot, _WAITED).status is EventSubscriptionStatus.ACTIVE
@@ -168,7 +176,7 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
             assert _fire_count(parked, _OLDER) == 0
             first_fire = _file_subscription(parked, _FIRED).last_fired_message_id
             assert first_fire is not None
-            assert parked.runs[-1].invocation.wake_message_id == first_fire
+            assert _latest(parked).origin.input_message_id == first_fire
             hold_host_at_cut(
                 connection,
                 _ParkedContext(context_id=ContextId(context_id))
@@ -268,12 +276,12 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: inference.unserved_turns == 0
-            and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+            and inference_parked(snapshot),
             what="the wake's inference to finish",
         )
         inbox_fire = _file_subscription(finished, _WAITED).last_fired_message_id
         assert inbox_fire is not None
-        assert finished.runs[-1].invocation.wake_message_id == inbox_fire
+        assert _latest(finished).origin.input_message_id == inbox_fire
         completed = await wait_for_store_completion(
             host.store_root, SDKContextIdentity(str(context_id))
         )

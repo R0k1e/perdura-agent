@@ -14,8 +14,15 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.context_execution import read_responsible, responsible_descriptor
-from helpers.native_active_run import start_native_run
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import NativeExternalRuns, historical_external_runs
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.context import ContextExecutionStatus
@@ -83,9 +90,8 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
-    StartStep,
 )
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_STEP
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -233,6 +239,63 @@ async def _contained_owner(
         )
     )
     return await _admit(opened, context_id, f"execution-{key}")
+
+
+async def start_native_run(opened, context_id, run_id, *, started_at=4):
+    """Start this file's admitted Run and its first Step, as Step accounting reads."""
+
+    start_id = CommandId(f"{run_id}:start")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=start_id,
+            name=START_RUN,
+            data=StartRun(
+                context_id=context_id,
+                run_id=run_id,
+                message_id=MessageId(f"{run_id}:started"),
+                occurred_at=OccurredAt(started_at),
+                source=_source(),
+                opening_facts=RunOpeningFacts(),
+                opening_brief_message_ids=opening_brief_message_ids(start_id),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    state = await opened.contexts.snapshot(context_id)
+    run = state.run(run_id)
+    lane = pending_lane_from(
+        opened.contexts.artifacts_for(context_id).message_definitions
+    )
+    step_id = StepId(f"{run_id}:active-step")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=CommandId(f"{run_id}:step-start"),
+            name=START_STEP,
+            data=StartStep(
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+                seq=state.next_step_seq(),
+                attempt=run.attempt,
+                inbox_message_ids=pending_inbox_ids_for_mode(
+                    state, run, StepMode.NORMAL, lane
+                ),
+                wake_message_ids=next_step_wake_message_ids(
+                    state,
+                    run,
+                    lane,
+                    opened.contexts.artifacts_for(context_id).message_definitions,
+                ),
+                message_id=MessageId(f"{run_id}:step-started"),
+                occurred_at=OccurredAt(started_at + 1),
+                source=_source(),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    return step_id
 
 
 async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
@@ -467,7 +530,7 @@ def _tokens(steps: tuple[DashboardCodeRunView, ...]) -> tuple[int, int]:
 async def test_step_totals_never_decrease_while_canonical_step_messages_fold(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         run = await _new_owner(opened, "count")
         state = await opened.contexts.snapshot(run.context_id)
         totals = [len(state.steps_of(run.run_id))]
@@ -488,7 +551,7 @@ async def test_step_totals_never_decrease_while_canonical_step_messages_fold(
 async def test_public_task_step_token_totals_never_decrease_across_reads(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         run = await _new_owner(opened, "tokens")
         totals = [_tokens(await _steps(opened, run))]
         step_id = await start_native_run(opened, run.context_id, run.run_id)
@@ -547,7 +610,7 @@ async def test_public_task_step_token_totals_never_decrease_across_reads(
 async def test_each_context_counts_only_its_own_token_totals(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         root = await _new_owner(opened, "root")
         first = await _contained_owner(opened, root, key="first-owner", delegated=True)
         second = await _contained_owner(
@@ -609,7 +672,7 @@ async def test_each_context_counts_only_its_own_token_totals(
 async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_state(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         root = await _new_owner(opened, "failed")
         step_id = await start_native_run(opened, root.context_id, root.run_id)
         error = RunFailure(
@@ -642,7 +705,7 @@ async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_sta
 async def test_suspended_wait_state_remains_owned_by_its_own_task(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         root = await _new_owner(opened, "running")
         sibling = await _new_owner(opened, "waiting")
         await start_native_run(opened, root.context_id, root.run_id)
@@ -674,7 +737,7 @@ async def test_suspended_wait_state_remains_owned_by_its_own_task(
 async def test_a_task_without_children_or_work_reports_valid_zero_totals(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         run = await _new_owner(opened, "empty")
         state = await opened.contexts.snapshot(run.context_id)
         assert state.next_step_seq() == StepSeq(0)
@@ -702,7 +765,7 @@ async def test_a_task_without_children_or_work_reports_valid_zero_totals(
 async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(
+    async with historical_external_runs(
         tmp_path,
         execution_config=ExecutionConfig(
             runtime_operation_timeout_seconds=5, max_system_recovery_restarts=0

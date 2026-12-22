@@ -52,7 +52,7 @@ async def test_the_canonical_writer_preserves_the_host_home_boundary(
             level=PermissionLevel.READ,
         )
         async with native_external_runs(tmp_path / "instance") as opened:
-            context_id, run_id, step_id = await admit_active_run(opened)
+            context_id, _, claim = await admit_active_run(opened)
             before = await opened.contexts.snapshot(context_id)
             kwargs = dict(
                 permissions=(
@@ -65,7 +65,7 @@ async def test_the_canonical_writer_preserves_the_host_home_boundary(
                 request_key="home-boundary",
             )
             approved, _ = await resolve_native_approval(
-                opened, context_id, run_id, step_id, **kwargs
+                opened, context_id, claim, **kwargs
             )
             assert (
                 approved.record.declarations.permissions

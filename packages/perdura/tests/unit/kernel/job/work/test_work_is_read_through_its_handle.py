@@ -10,21 +10,12 @@ every value it had.
 from __future__ import annotations
 
 from helpers.long_context_history import long_context
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.notice.agent_context import (
-    AgentDataPlane,
-    AgentDataPlaneFilesystem,
-)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
     WorkRef,
     WorkState,
-)
-from perdura.kernel.execution.agent_projection import (
-    build_agent_data_plane,
-    build_dashboard_work_items,
 )
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
     DashboardAssemblyFacts,
@@ -78,45 +69,6 @@ def _context_state(work: WorkState) -> ContextState:
     return _CONTEXT.model_copy(update={"work": work})
 
 
-def _plane(state: ContextState) -> AgentDataPlane:
-    return build_agent_data_plane(
-        reference_inputs=(),
-        state=state,
-        skills=(),
-        contributions=(),
-        filesystem=AgentDataPlaneFilesystem(),
-        run=state.runs[0],
-        settings=ExecutionSettings(user_timezone=_USER_TIMEZONE),
-    )
-
-
-def test_the_dashboard_work_record_is_built_from_committed_work_state() -> None:
-    """WORK-HANDLE-ONLY-002: the record's exact content, built the new way."""
-
-    record = build_dashboard_work_items(_work_state())
-
-    assert record == (
-        DashboardWorkItemAssembly(
-            work_item_id=WorkItemId("work:research"),
-            item=DashboardWorkItem(
-                goal="Research the topic",
-                done_when=(),
-                phase="completed",
-                active_wait=None,
-            ),
-        ),
-        DashboardWorkItemAssembly(
-            work_item_id=WorkItemId("work:draft"),
-            item=DashboardWorkItem(
-                goal="Draft the report",
-                done_when=(),
-                phase="active",
-                active_wait=None,
-            ),
-        ),
-    )
-
-
 def test_a_recorded_work_item_assembly_decodes_into_the_dashboard_item() -> None:
     """WORK-HANDLE-ONLY-002: an already-recorded snapshot decodes unchanged.
 
@@ -155,54 +107,4 @@ def test_a_recorded_work_item_assembly_decodes_into_the_dashboard_item() -> None
                 active_wait=None,
             ),
         ),
-    )
-
-
-def test_the_agent_data_plane_no_longer_carries_work() -> None:
-    """Work affects the Dashboard record independently of the Agent plane."""
-
-    work = _work_state()
-    with_work = _context_state(work)
-    without_work = _context_state(WorkState())
-
-    assert _plane(with_work) == _plane(without_work)
-
-    record_with_work = build_dashboard_work_items(with_work.work)
-    record_without_work = build_dashboard_work_items(without_work.work)
-
-    assert len(record_with_work) == len(work.items) == 2
-    assert record_without_work == ()
-    assert record_with_work != record_without_work
-
-
-def test_the_dashboard_record_survives_a_later_goal_revision() -> None:
-    """WORK-HANDLE-ONLY-002: capture at assembly time, not a live lookup.
-
-    A goal is not unique and is revisable, so the historical record must be
-    the one built when the Step ran. Revising the live goal to collide with a
-    sibling's leaves the already-built record untouched, while a record built
-    from the revised state differs -- the property a goal-keyed live lookup
-    would lose.
-    """
-
-    original = build_dashboard_work_items(_work_state())
-    revised_state = _work_state()
-    revised = WorkState(
-        items=tuple(
-            item.model_copy(update={"goal": "Research the topic"})
-            for item in revised_state.items
-        ),
-    )
-    later = build_dashboard_work_items(revised)
-
-    assert tuple(assembly.item.goal for assembly in original) == (
-        "Research the topic",
-        "Draft the report",
-    )
-    assert tuple(assembly.item.goal for assembly in later) == (
-        "Research the topic",
-        "Research the topic",
-    )
-    assert tuple(assembly.work_item_id for assembly in later) == tuple(
-        assembly.work_item_id for assembly in original
     )

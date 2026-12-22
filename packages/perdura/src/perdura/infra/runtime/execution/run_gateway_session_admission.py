@@ -9,7 +9,6 @@ from typing import Protocol, runtime_checkable
 from perdura.abi.plugin.endpoint import EndpointKind, im_session_endpoint_id
 from perdura.abi.plugin.gateway import GatewaySessionLifecyclePort, gateway_profile_id
 from perdura.kernel.communication.models import ImEndpointDescriptor
-from perdura.kernel.execution.directives import RunActivation
 from perdura.primitive.identities import ContextId, RunId
 
 
@@ -76,14 +75,3 @@ class GatewaySessionAdmission:
             profile_id=profile.profile_id,
             profile_owner=profile.owner,
         )
-
-
-def run_gateway_session_admission(
-    activation: RunActivation, sessions: GatewaySessionLifecyclePort
-) -> GatewaySessionAdmission:
-    """The admission of a Step, from the sessions of its Run."""
-
-    invocation = activation.run.invocation
-    return GatewaySessionAdmission(
-        context_id=invocation.context_id, run_id=invocation.run_id, sessions=sessions
-    )

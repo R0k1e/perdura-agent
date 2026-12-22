@@ -157,13 +157,19 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
         isolation_released=isolation_released,
     )
     profile = compiled.profile
-    publication = resolver.publication_profile(
-        activation=activation,
+    publication = resolver.compile_for_owner(
+        policy=activation.file_policy,
+        configuration=activation.run.configuration,
         projection=projection,
         runtime_root=tmp_path / "runtime",
         environment_root=tmp_path / "runtime",
         media_inputs_root=tmp_path / "runtime" / "artifacts" / "media-inputs",
-    )
+        constructor_private_tmp=False,
+        runtime_ipc_root=None,
+        isolation_released=False,
+        publication_only=True,
+        constructs_process_home=True,
+    ).profile
     # Publication prepares a source, never bypasses its read authorization.
     # The source profile is distinct even in full-access: hard Host storage
     # and future sibling stores do not become publishable through this service.

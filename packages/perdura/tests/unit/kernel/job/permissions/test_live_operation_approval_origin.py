@@ -674,9 +674,11 @@ async def test_distinct_linked_operations_run_once_and_a_duplicate_does_not(tmp_
     context.state = context.state.with_execution(
         run.model_copy(update={"phase": RunPhase.RUNNING})
     )
-    await dispatch.continue_pre_effect_authorizations()
+    for held in (operation, second):
+        await dispatch.continue_pre_effect_authorization(held.operation_id)
     assert effect.calls == [operation.operation_id, second.operation_id]
-    await dispatch.continue_pre_effect_authorizations()
+    for held in (operation, second):
+        await dispatch.continue_pre_effect_authorization(held.operation_id)
     assert effect.calls == [operation.operation_id, second.operation_id]
     again = await dispatch(_dispatch_request(context, operation.operation_id))
     assert isinstance(again.outcome, RecordedSyscallSuccess)
@@ -726,7 +728,7 @@ async def test_a_recorded_denial_settles_as_its_own_termination(
     context.state = context.state.with_execution(
         run.model_copy(update={"phase": RunPhase.RUNNING})
     )
-    await dispatch.continue_pre_effect_authorizations()
+    await dispatch.continue_pre_effect_authorization(operation.operation_id)
     settled = context.state.operations.require(operation.operation_id)
     assert effect.calls == []
     assert settled.phase is OperationPhase.SETTLED

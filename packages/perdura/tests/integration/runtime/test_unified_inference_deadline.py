@@ -1,4 +1,4 @@
-"""Canonical decision deadlines and streaming idle/retry settlement through a Host."""
+"""Streaming idle and retry settlement of a stalled inference through a Host."""
 
 from __future__ import annotations
 
@@ -16,26 +16,23 @@ from helpers.queued_inference import (
     configure_local_provider,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import SyscallErrorCategory
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.provider_usage import ProviderErrorCode
 from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.kernel.execution.models import (
-    ErrorCategory,
+from perdura.kernel.context.code_run_definitions import (
+    INFERENCE_REQUEST_RECORDED,
+    InferenceRequestRecorded,
 )
-from perdura.kernel.run.messages import (
-    STEP_EXIT_RECORDED,
-    STEP_STARTED,
-    StepExitRecorded,
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.inference_admission import (
+    INFERENCE_TERMINATED,
+    InferenceAdmitted,
+    InferenceTerminated,
 )
-from perdura.kernel.syscall.messages import (
-    SYSCALL_FAILED,
-    SYSCALL_REQUESTED,
-    SyscallRequested,
-)
+from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMITTED
 from perdura.primitive.identities import ContextId, LogPosition
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -208,79 +205,6 @@ async def _await_second_provider_attempt(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("stream", (True, False))
-async def test_pending_decision_records_the_in_force_total_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool
-) -> None:
-    store_root = tmp_path / "instance"
-    _write_runtime_overlay(store_root)
-    await _patch_retry_settings(
-        store_root,
-        stream_idle_timeout_seconds=_STREAM_IDLE_TIMEOUT_SECONDS,
-        max_attempts=1,
-        request_key="recorded-decision-deadline-retry-settings",
-    )
-    with StalledInferenceServer() as inference:
-        await configure_local_provider(
-            store_root, inference.port, monkeypatch, stream=stream
-        )
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            runtime = _runtime_of(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started = await client.contexts.create(
-                    ContextCreateRequest(
-                        instructions="wait for a provider completion",
-                        spec=ContextCreateSpec(
-                            model_id=SCRIPTED_MODEL_ID, mcp_servers=()
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("run:recorded-decision-deadline"),
-                )
-                assert isinstance(started, Success), started
-                context_id = ContextId(started.unwrap().context_id)
-                messages = await _await_committed_where(
-                    runtime,
-                    context_id,
-                    expectation="the committed decision request",
-                    reached=lambda messages: any(
-                        isinstance(message.data, SyscallRequested)
-                        and message.data.prompt is not None
-                        for message in _named(messages, SYSCALL_REQUESTED)
-                    ),
-                )
-                with anyio.fail_after(_OBSERVATION_TIMEOUT_SECONDS):
-                    assert await anyio.to_thread.run_sync(
-                        inference.request_started.wait, _OPERATION_TIMEOUT_SECONDS
-                    )
-                requested = next(
-                    message.data
-                    for message in _named(messages, SYSCALL_REQUESTED)
-                    if isinstance(message.data, SyscallRequested)
-                    and message.data.prompt is not None
-                )
-                operation = runtime.resident_state(context_id).operations.get(
-                    requested.operation_id
-                )
-                assert operation is not None
-                assert operation.outcome is None
-                assert operation.deadline_at == requested.deadline_at
-                if stream:
-                    assert requested.deadline_at is None
-                else:
-                    assert requested.deadline_at is not None
-                    assert (
-                        0
-                        < float(requested.deadline_at) - float(operation.requested_at)
-                        <= _OPERATION_TIMEOUT_SECONDS
-                    )
-
-
-@pytest.mark.anyio
 async def test_stalled_provider_reaches_typed_operation_timeout_before_actor_reply_timeout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -319,13 +243,18 @@ async def test_stalled_provider_reaches_typed_operation_timeout_before_actor_rep
                 started_run = started.unwrap()
                 context_id = ContextId(started_run.context_id)
 
-                await _await_committed_where(
+                admitted = await _await_committed_where(
                     runtime,
                     context_id,
-                    expectation="step.started",
-                    reached=lambda messages: bool(_named(messages, STEP_STARTED)),
+                    expectation="inference.admitted",
+                    reached=lambda messages: bool(_named(messages, INFERENCE_ADMITTED)),
                 )
-                run_id = runtime.resident_state(context_id).steps[0].run_id
+                (first_admission,) = (
+                    message.data
+                    for message in _named(admitted, INFERENCE_ADMITTED)
+                    if isinstance(message.data, InferenceAdmitted)
+                )
+                inference_id = first_admission.admission.origin.operation_id
                 request_started = await anyio.to_thread.run_sync(
                     inference.request_started.wait,
                     _OPERATION_TIMEOUT_SECONDS,
@@ -352,55 +281,37 @@ async def test_stalled_provider_reaches_typed_operation_timeout_before_actor_rep
                 terminal = await _await_committed_where(
                     runtime,
                     context_id,
-                    expectation="the stalled model.infer operation and Step to settle",
-                    reached=lambda messages: bool(
-                        _named(messages, SYSCALL_FAILED)
-                        and any(
-                            isinstance(message.data, StepExitRecorded)
-                            and message.data.run_id == run_id
-                            and message.data.phase is RunPhase.FAILED
-                            for message in _named(messages, STEP_EXIT_RECORDED)
-                        )
+                    expectation="the stalled inference to settle",
+                    reached=lambda messages: any(
+                        isinstance(message.data, InferenceTerminated)
+                        and message.data.inference_id == inference_id
+                        for message in _named(messages, INFERENCE_TERMINATED)
                     ),
                 )
 
     assert inference.request_count >= _RETRY_MAX_ATTEMPTS
-    assert len(_named(terminal, SYSCALL_FAILED)) == 1
-    step_exits = tuple(
+    (recorded,) = (
         message.data
-        for message in _named(terminal, STEP_EXIT_RECORDED)
-        if isinstance(message.data, StepExitRecorded) and message.data.run_id == run_id
+        for message in _named(terminal, INFERENCE_REQUEST_RECORDED)
+        if isinstance(message.data, InferenceRequestRecorded)
+        and message.data.inference_origin.operation_id == inference_id
     )
-    assert len(step_exits) == 1
-    assert step_exits[0].phase is RunPhase.FAILED
-    step_error = step_exits[0].terminal.error
-    assert step_error is not None
-    assert step_error.category is ErrorCategory.EXECUTION_FAILED
-    assert [
-        message.data.error.category for message in _named(terminal, SYSCALL_FAILED)
-    ] == [SyscallErrorCategory.TIMEOUT]
-    assert all(
-        message.data.error.details.get("provider_code") == "timeout"
-        for message in _named(terminal, SYSCALL_FAILED)
+    # The request failed at the idle guardrail on every attempt the retry loop
+    # spent, the failing one last.
+    assert recorded.failure is ProviderErrorCode.TIMEOUT, recorded
+    terminations = tuple(
+        message.data
+        for message in _named(terminal, INFERENCE_TERMINATED)
+        if isinstance(message.data, InferenceTerminated)
+        and message.data.inference_id == inference_id
     )
-    # The exhausted retry loop preserves the idle transport cause.
-    assert all(
-        message.data.error.details.get("timeout_owner") == "transport"
-        for message in _named(terminal, SYSCALL_FAILED)
-    )
-    assert all(
-        message.data.error.details.get("transport_phase") == "idle"
-        for message in _named(terminal, SYSCALL_FAILED)
-    )
-    assert all(
-        message.data.error.details.get("timeout_seconds")
-        == _STREAM_IDLE_TIMEOUT_SECONDS
-        for message in _named(terminal, SYSCALL_FAILED)
-    )
-    assert all(
-        message.data.error.details.get("retry_attempts") == _RETRY_MAX_ATTEMPTS
-        for message in _named(terminal, SYSCALL_FAILED)
-    )
+    assert len(terminations) == 1
+    assert terminations[0].phase is InferencePhase.FAILED, terminations[0]
+    failure = terminations[0].failure
+    assert failure is not None
+    assert failure.model_failure is not None, failure
+    assert failure.model_failure.code is ProviderErrorCode.TIMEOUT
+    assert failure.model_failure.attempts == _RETRY_MAX_ATTEMPTS
 
 
 pytestmark = pytest.mark.contract_family("runtime.provider")

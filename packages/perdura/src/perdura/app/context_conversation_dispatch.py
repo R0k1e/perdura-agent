@@ -85,7 +85,7 @@ from perdura.kernel.context.conversation import (
 )
 from perdura.kernel.context.conversation_projection import (
     conversation_candidate_runs,
-    conversation_origin_was_admitted,
+    conversation_origin_can_be_admitted,
     is_completed_blocking_approval_reply,
 )
 from perdura.kernel.context.definitions import (
@@ -384,13 +384,14 @@ class ContextConversationDispatcher:
                     ).sender_endpoint_id
                     != context_endpoint_id(context_id)
                     and item.unowned
-                    and not conversation_origin_was_admitted(
+                    and conversation_origin_can_be_admitted(
                         state,
                         RunCommunicationOrigin(
                             channel_id=item.channel_id,
                             source_context_id=item.source_context_id,
                             message_id=item.source_message_id,
                         ),
+                        resume,
                     )
                     for item in state.conversation_inputs
                 )
@@ -511,7 +512,23 @@ class ContextConversationDispatcher:
                     source_context_id=actual.source_context_id,
                     message_id=actual.source_message_id,
                 )
-                if not candidates and conversation_origin_was_admitted(current, origin):
+                resume_wake = (
+                    current.record.control_message_id
+                    if current.record.control_action is ContextControlAction.RESUME
+                    and not any(
+                        run.invocation.wake_message_id
+                        == current.record.control_message_id
+                        for run in current.runs
+                    )
+                    and not any(
+                        item.request_message_id == current.record.control_message_id
+                        for item in current.code_runs.admissions
+                    )
+                    else None
+                )
+                if not candidates and not conversation_origin_can_be_admitted(
+                    current, origin, resume_wake
+                ):
                     continue
                 source = RuntimeMessageSource(
                     kind=MessageSourceKind.RUNTIME,
@@ -584,22 +601,7 @@ class ContextConversationDispatcher:
                         context_id=context_id,
                         operation_id=OperationId(f"conversation-{identity}"),
                         communication_origin=origin,
-                        wake_message_id=(
-                            current.record.control_message_id
-                            if current.record.control_action
-                            is ContextControlAction.RESUME
-                            and not any(
-                                run.invocation.wake_message_id
-                                == current.record.control_message_id
-                                for run in current.runs
-                            )
-                            and not any(
-                                item.request_message_id
-                                == current.record.control_message_id
-                                for item in current.code_runs.admissions
-                            )
-                            else None
-                        ),
+                        wake_message_id=resume_wake,
                     )
                     command_id = derive_downstream_command_id(
                         actual.message_id, ADMIT_CONVERSATION_INFERENCE

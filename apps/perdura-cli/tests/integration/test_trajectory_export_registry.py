@@ -14,6 +14,7 @@ from helpers.builtin_plugins import (
 )
 from helpers.context_execution import responsible_descriptor
 from helpers.conversation_state import conversation_of
+from helpers.historical_step_text import build_step_text_output
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_context import runtime_context
@@ -65,7 +66,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     load_builtin_plugin_message_artifacts,
 )
 from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
-from perdura.infra.runtime.execution.step_text_output import build_step_text_output
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )

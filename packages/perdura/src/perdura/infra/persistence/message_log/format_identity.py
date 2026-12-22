@@ -6,6 +6,6 @@ from __future__ import annotations
 # ASCII CTXD and is intentionally stable across future Context-format revisions.
 PERSISTENCE_FORMAT_ID = 0x43545844
 
-PERSISTENCE_FORMAT_REVISION = 8
+PERSISTENCE_FORMAT_REVISION = 6
 
 __all__ = ["PERSISTENCE_FORMAT_ID", "PERSISTENCE_FORMAT_REVISION"]

@@ -19,10 +19,8 @@ Job/Task suite:
   a reply Handle across a Step boundary.
 
 This module keeps public Run checks without those exact replacements: a Step
-is committed before sandbox provisioning, a running Step that hits its compute
-deadline retains terminal output and runtime evidence, and a pre-decision
-sandbox boot failure lets the same Run continue without quarantining its
-Context.
+is committed before sandbox provisioning, and a pre-decision sandbox boot
+failure lets the same Run continue without quarantining its Context.
 
 The former suite's assertions for graceful-cancellation escalation during an
 unresponsive live Step, cancellation suppressing recovery after sandbox death,
@@ -47,16 +45,13 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.recorded_run import run_and_record
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.process.process_liveness import process_identity_still_alive
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
 from perdura.infra.runtime.sandbox import process as sandbox_process
 from perdura.infra.runtime.sandbox.bootstrap_view import BootstrapViewObservation
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.models import ErrorCategory, StepTerminalKind
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.primitive.identities import ContextId, RunId
@@ -73,26 +68,10 @@ from returns.result import Success
 # Step-execution settings production reads. Every Step's code makes a call at
 # its start, so the deadline stays above the reserve plus the minimum a call
 # needs to run at all inside a Step (`syscall_budget`, 6 s together).
-_OPERATION_TIMEOUT_SECONDS = 8.5
 _STOP_GRACE_SECONDS = 1.0
-_PRINTED_BEFORE_DEADLINE = "native-run-step-printed-before-deadline"
-
-_OUTLASTS_THE_DEADLINE = execute_python_turn(
-    "Print and compute beyond the admitted code deadline.",
-    f"""import sys
-print({_PRINTED_BEFORE_DEADLINE!r})
-sys.stdout.flush()
-while True:
-    try:
-        while True:
-            pass
-    except BaseException:
-        pass""",
+_RETURN = execute_python_turn(
+    "Return from the Run.", '"reachable"  # perdura-test: report returned'
 )
-_RETURN_AFTER_DEADLINE = execute_python_turn(
-    "Return after the timed-out Step settles.", 'return "recovered"'
-)
-_RETURN = execute_python_turn("Return from the Run.", 'return "reachable"')
 
 _ISOLATED_BOOTSTRAP_ENTRY = "isolated_bootstrap.py"
 # After the spawn owner exports its kernel view. Exit 78 is the sealed-runtime
@@ -272,47 +251,6 @@ async def test_public_run_commits_its_step_before_runtime_provisioning(
     assert step.terminal is not None
     assert step.terminal_message_id is not None
     assert step.started_message_id is not None
-
-
-@pytest.mark.anyio
-async def test_a_started_step_settles_after_its_compute_deadline_with_recorded_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store_root = tmp_path / "started-step-deadline-settlement"
-    _write_runtime_overlay(
-        store_root,
-        operation_timeout_seconds=_OPERATION_TIMEOUT_SECONDS,
-    )
-    run = await run_and_record(
-        store_root,
-        monkeypatch,
-        (_OUTLASTS_THE_DEADLINE, _RETURN_AFTER_DEADLINE),
-        task="settle one started Step after its code deadline",
-    )
-
-    assert context_execution_status(run.result.state) is ContextExecutionStatus.IDLE, (
-        run.result.error
-    )
-    steps = run.steps()
-    assert len(steps) == 2, steps
-    timed_out, returned = steps
-    assert (timed_out.context_id, timed_out.run_id) == (run.context_id, run.run_id)
-    assert timed_out.terminal is not None
-    assert timed_out.terminal.kind is StepTerminalKind.FAILED
-    assert timed_out.terminal.error is not None
-    assert timed_out.terminal.error.category is ErrorCategory.RESOURCE_EXHAUSTED
-    assert timed_out.terminal_message_id is not None
-    assert timed_out.execution is not None
-    assert _PRINTED_BEFORE_DEADLINE in timed_out.execution.text_output.display
-    recorded_runtime = timed_out.execution.runtime_context.decode()
-    assert (
-        recorded_runtime.context_id,
-        recorded_runtime.run_id,
-        recorded_runtime.step_id,
-    ) == (run.context_id, run.run_id, timed_out.step_id)
-    assert returned.terminal is not None
-    assert returned.terminal.kind is StepTerminalKind.COMPLETED
 
 
 @pytest.mark.anyio

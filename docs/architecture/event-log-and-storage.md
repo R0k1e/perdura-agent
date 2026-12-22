@@ -310,7 +310,7 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 7 is the current one, reached by six
+format and the upgrade baseline. Revision 6 is the current one, reached by five
 adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
 to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
@@ -344,13 +344,16 @@ packed, and the log is again untouched. The fourth
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
 projection as part of store admission and reseals the current-state root without
-rewriting the log. The fifth (`pending_event_firings_upgrade`, revision 6)
-materializes outstanding eligible callback occurrences from committed fire
+rewriting the log. The fifth (`native_runtime_upgrade`, revision 6) derives
+three projections from the retained log on the unpublished copy, in this
+order, and leaves the log as it was. It first
+(`pending_event_firings_upgrade`) materializes outstanding eligible callback
+occurrences from committed fire
 facts, excluding those already admitted as CodeRuns under either retained ID
 form. Held occurrences remain available for resume. The migration writes the
 keyed current-state projection and reseals the root on the unpublished copy;
 the fire facts keep their original bytes. Dispatch reads the current projection.
-The sixth (`work_terminal_upgrade`, revision 7) indexes every retained
+It then (`work_terminal_upgrade`) indexes every retained
 WorkItem terminal fact by its actual owner-local log position and terminal
 Message identity. It also records the actual request position of retained
 native WorkItem waits. New Context commits write the terminal projection in
@@ -363,7 +366,7 @@ Opening the Context does not assemble the historical terminals, and native
 waits and delegation settlement do not page the raw log to locate them.
 The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
-The seventh (`inference_admission_upgrade`, revision 8)
+Last (`inference_admission_upgrade`), it
 materializes keyed authority for historical native requests whose original
 Run admission and first non-naming provider request prove their identity,
 configuration reference and explicit request flags. The current lifecycle is

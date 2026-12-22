@@ -8,9 +8,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_transform import MESSAGE_POSTED, AgentViewContext
-from perdura.kernel.agent.notice.message_transform_pipeline import (
-    run_message_presentation_pipeline,
-)
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.messages import RUN_ADMITTED
 from perdura.kernel.context.presentation_catalog import (
@@ -26,9 +23,6 @@ from perdura.kernel.execution.code_history_compaction import (
 from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
@@ -47,7 +41,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     RunId,
     RuntimeComponentId,
-    SchemaVersion,
     StepId,
     StepSeq,
 )
@@ -168,41 +161,6 @@ def _guide_lines(guides, message: Message, contributor_id: str) -> tuple[str, ..
         for item in guides.resolve(message.meta.name)
     }
     return contributions[contributor_id].contributor(message, AgentViewContext())
-
-
-def test_special_steps_guidance_arrives_with_the_lane() -> None:
-    registry, guides = _registry()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
-    index = _compression_request_message(
-        CompactablePrefixMode.CODE_HISTORY_INDEX,
-        message_id="compression-index",
-    )
-    summary = _compression_request_message(
-        CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-        message_id="compression-summary",
-    )
-    maintenance = _maintenance_request_message()
-    index_request = _guide_lines(guides, index, "special-request")
-    summary_request = _guide_lines(guides, summary, "special-request")
-
-    assert index_request != summary_request
-    assert _guide_lines(guides, index, "special-lane") == _guide_lines(
-        guides, summary, "special-lane"
-    )
-    assert _guide_lines(guides, maintenance, "special-request") == ()
-    for message in (index, summary, maintenance):
-        lane = _guide_lines(guides, message, "special-lane")
-        per_request = _guide_lines(guides, message, "special-request")
-        projected = run_message_presentation_pipeline(
-            ((SchemaVersion(1), message),),
-            definitions=definitions,
-            guide_registry=guides,
-            context=AgentViewContext(),
-        )
-        assert len(projected) == 1
-        assert projected[0].meta.message_id == message.meta.id
-        assert set(projected[0].guide) == set((*lane, *per_request))
-        assert len(projected[0].guide) == len(lane) + len(per_request)
 
 
 def test_special_steps_guidance_is_absent_from_a_step_that_never_opened_a_lane() -> (

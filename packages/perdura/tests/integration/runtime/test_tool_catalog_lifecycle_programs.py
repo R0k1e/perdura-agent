@@ -18,7 +18,8 @@ import pytest
 from helpers.codex_marketplace import _codex_repository, codex_marketplace_transport
 from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.conversation_runs import converse, personal_context_id
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
+from helpers.host_context_observation import parked as _parked
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -65,6 +66,8 @@ from perdura.infra.plugin.external_catalog.installed_cli_source import (
 from perdura.infra.process.host_cli import HostCliExecutableUnavailable
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
@@ -540,7 +543,7 @@ report = {
 }
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True''',
+True  # perdura-test: report returned''',
 )
 
 _BARE_SKILL_ACTIVATE_PROGRAM = execute_python_turn(
@@ -577,7 +580,7 @@ report = {
 from pathlib import Path
 import json
 (Path(me.agentdir) / "activation-report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True  # perdura-test: report returned""",
 )
 
 _SKILL_AND_SHELL_PROGRAM = execute_python_turn(
@@ -633,7 +636,7 @@ report = {
 from pathlib import Path
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True  # perdura-test: report returned""",
 )
 
 _SUSPEND_PROGRAM = execute_python_turn(
@@ -652,7 +655,7 @@ except BaseException as exc:
 
 _RESUME_PROGRAM = execute_python_turn(
     "The external wake-up is now actionable.",
-    """return {"resumed_after_suspend": True}""",
+    """{"resumed_after_suspend": True}  # perdura-test: report returned""",
 )
 
 _MOVED_MODULES_PROGRAM = execute_python_turn(
@@ -692,11 +695,12 @@ import json
 )
 
 _WEATHER_INSTALL_PROGRAM = execute_python_turn(
-    "Install the package and suspend current work.",
+    "Install the package and wait for the next message.",
     """draft = await workspace.plugins.dev.new("weather", "1.0.0")
 installed = await workspace.plugins.install(draft["path"])
 await workspace.plugins.disable("weather",)
-await suspend()""",
+"""
+    + PARK_PROGRAM,
 )
 
 _WEATHER_REMOVE_PROGRAM = execute_python_turn(
@@ -708,8 +712,7 @@ except Exception as error:
 )
 
 _WEATHER_RETURN_PROGRAM = execute_python_turn(
-    "Return the removal result.",
-    "return removed",
+    "Return the removal result.", written_report_return("removed")
 )
 
 
@@ -755,11 +758,11 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 parked = await wait_for_context_state(
                     first_state,
                     context_id=owner,
-                    predicate=lambda state: bool(state.runs)
-                    and state.runs[-1].phase is RunPhase.WAITING,
+                    predicate=lambda state: _parked(state)
+                    and len(state.code_runs.settled) == 1,
                     what="the installation execution to park",
                 )
-                first_execution = parked.runs[-1].invocation.run_id
+                first_inferences = inference_read_facts(parked)
         second_app = create_test_http_app(store_root)
         async with second_app.router.lifespan_context(second_app):
             second_state = host_server_state(second_app)
@@ -813,21 +816,27 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 assert isinstance(sent, Success), (
                     f"{sent!r}; directory={directory.text}"
                 )
-                completed = await wait_for_context_completion(
-                    client, SdkContextId(str(owner))
+                settled = await wait_for_context_state(
+                    second_state,
+                    context_id=owner,
+                    predicate=lambda state: _parked(state)
+                    and len(state.code_runs.settled) == 3,
+                    what="the removal and its report to settle",
                 )
-                assert isinstance(completed, Success), completed
-                report = completed.unwrap()
-                assert report.status.value == "returned", report
-                assert report.error is None
+                assert all(
+                    item.outcome is CodeRunOutcome.SUCCEEDED
+                    for item in settled.code_runs.settled
+                ), settled.code_runs.settled
                 # Removing from the shared catalog changes the instance, which
                 # only Personal does on the person's card.
-                assert isinstance(report.output, dict), report
-                assert set(report.output) == {"refused"}, report.output
-                settled = second_state.services.runtime.resident_state(owner)
-                assert len(settled.runs) == 2
-                assert settled.run(first_execution).phase is RunPhase.WAITING
-                assert settled.runs[-1].invocation.run_id != first_execution
+                removed = await read_written_json_object(
+                    store_root, owner, context="catalog removal from a Context"
+                )
+                assert set(removed) == {"refused"}, removed
+                # The message woke new inferences; the parked ones stay as they ended.
+                later = inference_read_facts(settled)
+                assert later[: len(first_inferences)] == first_inferences
+                assert len(later) > len(first_inferences)
                 interactions = await client.channels.list_messages(
                     SdkContextId(str(owner)),
                     ChannelId(created.channel_id),
@@ -835,7 +844,8 @@ async def test_a_context_keeps_its_plugin_permission_across_restart_and_removes_
                 )
                 assert isinstance(interactions, Success), interactions
                 assert interactions.unwrap().messages == []
-    assert inference.request_count == 3
+    # Install, its settlement, the woken removal, its settlement, the return.
+    assert inference.request_count == 5
 
 
 # One Step, so every operation reads back the state it just changed.
@@ -848,10 +858,10 @@ subscription = await events.subscribe(
     source=events.source.timer.every(3600, max_fires=3)
 )
 cancelled_item = await work.create(
-    goal="an item to cancel twice", refs=[me.mailbox[0][0]], done_when=["never"]
+    goal="an item to cancel twice", refs=[opening_request], done_when=["never"]
 )
 completed_item = await work.create(
-    goal="an item to complete then cancel", refs=[me.mailbox[0][0]], done_when=["done"]
+    goal="an item to complete then cancel", refs=[opening_request], done_when=["done"]
 )
 await completed_item.start()
 inactive_skill = next(
@@ -883,7 +893,8 @@ report["secret_names"] = [
 from pathlib import Path
 import json
 (Path(me.agentdir) / "already-stopped.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True  # perdura-test: report returned""",
+    opening_reference=True,
 )
 
 # The four lifecycle programs are consecutive Steps of one Context execution: each Step writes its own

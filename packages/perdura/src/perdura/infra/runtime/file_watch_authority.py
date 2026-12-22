@@ -65,7 +65,6 @@ from perdura.infra.runtime.filesystem_grant import grant_filesystem_route
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HeldFilesystemTarget,
-    NativeFilesystemViews,
     RetainedFilesystemDirectory,
     retain_host_directory,
 )
@@ -739,7 +738,6 @@ class FileWatchAuthority:
     filesystems: CurrentRunFilesystem
     directories: ContextDirectories
     instance: Callable[[], InstanceState]
-    views: NativeFilesystemViews
     profile: RunSandboxProfileResolver
     approval_grants: HostApprovalGrants
     _resources: dict[tuple[ContextId, SubscriptionId], _WatchResource] = field(
@@ -1388,6 +1386,3 @@ class FileWatchAuthority:
         for key in tuple(self._resources):
             if key[0] == context_id:
                 self.release(*key)
-
-    async def settle_context(self, context_id: ContextId) -> None:
-        await self.views.settle_sources(context_id)

@@ -3,9 +3,8 @@
 A real Task starts a Shell command, or an MCP tool call, and parks on its
 Handle. The driver's completion is made to raise before it commits anything,
 which is what a refused result or a defect in the completion does. The
-Operation must still reach a terminal state, so the Task is woken by the
-ordinary readiness and ``get()`` raises, instead of the Handle staying
-pending for ever.
+Operation must still reach a terminal state, so awaiting the Handle raises,
+instead of the Handle staying pending for ever.
 """
 
 from __future__ import annotations
@@ -28,8 +27,7 @@ from helpers.held_loop_clock import held_loop_clock
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
+    read_test_context_state,
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -62,6 +60,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -86,7 +85,7 @@ _SPAWN_PROGRAM = execute_python_turn(
     "Start a quick command and park on it.",
     """session = await shell.new_session()
 quick_job = session.spawn(["bash", "-c", "printf done"])
-await suspend()""",
+None""",
 )
 
 _READ_PROGRAM = execute_python_turn(
@@ -148,10 +147,7 @@ async def test_a_completion_that_raises_settles_its_operation_failed(
         report = await read_written_json_object(
             store_root, run.context_id, context="completion that cannot commit"
         )
-        steps = await read_test_context_steps(store_root, run.context_id)
-        woken_step = await read_test_context_step_context(
-            store_root, run.context_id, steps[1].step_id
-        )
+        state = await read_test_context_state(store_root, ContextId(run.context_id))
 
         assert injected == 1
         assert report["raised"] == "OperationFailed"
@@ -159,14 +155,9 @@ async def test_a_completion_that_raises_settles_its_operation_failed(
         assert report["category"] == "internal"
         assert report["details"] == {"exception_type": "RuntimeError"}
 
-        assert woken_step.mailbox_items is not None
-        (readiness,) = (
-            item.message.data
-            for item in woken_step.mailbox_items
-            if str(item.message.meta.name) == "handle.ready"
-            and item.message.data["operation_id"] == report["operation_id"]
-        )
-        assert readiness["status"] == "failed"
+        # The Operation reached its terminal state rather than staying pending.
+        operation = state.operations.require(OperationId(str(report["operation_id"])))
+        assert operation.outcome is OperationOutcome.FAILED, operation
 
 
 _MCP_SERVER = (
@@ -178,7 +169,7 @@ _CALL_PROGRAM = execute_python_turn(
     "Call a tool that answers at once and park on the call.",
     f"""server = await mcp.connect({_MCP_SERVER_NAME!r})
 answered_call = server.call("echo", message="answered")
-await suspend()""",
+None""",
 )
 
 _READ_CALL_PROGRAM = execute_python_turn(
@@ -351,10 +342,7 @@ async def test_an_mcp_call_completion_that_raises_settles_its_operation_failed(
         report = await read_written_json_object(
             store_root, run.context_id, context="MCP completion cannot commit"
         )
-        steps = await read_test_context_steps(store_root, run.context_id)
-        woken_step = await read_test_context_step_context(
-            store_root, run.context_id, steps[1].step_id
-        )
+        state = await read_test_context_state(store_root, ContextId(run.context_id))
 
         assert injected == 1
         assert report["raised"] == "OperationFailed"
@@ -362,11 +350,6 @@ async def test_an_mcp_call_completion_that_raises_settles_its_operation_failed(
         assert report["category"] == "internal"
         assert report["details"] == {"exception_type": "RuntimeError"}
 
-        assert woken_step.mailbox_items is not None
-        (readiness,) = (
-            item.message.data
-            for item in woken_step.mailbox_items
-            if str(item.message.meta.name) == "handle.ready"
-            and item.message.data["operation_id"] == report["operation_id"]
-        )
-        assert readiness["status"] == "failed"
+        # The Operation reached its terminal state rather than staying pending.
+        operation = state.operations.require(OperationId(str(report["operation_id"])))
+        assert operation.outcome is OperationOutcome.FAILED, operation

@@ -3,8 +3,14 @@
 from pathlib import Path
 
 import pytest
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -24,7 +30,6 @@ from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionLevel,
     PermissionRequirement,
     PermissionRuleLifetime,
@@ -36,23 +41,16 @@ from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
-from perdura.kernel.execution.namespace_generation import NamespaceManifestChecksum
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, StartRun, StartStep
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.runtime_projection import (
-    run_activation,
     run_rebind_authority,
-    same_runtime_binding,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -259,207 +257,6 @@ def test_projection_requires_current_record_and_attempt() -> None:
         ResolvedContext.model_validate(
             run.configuration.model_dump(exclude={"settings"})
         )
-
-
-def test_step_history_does_not_replace_runtime_binding() -> None:
-    state = _running()
-    before = run_rebind_authority(state, state.runs[0], file_policy=_file_policy(state))
-    opened = _step(state)
-    after = run_rebind_authority(
-        opened, opened.runs[0], file_policy=_file_policy(opened)
-    )
-    assert same_runtime_binding(before, after)
-    with pytest.raises(ValueError):
-        run_activation(opened, before, keep=2, file_policy=_file_policy(opened))
-    activation = run_activation(opened, after, keep=2, file_policy=_file_policy(opened))
-    assert activation.run == opened.runs[0]
-    assert activation.settings == opened.runs[0].configuration.settings
-    assert activation.sandbox is SandboxMode.WORKSPACE_WRITE
-    assert activation.owned_generation_references == ()
-    assert activation.recovery_generations == ()
-    assert activation.referenced_media_digests == frozenset()
-
-
-def test_current_object_rule_changes_replace_binding_without_rewriting_run_configuration() -> (
-    None
-):
-    state = _running()
-    before = run_rebind_authority(state, state.runs[0], file_policy=_file_policy(state))
-    record = state.record.model_copy(
-        update={
-            "declarations": state.record.declarations.model_copy(
-                update={
-                    "permissions": PermissionConfiguration(
-                        rules=(_rule(state.record.context_id, PermissionLevel.READ),)
-                    )
-                }
-            )
-        }
-    )
-    changed = state.model_copy(update={"record": record})
-    after = run_rebind_authority(
-        changed, changed.runs[0], file_policy=_file_policy(changed)
-    )
-    assert after.run.configuration == before.run.configuration
-    assert after.file_policy.resolve((_file_requirement(),)).permits_effect
-    assert not same_runtime_binding(before, after)
-    assert not same_runtime_binding(after, before)
-    with pytest.raises(ValueError):
-        run_activation(changed, before, keep=1, file_policy=_file_policy(changed))
-    assert not same_runtime_binding(before, before.model_copy(update={"attempt": 2}))
-    assert not same_runtime_binding(
-        before,
-        before.model_copy(update={"settings": ExecutionSettings(user_timezone="UTC")}),
-    )
-
-
-def test_activation_restores_the_context_namespace_head() -> None:
-    opened = _step(_running())
-    checksum = NamespaceManifestChecksum("a" * 64)
-    settled = _apply(
-        opened,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=opened.record.context_id,
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-                namespace_manifest_sha256=checksum,
-            ),
-            transition=RunContinue(),
-            message_id=MessageId("terminal"),
-            occurred_at=OccurredAt(3),
-            source=SOURCE,
-        ),
-    )
-    authority = run_rebind_authority(
-        settled, settled.runs[0], file_policy=_file_policy(settled)
-    )
-    activation = run_activation(
-        settled, authority, keep=1, file_policy=_file_policy(settled)
-    )
-    assert settled.namespace_head is not None
-    assert activation.recovery_generations == (settled.namespace_head,)
-    assert settled.namespace_head.run_id == RunId("first")
-    assert activation.owned_generation_references == (
-        settled.namespace_head.generation,
-    )
-    with pytest.raises(ValueError):
-        run_activation(settled, authority, keep=0, file_policy=_file_policy(settled))
-
-
-def test_parent_current_none_replaces_binding_without_denying_a_sandbox_read() -> None:
-    state = _running()
-    home = Path("/Users/someone")
-    protected = _protected(home)
-    parent_id = ContextId("parent")
-    parent = ContextRecord(
-        context_id=parent_id,
-        parent_context_id=None,
-        layer=AgentRole.PERSONAL,
-        title="Parent",
-        instructions="Goal",
-        declarations=ContextDeclarations(
-            permissions=PermissionConfiguration(
-                rules=(_rule(parent_id, PermissionLevel.READ),)
-            )
-        ),
-    )
-    leaf = state.record.model_copy(
-        update={
-            "parent_context_id": parent_id,
-            "declarations": ContextDeclarations(
-                permissions=PermissionConfiguration(
-                    rules=(_rule(state.record.context_id, PermissionLevel.READ_WRITE),)
-                )
-            ),
-        }
-    )
-    state = state.model_copy(update={"record": leaf})
-    before = run_rebind_authority(
-        state,
-        state.runs[0],
-        file_policy=_file_policy(
-            state, parent, home=home, approval=ApprovalPolicy.NEVER
-        ),
-    )
-    assert before.file_policy.resolve((_file_requirement(),)).permits_effect
-    assert before.file_policy.resolve((protected,)).denied == (protected,)
-    changed_parent = parent.model_copy(
-        update={
-            "revision": parent.revision + 1,
-            "declarations": ContextDeclarations(
-                permissions=PermissionConfiguration(
-                    rules=(_rule(parent_id, PermissionLevel.NONE),)
-                )
-            ),
-        }
-    )
-    current_policy = _file_policy(
-        state, changed_parent, home=home, approval=ApprovalPolicy.NEVER
-    )
-    after = run_rebind_authority(state, state.runs[0], file_policy=current_policy)
-    assert after.file_policy.lineage.nodes == (changed_parent, leaf)
-    assert after.file_policy.resolve((_file_requirement(),)).allowed == (
-        _file_requirement(),
-    )
-    refused = after.file_policy.resolve((protected,))
-    assert refused.denied == (protected,)
-    assert refused.asks == ()
-    assert after.run.configuration == before.run.configuration
-    assert not same_runtime_binding(before, after)
-    with pytest.raises(ValueError):
-        run_activation(state, before, keep=1, file_policy=current_policy)
-
-
-def test_goal_epoch_replaces_binding_without_revoking_a_sandbox_read() -> None:
-    state = _running()
-    home = Path("/Users/someone")
-    protected = _protected(home)
-    record = state.record.model_copy(
-        update={
-            "declarations": ContextDeclarations(
-                permissions=PermissionConfiguration(
-                    rules=(
-                        _rule(
-                            state.record.context_id,
-                            PermissionLevel.READ,
-                            epoch=state.record.permission_goal_epoch,
-                        ),
-                    )
-                )
-            )
-        }
-    )
-    state = state.model_copy(update={"record": record})
-    before = run_rebind_authority(
-        state,
-        state.runs[0],
-        file_policy=_file_policy(state, home=home, approval=ApprovalPolicy.NEVER),
-    )
-    assert before.file_policy.resolve((_file_requirement(),)).permits_effect
-    assert before.file_policy.resolve((protected,)).denied == (protected,)
-    changed = state.model_copy(
-        update={
-            "record": record.model_copy(
-                update={"permission_goal_epoch": record.permission_goal_epoch + 1}
-            )
-        }
-    )
-    current_policy = _file_policy(changed, home=home, approval=ApprovalPolicy.NEVER)
-    after = run_rebind_authority(changed, changed.runs[0], file_policy=current_policy)
-    assert after.run.configuration == before.run.configuration
-    assert after.file_policy.resolve((_file_requirement(),)).allowed == (
-        _file_requirement(),
-    )
-    assert after.file_policy.resolve((protected,)).denied == (protected,)
-    assert not same_runtime_binding(before, after)
-    with pytest.raises(ValueError):
-        run_activation(changed, before, keep=1, file_policy=current_policy)
 
 
 @pytest.mark.parametrize("explicit_flags", (False, True))

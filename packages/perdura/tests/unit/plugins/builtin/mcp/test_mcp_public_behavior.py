@@ -22,6 +22,7 @@ from helpers.direct_tool_invoker import (
 )
 from helpers.granted_objects import granted
 from helpers.mcp_sessions import FakeMcpSessionModule, invoke_prepared_mcp
+from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
@@ -1071,7 +1072,7 @@ async def test_a_large_call_result_is_the_blocks_the_call_returned(
         ]
     }
     assert result == expected
-    assert MCPCallHandle.result_gist(result) == result, (
+    assert result_gist(MCPCallHandle, result) == result, (
         "a delivered readiness states the same result"
     )
 

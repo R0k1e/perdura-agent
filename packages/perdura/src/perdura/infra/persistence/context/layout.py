@@ -69,14 +69,6 @@ def context_app_data_dir(instance_root: Path, context_id: ContextId, name: str) 
     return path
 
 
-def context_runtime_state_root(instance_root: Path, context_id: ContextId) -> Path:
-    """Runtime bookkeeping of the Context, outside every Agent-visible directory.
-
-    Plugin artifact materialization markers live here, never below `me.agentdir`.
-    """
-    return context_store_root(instance_root, context_id) / "runtime-state"
-
-
 def context_memory_root(instance_root: Path, context_id: ContextId) -> Path:
     return context_workspace_root(instance_root, context_id) / "memory"
 
@@ -211,15 +203,6 @@ class ContextDirectories:
             workspace_namespace=FilesystemNamespace.HOST,
             workspace_owner_context_id=None,
         )
-
-
-def folded_stdout_relative(step_seq: int) -> PurePosixPath:
-    """The path beneath `me.agentdir` holding one Step's folded stdout."""
-    return PurePosixPath("stdout") / f"{int(step_seq)}.txt"
-
-
-def folded_stdout_path(agentdir: Path, step_seq: int) -> Path:
-    return agentdir / folded_stdout_relative(step_seq)
 
 
 def step_output_root(runtime_artifacts_root: Path) -> Path:

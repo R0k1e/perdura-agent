@@ -60,8 +60,8 @@ class RetainedDefinitionSegment(BaseModel):
     Carried on the oldest retained turn's own `AgentGenerationTurn.definition`
     -- the turn at the current floor, which is by construction the same
     physical Step across an entire cycle and only ever a different Step right
-    after a jump. `render_agent_prompt` reuses these fields verbatim in place
-    of rebuilding them from live Data Plane state whenever a retained turn
+    after a jump. A recorded Step's prompt reused these fields verbatim in
+    place of rebuilding them from live Data Plane state whenever a retained turn
     carries one, so the system message and the definition segment of the
     first retained user message are byte-identical on every Step of a cycle,
     and a contribution, Skill or Plugin activation that lands mid-cycle
@@ -186,7 +186,7 @@ class AgentGenerationTurn(BaseModel):
     # Empty only on a transcript turn that added no Requester line.
     mailbox_content: str
     # Ordered media blocks that turn's exact recorded mailbox carried, in the
-    # same order `build_data_plane_sections`/`render_mailbox` observed them.
+    # same order `build_data_plane_sections` observed them.
     # Empty for every text-only turn -- the overwhelming majority.
     mailbox_media: tuple[MediaRefBlock, ...] = ()
     mailbox_segments: tuple[PromptContentSegment, ...] = ()
@@ -202,7 +202,7 @@ class AgentGenerationTurn(BaseModel):
     # it had (APPEND-001). None when this window clears the segment.
     # Carried so a later retained turn is both
     # replayable verbatim (`state.rendered_text`) and usable as the anchor
-    # `render_agent_prompt`'s own scan selects by form (APPEND-003) or as the
+    # the recorded prompt's own scan selects by form (APPEND-003) or as the
     # diff base a CHANGES segment computes against, unconditionally the
     # immediately previous retained turn (APPEND-008).
     state: RetainedStateSegment | None = None
