@@ -99,6 +99,15 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
         <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.networkOff")}</span></Row>
       </Grid>;
     }
+    if (action?.kind === "page") {
+      return <Grid columns="single" gap="tight" key={index}>
+        <code className="approval-object"><b>{action.url}</b></code>
+        <Row as="p" gap="normal" wrap="wrap" className="approval-facts">
+          {permission.boundaries.includes("network") ? <span>{t("chat.interactionCards.sandbox.networkOff")}</span> : null}
+          <span>{t("chat.interactionCards.sandbox.onceCoversPage", { host: action.host })}</span>
+        </Row>
+      </Grid>;
+    }
     if (action?.kind === "subscription" && action.source === "scheduled_command") {
       return <Grid columns="single" gap="tight" key={index}>
         {request.always_allow.map(item => <code className="approval-object" key={item.target}><ItemText item={item} /></code>)}

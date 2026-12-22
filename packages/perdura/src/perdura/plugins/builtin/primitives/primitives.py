@@ -96,10 +96,11 @@ class InfoTool(Tool):
         # first-paragraph character gate.
         description=(
             "Return documentation for `target`, an exact registered "
-            "identifier, not a natural-language query. The page is this Step's "
-            "output, as print() would show it, so do not print() or show() it. "
+            "identifier, not a natural-language query. The page is the output of "
+            "the code that asks, as print() would show it, so do not print() or "
+            "show() it. "
             "The call await man('<module>') covers every tool and Handle method of that "
-            "module. A page longer than Step output allows is cut as printed "
+            "module. A page longer than that output allows is cut as printed "
             "text is; ask for a narrower target, such as one Handle type or "
             "one method."
         ),

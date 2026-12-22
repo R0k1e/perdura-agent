@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-large-namespace"
+
+[change.source]
+kind = "human_direction"
+summary = "Extend the v7 native test migration to namespace checkpoint and recovery while retaining existing Step evidence."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized native test migration in isolated members while preserving historical recovery evidence."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native CodeRun namespace checkpoint and recovery retain observable evidence under a file-size limit."
+acceptance = ["A native CodeRun records the oversized value omission while preserving a small value, and a replacement sandbox restores the retained value without restoring the omitted value.", "Existing Step checkpoint and recovery tests remain intact."]
+
+[change.contract.autonomy]
+allowed = ["Add functional native integration coverage and use existing test helpers"]
+requires_confirmation = ["Changing product behavior or architecture decisions"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Exercise native namespace observation and recovery through the Host with a bounded file-size limit, preserving existing legacy tests."
