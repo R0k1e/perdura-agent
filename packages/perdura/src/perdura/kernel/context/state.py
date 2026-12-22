@@ -351,6 +351,14 @@ class ContextState(BaseModel):
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
         return origin in _INDEXES.of(self, lambda: _index(self)).run_origins
 
+    def conversation_origin_run(
+        self, origin: RunCommunicationOrigin
+    ) -> RunRecord | None:
+        """The latest Run admitted to answer this conversation origin."""
+
+        position = _INDEXES.of(self, lambda: _index(self)).run_origins.get(origin)
+        return None if position is None else self.runs[position]
+
     def open_runs(self) -> tuple[RunRecord, ...]:
         index = _INDEXES.of(self, lambda: _index(self))
         return tuple(
