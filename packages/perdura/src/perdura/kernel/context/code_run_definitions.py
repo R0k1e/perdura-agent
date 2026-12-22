@@ -655,23 +655,23 @@ def _inputs_claimed_with(
     An inference claims every input pending when it begins; one whose
     inference failed is still pending and was carried into this one. Each
     reaches this execution before its own input, so it ends with it. An input
-    that arrived while it ran is left for the next inference.
+    that arrived while it ran is left for the next inference. An inference
+    that goes on with the work of one that ran full began with that work's
+    input, so an input that arrived while the work ran is left too.
     """
 
     if origin.run_id is None:
         # A native Inference claims its inputs; it has no Run inbox.
         return ()
     own = state.inbox_id(origin.input_message_id)
-    begun = next(
-        (
-            delivery.position
-            for delivery in state.inbox.pending(origin.run_id)
-            if delivery.message_id == own
-        ),
-        None,
-    )
-    if begun is None:
+    if state.inbox.delivery_position(origin.run_id, own) is None:
         return ()
+    work = state.inbox.first_delivery(
+        state.inbox_id(_work_input(state, origin.input_message_id))
+    )
+    if work is None:
+        return ()
+    begun = work.position
     return tuple(
         delivery.message_id
         for delivery in state.inbox.pending(origin.run_id)
