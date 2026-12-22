@@ -1188,6 +1188,16 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
+            elif frame.meta.name == parse_message_name("context.metadata_changed"):
+                # The creator's revision of this Context's own instructions.
+                if (
+                    not isinstance(frame.payload, dict)
+                    or frame.payload.get("context_id") != str(self.record.context_id)
+                    or frame.payload.get("previous_instructions") is None
+                ):
+                    raise ValueError(
+                        "Instructions input requires its own Context's revision"
+                    )
             elif frame.meta.name in CALL_END_MESSAGE_NAMES:
                 # The end of a call whose code no longer awaited it.
                 if not isinstance(frame.payload, dict):
