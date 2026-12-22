@@ -97,7 +97,6 @@ class ContextPythonRuntimeFactory:
     profile: ContextRunSandboxProfileResolver
     environment: TaskEnvironmentRegistry
     context_runtime_cache: CacheArea
-    protected_roots: Callable[[], tuple[Path, ...]]
     host_environment: HostExecutionSnapshot
     process_boundary: ResolvedProcessBoundary
     process_registry: ProcessRegistry

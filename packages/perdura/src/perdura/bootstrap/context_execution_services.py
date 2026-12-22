@@ -51,7 +51,6 @@ from perdura.infra.runtime.email_certificate_authority import EmailCertificateAu
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
@@ -91,7 +90,6 @@ class ContextExecutionAuthorities:
     exports: ContextExportReads
     operations: ContextHostOperations
     creation: ContextAgentCreation
-    filesystem_views: NativeFilesystemViews
     file_sources: FileWatchAuthority
     email_certificates: EmailCertificateAuthority
     filesystems: CurrentRunFilesystem
@@ -134,7 +132,6 @@ def compose_context_execution_authorities(
         coordinator=coordinator,
         directories=contexts.directories,
     )
-    filesystem_views = NativeFilesystemViews()
     file_sources = FileWatchAuthority(
         contexts,
         configurations,
@@ -142,7 +139,6 @@ def compose_context_execution_authorities(
         filesystems,
         contexts.directories,
         instance,
-        filesystem_views,
         profile,
         approval_grants,
     )
@@ -261,7 +257,6 @@ def compose_context_execution_authorities(
         exports=exports,
         operations=operations,
         creation=creation,
-        filesystem_views=filesystem_views,
         file_sources=file_sources,
         email_certificates=EmailCertificateAuthority(
             contexts,

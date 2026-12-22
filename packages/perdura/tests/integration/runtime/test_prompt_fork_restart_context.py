@@ -224,7 +224,9 @@ def _retained(snapshot: AgentPromptSnapshot, step_id: StepId) -> AgentGeneration
 
 def _jump_policy() -> AgentPromptWindowPolicy:
     return AgentPromptWindowPolicy.for_recorded_window(
-        RetainedTurnWindow.jumping(bound=0, ceiling=1, floor=1),
+        RetainedTurnWindow(
+            mode=RetainedTurnWindowMode.JUMPING, bound=0, ceiling=1, floor=1
+        ),
         replay_retained_calls=False,
     )
 

@@ -45,13 +45,8 @@ def memory_search_result_guide(
     return memory_search_payload_guidance(payload)
 
 
-# Named `_guidance`, not `_guide`, on purpose: `[surfaces_and_scope]`'s
-# mandatory sync test (test_agent_definition_bootstrap.py) mechanically scans
-# this file for symbols matching the established `_guide`-naming convention
-# and asserts the found set equals a hardcoded four-symbol expected set, one
-# per surface. `memory_search_result_guide` (below) is this module's one
-# canonical guide symbol; a second function also ending in `_guide` would
-# make the scan find two symbols for one surface and break that count.
+# Named `_guidance`, not `_guide`: `memory_search_result_guide` (below) is
+# this module's one guide symbol, by the `_guide` naming convention.
 def memory_search_payload_guidance(payload: PluginToolResultPayload) -> tuple[str, ...]:
     if payload.error is not None and payload.tool_name.rsplit(".", 1)[-1] in {
         "write",

@@ -1805,7 +1805,6 @@ class ContextCodeRuntimeFactory:
                 process_registry=runtime.process_registry,
                 process_home_registry=runtime.process_home_registry,
                 filesystem_sources=compiled.sources,
-                filesystem_views=runtime.authorities.filesystem_views,
                 filesystem_ownership=compiled.ownership,
                 filesystem_bindings=compiled.bindings,
                 runtime_ipc_profile=profile,

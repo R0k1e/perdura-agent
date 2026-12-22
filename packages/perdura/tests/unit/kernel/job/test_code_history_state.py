@@ -19,7 +19,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.notice.retained_turn_window import (
+    RetainedTurnWindow,
+    RetainedTurnWindowMode,
+)
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
@@ -425,7 +428,9 @@ def test_a_stale_compression_source_records_exit_and_keeps_history() -> None:
 
 def test_reduce_job_code_history_records_the_task_s_latest_window() -> None:
     state = _ended_context(9)
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=3)
+    window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=3
+    )
     opened = _start_next(state, window=window)
     assert opened.conversation.latest_window == window
     active = opened.active_step(RUN_ID)
@@ -434,7 +439,9 @@ def test_reduce_job_code_history_records_the_task_s_latest_window() -> None:
 
 def test_the_latest_window_advances_with_each_further_step_started() -> None:
     state = _ended_context(9)
-    first_window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
+    first_window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=0
+    )
     state = _start_next(state, window=first_window)
     assert state.conversation.latest_window == first_window
     for index in range(9, 31):
@@ -442,13 +449,15 @@ def test_the_latest_window_advances_with_each_further_step_started() -> None:
         state = _start_next(
             state,
             window=(
-                RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=21)
+                RetainedTurnWindow(
+                    mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=21
+                )
                 if index == 30
                 else first_window
             ),
         )
-    assert state.conversation.latest_window == RetainedTurnWindow.jumping(
-        bound=10, ceiling=30, floor=21
+    assert state.conversation.latest_window == RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=21
     )
 
 

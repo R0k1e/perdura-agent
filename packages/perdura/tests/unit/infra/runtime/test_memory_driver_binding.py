@@ -24,6 +24,8 @@ from helpers.historical_step_commands import (
     opening_brief_message_ids,
 )
 from helpers.instance_state import build_empty_instance_state
+from helpers.live_step_contexts import live_step_contexts
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.unused_execution import reject_unused_execution_profile
 from perdura.abi.context_resources import (
@@ -85,9 +87,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.data_plane_resolution import MemoryIndexProvider
-from perdura.infra.runtime.execution.live_step_context import (
-    LiveStepKernelContextFactory,
-)
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
@@ -97,7 +96,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
@@ -439,7 +437,7 @@ async def _binding(root: Path, *, enabled: bool):
             operation_origin: OperationOrigin,
             step_id: StepId,
             deadline: LocalDeadline,
-            mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...],
+            mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
         ) -> RunOwnedOperationExecutor:
             return replace(
                 boundary.template,
@@ -450,11 +448,19 @@ async def _binding(root: Path, *, enabled: bool):
                 mailbox_handle_bindings=mailbox_handle_bindings,
             )
 
-        factory = LiveStepKernelContextFactory(
+        unused_ports = (
+            MagicMock(spec=ContextOperationPort),
+            MagicMock(spec=GatewaySessionLifecyclePort),
+            MagicMock(spec=EmailConnectionLifecyclePort),
+            MagicMock(spec=EmailOperationPort),
+            MagicMock(spec=IMOperationPort),
+        )
+
+        factory = live_step_contexts(
             runtime_root=context_runtime_root(root, OWNER),
             execution_profile_resolver=reject_unused_execution_profile,
             file_policy_resolver=current_file_policy,
-            filesystem_views=NativeFilesystemViews(),
+            filesystem_views=HeldViewLookup(),
             context_id=OWNER,
             workspace_context_id=run.configuration.workspace_id,
             context_lineage=tuple(
@@ -474,17 +480,15 @@ async def _binding(root: Path, *, enabled: bool):
             ),
             settings=run.configuration.settings,
             live_permissions=ContextLivePermissions(OWNER, queries),
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             pending_signals=frozenset(),
             runtime_config_resolver=_unexpected_config,
             memory_runtime_resolver=memory.resolver(run),
             run_owned_operation_builder=build_operations,
-            context_operations=MagicMock(spec=ContextOperationPort),
-            gateway_sessions=MagicMock(spec=GatewaySessionLifecyclePort),
-            email_connections=MagicMock(spec=EmailConnectionLifecyclePort),
-            email_operations=MagicMock(spec=EmailOperationPort),
-            im_operations=MagicMock(spec=IMOperationPort),
+            context_operations=unused_ports[0],
+            gateway_sessions=unused_ports[1],
+            email_connections=unused_ports[2],
+            email_operations=unused_ports[3],
+            im_operations=unused_ports[4],
         )
         dispatcher = VFSDispatcher()
         for operation in MemoryDriver().ops():
@@ -499,13 +503,7 @@ async def _binding(root: Path, *, enabled: bool):
                 BoundVfsSyscallExecutor(dispatcher, factory), boundary, snapshots
             ),
         )
-        for unused in (
-            factory.context_operations,
-            factory.gateway_sessions,
-            factory.email_connections,
-            factory.email_operations,
-            factory.im_operations,
-        ):
+        for unused in unused_ports:
             assert isinstance(unused, MagicMock)
             assert unused.mock_calls == []
 

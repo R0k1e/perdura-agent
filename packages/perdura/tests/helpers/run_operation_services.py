@@ -34,7 +34,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOperationServices,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -183,7 +182,6 @@ def file_watch_authority(
     coordinator: ContextAdmissionCoordinator,
     directories: ContextDirectories,
     instance: Callable[[], InstanceState],
-    views: NativeFilesystemViews,
 ) -> FileWatchAuthority:
     """Use the fixture's live state and actual source registries without substitutes."""
     return FileWatchAuthority(
@@ -198,7 +196,6 @@ def file_watch_authority(
         ),
         directories=directories,
         instance=instance,
-        views=views,
         profile=watch_storage_profile(directories.instance_root),
         approval_grants=HostApprovalGrants(),
     )
@@ -245,7 +242,6 @@ def isolated_run_services(
         coordinator=admission,
         directories=directories,
         instance=lambda: instance,
-        views=NativeFilesystemViews(),
     )
     return RunOperationServices(
         requester_targets=UnexpectedRequesterApprovalTargets(),

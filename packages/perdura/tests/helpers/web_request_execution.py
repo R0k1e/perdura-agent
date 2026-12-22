@@ -58,7 +58,6 @@ from perdura.infra.plugin.context_package_materialization import (
 )
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.admission import admit_run
@@ -116,7 +115,10 @@ from helpers.historical_step_commands import (
     StartStep,
     opening_brief_message_ids,
 )
-from helpers.native_filesystem_views import acquired_native_filesystem_view
+from helpers.native_filesystem_views import (
+    HeldViewLookup,
+    acquired_native_filesystem_view,
+)
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.network_egress import TransportBackedEgress
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
@@ -605,15 +607,13 @@ async def web_request_execution(
     def reject_process_launch(current: CurrentFilePolicy) -> ExecutionFilesystemPlan:
         raise AssertionError("Web transfer fixture cannot launch a process")
 
-    views = NativeFilesystemViews()
     async with acquired_native_filesystem_view(
         bindings=projection.source_bindings(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         ownership=projection.ownership(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         instance_id=LOCAL_INSTANCE_ID,
         context_id=executor.context_id,
         run_id=executor.run_id,
-        views=views,
-    ):
+    ) as view:
         ctx = LiveStepKernelContext(
             context_id=executor.context_id,
             workspace_context_id=None,
@@ -626,7 +626,7 @@ async def web_request_execution(
             workdir=root,
             private_root=private,
             filesystem_projection=projection,
-            filesystem_views=views,
+            filesystem_views=HeldViewLookup(view),
             file_policy_resolver=policy,
             execution_profile_resolver=reject_process_launch,
             runtime_root=root / "runtime",
@@ -634,8 +634,6 @@ async def web_request_execution(
             media_inputs_root=root / "media",
             shared_dir=None,
             settings=boundary.state.run(executor.run_id).configuration.settings,
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             effective_sandbox_profile=executor.services.sandbox_profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),

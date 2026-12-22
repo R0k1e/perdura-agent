@@ -110,7 +110,6 @@ from perdura.infra.process.managed_process import (
     ManagedProcess,
     ProcessRegistry,
 )
-from perdura.infra.process.process_liveness import process_identity_still_alive
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
@@ -147,7 +146,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HeldDirectoryAnchor,
     HeldFileAnchor,
     HeldFilesystemView,
-    NativeFilesystemViews,
     pin_constructor_private_tmp,
     walk_anchored,
 )
@@ -821,7 +819,6 @@ class SandboxLaunchConfig:
     task_session_controlled_routes: tuple[TaskSessionControlledEgressRoute, ...] = ()
     process_home_registry: ProcessHomeRegistry | None = None
     filesystem_sources: FilesystemSourceRegistry | None = None
-    filesystem_views: NativeFilesystemViews | None = None
     filesystem_ownership: tuple[PermissionRequirement, ...] = ()
     filesystem_bindings: tuple[PlannedFilesystemBinding, ...] = ()
     runtime_ipc_profile: Callable[[Path], CompiledRunSandboxProfile] | None = None
@@ -912,10 +909,11 @@ class SandboxProcess:
         )
         await sandbox.start()
         ...
-        result = await sandbox.exec_step(
-            step_id=step_id,
-            step_index=step_index,
+        result = await sandbox.run_code(
+            submission=submission,
             canonical_code=code,
+            code_preparation=preparation,
+            context=context,
         )
         ...
         await sandbox.aclose()
@@ -942,7 +940,6 @@ class SandboxProcess:
         self._process_home_registry = launch.process_home_registry
         self._process_home_lease: ProcessHomeLease | None = None
         self._filesystem_sources = launch.filesystem_sources
-        self._filesystem_views = launch.filesystem_views
         self._filesystem_ownership = launch.filesystem_ownership
         self._runtime_ipc_profile = launch.runtime_ipc_profile
         self._filesystem_planned_bindings = launch.filesystem_bindings
@@ -2134,33 +2131,7 @@ class SandboxProcess:
                 )
             )
             try:
-                if self._run_id is not None:
-                    await to_thread.run_sync(
-                        partial(
-                            view.seal_source_owner,
-                            owner_loop=asyncio.get_running_loop(),
-                            context_id=self._context_id,
-                            run_id=self._run_id,
-                            namespace_owner=process_home_lease,
-                        )
-                    )
                 acknowledge_bootstrap_view(receiver, observation)
-                if self._filesystem_views is not None and self._run_id is not None:
-                    try:
-                        self._filesystem_views.publish(
-                            sources.instance_id,
-                            self._context_id,
-                            self._run_id,
-                            view,
-                        )
-                    except PermissionError:
-                        if process_identity_still_alive(observation.spawn):
-                            raise
-                        # The spawn ended after its acknowledged export. Its
-                        # view is never published; the handshake's exit watcher
-                        # reports the boot exit like any exit before CONNECTED.
-                        await view.aclose()
-                        return self._bootstrap
             except BaseException:
                 await view.aclose()
                 raise
@@ -2544,21 +2515,8 @@ class SandboxProcess:
             returncode = await self._close_subprocess()
             if self._bootstrap is None or not self._bootstrap.is_alive:
                 if self._filesystem_view is not None:
-                    if (
-                        self._filesystem_views is not None
-                        and self._filesystem_sources is not None
-                        and self._run_id is not None
-                    ):
-                        self._filesystem_views.withdraw(
-                            self._filesystem_sources.instance_id,
-                            self._context_id,
-                            self._run_id,
-                            self._filesystem_view,
-                        )
                     await self._filesystem_view.aclose()
                     self._filesystem_view = None
-                    if self._filesystem_views is not None:
-                        await self._filesystem_views.settle_sources(self._context_id)
                 if self._bootstrap_view is not None:
                     closing_view = self._bootstrap_view
                     disposal = asyncio.get_running_loop().run_in_executor(

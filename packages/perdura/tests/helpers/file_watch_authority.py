@@ -17,7 +17,6 @@ from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
-    NativeFilesystemViews,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -160,7 +159,6 @@ def file_watch_authority(runtime: WatchRuntime, root: Path) -> FileWatchAuthorit
             instance_root=root, directory=lambda: instance.contexts
         ),
         instance=lambda: instance,
-        views=NativeFilesystemViews(),
         profile=watch_storage_profile(root),
         approval_grants=HostApprovalGrants(),
     )

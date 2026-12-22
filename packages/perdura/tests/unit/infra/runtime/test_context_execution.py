@@ -55,7 +55,10 @@ from perdura.abi.notice.message_definition import MessageDefinition
 from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.notice.retained_turn_window import (
+    RetainedTurnWindow,
+    RetainedTurnWindowMode,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
@@ -687,8 +690,8 @@ async def test_startup_recovers_interrupted_step_without_executing_history(
                         lane,
                         contexts.artifacts_for(_OWNER).message_definitions,
                     ),
-                    retained_turn_window=RetainedTurnWindow.jumping(
-                        bound=2, ceiling=4, floor=0
+                    retained_turn_window=RetainedTurnWindow(
+                        mode=RetainedTurnWindowMode.JUMPING, bound=2, ceiling=4, floor=0
                     ),
                     message_id=MessageId("step-started-before-crash"),
                     occurred_at=OccurredAt(time()),
@@ -811,8 +814,11 @@ async def test_current_state_prunes_real_generations_after_coalesced_step_histor
                             lane,
                             contexts.artifacts_for(_OWNER).message_definitions,
                         ),
-                        retained_turn_window=RetainedTurnWindow.jumping(
-                            bound=2, ceiling=4, floor=0
+                        retained_turn_window=RetainedTurnWindow(
+                            mode=RetainedTurnWindowMode.JUMPING,
+                            bound=2,
+                            ceiling=4,
+                            floor=0,
                         ),
                         message_id=started,
                         occurred_at=_now(),

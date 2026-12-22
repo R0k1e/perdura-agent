@@ -36,7 +36,6 @@ from perdura.primitive.identities import (
     ContextId,
     InstanceId,
     OperationId,
-    ResourceId,
     RunId,
     StepId,
     normalized_model_id,
@@ -550,12 +549,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def task_session_controlled_routes(
         self,
     ) -> tuple[TaskSessionControlledEgressRoute, ...]: ...
-
-    @property
-    def input_resource_ids(self) -> tuple[ResourceId, ...]: ...
-
-    @property
-    def readonly_resource_roots(self) -> tuple[Path, ...]: ...
 
     async def submit_outbound_email(
         self, intent: EmailOutboundIntent

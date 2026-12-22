@@ -45,7 +45,6 @@ from perdura.infra.runtime.execution.network_routes import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
 )
-from perdura.infra.runtime.execution.task_environment_cache import protected_storage
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
 )
@@ -160,7 +159,6 @@ def compose_context_python_runtime(
         profile=sandbox_profile,
         environment=task_environment_registry,
         context_runtime_cache=context_runtime_cache,
-        protected_roots=protected_storage(config.instance_dir),
         host_environment=host_environment,
         process_boundary=process_boundary,
         process_registry=process_registry,
