@@ -39,7 +39,6 @@ from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.context.inference_prompt_record import prompt_revision
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from pydantic import JsonValue, TypeAdapter
 
@@ -507,8 +506,8 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                predicate=lambda state: bool(state.code_runs.admissions)
+                and state.code_runs.active_inference() is None,
                 what="the request asked again to be answered",
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
