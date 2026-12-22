@@ -2,11 +2,13 @@
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.file_watch_authority import (
     file_watch_authority,
     prepared_host_watch_source,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
@@ -35,7 +37,11 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.run.models import RunInvocation, RunRecord
@@ -74,6 +80,7 @@ class _Runtime:
 @pytest.mark.anyio
 async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_visible(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     instance = tmp_path / "instance"
     secret = instance_secrets_dir(instance)
@@ -165,6 +172,42 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
                 entry.name
                 for entry in source.list_directory("workspace/inbox", limit=10)
             } == {"second.txt"}
+
+        # A fresh observer owns no prepared view. Cancel the watch during
+        # preparation; the original record must not authorize a later read.
+        authority.close_context(_OWNER)
+        authority = file_watch_authority(runtime, instance)
+        entered, release = anyio.Event(), anyio.Event()
+        prepare = authority.configurations.prepare_configuration
+
+        async def delayed_preparation(configuration: ResolvedContext) -> None:
+            assert not authority.coordinator.held_by_current_task()
+            entered.set()
+            await release.wait()
+            await prepare(configuration)
+
+        async def observe_cancelled_watch() -> None:
+            async with authority.hold(state, registered) as source:
+                assert source is None
+
+        monkeypatch.setattr(
+            authority.configurations, "prepare_configuration", delayed_preparation
+        )
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(observe_cancelled_watch)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                    async with authority.coordinator.hold():
+                        runtime.state = state.model_copy(
+                            update={
+                                "events": events.cancel(
+                                    frozenset({subscription.subscription_id})
+                                )
+                            }
+                        )
+            finally:
+                release.set()
     finally:
         authority.close_context(_OWNER)
 

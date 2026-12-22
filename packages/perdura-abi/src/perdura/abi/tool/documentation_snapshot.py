@@ -102,6 +102,10 @@ class ToolDocsSnapshot(BaseModel):
     # The withdrawn modules a person can provide, by module name. Each is
     # stated as an unavailable module with its reason instead of being silent.
     absent_modules: dict[str, AbsentModule] = Field(default_factory=dict)
+    # Tools, and modules with all below them, that this process does not have
+    # although its Host does, each with what the Agent does instead. ``man()``
+    # and the name itself state it; the catalog does not list them.
+    absent_names: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import builtins
+import concurrent.futures
+import concurrent.futures.thread
+import contextvars
 import ctypes
 import ctypes.util
 import functools
@@ -17,8 +20,10 @@ import socket as _socket
 import stat
 import subprocess
 import sys
+import threading
 import types
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
@@ -71,7 +76,11 @@ from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
 from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
-from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
+from perdura.infra.runtime.sandbox.deadline_stop import (
+    AGENT_CODE_FILENAME,
+    FrameOwner,
+    nearest_frame_owner,
+)
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
@@ -663,6 +672,47 @@ def _limit_uncaptured_mutations() -> None:
         os.__dict__[function] = limited(function, position, name)
 
 
+class _SubmissionThread(threading.Thread):
+    """A thread that runs in the context of the code that started it."""
+
+    def start(self) -> None:
+        if CURRENT_SUBMISSION_SCOPE.get() is not None:
+            self._submission = contextvars.copy_context()
+        super().start()
+
+    def run(self) -> None:
+        context = getattr(self, "_submission", None)
+        if context is None:
+            super().run()
+        else:
+            context.run(super().run)
+
+
+class _SubmissionThreadPoolExecutor(ThreadPoolExecutor):
+    """A pool whose calls run in the context of the code that submits them."""
+
+    def submit[**P, T](
+        self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[T]:
+        if CURRENT_SUBMISSION_SCOPE.get() is None:
+            return super().submit(fn, *args, **kwargs)
+        context = contextvars.copy_context()
+        return super().submit(functools.partial(context.run, fn, *args, **kwargs))
+
+
+def _carry_the_submission_into_threads() -> None:
+    """Run a thread or pooled call that code starts in that code's context.
+
+    A plain thread or an executor does not copy the caller's context, so a
+    file it writes would name no CodeRun and escape that CodeRun's file limit.
+    Outside a submission nothing changes.
+    """
+
+    threading.__dict__["Thread"] = _SubmissionThread
+    for module in (concurrent.futures, concurrent.futures.thread):
+        module.__dict__["ThreadPoolExecutor"] = _SubmissionThreadPoolExecutor
+
+
 def _running_file_limit() -> _ConfinementChecker | None:
     """The limit of the CodeRun whose code calls, None for the runtime's own."""
 
@@ -696,6 +746,19 @@ def _permissive_confinement_checker() -> _ConfinementChecker:
         return None
 
     return _check
+
+
+def _captures_agent_read(ctx: SandboxProcessContext) -> bool:
+    """A runtime-owned file access is not evidence of an Agent observing bytes."""
+    return (
+        ctx.read_capture_active()
+        and nearest_frame_owner(
+            sys._getframe(2),
+            ignored_filenames=(__file__, python_file_io.__file__),
+            agent_filename_prefix=(AGENT_CODE_FILENAME, CODE_RUN_FILENAME_PREFIX),
+        )
+        is not FrameOwner.RUNTIME
+    )
 
 
 def _build_patch_open(
@@ -761,7 +824,7 @@ def _build_patch_open(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif not is_write and ctx.read_capture_active():
+        elif not is_write and _captures_agent_read(ctx):
             # Read-operation capture (the write-capture design applied to
             # the read direction):
             # the whole record is known the moment the read happens -- there
@@ -845,7 +908,7 @@ def _build_patch_fileio(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif not is_write and ctx.read_capture_active():
+        elif not is_write and _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
                 content_hash, byte_size = captured
@@ -877,7 +940,7 @@ def _build_patch_open_code(
         path_str = str(path)
         resolved = os.path.realpath(os.path.join(workdir_path, path_str))
         check_workdir_confinement(path_str, is_write=False)
-        if ctx.read_capture_active():
+        if _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
                 content_hash, byte_size = captured
@@ -1126,12 +1189,17 @@ def _build_patch_os_open(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif ctx.read_capture_active() and not is_write:
+        elif not is_write and _captures_agent_read(ctx):
             # Read-operation capture: mirrors the `_sandboxed_open` branch
             # above for the `os.open` entry point (OPEN-POLICY-001/
             # CANDIDATE-A: no path-based secret handling).
             resolved = resolve_capture_path(path)
-            captured = ctx.capture_read_content(resolved)
+            try:
+                captured = ctx.capture_read_content(resolved)
+            except IsADirectoryError:
+                # `os.open`, unlike `open`, opens a directory. That reads no
+                # content, so there is none to record.
+                captured = None
             if captured is not None:
                 content_hash, byte_size = captured
                 ctx.record_captured_read(
@@ -1714,6 +1782,7 @@ def install_patches(
         write_capture_threshold_bytes=int(raw_threshold),
     )
     _limit_uncaptured_mutations()
+    _carry_the_submission_into_threads()
     python_file_io.install_python_file_io(ctx, check_workdir_confinement)
 
 

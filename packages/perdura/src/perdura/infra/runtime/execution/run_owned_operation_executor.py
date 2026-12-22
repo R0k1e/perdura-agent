@@ -235,7 +235,6 @@ from perdura.infra.runtime.execution.run_event_operations import (
     ContextWebhookSecrets,
     RunEventOperations,
     RunWebhookOperations,
-    WebhookNetworkAdmission,
 )
 from perdura.infra.runtime.execution.run_interaction_operations import (
     InteractionSupportPort,
@@ -273,7 +272,7 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
-    CodeRunCaller,
+    calling_code,
     operation_source,
     validate_live_operation_permission_origin,
 )
@@ -376,12 +375,10 @@ class RunOperationContexts(ContextExecutionReceipts, Protocol):
 
 
 class RunOperationAdmission(Protocol):
-    async def snapshot(self, caller: ContextCaller | CodeRunCaller) -> ContextState: ...
-    async def preparation_state(
-        self, caller: ContextCaller | CodeRunCaller
-    ) -> ContextState: ...
+    async def snapshot(self, caller: ContextCaller) -> ContextState: ...
+    async def preparation_state(self, caller: ContextCaller) -> ContextState: ...
     async def submit(
-        self, caller: ContextCaller | CodeRunCaller, command: Command
+        self, caller: ContextCaller, command: Command
     ) -> AppendReceipt: ...
 
 
@@ -404,9 +401,7 @@ class ResourceRegistrarPort(Protocol):
 
 
 class SubmissionFileReader(Protocol):
-    async def read_held(
-        self, caller: ContextCaller | CodeRunCaller, path: str
-    ) -> SubmissionFile: ...
+    async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile: ...
 
 
 class CallSources(Protocol):
@@ -438,7 +433,6 @@ class RunOperationServices:
     im_admission: RunIMAdmission
     instance_state: Callable[[], InstanceState]
     settings: SettingsUseCases
-    webhook_network: WebhookNetworkAdmission
     public_base_url: str
     endpoint_limit: int
     deliveries_per_minute: int
@@ -552,14 +546,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return self.origin_step_id
 
     @property
-    def operation_caller(self) -> ContextCaller | CodeRunCaller:
-        if self.origin_run_id is None:
-            return CodeRunCaller(
-                context_id=self.context_id, operation_id=self.operation_id
-            )
-        return self.caller
-
-    @property
     def code_claim_id(self) -> MessageId | None:
         origin = self.operation_origin
         return (
@@ -611,7 +597,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def caller(self) -> ContextCaller:
         return ContextCaller(
             context_id=self.context_id,
-            run_id=self.run_id,
+            run_id=self.origin_run_id,
             operation_id=self.operation_id,
         )
 
@@ -695,7 +681,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ``EXECUTING``. Preparation uses its own typed admission port.
         """
 
-        return await self.access.preparation_state(self.operation_caller)
+        return await self.access.preparation_state(self.caller)
 
     async def validate(self, name: str, arguments: JsonObject) -> ContextState:
         self.coordinator.require_held()
@@ -733,7 +719,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if self.sources is not None and not self._committed:
                 await self.sources.confirm_held()
             self._committed.append(command.command_id)
-        receipt = await self.access.submit(self.operation_caller, command)
+        receipt = await self.access.submit(self.caller, command)
         posted_id: MessageId | None = None
         if command.name == POST_MESSAGE:
             if not isinstance(command.data, PostCommunicationMessage):
@@ -1082,7 +1068,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             return prepared
 
         async def execute(
-            _caller: ContextCaller | CodeRunCaller, execution: StepKernelCtx
+            _caller: ContextCaller, execution: StepKernelCtx
         ) -> SyscallResult | JsonValue:
             async with self.coordinator.hold():
                 await self._validate_source()
@@ -1095,7 +1081,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 return await prepared.invoke(execution)
 
         return PreparedEffect(
-            provider_input=self.operation_caller,
+            provider_input=self.caller,
             _execute=execute,
             requirements=prepared.requirements,
             ownership=prepared.ownership,
@@ -1312,12 +1298,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         for path in dict.fromkeys(files):
             if path.startswith("result:"):
                 staged[path] = await self.services.context_messages.result_attachment(
-                    self.operation_caller, MessageId(path.removeprefix("result:"))
+                    self.caller, MessageId(path.removeprefix("result:"))
                 )
             else:
-                item = await self.services.submission_files.read_held(
-                    self.operation_caller, path
-                )
+                item = await self.services.submission_files.read_held(self.caller, path)
                 staged.setdefault(item.canonical_path or path, item)
         return tuple(staged.values())
 
@@ -1362,9 +1346,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         await self._validate_source()
         return tuple(
             [
-                await self.services.submission_files.read_held(
-                    self.operation_caller, path
-                )
+                await self.services.submission_files.read_held(self.caller, path)
                 for path in files
             ]
         )
@@ -1418,7 +1400,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     settings=self.services.settings,
                     bindings=bindings,
                 ),
-                network=self.services.webhook_network,
                 public_base_url=self.services.public_base_url,
                 endpoint_limit=self.services.endpoint_limit,
                 deliveries_per_minute=self.services.deliveries_per_minute,
@@ -1468,7 +1449,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ):
 
             async def commit(
-                _caller: ContextCaller | CodeRunCaller, execution: StepKernelCtx
+                _caller: ContextCaller, execution: StepKernelCtx
             ) -> SyscallResult | JsonValue:
                 if self.coordinator.held_by_current_task():
                     return await self._invoke_interaction_held(prepared, execution)
@@ -1476,7 +1457,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     return await self._invoke_interaction_held(prepared, execution)
 
             return PreparedEffect(
-                provider_input=self.operation_caller,
+                provider_input=self.caller,
                 _execute=commit,
                 requirements=prepared.requirements,
                 ownership=prepared.ownership,
@@ -3148,6 +3129,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ) from None
         return lineage, self._web_transfer_ownership(admission, state)
 
+    def code_author(self) -> str:
+        state = self.snapshot()
+        claim = calling_code(state, self._source(state))
+        if claim is None:
+            raise ContextAccessDenied("This operation was not made by code")
+        name = (state.record.title or "").strip() or "Agent"
+        return f"{name} ({state.record.context_id}), code {claim.code_run_id}"
+
     def permission_revision(self) -> object:
         queries = self.services.configurations
         if queries is None:
@@ -3227,7 +3216,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         admission: NativeOperationAdmission | None = None,
     ) -> None:
         self.coordinator.require_held()
-        state = await self.access.snapshot(self.operation_caller)
+        state = await self.access.snapshot(self.caller)
         invoking = self._source(state)
         existing = state.operations.get(submission.operation_id)
         requested_at = self.clock() if existing is None else existing.requested_at
@@ -3347,10 +3336,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             configuration = await self.services.configurations.configuration_for_held(
                 state
             )
-            source_run = await self._read_run(state, self.run_id)
-            if _permission_basis(configuration) != _permission_basis(
-                source_run.configuration
-            ):
+            # A Step's setup keeps the configuration its Run started with; code
+            # reads the Context's current one, which it was just checked under.
+            source_run = (
+                None
+                if self.origin_run_id is None
+                else await self._read_run(state, self.origin_run_id)
+            )
+            if source_run is not None and _permission_basis(
+                configuration
+            ) != _permission_basis(source_run.configuration):
                 raise ContextAccessDenied(
                     "IM setup admission permissions changed during its source Run"
                 )
@@ -3381,10 +3376,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "IM setup source Plugin is not bound at its exact Context scope"
                 )
-            run_bindings = tuple(
-                item.binding
-                for item in source_run.configuration.plugins
-                if item.name == provider_bindings[0].name
+            run_bindings = (
+                provider_bindings
+                if source_run is None
+                else tuple(
+                    item.binding
+                    for item in source_run.configuration.plugins
+                    if item.name == provider_bindings[0].name
+                )
             )
             if len(run_bindings) != 1 or run_bindings[0] != provider_bindings[0]:
                 raise ContextAccessDenied(
@@ -3447,7 +3446,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if existing is not None:
                 if (
                     (existing.context_id, existing.run_id)
-                    != (self.context_id, self.run_id)
+                    != (self.context_id, self.origin_run_id)
                     or existing.origin != self.operation_origin
                     or existing.request != request
                     or existing.deadline_at is not None
@@ -3471,7 +3470,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     name=RECORD_SYSCALL_REQUEST,
                     data=RecordSyscallRequest(
                         context_id=self.context_id,
-                        run_id=self.run_id,
+                        run_id=self.origin_run_id,
                         operation_id=submission.operation_id,
                         origin=self.operation_origin,
                         request=request,
@@ -3497,6 +3496,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             )
 
+    async def im_setup_outlives_release(self) -> bool:
+        state = await self.contexts.snapshot(self.context_id)
+        return (
+            self.origin_run_id is None
+            and state.record.lifecycle is ContextLifecycle.OPEN
+        )
+
     async def settle_im_setup_lifecycle(
         self,
         operation_id: OperationId,
@@ -3521,7 +3527,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "IM setup lifecycle settlement arguments are not an object"
                 )
             if (
-                (record.context_id, record.run_id) != (self.context_id, self.run_id)
+                (record.context_id, record.run_id)
+                != (self.context_id, self.origin_run_id)
                 or record.origin != self.operation_origin
                 or record.request.name != SyscallName("im.setup.lifecycle")
                 or record_arguments.get("kind") != "im_setup_lifecycle"
@@ -3531,10 +3538,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "IM setup lifecycle settlement does not match its exact operation"
                 )
 
-            owner_run = state.run(self.run_id)
-            owner_stopped = (
-                state.record.lifecycle is not ContextLifecycle.OPEN
-                or owner_run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
+            # A setup code started outlives that code; only its Context ends it.
+            owner_stopped = state.record.lifecycle is not ContextLifecycle.OPEN or (
+                self.origin_run_id is not None
+                and state.run(self.origin_run_id).phase
+                not in {RunPhase.RUNNING, RunPhase.WAITING}
             )
             if outcome is OperationOutcome.CANCELLED or owner_stopped:
                 outcome = OperationOutcome.CANCELLED

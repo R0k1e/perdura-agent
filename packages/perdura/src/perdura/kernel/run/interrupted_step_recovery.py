@@ -2,14 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
-
 from perdura.abi.execution.agent_failure import (
-    CallOutcome,
     FailureClause,
-    call_label,
-    call_outcome_sentence,
     stated_text_sentence,
 )
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -18,9 +12,6 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
 )
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -43,177 +34,21 @@ from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.commands import RecoverInterruptedStep
 from perdura.kernel.run.definitions import RECOVER_INTERRUPTED_STEP
 from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_CANCELLED,
-    RECORD_SYSCALL_OUTCOME_UNKNOWN,
-    RecordSyscallCancelled,
-    RecordSyscallOutcomeUnknown,
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    RUNTIME_INTERRUPTED_DURING_EXECUTION,
+    InterruptedOperationRecovery,
+    _not_started_command,
+    settle_interrupted_operation,
 )
-from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
     RuntimeComponentId,
 )
-
-RUNTIME_INTERRUPTED_BEFORE_EXECUTION = SyscallErrorCode(
-    "runtime_interrupted_before_execution"
-)
-RUNTIME_INTERRUPTED_DURING_EXECUTION = SyscallErrorCode(
-    "runtime_interrupted_during_execution"
-)
-
-
-@dataclass(frozen=True)
-class InterruptedOperationDecision:
-    """What one restart decides about one operation a lost runtime left behind.
-
-    ``outcome_is_unknown`` belongs beside the Command rather than being
-    re-derived from it, because the Step's ``StepExecutionEvidence`` and the
-    operation's own settlement must state the same thing. One decision
-    produces both.
-    """
-
-    command: Command | None
-    outcome_is_unknown: bool
-
-
-_NOTHING_TO_SETTLE = InterruptedOperationDecision(
-    command=None, outcome_is_unknown=False
-)
-
-
-@runtime_checkable
-class InterruptedOperationRecovery(Protocol):
-    """The one rule a run applies to an operation its lost runtime left unsettled.
-
-    One implementation records the truthful outcome. A started operation
-    settles as outcome-unknown; one that never began records that it did not
-    start. The run does not select a second command in order to hide that
-    outcome.
-    """
-
-    def __call__(
-        self,
-        operation: OperationRecord,
-        *,
-        occurred_at: OccurredAt,
-    ) -> InterruptedOperationDecision: ...
-
-
-def _operation_call_label(operation: OperationRecord) -> str:
-    """The call as the Agent reads it: tool and recorded, masked arguments."""
-
-    request = operation.request
-    tool = request.tool_name or str(request.name)
-    return call_label(tool, request.arguments) or tool
-
-
-def _not_started_command(
-    operation: OperationRecord,
-    *,
-    occurred_at: OccurredAt,
-    cause: str | None = None,
-) -> Command:
-    """Record one operation as never dispatched, with the cause if one is known."""
-
-    command_id = derive_syscall_command_id(
-        operation.operation_id,
-        "runtime-interrupted-cancelled",
-    )
-    return Command(
-        command_id=command_id,
-        name=RECORD_SYSCALL_CANCELLED,
-        data=RecordSyscallCancelled(
-            operation_id=operation.operation_id,
-            message_id=derive_message_id(command_id, 0),
-            occurred_at=occurred_at,
-            error=SyscallError(
-                category=SyscallErrorCategory.INTERNAL,
-                code=RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
-                developer=DeveloperDiagnostic(
-                    summary="operation did not start, so it had no effect"
-                    + ("" if cause is None else f": {cause}")
-                ),
-                agent_sentence=call_outcome_sentence(
-                    _operation_call_label(operation), CallOutcome.NOT_STARTED, cause
-                ),
-                details={"operation_id": str(operation.operation_id)},
-            ),
-        ),
-    )
-
-
-def settle_interrupted_operation(
-    operation: OperationRecord,
-    *,
-    occurred_at: OccurredAt,
-) -> InterruptedOperationDecision:
-    """Carry an interrupted operation's unknown status forward.
-
-    The complete runtime's decision, and the one every existing behaviour
-    test describes. An operation the lost runtime had dispatched but never
-    settled may have left its effect behind, so it settles as
-    ``OUTCOME_UNKNOWN`` and the Step's evidence names it: the Task that
-    resumes is told the effect's status is unresolved rather than told it
-    never happened.
-    """
-
-    if operation.phase is OperationPhase.REQUEST_COMMITTED:
-        # A person may already have granted this call. Cancelling it as
-        # "never started" would drop that decision. Dead sources are cancelled
-        # by recovery; a live goal resumes the same operation once.
-        if operation.authorization is not None:
-            return _NOTHING_TO_SETTLE
-        return InterruptedOperationDecision(
-            command=_not_started_command(operation, occurred_at=occurred_at),
-            outcome_is_unknown=False,
-        )
-    if operation.phase is not OperationPhase.EXECUTING:
-        return _NOTHING_TO_SETTLE
-    command_id = derive_syscall_command_id(
-        operation.operation_id,
-        "runtime-interrupted-outcome-unknown",
-    )
-    return InterruptedOperationDecision(
-        command=Command(
-            command_id=command_id,
-            name=RECORD_SYSCALL_OUTCOME_UNKNOWN,
-            data=RecordSyscallOutcomeUnknown(
-                operation_id=operation.operation_id,
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=occurred_at,
-                error=SyscallError(
-                    category=SyscallErrorCategory.INTERNAL,
-                    code=RUNTIME_INTERRUPTED_DURING_EXECUTION,
-                    developer=DeveloperDiagnostic(
-                        summary=(
-                            "operation started and its result was not recorded; "
-                            "whether it took effect is unknown"
-                        )
-                    ),
-                    agent_sentence=call_outcome_sentence(
-                        _operation_call_label(operation), CallOutcome.OUTCOME_UNKNOWN
-                    ),
-                    details={"operation_id": str(operation.operation_id)},
-                ),
-            ),
-        ),
-        outcome_is_unknown=True,
-    )
-
-
-def cancel_unstarted_call(
-    operation: OperationRecord, *, cause: str, occurred_at: OccurredAt
-) -> Command:
-    """End a call that was never dispatched and that nothing can dispatch now."""
-
-    return _not_started_command(operation, occurred_at=occurred_at, cause=cause)
 
 
 def cancel_unstarted_operations(
@@ -422,12 +257,6 @@ def _inbox_disposition(
 
 
 __all__ = [
-    "RUNTIME_INTERRUPTED_BEFORE_EXECUTION",
-    "RUNTIME_INTERRUPTED_DURING_EXECUTION",
-    "InterruptedOperationDecision",
-    "InterruptedOperationRecovery",
-    "cancel_unstarted_call",
     "cancel_unstarted_operations",
     "plan_interrupted_step_recovery",
-    "settle_interrupted_operation",
 ]

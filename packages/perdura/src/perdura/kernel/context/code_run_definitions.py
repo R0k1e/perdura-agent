@@ -79,6 +79,7 @@ from perdura.kernel.context.context_sections import (
     ContextEdit,
     EditSources,
 )
+from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     ScheduleCancelled,
@@ -113,7 +114,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.primitive.identities import (
     CommandId,
@@ -470,18 +470,28 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
                 ),
                 "settled": (
                     *queue.settled,
-                    fact.model_copy(update={"source_reads": None}),
+                    fact.current_projection(),
                 ),
             }
         )
     raise ValueError("Unknown code run fact")
 
 
-def _with_source_reads(
+def _with_file_reads(
     state: ContextState, settlement: CodeRunSettlement, anchor: MessageMeta
 ) -> ContextState:
     """The Context with the reads a settlement carries in its ledger."""
 
+    origin = CodeRunOperationOrigin(claim_message_id=settlement.claim.claim_id)
+    if settlement.captured_files is not None:
+        state = settle_captured_files(
+            state,
+            settlement.captured_files,
+            context_id=settlement.claim.context_id,
+            run_id=None,
+            origin=origin,
+            anchor=anchor,
+        )
     if settlement.source_reads is None:
         return state
     return state.model_copy(
@@ -490,9 +500,7 @@ def _with_source_reads(
                 state.operations,
                 settlement.source_reads,
                 context_id=settlement.claim.context_id,
-                origin=CodeRunOperationOrigin(
-                    claim_message_id=settlement.claim.claim_id
-                ),
+                origin=origin,
                 anchor=anchor,
             )
         }
@@ -522,7 +530,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     queue = _with_records(state, queue, data, message)
     if isinstance(data, CodeRunSettlement):
         state = _hold_stalled_subscription(state, submission, data)
-        state = _with_source_reads(state, data, message.meta)
+        state = _with_file_reads(state, data, message.meta)
     if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
         committed = data.namespace_commit
         if (
@@ -584,9 +592,11 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             "settled_at": message.meta.at,
         }
     )
-    inbox = consume_message_deliveries(state.inbox, origin.input_message_id)
+    inbox = state.inbox.with_message_deliveries_consumed(
+        state.inbox_id(origin.input_message_id)
+    )
     for answer in _answers_read_with(state, origin):
-        inbox = consume_message_deliveries(inbox, answer)
+        inbox = inbox.with_message_deliveries_consumed(answer)
     return state.with_execution(settled).model_copy(update={"inbox": inbox})
 
 
@@ -977,7 +987,7 @@ def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin)
         or expected_input != origin.input_message_id
         or (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(origin.input_message_id)
+            and not state.inbox.has_frame(state.inbox_id(origin.input_message_id))
             and not state.is_opening_input(origin.input_message_id)
         )
     ):
@@ -1503,7 +1513,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             source=data.source,
         )
         fact, edited = _context_edit(
-            _with_source_reads(state, fact, settling), data, fact, head
+            _with_file_reads(state, fact, settling), data, fact, head
         )
         if data.namespace is not None and fact.namespace_commit is not None:
             edits = (

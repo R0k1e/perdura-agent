@@ -68,18 +68,18 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.process.process_broker import ProcessBrokerLost
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
+from perdura.infra.runtime.sandbox.blob_store import BlobPurpose, SharedBlobStore
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_RESULT,
+    parse_code_run_result,
+)
+from perdura.infra.runtime.sandbox.process_contract import (
     SandboxContinueOutcome,
     SandboxFailedOutcome,
     SandboxFinishOutcome,
     SandboxResourceUsage,
     SandboxStepOutcome,
     SandboxWaitOutcome,
-)
-from perdura.infra.runtime.sandbox.blob_store import BlobPurpose, SharedBlobStore
-from perdura.infra.runtime.sandbox.code_run_protocol import (
-    CODE_RUN_RESULT,
-    parse_code_run_result,
 )
 from perdura.infra.telemetry import otel as observability_otel
 from perdura.kernel.context.code_run_state import CodeDecisionRequest

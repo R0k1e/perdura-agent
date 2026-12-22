@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.instance.store_layout import (
@@ -65,7 +69,8 @@ async def test_default_runtime_boots_but_all_rw_cannot_open_private_storage(
         "report['workspace'] = marker.read_text()\n",
     )
     finish = execute_python_turn(
-        "Return the private-boundary observations already held.", "return report"
+        "Return the private-boundary observations already held.",
+        return_expression("report"),
     )
     async with scripted_inference(store, monkeypatch, (program, finish)):
         async with open_lane_host(store) as host:
