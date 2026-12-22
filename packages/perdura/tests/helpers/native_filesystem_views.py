@@ -71,7 +71,7 @@ async def acquired_native_filesystem_view(
     instance_id: InstanceId,
     context_id: ContextId,
     run_id: RunId,
-    views: NativeFilesystemViews,
+    views: NativeFilesystemViews | None = None,
     bootstrap_site: Path | None = None,
     before_ack: Callable[[], None] | None = None,
     after_ack: Callable[[ManagedProcess], Awaitable[None]] | None = None,
@@ -81,8 +81,13 @@ async def acquired_native_filesystem_view(
     task_tmp_directory: str | None = None,
     home_registry: ProcessHomeRegistry | None = None,
     credential: NamespaceCredential = NamespaceCredential.ORDINARY,
+    code_runs: bool = False,
 ) -> AsyncIterator[HeldFilesystemView]:
-    """Retain authenticated observation, exact backing objects and their owner."""
+    """Retain authenticated observation, exact backing objects and their owner.
+
+    With ``code_runs`` the source is sealed for native CodeRuns, as a resident
+    process seals it, instead of for a Run; ``views`` is then unused.
+    """
     receiver, sender = bootstrap_view_channel()
     receiver.settimeout(10.0)
     try:
@@ -242,20 +247,34 @@ async def acquired_native_filesystem_view(
                         profile=profile,
                     )
                     release.push_async_callback(view.aclose)
-                    view.seal_source_owner(
-                        context_id=context_id, run_id=run_id, namespace_owner=home_lease
-                    )
+                    if code_runs:
+                        view.seal_code_run_sources(
+                            context_id=context_id, namespace_owner=home_lease
+                        )
+                    else:
+                        view.seal_source_owner(
+                            context_id=context_id,
+                            run_id=run_id,
+                            namespace_owner=home_lease,
+                        )
                     if before_ack is not None:
                         before_ack()
                     acknowledge_bootstrap_view(receiver, observation)
                     if after_ack is not None:
                         await after_ack(process)
-                    views.publish(
-                        instance_id, context_id, run_id, view, execution_context_builder
-                    )
-                    release.callback(
-                        views.withdraw, instance_id, context_id, run_id, view
-                    )
+                    if not code_runs:
+                        if views is None:
+                            raise ValueError("A Run's view is published to its views")
+                        views.publish(
+                            instance_id,
+                            context_id,
+                            run_id,
+                            view,
+                            execution_context_builder,
+                        )
+                        release.callback(
+                            views.withdraw, instance_id, context_id, run_id, view
+                        )
                     yield view
             finally:
                 await process.terminate(grace_s=0.1)

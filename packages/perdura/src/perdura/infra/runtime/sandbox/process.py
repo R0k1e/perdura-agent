@@ -16,8 +16,8 @@ import selectors
 import socket
 import sys
 import time
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
@@ -126,6 +126,7 @@ from perdura.infra.runtime.sandbox.blob_store import (
 )
 from perdura.infra.runtime.sandbox.bootstrap_view import (
     BootstrapViewObservation,
+    LinuxNamespaceView,
     acknowledge_bootstrap_view,
     bootstrap_view_channel,
     receive_bootstrap_view,
@@ -211,7 +212,7 @@ from perdura.infra.runtime.sandbox.task_namespace_launch import (
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.infra.telemetry.otel import get_tracer, inject_trace_context
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.code_run_state import CodeRunStopPoint
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunStopPoint
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.models import StepError
@@ -2262,6 +2263,20 @@ class SandboxProcess:
                 )
             )
             try:
+                if self._run_id is None and isinstance(
+                    observation.platform_view, LinuxNamespaceView
+                ):
+                    # A native CodeRun reads its directories through this
+                    # namespace; the source is sealed before ACK and held
+                    # for each CodeRun from its start to its end.
+                    await to_thread.run_sync(
+                        partial(
+                            view.seal_code_run_sources,
+                            owner_loop=asyncio.get_running_loop(),
+                            context_id=self._context_id,
+                            namespace_owner=process_home_lease,
+                        )
+                    )
                 if self._run_id is not None:
                     await to_thread.run_sync(
                         partial(
@@ -3146,6 +3161,21 @@ class SandboxProcess:
 
     def _control_send_deadline(self) -> LocalDeadline:
         return LocalDeadline(anyio.current_time() + _CODE_RUN_SEND_SECONDS)
+
+    @contextmanager
+    def code_run_source(self, code_run_id: CodeRunId) -> Iterator[None]:
+        """Hold this process's constructor source for one CodeRun, start to end.
+
+        Only a Linux namespace view has one; elsewhere a retained directory
+        reads its Host pathname and nothing is held.
+        """
+        view = self._filesystem_view
+        sources = None if view is None else view.code_run_sources
+        if sources is None:
+            yield
+            return
+        with sources.held_for(code_run_id):
+            yield
 
     def code_run_positions(self) -> dict[str, CodeRunStopPoint]:
         """Where each running CodeRun was at the monitor's last record."""
