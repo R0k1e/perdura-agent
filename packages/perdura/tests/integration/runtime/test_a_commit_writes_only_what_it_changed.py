@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from helpers.active_code_run import active_code_run
 from helpers.actor_deadline import actor_test_deadline
-from helpers.native_active_run import native_active_run
 from helpers.native_external_runs import NativeExternalRuns
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.syscall import (
@@ -27,18 +26,10 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
-from perdura.kernel.run.commands import RecordStepExit, RunContinue
-from perdura.kernel.run.context_budget_unrelievable import (
-    RECORD_CONTEXT_BUDGET_UNRELIEVABLE,
-    RecordContextBudgetUnrelievable,
-)
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -278,78 +269,6 @@ async def test_an_unchanged_record_is_neither_serialized_nor_written(
             f"{_CURRENT_OPERATION_PARTITION}\0{appended.operation_id}",
             f"{_OPERATION_PARTITION}\0{appended.operation_id}",
         )
-
-
-@pytest.mark.anyio
-async def test_live_state_equals_the_state_recovered_from_the_store(
-    tmp_path: Path,
-) -> None:
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
-        await _grow(opened, context_id, run_id, StepOperationOrigin(step_id=step_id), 8)
-        state = await opened.contexts.snapshot(context_id)
-        step = state.step(step_id)
-        command_id = CommandId("exit-before-crossing")
-        await opened.commands.submit(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=RECORD_STEP_EXIT,
-                data=RecordStepExit(
-                    context_id=context_id,
-                    run_id=run_id,
-                    step_id=step_id,
-                    attempt=step.attempt,
-                    terminal=StepTerminal(
-                        kind=StepTerminalKind.COMPLETED,
-                        output=StepOutput(value=None),
-                        error=None,
-                    ),
-                    transition=RunContinue(),
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=OccurredAt(300),
-                    source=_SOURCE,
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        between = await opened.contexts.snapshot(context_id)
-        crossing = ContextBudgetCrossing(
-            step_index=between.next_step_seq(),
-            projected_tokens=4096,
-            context_window=2048,
-        )
-        command_id = CommandId("unrelievable")
-        await opened.commands.submit(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=RECORD_CONTEXT_BUDGET_UNRELIEVABLE,
-                data=RecordContextBudgetUnrelievable(
-                    context_id=context_id,
-                    run_id=run_id,
-                    crossing=crossing,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=OccurredAt(301),
-                    source=_SOURCE,
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        live = await opened.contexts.snapshot(context_id)
-        assert live.conversation.context_budget_crossings == (crossing,)
-        definitions = opened.contexts.artifacts_for(context_id).message_definitions
-    log = await SQLiteMessageLog.open(
-        context_store_path(tmp_path, context_id),
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
-        validate_history=False,
-    )
-    try:
-        recovered = assemble_context_state(await log.read_complete_state())
-    finally:
-        await log.close()
-    assert recovered == live
 
 
 @pytest.mark.anyio

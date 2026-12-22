@@ -1,4 +1,7 @@
-"""Derive historical native Inference authority from actual retained requests."""
+"""Derive historical native Inference authority from actual retained requests.
+
+Part of the revision 6 step.
+"""
 
 from __future__ import annotations
 
@@ -49,7 +52,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
-from .generation_upgrade import register_generation_migrator
 from .payload_bytes import decode_payload_bytes
 from .record_payload import pack_record_payload, unpack_record_payload
 
@@ -302,11 +304,9 @@ def _materialize(connection: sqlite3.Connection, through: int) -> None:
     )
 
 
-@register_generation_migrator(from_generation=7, to_generation=8)
 def materialize_inference_admissions(connection: sqlite3.Connection) -> None:
     root = connection.execute(
         "SELECT scope, position FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
     if root is not None and root[0] == "context":
         _materialize(connection, root[1])
-    connection.execute("PRAGMA user_version = 8")
