@@ -502,7 +502,7 @@ return fired
 
 
 @pytest.mark.anyio
-async def test_a_watch_allowed_once_fires_without_asking_until_its_goal_ends(
+async def test_a_watch_allowed_once_fires_without_asking_and_a_new_watch_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
 ) -> None:
     scripts = {
@@ -557,7 +557,7 @@ async def test_a_watch_allowed_once_fires_without_asking_until_its_goal_ends(
             ]
             [(_, status, fire_count)] = _watches(finished)
             assert (status, fire_count) == (EventSubscriptionStatus.CANCELLED, 2)
-            # The next goal holds nothing the watch was allowed once.
+            # A new watch in the next goal asks again: the grant was its own.
             await post_directed_message(host, workspace_id, _AGAIN)
             again = await wait_for_context_state(
                 state,

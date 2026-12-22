@@ -713,6 +713,30 @@ def cards_of_one_code_call(
     return operation.authorization.request_message_ids
 
 
+def allowed_once_for_code_call(
+    state: ContextState, operation_id: OperationId
+) -> tuple[AlwaysAllowEntry, ...]:
+    """The leavings a person allowed once on this call's own cards.
+
+    They admit traffic the call opens in another task, such as a browser
+    page's requests, as they admit the call itself.
+    """
+
+    entries: list[AlwaysAllowEntry] = []
+    for message_id in cards_of_one_code_call(state, operation_id):
+        answer = approval_answer(state.communication, message_id)
+        content = state.communication.posted_message(message_id).content
+        if (
+            answer is None
+            or answer.decision is not ApprovalDecision.APPROVE
+            or not isinstance(content, InteractionRequestContent)
+            or not isinstance(content.request, ApprovalRequest)
+        ):
+            continue
+        entries.extend(content.request.sandbox_entries_for(answer))
+    return tuple(dict.fromkeys(entries))
+
+
 def code_waits_on_card(state: ContextState, request_message_id: MessageId) -> bool:
     """Whether a call of code asked this card: its Allow once is that call's."""
 

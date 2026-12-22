@@ -241,6 +241,9 @@ class CallbackCodeRuns:
         del state
         return True
 
+    async def close_sessions(self) -> None:
+        return None
+
 
 def build_native_execution_supervisor(
     contexts: ExecutionContexts,
