@@ -13,7 +13,10 @@ from perdura.abi.execution.syscall import (
     operation_outcome_certainty,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneVariable,
+)
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -100,6 +103,7 @@ from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.execution.observation_deltas import variable_deltas_between
 from perdura.kernel.execution.progress import (
     code_run_observation_digest,
     code_run_state_changed,
@@ -923,10 +927,29 @@ def _namespace_view(
     settlement: CodeRunSettlement,
     observation: AgentDataPlaneNamespaceObservation,
 ) -> NamespaceView:
-    """Name the CodeRun behind each claim the observation records as a writer."""
+    """Name the CodeRun that last changed each observed value."""
 
     queue = state.code_runs
     previous = queue.namespace_view
+    if previous is not None:
+        earlier = previous.observed()
+        unchanged_writers = {
+            variable.public_path: variable.last_changed_step_id
+            for variable in earlier.variables
+        }
+        for delta in variable_deltas_between(observation, earlier):
+            unchanged_writers.pop(delta.public_path, None)
+        # The sandbox stamps assignments and mutable accesses. An unchanged
+        # value retains its actual writer in the native namespace view.
+        variables: list[AgentDataPlaneVariable] = []
+        for variable in observation.variables:
+            writer = unchanged_writers.get(
+                variable.public_path, variable.last_changed_step_id
+            )
+            if writer != variable.last_changed_step_id:
+                variable = variable.model_copy(update={"last_changed_step_id": writer})
+            variables.append(variable)
+        observation = observation.model_copy(update={"variables": tuple(variables)})
     claims = {
         str(claim)
         for claim in (

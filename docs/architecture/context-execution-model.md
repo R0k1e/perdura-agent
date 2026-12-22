@@ -385,8 +385,10 @@ namespace, serialized with the settlement so each commit names the head it
 replaces. In the same settling command the Host observes the resident
 namespace and commits `code_run.namespace_observed`: each top-level name's
 type and bounded value, each function's signature and docstring summary, and
-the CodeRun (`r_` id and title) behind the claim that last wrote it. The view
-is shown only while it describes the current namespace head. A resident
+the CodeRun (`r_` id and title) behind the claim that last changed it. Whole
+value fingerprints identify changed values even when their excerpts match.
+A read or an equal-value rebinding retains the previous writer. The view is
+shown only while it describes the current namespace head. A resident
 process idle for 15 minutes is reclaimed; when the Host-wide
 limit of resident processes is reached, the one idle longest closes first and
 one running code is never asked to. Name collisions are reported in the code

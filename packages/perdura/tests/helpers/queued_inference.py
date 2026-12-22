@@ -336,7 +336,9 @@ type ScriptedTurn = (
 )
 
 
-def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -> bytes:
+def _several_calls_event_stream(
+    turn: SeveralCallsTurn, *, request_count: int, tool: str
+) -> bytes:
     """SSE for one completed Responses reply carrying several function calls."""
 
     items = [
@@ -344,7 +346,7 @@ def _several_calls_event_stream(turn: SeveralCallsTurn, *, request_count: int) -
             "type": "function_call",
             "id": f"fc-{request_count}-{index}",
             "call_id": several_calls_call_id(request_count, index),
-            "name": "execute_python",
+            "name": tool,
             "arguments": json.dumps({"code": code}),
             "status": "completed",
         }
@@ -1060,7 +1062,10 @@ class QueuedInferenceServer:
                     "/"
                 ).endswith("/responses"):
                     body = _several_calls_event_stream(
-                        content, request_count=outer.request_count
+                        content,
+                        request_count=outer.request_count,
+                        tool=_requested_python_tool(request_payload)
+                        or "execute_python",
                     )
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
