@@ -1329,8 +1329,10 @@ stops, which is worse.
 refuses any target that is not a descendant of the caller's Context (its own
 Context, an ancestor, a sibling, an unrelated one) before it reads anything,
 then requires the control grant and submits the canonical command; it returns
-without waiting. A message or a delegation to a closed child Agent opens it
-again; delivery to a Context that cannot be opened is refused with
+without waiting. Direct-child messages and delegations also require the current
+control grant, checked under the admission hold before restoring the target.
+A message or a delegation to a closed child Agent opens it again; delivery to
+a Context that cannot be opened is refused with
 `context_not_open`, naming that Context and its lifecycle, distinct from
 `ancestor_not_open`.
 
