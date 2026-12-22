@@ -366,7 +366,7 @@ blocks of the code tool result, after its text, which names each shown item
 and carries text pages. A background settlement gives them with the input
 that reports its end. Both read the record, so a restarted Host rebuilds the
 same content, and neither is delivered as a separate Inbox input. A request
-carries at most 20 images of one CodeRun; the Step path sets no such limit.
+carries at most 20 images of one CodeRun.
 Each image counts against the request's context budget like the prompt's own
 media. A shown item counts as delivered only once a request that carried it
 was answered: when an inference runs full before that, the inference that

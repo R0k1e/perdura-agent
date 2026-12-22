@@ -53,7 +53,6 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     TracingCaptureRuntimeConfig,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.app_command_ports import AppCommandDispatcher, RunAppShellInvocation
 from perdura.app.application_services import (
     ApplicationServices,
@@ -280,9 +279,6 @@ from perdura.infra.runtime.execution.network_routes import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
 )
-from perdura.infra.runtime.execution.runtime_mode import (
-    experimental_code_runtime_enabled,
-)
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     SubscriptionShellLaunchFactory,
 )
@@ -374,7 +370,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
 
@@ -1621,7 +1617,6 @@ async def _open_instance_runtime_capabilities(
     context_runtime_cache: CacheArea,
 ) -> AsyncIterator[_LiveInstanceRuntimeCapabilities]:
     approval_grants = HostApprovalGrants()
-    code_runtime = experimental_code_runtime_enabled()
     (
         settings,
         setup_plugin_configs,
@@ -1646,7 +1641,7 @@ async def _open_instance_runtime_capabilities(
         security=security,
         task_environment_registry=task_environment_registry,
         context_configurations=lambda: context.configurations,
-        native_code_runtime=code_runtime,
+        native_code_runtime=True,
         restart_host=partial(
             (
                 ShutdownClock() if shutdown_clock is None else shutdown_clock
@@ -1808,26 +1803,12 @@ async def _open_instance_runtime_capabilities(
                     bootstrap=bootstrap,
                 )
 
-                async def idle_maintenance(
-                    context_id: ContextId, now: OccurredAt
-                ) -> OccurredAt | None:
-                    return (
-                        await context.runtime.conversations.reconcile_idle_maintenance(
-                            context_id,
-                            now,
-                            continuation_planner(
-                                context_id=context_id
-                            ).idle_maintenance_fits,
-                            native=code_runtime,
-                        )
-                    )
-
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
                     deliveries=delivery,
                     diagnostic_sink=runtime_diagnostic_sink,
                     clock=SystemScheduleClock().now,
-                    idle_maintenance=idle_maintenance,
+                    idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
                 execution = compose_context_execution_supervisor(
                     context_actors=context.actors,
@@ -1854,7 +1835,6 @@ async def _open_instance_runtime_capabilities(
                         context.execution_authorities.creation,
                         CodeRunDownloads(bootstrap),
                     ),
-                    runs_inferences=code_runtime,
                 )
                 context_shell = ContextShellExecutor(
                     runtime=context.runtime,
@@ -1889,7 +1869,6 @@ async def _open_instance_runtime_capabilities(
                     config=config,
                     execution_deadline=execution_deadline,
                     execution=execution,
-                    code_runtime=code_runtime,
                     plugin_library_runtime=context.runtime,
                     schedule=schedule,
                     delivery=delivery,
@@ -1899,7 +1878,6 @@ async def _open_instance_runtime_capabilities(
                         approval_grants=approval_grants,
                     ),
                     bootstrap=bootstrap,
-                    memory_runtimes=context.memory_runtimes,
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     shutdown_deadline=shutdown_deadline,
                     shutdown_clock=shutdown_clock,
@@ -1937,9 +1915,6 @@ async def _open_instance_runtime_capabilities(
                         enrich_committed_im_event=enrich_committed_im_event,
                         inbound_workspaces=inbound_workspaces,
                         task_environment_registry=task_environment_registry,
-                        reclaimed_layer=(
-                            AgentRole.CHILD if code_runtime else AgentRole.WORKSPACE
-                        ),
                     )
                 )
                 email_restore = partial(

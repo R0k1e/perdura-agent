@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import anyio
 import pytest
-from helpers.execution_path import native_execution
 from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -52,7 +51,7 @@ async def test_an_underscore_binding_is_readable_on_the_next_step(
             "a bound underscore name lasts",
             permissions=owned_context_permissions(),
         )
-    assert inference.request_count == 2 + int(native_execution())
+    assert inference.request_count == 3
 
     assert run.output == 1
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
@@ -71,7 +70,7 @@ async def test_a_failed_step_keeps_an_underscore_binding_for_the_next_step(
             "a failed step keeps a bound underscore name",
             permissions=owned_context_permissions(),
         )
-    assert inference.request_count == 2 + int(native_execution())
+    assert inference.request_count == 3
 
     assert run.output == 1
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))

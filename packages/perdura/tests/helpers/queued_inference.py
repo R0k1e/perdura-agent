@@ -63,7 +63,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import MessageId, PrincipalId, RequestId
 from returns.result import Failure
 
-from helpers.execution_path import native_execution
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -115,9 +114,8 @@ def execute_python_turn(
 ) -> ExecutePythonTurn:
     """Build one scripted turn; optionally cite the actual opening Message.
 
-    Tests explicitly mark that citation as `refs=[opening_request]`. The
-    Step owns it as `me.context`; native code receives the Message identity
-    in the model's opening input.
+    Tests explicitly mark that citation as `refs=[opening_request]`; native
+    code receives the Message identity in the model's opening input.
     """
 
     if not summary.strip():
@@ -127,9 +125,6 @@ def execute_python_turn(
     if opening_reference:
         if _OPENING_REFERENCE_SLOT not in code:
             raise ValueError("opening_reference requires an opening_request citation")
-        if not native_execution():
-            code = code.replace(_OPENING_REFERENCE_SLOT, "refs=[me.context]")
-            opening_reference = False
     return ExecutePythonTurn(
         summary=summary, code=code, opening_reference=opening_reference
     )
@@ -138,16 +133,12 @@ def execute_python_turn(
 def opening_work_reference(state: ContextState) -> MessageId:
     """The exact opening citation used in the Context's first execution.
 
-    Legacy `me.context` is the ContextOpened identity. A native inference
-    cites the first Run's actual input, which may be the creation Message.
+    A native inference cites the first Run's actual input, which may be the
+    creation Message.
     """
 
-    if native_execution():
-        message_id = state.original_invocation(state.runs[0]).input_message_id
-        assert message_id is not None and state.is_opening_input(message_id)
-        return message_id
-    message_id = state.record.opened_message_id
-    assert message_id is not None
+    message_id = state.original_invocation(state.runs[0]).input_message_id
+    assert message_id is not None and state.is_opening_input(message_id)
     return message_id
 
 
@@ -194,8 +185,8 @@ NATIVE_REPORT_RETURN_REPLY = "The report is written."
 def return_expression(expression: str | None = None) -> str:
     """Read a bound name or literal as the final value of a scripted execution.
 
-    The old Step returns it directly. A native CodeRun records its final
-    expression, and the script ends the inference when that result arrives.
+    A CodeRun records its final expression, and the script ends the inference
+    when that result arrives.
     """
 
     if expression is not None:
@@ -203,14 +194,12 @@ def return_expression(expression: str | None = None) -> str:
         parsed = ast.parse(expression, mode="eval").body
         if not isinstance(parsed, ast.Name):
             ast.literal_eval(parsed)
-    if native_execution():
-        value = "None" if expression is None else expression
-        return f"{value}  # {NATIVE_REPORT_RETURN_MARKER}"
-    return "return" if expression is None else f"return {expression}"
+    value = "None" if expression is None else expression
+    return f"{value}  # {NATIVE_REPORT_RETURN_MARKER}"
 
 
 def step_report_file_name(step_index: int) -> str:
-    """The file, under the Run's own directory, one Step's report is written to."""
+    """The name of a report in a retained Step-format fixture."""
 
     return f"{STEP_REPORT_FILE_PREFIX}{step_index}.json"
 
@@ -222,19 +211,10 @@ def step_report_file_name(step_index: int) -> str:
 def written_report_return(
     name: str = "report", *, return_value: bool | None = True
 ) -> str:
-    """Write `name` as JSON, then end with the selected constant return value.
+    """Write `name` as JSON and record the selected constant as the final value.
 
-    A Store'd name is not taken in the same block, and neither is a
-    return in a Step that printed or showed anything. A constant return after
-    a file write is. The report goes under `me.agentdir`, which is not the
-    workspace, in a file named for the Step, so a Run that reports from
-    several Steps keeps each one; assertions read it back through
-    `read_written_json_object`.
-
-    On the native path a CodeRun has no `me.step` and no top-level `return`.
-    The report goes to one file that the latest report replaces, the constant
-    is the code's last expression, and the scripted server ends the inference
-    once it reads the CodeRun's result.
+    The latest report replaces the previous file under `me.agentdir`, and the
+    scripted server ends the inference once it reads the CodeRun's result.
     """
 
     if not name.isidentifier():
@@ -244,18 +224,12 @@ def written_report_return(
 
     # One return statement, so the launch check reads the program as one string
     # that callers can prepend their own literal to.
-    if native_execution():
-        report_file = f'"{NATIVE_REPORT_FILE_NAME}"'
-        ending = f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}"
-    else:
-        report_file = f'f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json"'
-        ending = f"return{'' if return_value is None else ' ' + repr(return_value)}"
     return (
         "import json\n"
         "from pathlib import Path\n"
-        f"(Path(me.agentdir) / {report_file})"
+        f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
         f'.write_text(json.dumps({name}), encoding="utf-8")\n'
-        f"{ending}\n"
+        f"{return_value!r}  # {NATIVE_REPORT_RETURN_MARKER}\n"
     )
 
 

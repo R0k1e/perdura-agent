@@ -521,6 +521,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             fixture_patterns=(
                 "packages/perdura/tests/fixtures/persisted/message_log_generation_1/**",
                 "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
+                "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1/**",
+                "packages/perdura/tests/fixtures/persisted/step_era_work_1/**",
             ),
             fixture_versions=(1,),
             schemas=(
@@ -541,7 +543,13 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_store_writer_restarts.py",
                 "packages/perdura/tests/integration/runtime/"
+                "test_a_delegated_result_reaches_its_request_once.py",
+                "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_timer_transaction_restarts.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_context_receipt_recovery.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_old_work_reaches_a_native_inference.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_large_syscall_results_share_resource_bytes.py",
                 "packages/perdura/tests/integration/runtime/"

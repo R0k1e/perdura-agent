@@ -24,7 +24,6 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 async def test_personal_opens_a_workspace_and_takes_its_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     instance = tmp_path / "instance"
     with DelegatedWorkInference(
         execute_python_turn(

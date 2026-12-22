@@ -8,7 +8,6 @@ import pytest
 from helpers.context_completion import (
     wait_for_store_completion,
 )
-from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     code_tool_turn,
@@ -125,11 +124,7 @@ async def test_failed_step_activity_keeps_failure_separate_from_agent_note(
     store_root = tmp_path / "failed-step-instance"
     note = "Setup verification succeeded."
     failing_code = f"print({note!r})\nraise ValueError('verification_probe')"
-    failed_turn = (
-        code_tool_turn(note, failing_code, title=note)
-        if native_execution()
-        else execute_python_turn(note, failing_code)
-    )
+    failed_turn = code_tool_turn(note, failing_code, title=note)
     async with scripted_inference(
         store_root, monkeypatch, (failed_turn, _RECORD_ACTIVITY)
     ):
@@ -157,14 +152,10 @@ async def test_failed_step_activity_keeps_failure_separate_from_agent_note(
             assert outcome["title"] == note
             assert outcome["terminal"]["status"] == "failed"
             error = outcome["terminal"]["error"]
-            if native_execution():
-                assert error["exception_type"] == "ValueError"
-                assert "verification_probe" in error["summary"]
-                assert "ValueError: verification_probe" in error["traceback"]
-                assert "line 2" in error["traceback"]
-            else:
-                assert error["category"] == "execution_failed"
-                assert error["location"]
+            assert error["exception_type"] == "ValueError"
+            assert "verification_probe" in error["summary"]
+            assert "ValueError: verification_probe" in error["traceback"]
+            assert "line 2" in error["traceback"]
 
 
 async def test_personal_context_reads_the_seeded_display_name_and_current_rename(

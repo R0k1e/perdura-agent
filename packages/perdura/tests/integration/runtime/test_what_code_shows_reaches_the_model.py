@@ -95,11 +95,6 @@ def _show_program() -> str:
 _SHOW = _show_program()
 
 
-@pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 def _images(payload: object) -> list[str]:
     """The base64 data of every image part in a request, in request order."""
 

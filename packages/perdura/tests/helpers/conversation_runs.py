@@ -80,8 +80,11 @@ async def post_directed_message(host: LaneHost, context_id: str, text: str) -> s
 
 def _originated(snapshot: ContextState, message_id: str) -> RunId | None:
     for run in snapshot.runs:
-        origin = run.invocation.communication_origin
-        if origin is not None and str(origin.message_id) == message_id:
+        invocation = snapshot.original_invocation(run)
+        origin = invocation.communication_origin
+        if str(invocation.input_message_id) == message_id or (
+            origin is not None and str(origin.message_id) == message_id
+        ):
             return run.invocation.run_id
     return None
 

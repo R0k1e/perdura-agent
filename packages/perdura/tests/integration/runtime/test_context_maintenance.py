@@ -27,6 +27,7 @@ from helpers.queued_inference import (
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -97,6 +98,7 @@ from perdura.kernel.context.work.records import WorkCancellationReason
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
@@ -236,7 +238,11 @@ async def test_short_executions_share_the_maintenance_round_after_restart(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("paused", [False, True])
-async def test_idle_schedule_uses_outstanding_steps_once(
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed CodeRun sends an ordinary dashboard Message and evaluates a literal; it acquires no external process or dependency.",
+)
+async def test_native_idle_schedule_maintains_the_context_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused: bool
 ) -> None:
     armed = anyio.Event()
@@ -260,7 +266,11 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
     monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
     monkeypatch.setattr(SystemScheduleClock, "now", schedule_time)
-    async with scripted_inference(tmp_path, monkeypatch, (_NORMAL,)) as inference:
+    normal = execute_python_turn(
+        "Answering the incoming message.",
+        'await me.dashboard.send("done")\n' + return_expression(),
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (normal,)) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
             state = host_server_state(host.app)
@@ -269,7 +279,7 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             context = ContextId(context_id)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
@@ -278,7 +288,8 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
             waiting = runtime.resident_state(context)
-            assert [step.mode for step in waiting.steps] == [StepMode.NORMAL]
+            assert waiting.steps == ()
+            assert waiting.runs[-1].phase is RunPhase.SUCCEEDED
             settled_at = waiting.runs[-1].settled_at
             assert settled_at is not None
             assert deadline == settled_at + 1800
@@ -296,7 +307,7 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 ).unwrap()
                 assert (
                     await runtime.conversations.reconcile_idle_maintenance(
-                        context, OccurredAt(time() + 3600), lambda *_: True
+                        context, OccurredAt(time() + 3600)
                     )
                     is None
                 )
@@ -305,14 +316,14 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: False
+                    context, OccurredAt(settled_at + 1799)
                 )
-                is None
+                == deadline
             )
             assert len(runtime.resident_state(context).runs) == 1
             owner = PublicContextId(context_id)
             before = (await host.sdk.contexts.state(owner)).unwrap()
-            inference.load((_MAINTAIN,))
+            inference.load(("Maintained.",))
             inference.hold_first_response()
             try:
                 advance.set()
@@ -360,17 +371,15 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             ).content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Arrived during Maintenance"
             )
-            assert [step.mode for step in settled.steps] == [
-                StepMode.NORMAL,
-                StepMode.MAINTENANCE,
-            ]
+            assert settled.steps == ()
+            assert is_idle_maintenance(settled.runs[-1].invocation)
             after = (await host.sdk.contexts.state(owner)).unwrap()
             assert after.status is before.status
             # The Agent's own message is no input, whenever it is looked at.
             await runtime.conversations.dispatch_pending_context_conversation(context)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
@@ -411,7 +420,7 @@ async def test_a_returned_workspace_runs_no_idle_maintenance(
             context = ContextId(context_id)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
@@ -445,7 +454,7 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             inference.hold_first_response()
             try:
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True, native=True
+                    context, OccurredAt(time() + 3600)
                 )
                 await post_directed_message(host, context_id, "Are you there?")
                 await runtime.conversations.dispatch_pending_context_conversation(
@@ -1413,12 +1422,10 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 )
                 context = ContextId(personal)
                 due_at = await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time()), lambda *_: True, native=True
+                    context, OccurredAt(time())
                 )
                 assert due_at is not None
-                await runtime.conversations.reconcile_idle_maintenance(
-                    context, due_at, lambda *_: True, native=True
-                )
+                await runtime.conversations.reconcile_idle_maintenance(context, due_at)
                 maintained = await wait_for_context_state(
                     server,
                     context_id=personal,

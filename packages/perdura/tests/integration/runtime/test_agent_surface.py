@@ -37,7 +37,6 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 async def test_a_call_submits_without_await_and_a_later_code_run_awaits_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         async with scripted_inference(
             tmp_path,
@@ -110,7 +109,6 @@ def _executing(state: ContextState, name: str) -> bool:
 async def test_me_get_returns_the_handle_an_id_names_and_refuses_a_code_run_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -156,7 +154,6 @@ async def test_me_get_returns_the_handle_an_id_names_and_refuses_a_code_run_id(
 async def test_a_sent_message_response_returns_the_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -206,7 +203,6 @@ async def test_a_sent_message_response_returns_the_reply(
 async def test_a_work_item_shows_the_question_it_waits_for_until_it_is_answered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
