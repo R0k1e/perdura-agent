@@ -187,6 +187,21 @@ def test_register_grounded_write_grant_allows_same_task_overwrite(
     assert path.read_text(encoding="utf-8") == "after"
 
 
+def test_new_code_binding_preserves_a_resident_read_grant(
+    tmp_path: Path, agent_ctx: SandboxProcessContext
+) -> None:
+    path = tmp_path / "observed.txt"
+    path.write_bytes(b"live")
+    agent_ctx.extend_grounded_write_grants(())
+    agent_ctx.in_agent_exec = True
+    assert path.read_bytes() == b"live"
+
+    # A concurrent CodeRun's binding can precede the commit of that read.
+    agent_ctx.extend_grounded_write_grants(())
+    path.write_bytes(b"edited")
+    assert path.read_bytes() == b"edited"
+
+
 def test_sandboxed_open_read_mode_ledgers_nothing(
     tmp_path: Path, agent_ctx: SandboxProcessContext
 ) -> None:
@@ -723,6 +738,75 @@ def test_what_agent_code_starts_while_a_path_resolves_is_ledgered_and_confined(
     assert refusals == dict.fromkeys(("thread", "task", "task.worker"), PermissionError)
     written = {entry["path"] for entry in agent_ctx.resolved_step_file_writes()}
     assert written == {str(tmp_path / name) for name in refusals}
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda fd: os.open("inside/note.txt", os.O_RDONLY, dir_fd=fd),
+        lambda fd: os.stat("inside/note.txt", dir_fd=fd),
+        lambda fd: os.lstat("inside/note.txt", dir_fd=fd),
+        lambda fd: os.readlink("inside/link", dir_fd=fd),
+        lambda fd: os.symlink("note.txt", "inside/new", dir_fd=fd),
+        lambda fd: os.mkdir("inside/new", dir_fd=fd),
+        lambda fd: os.chmod("inside/note.txt", 0o600, dir_fd=fd),
+        lambda fd: os.utime("inside/note.txt", (0, 0), dir_fd=fd),
+        lambda fd: os.unlink("inside/note.txt", dir_fd=fd),
+        lambda fd: os.rmdir("inside/empty", dir_fd=fd),
+        lambda fd: os.rename("inside/note.txt", "new", src_dir_fd=fd),
+        lambda fd: os.replace("new", "inside/note.txt", dst_dir_fd=fd),
+        lambda fd: shutil.rmtree("inside", dir_fd=fd),
+        lambda fd: os.chmod(fd, 0o700),
+        lambda fd: os.fchmod(fd, 0o700),
+        lambda fd: os.utime(fd, (0, 0)),
+    ],
+    ids=[
+        "open",
+        "stat",
+        "lstat",
+        "readlink",
+        "symlink",
+        "mkdir",
+        "chmod",
+        "utime",
+        "unlink",
+        "rmdir",
+        "rename",
+        "replace",
+        "rmtree",
+        "chmod_itself",
+        "fchmod_itself",
+        "utime_itself",
+    ],
+)
+def test_a_directory_descriptor_reaches_nothing_its_path_would_not(
+    tmp_path: Path, agent_ctx: SandboxProcessContext, act: Callable[[int], object]
+) -> None:
+    """Every check judges a path; a path beside a descriptor is another one."""
+
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    (inside / "empty").mkdir()
+    (inside / "note.txt").write_text("kept", encoding="utf-8")
+    (inside / "link").symlink_to("note.txt")
+
+    def state() -> list[tuple[str, int, int]]:
+        return sorted(
+            (str(path), path.lstat().st_mode, path.lstat().st_mtime_ns)
+            for path in (tmp_path, *tmp_path.rglob("*"))
+        )
+
+    before = state()
+    agent_ctx.in_agent_exec = True
+    descriptor = os.open(tmp_path, os.O_RDONLY)
+    try:
+        with pytest.raises(PermissionError):
+            act(descriptor)
+    finally:
+        agent_ctx.in_agent_exec = False
+        os.close(descriptor)
+
+    assert state() == before
 
 
 def test_unlink_of_an_ungrounded_existing_file_succeeds(

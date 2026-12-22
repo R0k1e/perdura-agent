@@ -358,7 +358,8 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    turn = execute_python_turn("Wait for another request", "await suspend()")
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    turn = "Wait for another request."
     async with scripted_inference(tmp_path, monkeypatch, (turn,)):
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
@@ -374,9 +375,11 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
             await wait_for_context_state(
                 state,
                 context_id=owner,
-                predicate=lambda snapshot: context_execution_status(snapshot)
-                is ContextExecutionStatus.WAITING,
-                what="the workspace execution to suspend",
+                predicate=lambda snapshot: any(
+                    note.text == turn for note in snapshot.code_runs.notes
+                )
+                and not snapshot.code_runs.pending,
+                what="the workspace inference to conclude",
             )
             await _fault(host, tmp_path, owner, "writer-fault-after-execution")
             removed = await host.http.post(

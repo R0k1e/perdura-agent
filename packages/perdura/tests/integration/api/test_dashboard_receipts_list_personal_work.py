@@ -10,7 +10,11 @@ import pytest
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.sdk import Client
@@ -31,7 +35,7 @@ _TURNS = (
         "from pathlib import Path\n"
         "(Path(me.workspace) / 'note.txt').write_text('One line.')",
     ),
-    execute_python_turn("Report that it is done.", "return"),
+    execute_python_turn("Report that it is done.", return_expression()),
 )
 
 
