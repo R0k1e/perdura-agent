@@ -2,12 +2,9 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
-from anyio import to_thread
 from perdura.abi.notice.agent_context import AgentDataPlaneSkill
-from perdura.abi.plugin.filesystem import ArtifactCopyResult, ArtifactCopyScope
 from perdura.abi.plugin.ownership import (
     IMProfileOwner,
     OwnerScopeKind,
@@ -27,13 +24,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.secret_operations import SecretOperationPort
-from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
-    ResolvedPluginPackage,
-    materialize_pinned_plugin_artifacts,
-)
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
-from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.capability_listing import (
     CAPABILITY_LIST_LIMIT,
@@ -142,17 +133,6 @@ class RunBoundCapabilities:
             )
         return tuple(servers)
 
-    def active_skills(
-        self, *, run: RunRecord, tool_docs: ToolDocsSnapshot | None = None
-    ) -> tuple[AgentDataPlaneSkill, ...]:
-        """Each active Skill's body, teaching only calls ``tool_docs`` offers."""
-
-        return self.skills_for_configuration(
-            configuration=run.configuration,
-            pins=run.execution_skills,
-            tool_docs=tool_docs,
-        )
-
     def skills_for_configuration(
         self,
         *,
@@ -201,51 +181,3 @@ class RunBoundCapabilities:
                 )
             )
         return tuple(skills)
-
-
-@dataclass(frozen=True)
-class RunPluginArtifactProvisioner:
-    use_cases: PluginUseCases
-    runtime: PluginCatalogRuntime
-    storage_guard: Callable[[], None]
-
-    async def __call__(
-        self, *, run: RunRecord, roots: ContextFilesystemRoots, marker_root: Path
-    ) -> tuple[ArtifactCopyResult, ...]:
-        self.storage_guard()
-        results: list[ArtifactCopyResult] = []
-        for selected in run.configuration.plugins:
-            binding = selected.binding
-            if binding is None:
-                continue
-            source = self.use_cases.exact_pinned_package(self.runtime, binding)
-            package = ResolvedPluginPackage(
-                name=binding.name,
-                version=binding.version,
-                content=source.content,
-                content_digest=binding.content_digest,
-                manifest=source.manifest,
-            )
-            pin = PinnedPluginArtifactBinding(
-                name=binding.name,
-                version=binding.version,
-                content_digest=binding.content_digest,
-                manifest=source.manifest,
-            )
-            for scope, root in (
-                (ArtifactCopyScope.CONTEXT, roots.shared),
-                (ArtifactCopyScope.RUN, roots.shared),
-            ):
-                copied = await to_thread.run_sync(
-                    partial(
-                        materialize_pinned_plugin_artifacts,
-                        binding=pin,
-                        package=package,
-                        scope=scope,
-                        target_root=root,
-                        marker_root=marker_root,
-                        storage_guard=self.storage_guard,
-                    )
-                )
-                results.extend(copied)
-        return tuple(results)

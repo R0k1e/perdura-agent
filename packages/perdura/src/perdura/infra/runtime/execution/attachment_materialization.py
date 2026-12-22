@@ -14,7 +14,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from perdura.abi.execution.workdir import attachment_absolute_path
-from perdura.abi.resource_attachment import context_input_attachments
+from perdura.abi.resource_attachment import (
+    ResourceAttachment,
+    context_input_attachments,
+)
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.plugin.artifact_materializer import materialize_confined_file
 from perdura.infra.resource.store import ContentAddressedResourceStore
@@ -30,6 +33,7 @@ def materialize_context_attachments(
     context_id: ContextId,
     private_root: Path,
     only_missing: bool = False,
+    selected_attachments: tuple[ResourceAttachment, ...] | None = None,
 ) -> None:
     """Ensure every committed attachment for one Context is present privately.
 
@@ -40,30 +44,37 @@ def materialize_context_attachments(
     unchanged file is left untouched. Communication attachments without a
     registered resource are skipped while their state is incomplete. A declared
     input must already have its registered resource. ``only_missing`` writes
-    the files that are not there and reads none that are.
+    the files that are not there and reads none that are. A Channel history
+    read can supply the attachments of its authorized page to materialize only
+    those files before returning their paths.
     """
 
     if state.record.context_id != context_id:
         raise ValueError("Attachment state belongs to another Context")
-    context_channel_ids = frozenset(
-        channel.definition.channel_id
-        for channel in context_channels(state.communication, context_id)
-    )
+    declared = context_input_attachments(())
+    if selected_attachments is None:
+        context_channel_ids = frozenset(
+            channel.definition.channel_id
+            for channel in context_channels(state.communication, context_id)
+        )
+        attachments = (
+            *declared,
+            *(
+                attachment
+                for message in state.communication.messages
+                if message.channel_id in context_channel_ids
+                for attachment in message.attachments
+            ),
+        )
+    else:
+        attachments = selected_attachments
+    if not attachments:
+        return
     resolved_private_root = private_root.resolve()
     store = ContentAddressedResourceStore(
         context_resources_root(instance_root, context_id).resolve()
     )
     materialized: set[Path] = set()
-    declared = context_input_attachments(())
-    attachments = (
-        *declared,
-        *(
-            attachment
-            for message in state.communication.messages
-            if message.channel_id in context_channel_ids
-            for attachment in message.attachments
-        ),
-    )
     for attachment in attachments:
         target = attachment_absolute_path(
             resolved_private_root, str(attachment.resource_id), attachment.name

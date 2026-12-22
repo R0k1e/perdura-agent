@@ -25,15 +25,10 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.context_submission_files import (
-    ContextSubmissionFileAccess,
-    NativePublicationFileSource,
-)
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.syscall.commands import (
@@ -89,20 +84,6 @@ class NativeCreationScenario:
         )
         self.resources = ContextResourceServices(
             root, opened.contexts, actor_test_deadline
-        )
-        self.views = NativeFilesystemViews()
-        self.publication_source = NativePublicationFileSource(
-            access=self.access,
-            coordinator=self.coordinator,
-            configurations=opened.configurations,
-            filesystems=self.filesystems,
-            views=self.views,
-            clock=lambda: OccurredAt(10),
-        )
-        self.files = ContextSubmissionFileAccess(
-            access=self.access,
-            coordinator=self.coordinator,
-            source=self.publication_source,
         )
         self.admission = ContextAgentCreation(
             access=self.access,

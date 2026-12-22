@@ -43,21 +43,17 @@ when finished.
 
 ## Standard lifecycle
 
-Hold `request_item = me.mailbox[me.step][i]` for the triggering user
-communication, or `request_item = None` for an independently started workflow.
-Bind `im_handle` to that item, or to `me.dashboard` when there is none. Report
-through the matching operation:
+Hold `request_id` = the id of the triggering user message, or `request_id =
+None` for an independently started workflow. Bind `im_handle` to the channel
+that message arrived on, `me.get(channel_id)`, or to `me.dashboard` when there
+is none. Report through it:
 
 ```python
 async def report_to_user(text):
-    if request_item is None:
-        await me.dashboard.send(text=text)
-    else:
-        await request_item.reply(text=text)
+    await im_handle.send(text, reply_to=request_id)
 ```
 
-Reuse the held item across Steps. It has interactions and in-band reply, not
-the destination `send` operation.
+CodeRuns share one namespace, so later code reuses the held names.
 
 Before asking anything, read what the request already gives: its text, every
 file it names, and the files listed for the execution.

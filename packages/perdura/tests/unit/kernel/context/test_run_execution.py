@@ -6,8 +6,14 @@ from hashlib import sha256
 
 import pytest
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from hypothesis import given
@@ -25,14 +31,12 @@ from perdura.abi.execution.syscall import (
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
-    SyscallResult,
 )
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
@@ -75,8 +79,6 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_generation import NamespaceManifestChecksum
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.sandbox_errors import (
     SandboxComputeCeilingExceeded,
     SandboxCrashError,
@@ -93,10 +95,6 @@ from perdura.kernel.execution.step_interruption import (
 )
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
 from perdura.kernel.run.commands import (
@@ -108,18 +106,11 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.context_budget_unrelievable import (
     RUN_CONTEXT_BUDGET_UNRELIEVABLE,
     RecordContextBudgetUnrelievable,
     RunContextBudgetUnrelievable,
-)
-from perdura.kernel.run.continuation import RunContinuation
-from perdura.kernel.run.continuation_planner import (
-    CurrentStateRunContinuationPlanner,
-    RunStepAdmission,
 )
 from perdura.kernel.run.definitions import FAIL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
@@ -135,7 +126,6 @@ from perdura.kernel.run.special_requests import (
 from perdura.kernel.syscall.commands import (
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
-    RecordSyscallSuccess,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -150,10 +140,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
-)
-from perdura.primitive.operation_identity import (
-    DECISION_OPERATION_ORDINAL,
-    derive_operation_id,
 )
 from pydantic import ValidationError
 
@@ -709,286 +695,6 @@ def test_budget_crossings_append_across_successive_run_step_admissions() -> None
         command.crossing,
         next_crossing,
     )
-
-
-def test_native_continuation_plans_a_window_before_host_mints_a_step() -> None:
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions, _ = compose_effective_message_definition_registry(registry)
-    planner = CurrentStateRunContinuationPlanner(
-        message_definitions=definitions,
-        retained_turn_window=RetainedTurnWindow.jumping(bound=2, ceiling=4, floor=0),
-        compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        context_budget_measured_factor=0.8,
-        context_budget_estimated_factor=0.8,
-        model_context_windows={"test": 10000},
-        code_context_keep_steps=1,
-        replay_retained_calls=False,
-    )
-    state = _running()
-    admission = planner.plan(
-        state,
-        state.run(RunId("first")),
-        enabling_message_id=MessageId("started"),
-        occurred_at=OccurredAt(2),
-    )
-    assert isinstance(admission, RunStepAdmission)
-    assert admission.mode is StepMode.NORMAL
-    assert admission.retained_turn_window.floor == 0
-    assert state.steps == ()
-    with pytest.raises(ValueError, match="between Steps"):
-        opened = _step(state)
-        planner.plan(
-            opened,
-            opened.run(RunId("first")),
-            enabling_message_id=MessageId("step-start"),
-            occurred_at=OccurredAt(3),
-        )
-
-
-def test_ceiling_crossing_requests_maintenance_with_exact_committed_steps() -> None:
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions, _ = compose_effective_message_definition_registry(registry)
-    planner = CurrentStateRunContinuationPlanner(
-        message_definitions=definitions,
-        retained_turn_window=RetainedTurnWindow.jumping(bound=2, ceiling=4, floor=0),
-        compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        context_budget_measured_factor=0.8,
-        context_budget_estimated_factor=0.8,
-        model_context_windows={"test": 10000},
-        code_context_keep_steps=1,
-        replay_retained_calls=False,
-    )
-    state = _running()
-    for index in range(5):
-        state = _apply(
-            state,
-            "run.start_step",
-            StartStep(
-                context_id=ContextId("research"),
-                run_id=RunId("first"),
-                step_id=StepId(f"ordinary-{index}"),
-                seq=StepSeq(index),
-                attempt=1,
-                inbox_message_ids=(),
-                retained_turn_window=RetainedTurnWindow.jumping(
-                    bound=2, ceiling=4, floor=0
-                ),
-                message_id=MessageId(f"start-{index}"),
-                occurred_at=OccurredAt(2 * index + 2),
-                source=SOURCE,
-            ),
-        )
-        state = _apply(
-            state,
-            "run.record_step_exit",
-            RecordStepExit(
-                context_id=ContextId("research"),
-                run_id=RunId("first"),
-                step_id=StepId(f"ordinary-{index}"),
-                attempt=1,
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED,
-                    output=StepOutput(value=None),
-                    error=None,
-                ),
-                transition=RunContinue(),
-                message_id=MessageId(f"exit-{index}"),
-                occurred_at=OccurredAt(2 * index + 3),
-                source=SOURCE,
-            ),
-        )
-    continuation = planner.plan(
-        state,
-        state.run(RunId("first")),
-        enabling_message_id=MessageId("exit-4"),
-        occurred_at=OccurredAt(12),
-    )
-    assert isinstance(continuation, RunContinuation)
-    assert isinstance(continuation.command.data, RequestRunMaintenance)
-    assert tuple(
-        reference.step_id for reference in continuation.command.data.evidence_steps
-    ) == tuple(StepId(f"ordinary-{index}") for index in range(5))
-    assert continuation.command.data.effective_interval_steps == 5
-    assert state.conversation.latest_window.floor == 0
-
-
-@pytest.mark.parametrize("frozen_window,current_window", ((1, 10000), (10000, 1)))
-def test_continuation_uses_the_admitted_context_model_instead_of_the_current_default(
-    frozen_window: int,
-    current_window: int,
-) -> None:
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
-    state = _apply(
-        _state(ExecutionSettings(default_model_id="frozen-model")),
-        "run.start",
-        StartRun(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            message_id=MessageId("started"),
-            occurred_at=OccurredAt(1),
-            source=SOURCE,
-            opening_facts=RunOpeningFacts(),
-            opening_brief_message_ids=opening_brief_message_ids(
-                CommandId("model-start")
-            ),
-        ),
-    )
-    state = _step(state)
-    state = _apply(
-        state,
-        "syscall.record_request",
-        RecordSyscallRequest(
-            host_handle_source_operation_id=None,
-            operation_id=OperationId(
-                derive_operation_id(
-                    step_id="step", operation_ordinal=DECISION_OPERATION_ORDINAL
-                )
-            ),
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            origin=StepOperationOrigin(step_id=StepId("step")),
-            request=SyscallRequest(
-                name=SyscallName("model.infer"),
-                result_authority=MessageAuthority.RUNTIME,
-                tool_name=None,
-                invocation_key=None,
-                arguments={
-                    "driver": {
-                        "kind": "llm",
-                        "model_id": "frozen-model",
-                        "description": "",
-                    }
-                },
-            ),
-            message_id=MessageId("inference-requested"),
-            occurred_at=OccurredAt(2),
-            deadline_at=None,
-        ),
-    )
-    state = _apply(
-        state,
-        "syscall.record_execution_started",
-        RecordSyscallExecutionStarted(
-            operation_id=OperationId(
-                derive_operation_id(
-                    step_id="step", operation_ordinal=DECISION_OPERATION_ORDINAL
-                )
-            ),
-            message_id=MessageId("inference-executing"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    state = _apply(
-        state,
-        "syscall.record_success",
-        RecordSyscallSuccess(
-            operation_id=OperationId(
-                derive_operation_id(
-                    step_id="step", operation_ordinal=DECISION_OPERATION_ORDINAL
-                )
-            ),
-            message_id=MessageId("inference-succeeded"),
-            occurred_at=OccurredAt(3),
-            result=SyscallResult(
-                value={
-                    "content": "Continue.",
-                    "finish_reason": "stop",
-                    "usage": {"input_tokens": 500},
-                }
-            ),
-        ),
-    )
-    state = _apply(
-        state,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-            ),
-            transition=RunContinue(),
-            message_id=MessageId("model-step-ended"),
-            occurred_at=OccurredAt(4),
-            source=SOURCE,
-        ),
-    )
-    state = _apply(
-        state,
-        "run.start_step",
-        StartStep(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("second"),
-            seq=StepSeq(1),
-            attempt=1,
-            inbox_message_ids=(),
-            retained_turn_window=RetainedTurnWindow.jumping(
-                bound=1, ceiling=4, floor=0
-            ),
-            message_id=MessageId("second-started"),
-            occurred_at=OccurredAt(5),
-            source=SOURCE,
-        ),
-    )
-    state = _apply(
-        state,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("second"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-            ),
-            transition=RunContinue(),
-            message_id=MessageId("second-ended"),
-            occurred_at=OccurredAt(6),
-            source=SOURCE,
-        ),
-    )
-    planner = CurrentStateRunContinuationPlanner(
-        message_definitions=definitions,
-        retained_turn_window=RetainedTurnWindow.jumping(bound=1, ceiling=4, floor=0),
-        compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        context_budget_measured_factor=0.8,
-        context_budget_estimated_factor=0.8,
-        model_context_windows={
-            "frozen-model": frozen_window,
-            "current-model": current_window,
-        },
-        code_context_keep_steps=1,
-        replay_retained_calls=False,
-    )
-    decision = planner.plan(
-        state,
-        state.run(RunId("first")),
-        enabling_message_id=MessageId("second-ended"),
-        occurred_at=OccurredAt(7),
-    )
-    if frozen_window == 1:
-        assert isinstance(decision, RunContinuation)
-        assert isinstance(decision.command.data, RecordContextBudgetUnrelievable)
-        assert decision.command.data.crossing.context_window == frozen_window
-    else:
-        assert isinstance(decision, RunStepAdmission)
 
 
 def _system_failure(

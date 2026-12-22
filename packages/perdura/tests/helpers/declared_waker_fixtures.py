@@ -69,8 +69,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
@@ -94,8 +92,6 @@ from perdura.kernel.run.commands import (
     RunReturn,
     RunTransition,
     RunWait,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.inbox_models import (
     RunInboxDelivery,
@@ -125,11 +121,18 @@ from perdura.primitive.identities import (
 )
 from pydantic import JsonValue
 
-from helpers.context_definitions import context_commands, context_message_registry
+from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.conversation_state import (
     numbered_in_order,
     validated_conversation_state,
+)
+from helpers.historical_step_commands import (
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
 )
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context

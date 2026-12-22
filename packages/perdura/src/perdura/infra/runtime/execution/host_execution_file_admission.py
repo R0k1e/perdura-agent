@@ -129,14 +129,6 @@ class HostExecutionFileAdmission(ABC):
 
         return veto
 
-    async def publication_storage(self) -> SandboxProfile:
-        """The storage boundary that decides what this owner may publish."""
-        resolve = self.publication_profile_resolver
-        if resolve is None:
-            raise PermissionError("Publication requires its storage boundary")
-        async with self.file_policy_resolver() as policy:
-            return resolve(policy)
-
     async def prepare_file_service_target(
         self,
         path: str,

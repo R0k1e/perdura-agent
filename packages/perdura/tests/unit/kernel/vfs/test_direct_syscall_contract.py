@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import anyio
 import pytest
+from helpers.live_step_contexts import live_step_contexts
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
 from helpers.unused_execution import (
     reject_unused_execution_profile,
@@ -86,13 +88,9 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.context.layout import context_runtime_root
-from perdura.infra.runtime.execution.live_step_context import (
-    LiveStepKernelContextFactory,
-)
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import default_syscall_limits
 from perdura.kernel.context.filesystem import (
@@ -950,11 +948,11 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
     def resolve_memory_runtime(context_id: ContextId) -> MemoryRuntime | None:
         raise AssertionError("unexpected memory runtime read")
 
-    context_factory = LiveStepKernelContextFactory(
+    context_factory = live_step_contexts(
         runtime_root=context_runtime_root(tmp_path, ContextId("context-1")),
         execution_profile_resolver=reject_unused_execution_profile,
         file_policy_resolver=reject_unused_file_policy,
-        filesystem_views=NativeFilesystemViews(),
+        filesystem_views=HeldViewLookup(),
         run_id=RunId("run-1"),
         context_id=ContextId("context-1"),
         workdir=None,
@@ -989,8 +987,6 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
         context_lineage=(ContextId("context-1"),),
         context_operations=MagicMock(spec=ContextOperationPort),
         live_permissions=_Context().live_permissions,
-        input_resource_ids=(),
-        readonly_resource_roots=(),
         pending_signals=frozenset(),
         runtime_config_resolver=resolve_runtime_config,
         memory_runtime_resolver=resolve_memory_runtime,

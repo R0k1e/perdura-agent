@@ -18,13 +18,11 @@ import aiosqlite
 import anyio
 import httpx
 import pytest
-from anyio.abc import TaskStatus
 from helpers import http_app
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     wait_for_context_state,
     wait_for_parked,
-    wait_for_run_phase,
 )
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -33,7 +31,6 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import json_object
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -45,7 +42,6 @@ from perdura.app.application_boundary import (
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_run_closing import ContextRunClosing
-from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_store_path,
@@ -58,14 +54,12 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
-from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey as AppIdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
@@ -1153,119 +1147,6 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
                 state.services.runtime.resident_state(child).log_position
                 == repaired_position
             )
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "barrier", ("admission", "dispatch", "admission-restart", "dispatch-restart")
-)
-async def test_a_committed_step_closed_before_dispatch_settles_without_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, barrier: str
-) -> None:
-    committed = anyio.Event()
-    release = anyio.Event()
-    selected: ContextId | None = None
-    lifetimes: dict[ContextId, anyio.CancelScope] = {}
-    restarted = anyio.Event()
-    serve = ContextRunLoop.run
-    admit = ContextStepAdmission.__call__
-    initialize = ContextRunLoop.__init__
-
-    async def restartable_run(
-        loop: ContextRunLoop,
-        *,
-        task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED,
-    ) -> None:
-        if loop.context_id in lifetimes:
-            restarted.set()
-        with anyio.CancelScope() as lifetime:
-            lifetimes[loop.context_id] = lifetime
-            await serve(loop, task_status=task_status)
-
-    async def gated_admit(admission, command, **arguments):
-        nonlocal selected
-        receipt = await admit(admission, command, **arguments)
-        if selected is None:
-            selected = command.data.context_id
-            if barrier.startswith("admission"):
-                committed.set()
-                await release.wait()
-        return receipt
-
-    def initialize_loop(loop, *, filesystem, **arguments):
-        async def resolve_filesystem(run):
-            if loop.context_id == selected and barrier.startswith("dispatch"):
-                committed.set()
-                await release.wait()
-            return await filesystem(run=run)
-
-        initialize(loop, filesystem=resolve_filesystem, **arguments)
-
-    monkeypatch.setattr(ContextRunLoop, "run", restartable_run)
-    monkeypatch.setattr(ContextStepAdmission, "__call__", gated_admit)
-    monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
-    root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, (_PARK,)) as inference:
-        app = create_test_http_app(root)
-        async with app.router.lifespan_context(app):
-            state = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started = await client.contexts.create(
-                    ContextCreateRequest(
-                        instructions="Close a committed Step before it executes",
-                        spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
-                    ),
-                    idempotency_key=IdempotencyKey("close-before-dispatch"),
-                )
-                assert isinstance(started, Success), started
-                run = started.unwrap()
-                try:
-                    await committed.wait()
-                    owner = ContextId(run.context_id)
-                    before = state.services.runtime.resident_state(owner)
-                    run_id = before.runs[-1].invocation.run_id
-                    assert before.active_step(run_id) is not None
-                    closed = await client.workspaces.archive(
-                        SdkContextId(run.context_id),
-                        PublicWorkspaceArchiveRequest(
-                            expected_revision=before.record.revision
-                        ),
-                        idempotency_key=IdempotencyKey("close-committed-step"),
-                    )
-                    assert isinstance(closed, Success), closed
-                    await wait_for_run_phase(
-                        state,
-                        context_id=run.context_id,
-                        run_id=run_id,
-                        phase=RunPhase.CANCELLING,
-                    )
-                    if barrier.endswith("restart"):
-                        lifetimes[owner].cancel()
-                        await restarted.wait()
-                finally:
-                    release.set()
-                await wait_for_run_phase(
-                    state,
-                    context_id=run.context_id,
-                    run_id=run_id,
-                    phase=RunPhase.CANCELLED,
-                )
-                after = state.services.runtime.resident_state(owner)
-                assert after.run(run_id).phase is RunPhase.CANCELLED
-                (terminal,) = (step.terminal for step in after.steps_of(run_id))
-                assert terminal is not None
-                assert terminal.kind is StepTerminalKind.CANCELLED, (
-                    terminal.model_dump_json()
-                )
-                assert terminal.execution is not None
-                assert terminal.execution.code_began is False
-                assert terminal.progress is None
-                assert inference.request_count == 0
-                await _wait_lifecycle(state, owner, ContextLifecycle.CLOSED)
 
 
 @pytest.mark.anyio

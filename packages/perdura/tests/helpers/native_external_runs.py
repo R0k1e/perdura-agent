@@ -98,6 +98,7 @@ from helpers.config_service import build_test_config_service
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
+from helpers.historical_step_commands import historical_step_writes
 from helpers.host_environment import TEST_HOST_DEFAULTS
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_state import build_empty_instance_state
@@ -539,3 +540,11 @@ async def native_external_runs(
                         )
     finally:
         diagnostics.close()
+
+
+@asynccontextmanager
+async def historical_external_runs(root: Path, **kwargs):
+    """Open a writer for old seed facts; reopen its store with normal definitions."""
+    with historical_step_writes():
+        async with native_external_runs(root, **kwargs) as opened:
+            yield opened

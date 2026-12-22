@@ -17,6 +17,7 @@ from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Materializer, _Runtime
 from helpers.declared_waker_fixtures import exit_command, state_with_active_step
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_communication import (
     NoExternalInteraction,
     NoIMSessions,
@@ -135,7 +136,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.current_state_contracts import CONTEXT_OPERATION
@@ -370,7 +370,6 @@ async def _fixture(
         live = ContextLivePermissions(caller.context_id, ports)
         profile = SandboxProfile(profile_id="native-secret-store")
         assert runtime.queries is not None
-        filesystem_views = NativeFilesystemViews()
         services = RunOperationServices(
             requester_targets=UnexpectedRequesterApprovalTargets(),
             context_messages=MagicMock(),
@@ -383,7 +382,6 @@ async def _fixture(
                     instance_root=root, directory=lambda: runtime.state.contexts
                 ),
                 instance=lambda: runtime.state,
-                views=filesystem_views,
             ),
             plugin_agent=MagicMock(),
             resources=MagicMock(),
@@ -442,7 +440,7 @@ async def _fixture(
             workdir=root,
             private_root=root / "private",
             filesystem_projection=communication.filesystem_projection,
-            filesystem_views=filesystem_views,
+            filesystem_views=HeldViewLookup(),
             file_policy_resolver=current_file_policy,
             execution_profile_resolver=reject_execution_profile,
             runtime_root=context_runtime_root(root, caller.context_id),
@@ -450,8 +448,6 @@ async def _fixture(
             media_inputs_root=root / "media",
             shared_dir=root / "shared",
             settings=family.state.run(caller.run_id).configuration.settings,
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             effective_sandbox_profile=profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),

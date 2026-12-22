@@ -23,10 +23,10 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.invocation_boundary import InvocationTriggerKind
-from perdura.kernel.run.invocation_boundary import invocation_trigger
 from perdura.primitive.identities import ContextId, RunId
 
 pytestmark = [
@@ -284,10 +284,10 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             assert fact["message_id"] == str(fire_id)
             assert fact["body"]["source"]["path"] == "signal.txt"
             assert fact["body"]["subscription_id"] == subscription["event_id"]
-            trigger = invocation_trigger(settled, settled.runs[-1])
-            assert trigger.kind is InvocationTriggerKind.EVENT
-            assert trigger.message_id == fire_id
-            assert trigger.subscription_id == subscription["event_id"]
+            frame = settled.inbox.frame(fire_id)
+            assert frame.meta.name == EVENT_FIRED
+            wake = EventFired.model_validate(frame.payload)
+            assert wake.subscription_id == subscription["event_id"]
             assert inference.request_count == 3
 
 

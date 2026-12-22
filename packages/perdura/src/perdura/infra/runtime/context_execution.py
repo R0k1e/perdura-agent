@@ -52,7 +52,6 @@ from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
     ContextRuntimeUnavailableError,
 )
-from perdura.app.context_step_admission import StepAdmissionReplanRequired
 from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -65,17 +64,14 @@ from perdura.infra.runtime.context_observer_supervisor import (
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
 from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_detail
-from perdura.infra.runtime.execution.run_step_report import run_step_exit_command
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.infra.runtime.run_residency_capacity import RunResidencyCapacity
 from perdura.infra.runtime.sandbox.code_run_protocol import read_code_run_positions
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.carried_steps import (
     CARRY_STEPS,
@@ -122,7 +118,6 @@ from perdura.kernel.context.events.registration import (
     cancelled_commands_program,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     TerminateInference,
@@ -140,28 +135,17 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
-    configuration_digest,
 )
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
-    RunActivation,
-    RunRebindAuthority,
-)
-from perdura.kernel.execution.execution_identity import (
-    derive_step_terminal_message_id,
 )
 from perdura.kernel.execution.models import (
     CancellationMode,
     CancellationModeOrigin,
     ErrorCategory,
-    StepErroredExit,
-    StepFailedExit,
 )
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueGraph,
@@ -169,12 +153,8 @@ from perdura.kernel.execution.python_value import (
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
     error_category,
-    is_dead_residency_error,
 )
-from perdura.kernel.execution.step_cancellation import cancelled_step_report
 from perdura.kernel.execution.step_interruption import (
-    StepExecutionEvidence,
-    StepInterruptedByHostStop,
     derive_step_execution_evidence,
 )
 from perdura.kernel.messaging.command import Command
@@ -195,31 +175,16 @@ from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.continuation import RunContinuation
-from perdura.kernel.run.continuation_planner import (
-    CurrentStateRunContinuationPlanner,
-    RunAdmissionFailure,
 )
 from perdura.kernel.run.definitions import (
     CANCEL_RUN,
     FAIL_RUN,
     PAUSE_RUN,
-    START_RUN,
-    START_STEP,
-)
-from perdura.kernel.run.directive_builder import (
-    RetainedFrontForStep,
-    RunStepProjection,
-    prepare_step,
 )
 from perdura.kernel.run.failure import (
     InferenceRequestFailed,
     RunFailure,
     RunFailureClaimOrigin,
-    RunPluginsUnavailable,
 )
 from perdura.kernel.run.fault_policy import (
     RunChildFaultStage,
@@ -243,9 +208,6 @@ from perdura.kernel.run.runtime_projection import (
     instance_flags,
     limit_beside_running_code,
     narrower_sandbox,
-    run_activation,
-    run_rebind_authority,
-    same_runtime_binding,
     submitting_request,
     with_run_security,
 )
@@ -254,7 +216,6 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
     cancel_unstarted_call,
     settle_interrupted_operation,
 )
-from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -264,7 +225,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
-    StepId,
 )
 from returns.result import Failure, Result, Success
 
@@ -325,14 +285,7 @@ class ExecutionConfigurations(Protocol):
     ) -> InferenceExecution: ...
 
 
-class RunRuntimeFactory(Protocol):
-    def __call__(
-        self, *, activation: RunActivation, filesystem: ContextFilesystemProjection
-    ) -> AbstractAsyncContextManager[PythonRuntimeActor]: ...
-
-
-# How long a cancelled CodeRun may take to end in its process before the Host
-# abandons it and closes the process.
+# How long a cancelled CodeRun may take to end before its process is closed.
 _CODE_CANCEL_GRACE_SECONDS = 10.0
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 
@@ -387,6 +340,10 @@ class ExecuteCodeRun(Protocol):
         """Close every shell, browser and MCP session the Context's code opened."""
         ...
 
+    async def reconcile_sessions(self) -> None:
+        """Release sessions no committed namespace references when safe."""
+        ...
+
 
 class CodeRunRuntimeFactory(Protocol):
     def __call__(
@@ -414,53 +371,8 @@ class ExecuteContextInference(Protocol):
     ) -> None: ...
 
 
-class RunFilesystemResolver(Protocol):
-    async def __call__(self, *, run: RunRecord) -> ContextFilesystemProjection: ...
-
-
-class RunOpeningFactsResolver(Protocol):
-    async def __call__(
-        self,
-        *,
-        run: RunRecord,
-        filesystem: ContextFilesystemProjection,
-    ) -> RunOpeningFacts: ...
-
-
-class RunProjectionFactory(Protocol):
-    def __call__(self, *, run: RunRecord) -> RunStepProjection: ...
-
-
-class RunContinuationPlannerFactory(Protocol):
-    def __call__(
-        self, *, context_id: ContextId
-    ) -> CurrentStateRunContinuationPlanner: ...
-
-
 class RunCompletion(Protocol):
     async def __call__(self, run: RunRecord) -> None: ...
-
-
-class AdmitRunStep(Protocol):
-    async def __call__(
-        self,
-        command: Command,
-        *,
-        replan: Callable[[ContextState], StartStep] | None = None,
-    ) -> AppendReceipt: ...
-
-
-@dataclass
-class _ResidentRun:
-    authority: RunRebindAuthority
-    filesystem: ContextFilesystemProjection
-    ready: anyio.Event = field(default_factory=anyio.Event)
-    stop: anyio.Event = field(default_factory=anyio.Event)
-    done: anyio.Event = field(default_factory=anyio.Event)
-    actor: PythonRuntimeActor | None = None
-    scope: anyio.CancelScope | None = None
-    fault: Exception | None = None
-    cleanup_fault: Exception | None = None
 
 
 @dataclass
@@ -521,19 +433,11 @@ class ContextRunLoop:
         context_id: ContextId,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        runtime_factory: RunRuntimeFactory,
-        filesystem: RunFilesystemResolver,
-        projection_factory: RunProjectionFactory,
-        continuation_planner: CurrentStateRunContinuationPlanner,
-        retained_front: RetainedFrontForStep,
-        opening_facts: RunOpeningFactsResolver,
         complete_run: RunCompletion,
-        step_admission: AdmitRunStep,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
         residency_config: ResidencyConfig,
-        residency_capacity: RunResidencyCapacity,
         code_capacity: CodeResidencyPool,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
@@ -547,20 +451,12 @@ class ContextRunLoop:
         self.context_id = context_id
         self._contexts = contexts
         self._configurations = configurations
-        self._runtime_factory = runtime_factory
-        self._filesystem_resolver = filesystem
-        self._projection_factory = projection_factory
-        self._planner = continuation_planner
-        self._retained_front = retained_front
-        self._opening_facts = opening_facts
         self._complete_run = complete_run
-        self._step_admission = step_admission
         self._instance_root = instance_root
         self._generations = FilesystemNamespaceGenerationStore(instance_root)
         self._clock = clock
         self._execution = execution_config
         self._residency = residency_config
-        self._residency_capacity = residency_capacity
         self._code_capacity = code_capacity
         self._operation_recovery = operation_recovery
         self._code_runtime_factory = code_runtime_factory
@@ -569,10 +465,6 @@ class ContextRunLoop:
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
-        self._unsubscribe_capacity = self._residency_capacity.subscribe(self._wake)
-        self._resident: _ResidentRun | None = None
-        self._leases: set[RunId] = set()
-        self._resident_lock = anyio.Lock()
         self._code_value_lock = anyio.Lock()
         self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
@@ -588,7 +480,6 @@ class ContextRunLoop:
         self._abandon_reconcile = False
         self._reconcile_scope: anyio.CancelScope | None = None
         # Admission is not a Step. Stop cancels only this wait.
-        self._admission_scope: anyio.CancelScope | None = None
         self._done = anyio.Event()
         # Runs this loop has seen unsettled; a failure is logged once, when one
         # of them is first seen failed, and never for a run that was already.
@@ -603,32 +494,6 @@ class ContextRunLoop:
             self._wake_send.send_nowait(None)
         except anyio.WouldBlock:
             pass
-
-    def _residency_key(self, run_id: RunId) -> tuple[ContextId, RunId]:
-        return self.context_id, run_id
-
-    async def _reserve_residency(self, run_id: RunId) -> bool:
-        acquired = await self._residency_capacity.reserve(self._residency_key(run_id))
-        if acquired:
-            self._leases.add(run_id)
-        return acquired
-
-    async def _release_residency(self, run_id: RunId) -> None:
-        await self._residency_capacity.release(self._residency_key(run_id))
-        self._leases.discard(run_id)
-
-    async def _release_all_residencies(self) -> None:
-        for run_id in tuple(self._leases):
-            await self._release_residency(run_id)
-
-    async def _filesystem(self, run: RunRecord) -> ContextFilesystemProjection:
-        projection = await self._filesystem_resolver(run=run)
-        if (projection.context_id, projection.run_id) != (
-            self.context_id,
-            run.invocation.run_id,
-        ):
-            raise ValueError("Run filesystem belongs to another execution")
-        return projection
 
     async def _snapshot(self) -> ContextState:
         state = await self._contexts.snapshot(self.context_id)
@@ -654,14 +519,7 @@ class ContextRunLoop:
             return await self._snapshot()
         return state
 
-    async def _submit(
-        self,
-        command: Command,
-        *,
-        replan: Callable[[ContextState], StartStep] | None = None,
-    ) -> AppendReceipt:
-        if isinstance(command.data, StartStep):
-            return await self._step_admission(command, replan=replan)
+    async def _submit(self, command: Command) -> AppendReceipt:
         return await self._contexts.submit(
             self.context_id,
             command,
@@ -913,28 +771,10 @@ class ContextRunLoop:
             )
         await self._submit_retry(command)
 
-    async def _continue(
-        self,
-        run: RunRecord,
-        command: Command,
-        *,
-        replan: Callable[[ContextState], StartStep] | None = None,
-    ) -> None:
+    async def _continue(self, run: RunRecord, command: Command) -> None:
         submitted = command
-
-        def freeze(current: ContextState) -> StartStep:
-            nonlocal submitted
-            if replan is None:
-                raise ValueError("Step replanning requires its actual planner")
-            data = replan(current)
-            submitted = command.model_copy(update={"data": data})
-            return data
-
         try:
-            await self._submit(command, replan=None if replan is None else freeze)
-        except StepAdmissionReplanRequired:
-            self._wake()
-            return
+            await self._submit(command)
         except Exception as error:
             committed = await self._contexts.read_command_receipt(
                 self.context_id, submitted.command_id
@@ -962,191 +802,6 @@ class ContextRunLoop:
                 return
         self._refused_command = None
         self._consecutive_refusals = 0
-
-    async def _require_admission(self) -> bool:
-        """Return whether this loop may still admit work.
-
-        The wait is not a Step. Cancelling it on stop keeps a hook that never
-        returns from spending ``cancellation_escalation_seconds``, which bounds
-        only a Step that is already dispatching.
-        """
-
-        if self._stopping:
-            return False
-        with anyio.CancelScope() as admission:
-            self._admission_scope = admission
-            try:
-                if self._stopping:
-                    admission.cancel()
-                await self._configurations.require_context_access(self.context_id)
-            finally:
-                self._admission_scope = None
-        return not self._stopping
-
-    async def _prepare_plugins(self, run: RunRecord) -> None:
-        """Load the Plugins this Run is pinned to, or state why it cannot go on."""
-
-        try:
-            await self._configurations.prepare_configuration(run.configuration)
-        except (LookupError, ValueError) as error:
-            raise RunPluginsUnavailable(
-                f"The Plugins of this Run could not be loaded: {error}"
-            ) from error
-
-    async def _start(self, run: RunRecord) -> None:
-        if not await self._require_admission():
-            return
-        filesystem = await self._filesystem(run)
-        make_directories(filesystem.workdir)
-        first_admission = run.attempt is None
-        facts = (
-            await self._opening_facts(run=run, filesystem=filesystem)
-            if first_admission
-            else None
-        )
-        command_id = derive_downstream_command_id(self._anchor(run), START_RUN)
-        await self._continue(
-            run,
-            Command(
-                command_id=command_id,
-                name=START_RUN,
-                data=StartRun(
-                    context_id=self.context_id,
-                    run_id=run.invocation.run_id,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=self._clock(),
-                    source=_SOURCE,
-                    opening_facts=facts,
-                    opening_brief_message_ids=(
-                        opening_brief_message_ids(command_id)
-                        if first_admission
-                        else None
-                    ),
-                ),
-            ),
-        )
-
-    async def _serve_resident(self, child: _ResidentRun) -> None:
-        activated = False
-        try:
-            with anyio.CancelScope() as scope:
-                child.scope = scope
-                state, file_policy = await self._configurations.runtime_file_authority(
-                    self.context_id
-                )
-                current = state.run(child.authority.run.invocation.run_id)
-                authority = run_rebind_authority(
-                    state, current, file_policy=file_policy
-                )
-                active = state.active_step(current.invocation.run_id)
-                if (
-                    active is None
-                    or active.attempt != child.authority.attempt
-                    or authority.attempt != child.authority.attempt
-                    or current.phase
-                    not in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
-                ):
-                    raise ValueError(
-                        "Runtime construction requires its actual committed active Step"
-                    )
-                child.authority = authority
-                activation = run_activation(
-                    state,
-                    authority,
-                    keep=self._residency.namespace_generation_keep,
-                    file_policy=file_policy,
-                )
-                async with self._runtime_factory(
-                    activation=activation, filesystem=child.filesystem
-                ) as actor:
-                    child.actor = actor
-                    activated = True
-                    child.ready.set()
-                    await child.stop.wait()
-        except Exception as error:
-            if activated:
-                child.cleanup_fault = error
-            else:
-                child.fault = error
-        finally:
-            child.actor = None
-            child.ready.set()
-            child.done.set()
-            self._wake()
-
-    async def _close_resident(self, *, hard: bool = False) -> None:
-        async with self._resident_lock:
-            run_id = (
-                None
-                if self._resident is None
-                else self._resident.authority.run.invocation.run_id
-            )
-            try:
-                await self._close_resident_held(hard=hard)
-            finally:
-                if run_id is not None:
-                    await self._release_residency(run_id)
-
-    async def _close_resident_held(self, *, hard: bool = False) -> None:
-        child = self._resident
-        if child is None:
-            return
-        if hard and child.scope is not None:
-            child.scope.cancel()
-        child.stop.set()
-        await child.done.wait()
-        if child.cleanup_fault is not None:
-            raise child.cleanup_fault
-        self._resident = None
-
-    async def _ensure_resident(
-        self,
-        run: RunRecord,
-        filesystem: ContextFilesystemProjection,
-    ) -> _ResidentRun:
-        async with self._resident_lock:
-            current, file_policy = await self._configurations.runtime_file_authority(
-                self.context_id
-            )
-            current_run = current.run(run.invocation.run_id)
-            authority = run_rebind_authority(
-                current, current_run, file_policy=file_policy
-            )
-            child = self._resident
-            if child is not None and (
-                not same_runtime_binding(child.authority, authority)
-                or child.filesystem != filesystem
-            ):
-                previous_run_id = child.authority.run.invocation.run_id
-                await self._close_resident_held()
-                await self._release_residency(previous_run_id)
-                child = None
-            if child is None:
-                group = self._group
-                if group is None:
-                    raise RuntimeError("Context Run loop has no lifetime")
-                child = _ResidentRun(authority=authority, filesystem=filesystem)
-                self._resident = child
-                group.start_soon(self._serve_resident, child)
-            return child
-
-    async def _cancel_before_execution(
-        self, state: ContextState, run: RunRecord
-    ) -> bool:
-        report = cancelled_step_report(run)
-        if report is None:
-            return False
-        step = state.active_step(run.invocation.run_id)
-        if step is not None:
-            await self._submit_retry(
-                run_step_exit_command(
-                    step, report, occurred_at=self._clock(), source=_SOURCE
-                ),
-                required_message_id=derive_step_terminal_message_id(
-                    step.started_message_id
-                ),
-            )
-        return True
 
     async def _end_interrupted_maintenance(self) -> None:
         """Fail a Maintenance inference the last stop cut off after an edit.
@@ -1283,270 +938,6 @@ class ContextRunLoop:
             self._inference_dispatch = None
             self._dispatching = None
             self._wake()
-
-    async def _dispatch(
-        self,
-        state: ContextState,
-        run: RunRecord,
-    ) -> None:
-        step = state.active_step(run.invocation.run_id)
-        with actor_caller(
-            ActorCaller(
-                context_id=self.context_id,
-                step_id=None if step is None else step.step_id,
-                operation_id=run.invocation.operation_id,
-            )
-        ):
-            await self._dispatch_step(state, run)
-
-    async def _dispatch_step(self, state: ContextState, run: RunRecord) -> None:
-        directive: ExecuteCommittedStep | None = None
-        try:
-            subscription = self._contexts.subscribe(self.context_id)
-            try:
-                while True:
-                    state = await self._snapshot()
-                    run = state.run(run.invocation.run_id)
-                    if run.phase in SETTLED_RUN_PHASES:
-                        return
-                    if await self._cancel_before_execution(state, run):
-                        return
-                    if state.record.lifecycle is not ContextLifecycle.OPEN:
-                        await subscription.receive()
-                        continue
-                    try:
-                        if not await self._require_admission():
-                            return
-                    except PermissionError:
-                        current = await self._snapshot()
-                        if current.record.lifecycle is not ContextLifecycle.OPEN:
-                            continue
-                        raise
-                    break
-            finally:
-                await subscription.aclose()
-            step = state.active_step(run.invocation.run_id)
-            if step is None:
-                raise ValueError("Dispatch requires an actual committed active Step")
-            # An operator may edit this Context's declarations while the Step
-            # is being prepared. Its File policy is frozen from the same
-            # snapshot as the Step, so a concurrent edit is prepared again from
-            # the current record instead of failing the Run.
-            await self._prepare_plugins(run)
-            for preparation in range(_STEP_PREPARATION_ATTEMPTS):
-                filesystem = await self._filesystem(run)
-                current = await self._snapshot()
-                current_run = current.run(run.invocation.run_id)
-                current_step = current.active_step(run.invocation.run_id)
-                if (
-                    current.record.lifecycle is not ContextLifecycle.OPEN
-                    or current_run.phase not in {RunPhase.RUNNING, RunPhase.PAUSING}
-                    or current_step is None
-                    or current_step.started_message_id != step.started_message_id
-                ):
-                    return
-                state, run, step = current, current_run, current_step
-                # The prompt names the model the previous Step's Run ran on.
-                if position := int(step.seq):
-                    previous = state.run(state.steps[position - 1].run_id)
-                    try:
-                        state = await self._with_configuration_of(state, previous)
-                    except StoredRunConfigurationInvalid:
-                        logger.exception(
-                            "The model of the previous Run is unknown; run_id={}",
-                            previous.invocation.run_id,
-                        )
-                        state = state.with_lost_configuration(
-                            configuration_digest(previous.configuration)
-                        )
-                directive = await prepare_step(
-                    state,
-                    step,
-                    message_definitions=self._contexts.artifacts_for(
-                        self.context_id
-                    ).message_definitions,
-                    projection=self._projection_factory(run=run),
-                    filesystem=filesystem,
-                    retained_front=self._retained_front,
-                    transcript_presentation=self._transcript_presentation,
-                )
-                try:
-                    child = await self._ensure_resident(run, filesystem)
-                    break
-                except ContextCommandRefused:
-                    latest = await self._snapshot()
-                    if (
-                        latest.record == state.record
-                        or preparation + 1 == _STEP_PREPARATION_ATTEMPTS
-                    ):
-                        raise
-            else:
-                raise RuntimeError("Step preparation retry budget did not execute")
-            await child.ready.wait()
-            if child.fault is not None:
-                raise child.fault
-            actor = child.actor
-            if actor is None:
-                raise RuntimeError("Run runtime disappeared before dispatch")
-            current = await self._snapshot()
-            if await self._cancel_before_execution(
-                current, current.run(run.invocation.run_id)
-            ):
-                return
-            operation_deadline = create_local_deadline(
-                self._execution.runtime_operation_timeout_seconds
-            )
-            admission_deadline = LocalDeadline.idle_only()
-            report = None
-            first_error: Exception | None = None
-            for _ in range(self._execution.max_kernel_recovery_attempts + 1):
-                try:
-                    report = await actor.ref.ask(
-                        directive,
-                        deadline=admission_deadline,
-                        operation_deadline=operation_deadline,
-                    )
-                    break
-                except StepInterruptedByHostStop:
-                    raise
-                except Exception as error:
-                    if first_error is None:
-                        first_error = error
-            if report is None:
-                if first_error is None:
-                    raise RuntimeError("Run dispatch retry budget did not execute")
-                raise first_error
-            command = run_step_exit_command(
-                step,
-                report,
-                occurred_at=actor.settled_at(directive.step_started_message_id),
-                source=_SOURCE,
-            )
-            # The same frozen Command, including the settlement clock, survives a lost reply.
-            await self._submit_retry(
-                command,
-                required_message_id=derive_step_terminal_message_id(
-                    directive.step_started_message_id
-                ),
-            )
-            if isinstance(
-                report.exit, (StepFailedExit, StepErroredExit)
-            ) and is_dead_residency_error(report.exit.error):
-                await self._close_resident()
-        except StepInterruptedByHostStop:
-            # The Host stop ended this Step's model request. Its Step and
-            # Run stay unsettled, and the next start recovers them as it
-            # recovers a Step lost with its process.
-            logger.info(
-                "[context-execution] host stop left an interrupted Step "
-                "context_id={} run_id={}",
-                self.context_id,
-                run.invocation.run_id,
-            )
-        except Exception as error:
-            await self._fail(run, error, directive=directive)
-            await self._close_resident(hard=True)
-        finally:
-            self._dispatching = None
-            self._wake()
-
-    async def _admit_step(self, state: ContextState, run: RunRecord) -> None:
-        if not await self._require_admission():
-            return
-        filesystem = await self._filesystem(run)
-        if self._resident is not None and self._resident.filesystem != filesystem:
-            await self._close_resident()
-        if not await self._reserve_residency(run.invocation.run_id):
-            return
-        state = await self._snapshot()
-        run = state.run(run.invocation.run_id)
-        if run.phase is not RunPhase.RUNNING or state.has_active_step():
-            self._wake()
-            return
-        enabling_message_id = self._anchor(run)
-        enabling_at = (
-            run.transitioned_at
-            if run.transition_message_id is not None
-            else run.admitted_at
-        )
-        if enabling_at is None:
-            raise ValueError(
-                "Step admission requires its canonical enabling occurrence time"
-            )
-        plan = self._planner.plan(
-            state, run, enabling_message_id=enabling_message_id, occurred_at=enabling_at
-        )
-        if isinstance(plan, RunContinuation):
-            await self._continue(run, plan.command)
-            return
-        if isinstance(plan, RunAdmissionFailure):
-            command_id = derive_downstream_command_id(enabling_message_id, FAIL_RUN)
-            await self._continue(
-                run,
-                Command(
-                    command_id=command_id,
-                    name=FAIL_RUN,
-                    data=FailRun(
-                        context_id=self.context_id,
-                        run_id=run.invocation.run_id,
-                        error=plan.error,
-                        origin=RunFailureClaimOrigin.SYSTEM_LIMIT,
-                        execution_evidence=StepExecutionEvidence(
-                            code_began=False, outcome_unknown_operation_ids=()
-                        ),
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=enabling_at,
-                        source=_SOURCE,
-                    ),
-                ),
-            )
-            return
-        command_id = derive_downstream_command_id(enabling_message_id, START_STEP)
-        if run.attempt is None:
-            raise ValueError("Step admission requires its exact Run attempt")
-
-        def replan(current: ContextState) -> StartStep:
-            current_run = current.run(run.invocation.run_id)
-            if (
-                current_run.phase is not RunPhase.RUNNING
-                or current.has_active_step()
-                or self._anchor(current_run) != enabling_message_id
-                or current_run.attempt is None
-            ):
-                raise StepAdmissionReplanRequired()
-            current_plan = self._planner.plan(
-                current,
-                current_run,
-                enabling_message_id=enabling_message_id,
-                occurred_at=enabling_at,
-            )
-            if isinstance(current_plan, (RunContinuation, RunAdmissionFailure)):
-                raise StepAdmissionReplanRequired()
-            return StartStep(
-                context_id=self.context_id,
-                run_id=current_run.invocation.run_id,
-                step_id=StepId(derive_intent_digest("run.step", str(command_id))),
-                seq=current.next_step_seq(),
-                attempt=current_run.attempt,
-                inbox_message_ids=current_plan.inbox_message_ids,
-                wake_message_ids=current_plan.wake_message_ids,
-                mode=current_plan.mode,
-                retained_turn_window=current_plan.retained_turn_window,
-                code_history_compaction=current_plan.code_history_compaction,
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=enabling_at,
-                source=_SOURCE,
-            )
-
-        await self._continue(
-            run,
-            Command(
-                command_id=command_id,
-                name=START_STEP,
-                data=replan(state),
-            ),
-            replan=replan,
-        )
 
     async def _request_controlled(self, state: ContextState) -> bool:
         """Ask the Run an operator controlled to pause or cancel, if still due."""
@@ -1703,15 +1094,6 @@ class ContextRunLoop:
                 self._values_unpruned = True
                 if run.phase is RunPhase.FAILED:
                     _log_run_failure(run)
-            if (
-                self._resident is not None
-                and self._resident.authority.run.invocation.run_id
-                == run.invocation.run_id
-            ):
-                await self._close_resident(
-                    hard=run.cancellation_mode is CancellationMode.HARD
-                )
-            await self._release_residency(run.invocation.run_id)
             await self._complete_run(run)
         # Completion may wait while the dispatched Step commits its terminal fact.
         state = await self._supervised_state()
@@ -1761,27 +1143,7 @@ class ContextRunLoop:
             )
             return None
         if mutating and state.active_step(mutating[0].invocation.run_id) is not None:
-            run = mutating[0]
-            if (
-                run.phase is not RunPhase.CANCELLING
-                and not await self._reserve_residency(run.invocation.run_id)
-            ):
-                return None
-            group = self._group
-            if group is None:
-                raise RuntimeError("Context Run loop has no lifetime")
-            step = state.active_step(run.invocation.run_id)
-            if step is None:
-                raise ValueError("Dispatch requires its committed active Step")
-            # No await between this admission and start_soon. A host stop marked
-            # while residency was awaited must not schedule a new sandbox boot.
-            # A Step whose boot already finished stays on stop()'s existing
-            # escalation deadline, which covers its compute contract.
-            if self._stopping or provider_stop_marked():
-                return None
-            self._dispatching = step.started_message_id
-            group.start_soon(self._dispatch, state, run)
-            return self._cancellation_remaining(run)
+            raise ValueError("Interrupted Step was not settled during recovery")
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             if mutating and mutating[0].phase is RunPhase.CANCELLING:
                 return await self._escalate_if_due(mutating[0])
@@ -1798,26 +1160,14 @@ class ContextRunLoop:
                 if len(queued) != 1:
                     raise ValueError("A Context admits one execution at a time")
                 selected = queued[0]
-                if self._execute_inference is not None:
-                    await self._fail_run(selected)
-                else:
-                    try:
-                        await self._prepare_plugins(selected)
-                        await self._start(selected)
-                    except Exception as error:
-                        await self._fail(selected, error)
+                await self._fail_run(selected)
             return None
         run = mutating[0]
         if run.phase is RunPhase.CANCELLING:
             return await self._escalate_if_due(run)
         if run.phase is RunPhase.PAUSING:
             return None
-        try:
-            await self._prepare_plugins(run)
-            await self._admit_step(state, run)
-        except Exception as error:
-            await self._fail(run, error)
-        return None
+        raise ValueError("A legacy execution remained active after recovery")
 
     async def _prune_values(self, state: ContextState) -> None:
         """Delete values no committed record references, once per settlement.
@@ -2280,6 +1630,7 @@ class ContextRunLoop:
                             if dispatched:
                                 continue
                             if execute is not None and not self._code_running:
+                                await execute.reconcile_sessions()
                                 reclaim = self._code_capacity.idle(self.context_id)
                                 try:
                                     with anyio.move_on_after(idle_seconds) as idle:
@@ -2289,6 +1640,14 @@ class ContextRunLoop:
                                 if (
                                     idle.cancelled_caught or reclaim.is_set()
                                 ) and not self._code_running:
+                                    state = await self._contexts.current(
+                                        self.context_id
+                                    )
+                                    if any(
+                                        operation.phase is not OperationPhase.SETTLED
+                                        for operation in state.current_operations.operations
+                                    ):
+                                        continue
                                     if idle.cancelled_caught:
                                         await execute.close_sessions()
                                     await residency.aclose()
@@ -2807,20 +2166,14 @@ class ContextRunLoop:
                         for run in latest.runs:
                             if run.phase is RunPhase.CANCELLING:
                                 await self._escalate_if_due(run)
-                await self._close_resident()
                 group.cancel_scope.cancel()
         finally:
             self._group = None
             try:
                 with anyio.CancelScope(shield=True):
-                    try:
-                        await self._close_resident(hard=True)
-                    finally:
-                        await self._release_all_residencies()
-                        await subscription.aclose()
-                        self._unsubscribe_capacity()
-                        await self._wake_send.aclose()
-                        await self._wake_receive.aclose()
+                    await subscription.aclose()
+                    await self._wake_send.aclose()
+                    await self._wake_receive.aclose()
             except BaseException as error:
                 self.resource_release.outcome = Failure(error)
                 raise
@@ -2843,8 +2196,6 @@ class ContextRunLoop:
                 self._group.cancel_scope.cancel()
         if not self._stopping:
             self._stopping = True
-            if self._admission_scope is not None:
-                self._admission_scope.cancel()
             if self._group is not None and not abandon_reconcile:
                 self._group.cancel_scope.deadline = (
                     anyio.current_time()
@@ -2881,14 +2232,7 @@ class ContextExecutionSupervisor:
         *,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        runtime_factory: RunRuntimeFactory,
-        filesystem: RunFilesystemResolver,
-        projection_factory: RunProjectionFactory,
-        continuation_planner_factory: RunContinuationPlannerFactory,
-        retained_front: RetainedFrontForStep,
-        opening_facts: RunOpeningFactsResolver,
         complete_run: RunCompletion,
-        step_admission: AdmitRunStep,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -2908,14 +2252,7 @@ class ContextExecutionSupervisor:
         self._diagnostics = diagnostics
         self._restart_policy = restart_policy
         self._configurations = configurations
-        self._runtime_factory = runtime_factory
-        self._filesystem_resolver = filesystem
-        self._projection_factory = projection_factory
-        self._planner_factory = continuation_planner_factory
-        self._retained_front = retained_front
-        self._opening_facts = opening_facts
         self._complete_run = complete_run
-        self._step_admission = step_admission
         self._instance_root = instance_root
         self._clock = clock
         self._execution = execution_config
@@ -2926,9 +2263,6 @@ class ContextExecutionSupervisor:
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
-        self._residency_capacity = RunResidencyCapacity(
-            residency_config.max_resident_tasks
-        )
         self._code_capacity = CodeResidencyPool(residency_config.max_resident_tasks)
         self._loops: dict[ContextId, ContextRunLoop] = {}
         self._faults: dict[ContextId, Exception] = {}
@@ -2995,19 +2329,11 @@ class ContextExecutionSupervisor:
             context_id=context_id,
             contexts=self._contexts,
             configurations=self._configurations,
-            runtime_factory=self._runtime_factory,
-            filesystem=self._filesystem_resolver,
-            projection_factory=self._projection_factory,
-            continuation_planner=self._planner_factory(context_id=context_id),
-            retained_front=self._retained_front,
-            opening_facts=self._opening_facts,
             complete_run=self._complete_run,
-            step_admission=self._step_admission,
             instance_root=self._instance_root,
             clock=self._clock,
             execution_config=self._execution,
             residency_config=self._residency,
-            residency_capacity=self._residency_capacity,
             code_capacity=self._code_capacity,
             code_runtime_factory=self._code_runtime_factory,
             code_work=self._code_work,

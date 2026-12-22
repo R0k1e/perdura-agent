@@ -6,10 +6,9 @@
 each independently implemented the same pattern: take a caller-derived retained
 set of direct-child names, delete every child not in it, drop staging-prefixed
 entries unconditionally, and remove the root once it is empty. This module is
-the one place that pattern lives; both stores call through it, and
-`perdura.infra.runtime.execution.python_runtime_factory` reconciles the three
-runtime-artifact directories (`boot/`, `media-inputs/`, `media-presentations/`)
-through the same call at Task activation.
+the one place that pattern lives; both stores call through it. Native boot and
+media artifacts are retained until their live identities and references can be
+determined safely.
 
 This module owns only the generic walk/delete/empty-root mechanics. Per-store
 identity parsing, corruption exceptions, and root-shape validation stay with
