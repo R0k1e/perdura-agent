@@ -21,9 +21,9 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
+    NATIVE_REPORT_RETURN_MARKER,
     code_tool_turn,
     configure_local_provider,
-    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -96,11 +96,11 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
     create = code_tool_turn(
         "Open durable Work.",
         "item = await work.create('Publish two versions', done_when='The versions are delivered.')\n"
-        + return_expression(),
+        + f"None  # {NATIVE_REPORT_RETURN_MARKER}",
     )
     wait = code_tool_turn(
         "Wait for the first completion.",
-        "observed = await item\n" + return_expression("observed"),
+        f"observed = await item\nobserved  # {NATIVE_REPORT_RETURN_MARKER}",
         background=True,
         notify="never",
     )
@@ -113,11 +113,11 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
         "await item.start()\n"
         "path.write_text('second')\n"
         "await item.complete(result='second', files=[str(path)], title='Second')\n"
-        + return_expression(),
+        + f"None  # {NATIVE_REPORT_RETURN_MARKER}",
     )
     current = code_tool_turn(
         "Wait for the already completed item after restart.",
-        "current_result = await item\n" + return_expression("current_result"),
+        f"current_result = await item\ncurrent_result  # {NATIVE_REPORT_RETURN_MARKER}",
     )
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
