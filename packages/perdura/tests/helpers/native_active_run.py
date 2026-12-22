@@ -1,100 +1,134 @@
-"""Actual HTTP admission and Actor/SQLite Step ownership without a model or Host."""
+"""Actual HTTP admission and an active native Inference with its claimed CodeRun.
 
+No model or Host runs: the Context Actor commits the Inference admission the
+conversation dispatch makes, then the CodeRun that Inference submits and the
+claim that starts it.
+"""
+
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.commands import StartStep
-from perdura.kernel.run.definitions import START_STEP
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
+from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    SUBMIT_CODE_RUN,
+    ClaimCodeRun,
+    SubmitCodeRun,
 )
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunSubmission,
+    InferenceAdmission,
+    code_run_id_forms,
+)
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
     CommandId,
-    MessageId,
+    ContextId,
     OccurredAt,
     RuntimeComponentId,
-    StepId,
 )
 
 from helpers.active_code_run import create_native_context as create_native_context
-from helpers.active_inference import start_inference_run
+from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import fixture_delivery_policy
-from helpers.native_external_runs import native_external_runs
+from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.python_values import encoded_python_value
+
+_SOURCE = RuntimeMessageSource(
+    kind=MessageSourceKind.RUNTIME,
+    content_authority=MessageAuthority.RUNTIME,
+    component_id=RuntimeComponentId("test:native-active-run"),
+)
 
 
 @asynccontextmanager
 async def native_active_run(
-    root,
+    root: Path,
     *,
     delivery_policies=fixture_delivery_policy,
     builtin_plugins: tuple[str, ...] = (),
-):
+) -> AsyncIterator[
+    tuple[NativeExternalRuns, ContextId, InferenceAdmission, CodeRunClaim]
+]:
     async with native_external_runs(
         root, delivery_policies=delivery_policies, builtin_plugins=builtin_plugins
     ) as opened:
-        context_id, run_id, step_id = await admit_active_run(opened)
-        yield (opened, context_id, run_id, step_id)
+        context_id, admission, claim = await admit_active_run(opened)
+        yield (opened, context_id, admission, claim)
 
 
-async def admit_active_run(opened, *, key="native-active-source"):
-    context_id = await create_native_context(opened, key=key)
-    await opened.conversation.dispatch_pending_context_conversation(context_id)
+async def admit_active_run(
+    opened: NativeExternalRuns, *, key: str = "native-active-source"
+) -> tuple[ContextId, InferenceAdmission, CodeRunClaim]:
+    context_id, admission = await admit_active_inference(opened, key=key)
+    claim = await start_native_code(opened, context_id, admission)
+    return (context_id, admission, claim)
+
+
+async def start_native_code(
+    opened: NativeExternalRuns,
+    context_id: ContextId,
+    admission: InferenceAdmission,
+    *,
+    started_at: float = 4,
+    label: str = "active-code",
+) -> CodeRunClaim:
+    """Commit the CodeRun an active Inference submits and the claim that runs it."""
+
     state = await opened.contexts.snapshot(context_id)
-    (run,) = state.runs
-    run_id = run.invocation.run_id
-    step_id = await start_native_run(opened, context_id, run_id)
-    return (context_id, run_id, step_id)
-
-
-async def start_native_run(opened, context_id, run_id, *, started_at=4):
-    step_id = StepId(f"{run_id}:active-step")
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("test:native-active-run"),
-    )
-    await start_inference_run(
-        opened, context_id, run_id, source=source, started_at=started_at
-    )
-    state = await opened.contexts.snapshot(context_id)
-    run = state.run(run_id)
-    lane = pending_lane_from(
-        opened.contexts.artifacts_for(context_id).message_definitions
+    submit_id = CommandId(f"{admission.origin.operation_id}:{label}:submit")
+    code_run_id, _ = code_run_id_forms(submit_id)
+    submission = CodeRunSubmission(
+        code_run_id=code_run_id,
+        context_id=context_id,
+        canonical_code="pass",
+        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+        goal_revision=state.code_runs.goal_revision.value,
+        inference_origin=admission.origin,
+        inference_turn=0,
     )
     await opened.commands.submit(
         context_id,
         Command(
-            command_id=CommandId(f"{run_id}:step-start"),
-            name=START_STEP,
-            data=StartStep(
-                context_id=context_id,
-                run_id=run_id,
-                step_id=step_id,
-                seq=state.next_step_seq(),
-                attempt=run.attempt,
-                inbox_message_ids=pending_inbox_ids_for_mode(
-                    state, run, StepMode.NORMAL, lane
-                ),
-                wake_message_ids=next_step_wake_message_ids(
-                    state,
-                    run,
-                    lane,
-                    opened.contexts.artifacts_for(context_id).message_definitions,
-                ),
-                message_id=MessageId(f"{run_id}:step-started"),
-                occurred_at=OccurredAt(started_at + 1),
-                source=source,
+            command_id=submit_id,
+            name=SUBMIT_CODE_RUN,
+            data=SubmitCodeRun(
+                message_id=derive_message_id(submit_id, 0),
+                occurred_at=OccurredAt(started_at),
+                source=_SOURCE,
+                submission=submission,
             ),
         ),
         deadline=actor_test_deadline(),
     )
-    return step_id
+    claim_id = CommandId(f"{admission.origin.operation_id}:{label}:claim")
+    claim = CodeRunClaim(
+        code_run_id=submission.code_run_id,
+        context_id=context_id,
+        claim_id=derive_message_id(claim_id, 0),
+        goal_revision=submission.goal_revision,
+    )
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=claim_id,
+            name=CLAIM_CODE_RUN,
+            data=ClaimCodeRun(
+                message_id=claim.claim_id,
+                occurred_at=OccurredAt(started_at + 1),
+                source=_SOURCE,
+                claim=claim,
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    return claim
