@@ -455,6 +455,7 @@ class PermissionActionKind(StrEnum):
     COMMAND = "command"
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
+    PAGE = "page"
     FILE = "file"
 
 
@@ -569,8 +570,9 @@ class SubscriptionAction(BaseModel):
 
     A file watch asks at registration. A scheduled command asks when one of
     its firings is refused, and the card's items name the refused access.
-    Allow once on it covers that subscription's observations and actions
-    until it is cancelled or the current goal settles.
+    Allow once on a file watch covers that watch's own observations until it
+    is cancelled, also after a restart, and no other read. Allow once on a
+    scheduled command covers the one firing that asked.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -582,6 +584,20 @@ class SubscriptionAction(BaseModel):
     # The subscription a scheduled command's card names: its label for
     # people, or its id when it has none.
     subscription: str | None = Field(default=None, min_length=1)
+
+
+class PageAction(BaseModel):
+    """The address a browser page goes to, as the person sees it on a card.
+
+    Allow once on it covers that page's traffic to ``host`` until the page
+    goes to another host or closes. Going to another host asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.PAGE] = PermissionActionKind.PAGE
+    url: str = Field(min_length=1)
+    host: str = Field(min_length=1)
 
 
 class FileAction(BaseModel):
@@ -599,7 +615,7 @@ class FileAction(BaseModel):
 
 
 PermissionAction = Annotated[
-    CommandAction | WebRequestAction | SubscriptionAction | FileAction,
+    CommandAction | WebRequestAction | SubscriptionAction | PageAction | FileAction,
     Field(discriminator="kind"),
 ]
 
@@ -609,6 +625,7 @@ type RequestDisplay = (
     | CommandAction
     | WebRequestAction
     | SubscriptionAction
+    | PageAction
     | FileAction
 )
 
@@ -948,6 +965,7 @@ __all__ = [
     "FileAction",
     "FilesystemRefusalAliases",
     "LivePermissionResolver",
+    "PageAction",
     "PermissionAction",
     "PermissionActionKind",
     "PermissionConfiguration",

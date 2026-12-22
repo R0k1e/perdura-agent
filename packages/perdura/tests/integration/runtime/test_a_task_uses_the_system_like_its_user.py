@@ -29,7 +29,7 @@ from perdura.abi.execution.process_environment import (
     HostExecutionPolicy,
     HostExecutionSnapshot,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
@@ -113,7 +113,7 @@ async def _run_in_context_shell(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=ContextId("system-software-context"),
-                owner=StepShellLaunchOwner(RunId("system-software-run")),
+                owner=AgentShellLaunchOwner(RunId("system-software-run")),
                 process_boundary=SHARED_LOOPBACK_BOUNDARY,
                 sandbox_profile=_shell_launch.plan.profile,
                 process_home_registry=process_home_registry,

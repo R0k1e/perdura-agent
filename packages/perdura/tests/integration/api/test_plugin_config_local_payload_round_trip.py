@@ -37,7 +37,9 @@ pytestmark = [
 ]
 
 _VERSION = "1.0.0"
-_OPEN_CONTEXT = "Ready for native Plugin configuration."
+# Complete the opening inference without submitting work, leaving the Context
+# available for configuration edits.
+_OPEN_CONTEXT = "Ready for configuration."
 
 
 def _canonical(payload: object) -> str:
@@ -259,10 +261,13 @@ async def _editors_observation(
                 opened = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
-                    predicate=lambda state: bool(state.runs)
+                    predicate=lambda state: any(
+                        note.text == _OPEN_CONTEXT for note in state.code_runs.notes
+                    )
+                    and bool(state.runs)
                     and state.runs[-1].phase
                     in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
-                    what="the configured Context to finish its first inference",
+                    what="the configured Context to finish its opening inference",
                 )
                 assert opened.runs[-1].phase is RunPhase.SUCCEEDED, opened.runs[
                     -1

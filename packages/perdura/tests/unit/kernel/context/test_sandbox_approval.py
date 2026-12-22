@@ -54,6 +54,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PluginBindingPermissionObject,
+    PythonEnvironmentPermissionObject,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -65,6 +66,7 @@ from perdura.kernel.context.permissions import (
     note_allow_once,
     note_workspace_grants,
     record_answer_grants,
+    registration_allow_once,
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -302,6 +304,26 @@ def test_read_only_writes_the_agentdir_package_cache_and_tmp_only() -> None:
         decision = _decide(requirement, lineage)
         assert decision.missing == (requirement,)
         assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
+
+
+@pytest.mark.parametrize("level", (PermissionLevel.READ, PermissionLevel.READ_WRITE))
+@pytest.mark.parametrize("sandbox", _MODES)
+def test_only_a_read_only_sandbox_keeps_its_python_environment_unchanged(
+    sandbox: SandboxMode, level: PermissionLevel
+) -> None:
+    environment = PermissionRequirement(
+        object=PythonEnvironmentPermissionObject(
+            instance_id=_INSTANCE, context_id=_ROOT, environment_identity="venv"
+        ),
+        level=level,
+    )
+    decision = _decide(environment, _lineage(sandbox=sandbox), ownership=(environment,))
+    changes = level is PermissionLevel.READ_WRITE
+    if sandbox is SandboxMode.READ_ONLY and changes:
+        assert decision.missing == (environment,)
+        assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
+    else:
+        assert decision.permits_effect
 
 
 def test_workspace_write_includes_personal_and_ownership_roots() -> None:
@@ -1493,63 +1515,37 @@ def test_allow_once_holds_for_the_step_that_took_it() -> None:
         assert not _decide(requirement, lineage).permits_effect
 
 
-def test_allow_once_on_a_subscription_holds_for_its_observations_in_its_goal() -> None:
+def test_a_registration_takes_the_allow_once_its_watch_records() -> None:
     requirement, target = _leaving_for(EscalationKind.READ_PROTECTED)
     entry = AlwaysAllowEntry(kind=EscalationKind.READ_PROTECTED, target=target)
     lineage = _lineage()
     host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
     with bind_approval_grants(
-        host, "ctx-1", 1, step="step-1", subscription="event:watch"
+        host, "ctx-1", 1, step="step-1", registers_subscription=True
     ):
         assert _decide(requirement, lineage).permits_effect
-
-    def observe(subscription: str, goal_epoch: int) -> bool:
-        return resolve_context_permissions(
-            lineage,
-            (requirement,),
-            goal_epoch=goal_epoch,
-            granted=host.subscription_entries("ctx-1", goal_epoch, subscription),
-            **_ROOTS,
-        ).permits_effect
-
-    # Every later observation of that subscription reads it, outside any Step.
-    assert observe("event:watch", 1)
-    assert observe("event:watch", 1)
-    assert not observe("event:other", 1)
-    # A later Step still asks for the same item.
+        # The watch it registers records exactly what the call took.
+        assert registration_allow_once() == (entry,)
+    # Nothing else reads it: not a later Step, nor a call that registers nothing.
     with bind_approval_grants(host, "ctx-1", 1, step="step-2"):
         assert not _decide(requirement, lineage).permits_effect
-    # The next goal holds nothing for the subscription.
-    assert not observe("event:watch", 2)
+        assert registration_allow_once() == ()
 
 
-def test_allow_once_answered_on_a_subscriptions_card_covers_its_firings() -> None:
+def test_allow_once_answered_on_a_scheduled_commands_card_covers_one_firing() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
     host = HostApprovalGrants()
     record_answer_grants(
-        host,
-        "ctx-1",
-        1,
-        message_id="card",
-        once=True,
-        entries=(entry,),
-        subscription="event:schedule",
+        host, "ctx-1", 1, message_id="card", once=True, entries=(entry,)
     )
 
-    def fire(subscription: str, goal_epoch: int) -> bool:
-        with bind_approval_grants(
-            host, "ctx-1", goal_epoch, reads_subscription=subscription
-        ):
+    def fire() -> bool:
+        with bind_approval_grants(host, "ctx-1", 1):
             return _decide(requirement, lineage).permits_effect
 
-    # Every later firing of that subscription reads it.
-    assert fire("event:schedule", 1)
-    assert fire("event:schedule", 1)
-    # No other subscription, Step or goal does.
-    assert not fire("event:other", 1)
-    with bind_approval_grants(host, "ctx-1", 1, step="step-1"):
-        assert not _decide(requirement, lineage).permits_effect
-    assert not fire("event:schedule", 2)
+    # The firing that asked takes it; the next firing asks again.
+    assert fire()
+    assert not fire()

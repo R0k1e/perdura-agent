@@ -142,6 +142,9 @@ class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
             raise self.refuse
         self.lifecycle_submissions[submission.operation_id] = submission
 
+    async def im_setup_outlives_release(self) -> bool:
+        return False
+
     async def settle_im_setup_lifecycle(
         self,
         operation_id: OperationId,
