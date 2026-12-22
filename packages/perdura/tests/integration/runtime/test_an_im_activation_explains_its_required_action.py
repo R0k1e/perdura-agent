@@ -109,6 +109,14 @@ report = {"status": outcome["status"], "session": outcome["attached_session_id"]
 _READ_CONNECTED = _connected_report_program()
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed Feishu setup and scan scripts into one native turn; no process or installer is generated.",
+)
+def _native_turn(summary: str, *codes: str) -> ExecutePythonTurn:
+    return execute_python_turn(summary, "".join(codes))
+
+
 async def _unsupported_first_send(
     self: FeishuDouble, person: str, text: str, *, idempotency_key: str = ""
 ) -> IMDirectConversation | None:
@@ -135,11 +143,11 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
         native = NativeCommunicationInference()
         native.answer_when(
             setup_request,
-            execute_python_turn(
+            _native_turn(
                 SPARE_SETUP_TURN.summary,
-                SPARE_SETUP_TURN.code.removesuffix("await suspend()\n")
-                + SCAN_TURN.code.removesuffix("await suspend()\n")
-                + "await settled.handle()",
+                SPARE_SETUP_TURN.code.removesuffix("await suspend()\n"),
+                SCAN_TURN.code.removesuffix("await suspend()\n"),
+                "await settled.handle()",
             ),
         )
         native.answer_when(

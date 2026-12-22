@@ -17,6 +17,7 @@ from helpers.native_communication_inference import (
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
@@ -119,6 +120,14 @@ except (PermissionError, OperationFailed) as error:
 return True"""
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed conversation binding scripts into one native turn; no process or installer is generated.",
+)
+def _native_turn(summary: str, *codes: str) -> ExecutePythonTurn:
+    return execute_python_turn(summary, "".join(codes))
+
+
 @pytest.mark.parametrize(
     "decision", ("approve", "always", "deny"), ids=("task", "continuing", "decline")
 )
@@ -153,10 +162,10 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
             native = NativeCommunicationInference()
             native.answer_when(
                 binding_request,
-                execute_python_turn(
+                _native_turn(
                     turns[0].summary,
-                    turns[0].code.removesuffix("await suspend()")
-                    + turns[1].code.replace("return {}", "{}"),
+                    turns[0].code.removesuffix("await suspend()"),
+                    turns[1].code.replace("return {}", "{}"),
                 ),
             )
             native.answer_when(file_request, turns[2].replace("return True", "True"))

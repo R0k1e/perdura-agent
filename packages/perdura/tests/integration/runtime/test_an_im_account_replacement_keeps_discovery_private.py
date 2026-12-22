@@ -25,6 +25,7 @@ from helpers.native_communication_inference import (
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
@@ -42,6 +43,11 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("runtime.gateway")
 
 _REPLACE = execute_python_turn(
@@ -53,13 +59,9 @@ await suspend()
 )
 _RECONNECT = execute_python_turn(
     "Reconnect the profile after replacing its authenticated account.",
-    "\n".join(
-        (
-            'assert (await replacement)["status"] == "completed"',
-            'profile = next(p for p in await comms.list_configured() if p.name == "work")',
-            "await profile.disconnect()",
-        )
-    ),
+    """assert (await replacement)["status"] == "completed"
+profile = next(p for p in await comms.list_configured() if p.name == "work")
+await profile.disconnect()""",
 )
 _ACTIVATE = execute_python_turn(
     "Bind only the replacement account's explicitly authorized conversation.",
@@ -69,6 +71,16 @@ activation = profile.activate_for_context(chat_id="oc_direct", greeting="Connect
 await suspend()
 """,
 )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed Feishu replacement scripts into one native turn; no process or installer is generated.",
+)
+def _native_turn(summary: str, *codes: str) -> ExecutePythonTurn:
+    return execute_python_turn(summary, "".join(codes))
+
+
 _FINISH = execute_python_turn(
     "Finish after the replacement acknowledgement.",
     """assert (await activation)["status"] == "connected"
@@ -156,17 +168,18 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
         )
         native.answer_when(
             replace_request,
-            execute_python_turn(
+            _native_turn(
                 _REPLACE.summary,
-                _REPLACE.code.removesuffix("await suspend()\n") + _RECONNECT.code,
+                _REPLACE.code.removesuffix("await suspend()\n"),
+                _RECONNECT.code,
             ),
         )
         native.answer_when(
             activate_request,
-            execute_python_turn(
+            _native_turn(
                 _ACTIVATE.summary,
-                _ACTIVATE.code.removesuffix("await suspend()\n")
-                + _FINISH.code.replace("return True", "True"),
+                _ACTIVATE.code.removesuffix("await suspend()\n"),
+                _FINISH.code.replace("return True", "True"),
             ),
         )
         selected = native
