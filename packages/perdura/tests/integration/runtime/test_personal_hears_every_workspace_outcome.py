@@ -12,16 +12,12 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.identities import ContextId
-
-from tools.perdura_development.scripts.validation.local_launch_contract import (
-    LaunchEffect,
-    local_launch_effect,
-)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
@@ -30,32 +26,26 @@ _HAND_OFF = code_tool_turn(
     'ws = await workspace.open("Build the tiny " + "tracker app.")\n'
     "child = await ws.delegate('build-' + 'tracker')",
 )
-_DELIVER = """from pathlib import Path
+# The workspace reads only its own folder: the test releases it there.
+_WAIT_THEN_DELIVER = """import asyncio
+from pathlib import Path
+while not Path("release").exists():
+    await asyncio.sleep(0.05)
 path = Path(me.workspace) / "tracker.html"
 path.write_text("<h1>Tracker</h1>")
 await item.complete(result="Tracker app", files=[path])
-print("Tracker child completed its code")"""
+print("Tracker child " + "completed its code")"""
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="The fixed child program waits for a repr-quoted test release path.",
-)
 async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    release = tmp_path / "release"
-    waits = f"""import asyncio
-from pathlib import Path
-while not Path({str(release)!r}).exists():
-    await asyncio.sleep(0.05)
-"""
     with DelegatedWorkInference(
         _HAND_OFF,
         "The app is delegated.",
         "I read the delivered result.",
-        tasks={"build-tracker": waits + _DELIVER},
+        tasks={"build-tracker": _WAIT_THEN_DELIVER},
     ) as inference:
         # The opened workspace's own first inference only waits for its task.
         inference.answer_when(
@@ -87,7 +77,14 @@ while not Path({str(release)!r}).exists():
             assert any(
                 note.text == "The app is delegated." for note in opened.code_runs.notes
             )
-            release.touch()
+            (workspace_id,) = (
+                str(entry.intent.context_id)
+                for entry in server.services.runtime.state.contexts.entries
+                if entry.intent.parent_context_id == ContextId(personal_id)
+            )
+            (
+                context_workspace_root(tmp_path, ContextId(workspace_id)) / "release"
+            ).touch()
             personal = await wait_for_context_state(
                 server,
                 context_id=personal_id,
@@ -97,11 +94,6 @@ while not Path({str(release)!r}).exists():
                 )
                 and bool(state.delegations and state.delegations[0].outcome),
                 what="Personal's inference that reads the delivered result",
-            )
-            (workspace_id,) = (
-                str(entry.intent.context_id)
-                for entry in server.services.runtime.state.contexts.entries
-                if entry.intent.parent_context_id == ContextId(personal_id)
             )
             workspace = await wait_for_context_state(
                 server,
