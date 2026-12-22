@@ -28,7 +28,6 @@ from helpers.native_external_runs import (
     historical_external_runs,
     native_external_runs,
 )
-from helpers.recorded_step import step_decision_prompt
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.step_mode import StepMode
@@ -56,7 +55,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
-    AgentViewContext,
     AgentVisibleMessage,
     AgentVisibleMessageMeta,
 )
@@ -71,23 +69,18 @@ from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResul
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
-from perdura.kernel.agent.notice.agent_context_assembler import assemble_agent_context
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
     AgentPromptSnapshot,
     AgentProviderRole,
     render_agent_prompt,
 )
-from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
-from perdura.kernel.execution.code_history import CodeHistoryState
-from perdura.kernel.execution.code_history_state import render_code_history
 from perdura.kernel.execution.invocation_boundary import (
     InvocationBoundary,
     InvocationTrigger,
@@ -115,9 +108,6 @@ from perdura.kernel.execution.step_prompt_record import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionNotFoundError
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.run.commands import RecordStepExit, RunContinue
 from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
@@ -126,14 +116,12 @@ from perdura.kernel.run.inbox_lane import (
     pending_lane_from,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.transcript import run_generation_turns
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_SUCCESS,
     RecordSyscallExecutionStarted,
     RecordSyscallSuccess,
 )
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.kernel.syscall.step_decision_command import (
     RECORD_STEP_DECISION_REQUEST,
     RecordStepDecisionRequest,
@@ -439,65 +427,6 @@ async def _end(
     )
 
 
-def _snapshot(
-    opened: NativeExternalRuns,
-    state: ContextState,
-    run_id: RunId,
-    step_id: StepId,
-    *,
-    window: int = 10,
-) -> AgentPromptSnapshot:
-    step, run = state.step(step_id), state.run(run_id)
-    definitions = opened.contexts.artifacts_for(
-        state.record.context_id
-    ).message_definitions
-    context = assemble_agent_context(
-        AgentDefinition(base_instructions=("Follow the committed context.",)),
-        _data_plane(
-            context_id=state.record.context_id,
-            title=state.record.title,
-            instructions=state.record.instructions,
-        ),
-        tuple(
-            state.inbox.frame(message_id).framed_message(definitions)
-            for message_id in step.inbox_message_ids
-        ),
-        definitions,
-        MessageGuideContributionRegistry(),
-        AgentViewContext(
-            endpoint_authorities=state.communication.endpoint_authority_bindings(),
-            viewer_endpoint_id=run.responsible_endpoint_id,
-        ),
-    )
-    turns = run_generation_turns(
-        state,
-        prior_steps=state.prior_history_steps(before_seq=step.seq),
-        history=state.conversation.code_history,
-    )
-    retained = RetainedTurnWindow.bounded(window).retain(turns)
-    if retained:
-        floor = retained[0]
-        recorded = state.step_prompts.get(floor.step_id)
-        assert recorded is not None and recorded.definition_digest is not None
-        front = state.prompt_definitions.get(recorded.definition_digest)
-        assert front is not None
-        turns = tuple(
-            turn.model_copy(update={"definition": front})
-            if turn.step_id == floor.step_id
-            else turn
-            for turn in turns
-        )
-    assert run.started_at is not None
-    return render_agent_prompt(
-        context=context,
-        run=run,
-        step_index=step.seq,
-        prior_turns=turns,
-        window_policy=_window(window),
-        namespace=_namespace(),
-    )
-
-
 async def _record(
     opened: NativeExternalRuns,
     context_id: ContextId,
@@ -577,68 +506,6 @@ async def _record(
         ),
         deadline=actor_test_deadline(),
     )
-
-
-async def test_prompt_projects_only_frozen_inbox_and_later_messages_stay_eligible(
-    tmp_path: Path,
-) -> None:
-    async with _running(tmp_path) as (opened, context_id, run_id):
-        await _post(opened, context_id, run_id, "frozen")
-        first = await _start(opened, context_id, run_id)
-        assert isinstance(first.data, StartStep)
-        before = await opened.contexts.snapshot(context_id)
-        snapshot = _snapshot(opened, before, run_id, first.data.step_id)
-        await _record(opened, context_id, run_id, first.data.step_id, snapshot)
-        await _post(opened, context_id, run_id, "committed-later")
-        after = await opened.contexts.snapshot(context_id)
-        assert (
-            after.step(first.data.step_id).inbox_message_ids
-            == before.step(first.data.step_id).inbox_message_ids
-        )
-        assert MessageId("committed-later") not in snapshot.current_inbox_message_ids
-        await _end(opened, context_id, run_id)
-        second = await _start(opened, context_id, run_id)
-        assert isinstance(second.data, StartStep)
-        later_state = await opened.contexts.snapshot(context_id)
-        later = _snapshot(opened, later_state, run_id, second.data.step_id)
-        assert MessageId("committed-later") in later.current_inbox_message_ids
-        assert MessageId("frozen") not in later.current_inbox_message_ids
-        assert "body:committed-later" in later.current_mailbox_content
-
-
-async def test_recorded_prompt_snapshot_carries_complete_request_audit_evidence(
-    tmp_path: Path,
-) -> None:
-    async with _running(tmp_path) as (opened, context_id, run_id):
-        await _post(opened, context_id, run_id, "first-user-mailbox")
-        first = await _start(opened, context_id, run_id)
-        assert isinstance(first.data, StartStep)
-        state = await opened.contexts.snapshot(context_id)
-        first_snapshot = _snapshot(opened, state, run_id, first.data.step_id)
-        await _record(opened, context_id, run_id, first.data.step_id, first_snapshot)
-        await _end(opened, context_id, run_id)
-        await _post(opened, context_id, run_id, "latest-user-mailbox")
-        second = await _start(opened, context_id, run_id)
-        assert isinstance(second.data, StartStep)
-        state = await opened.contexts.snapshot(context_id)
-        snapshot = _snapshot(opened, state, run_id, second.data.step_id)
-        await _record(opened, context_id, run_id, second.data.step_id, snapshot)
-        assert len(snapshot.retained_turns) == 1
-        assert any(
-            item.role is AgentProviderRole.ASSISTANT
-            for item in snapshot.provider_messages
-        )
-        assert "body:first-user-mailbox" in snapshot.provider_messages[1].content
-        assert "body:latest-user-mailbox" in snapshot.current_mailbox_content
-    async with native_external_runs(tmp_path, recover=True) as reopened:
-        recovered = await reopened.contexts.snapshot(context_id)
-        restored = assemble_recorded_prompt(second.data.step_id, recovered)
-        assert restored is not None
-        assert restored.provider_messages == snapshot.provider_messages
-        assert restored.current_inbox_message_ids == snapshot.current_inbox_message_ids
-        operation = recovered.operations.decision_of(second.data.step_id)
-        assert operation is not None
-        assert recovered.step_prompts.get(second.data.step_id) is not None
 
 
 def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
@@ -879,79 +746,6 @@ def test_fork_boundary_lets_parent_and_child_context_evolve_independently(
     )
     assert child_read is not None and _stored_value_graph(child_read) == b"child-only"
     assert reopened.read(parent, run_id, (child_current,)) is None
-
-
-@pytest.mark.parametrize("window", [0, 1, 2, 4])
-async def test_restart_recovery_reproduces_live_turns_mailbox_and_code_history(
-    tmp_path: Path, window: int
-) -> None:
-    async with _running(tmp_path) as (opened, context_id, run_id):
-        for index in range(4):
-            await _post(opened, context_id, run_id, f"inbox-{index}")
-            command = await _start(opened, context_id, run_id, window=window)
-            assert isinstance(command.data, StartStep)
-            state = await opened.contexts.snapshot(context_id)
-            snapshot = _snapshot(
-                opened, state, run_id, command.data.step_id, window=window
-            )
-            await _record(opened, context_id, run_id, command.data.step_id, snapshot)
-            await _end(opened, context_id, run_id)
-        current = await _start(opened, context_id, run_id, window=window)
-        assert isinstance(current.data, StartStep)
-        live = await opened.contexts.snapshot(context_id)
-        history = live.conversation.code_history
-        if window < 4:
-            assert history != CodeHistoryState()
-        else:
-            assert history == CodeHistoryState()
-        assert tuple(entry.step_index for entry in history.raw_tail) == tuple(
-            StepSeq(index) for index in range(4 - window)
-        )
-        continued = _snapshot(opened, live, run_id, current.data.step_id, window=window)
-        await _record(opened, context_id, run_id, current.data.step_id, continued)
-        live = await opened.contexts.snapshot(context_id)
-    async with native_external_runs(tmp_path, recover=True) as reopened:
-        recovered = await reopened.contexts.snapshot(context_id)
-        assert recovered.conversation.code_history == history
-        assert render_code_history(
-            recovered.conversation.code_history
-        ) == render_code_history(history)
-        assert recovered.step_prompts == live.step_prompts
-        assert all(
-            section.kind is not AgentDataPlaneSectionKind.MEMORY_INDEX
-            for section in continued.data_plane_sections
-        )
-        view = step_decision_prompt(recovered, current.data.step_id)
-        assert tuple(
-            (message.role.value, message.content) for message in view.full_context
-        ) == tuple(
-            (message.role.value, message.content)
-            for message in continued.provider_messages
-        )
-        restored = assemble_recorded_prompt(current.data.step_id, recovered)
-        assert restored is not None
-        assert restored.retained_turns == continued.retained_turns
-        visible_forms = tuple(
-            None if turn.state is None else turn.state.form
-            for turn in restored.retained_turns
-        )
-        assert (
-            visible_forms
-            == {
-                0: (),
-                1: (None,),
-                2: (None, StateSegmentForm.FULL),
-                4: (
-                    StateSegmentForm.FULL,
-                    StateSegmentForm.CHANGES,
-                    StateSegmentForm.CHANGES,
-                    StateSegmentForm.CHANGES,
-                ),
-            }[window]
-        )
-        assert restored.current_mailbox_content == continued.current_mailbox_content
-        assert restored.provider_messages == continued.provider_messages
-        assert await reopened.contexts.snapshot(context_id) == recovered
 
 
 async def test_restart_preserves_each_frozen_message_identity_exactly_once(

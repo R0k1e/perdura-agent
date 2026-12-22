@@ -19,7 +19,6 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
-from helpers.execution_path import NATIVE_EXECUTION_ENVIRONMENT
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -153,7 +152,6 @@ async def test_permissions_edited_while_a_step_awaits_the_model_keep_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(NATIVE_EXECUTION_ENVIRONMENT, "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root, monkeypatch, (_read_capabilities_and_return(),)
@@ -188,7 +186,6 @@ async def test_permissions_edited_while_a_step_is_prepared_keep_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(NATIVE_EXECUTION_ENVIRONMENT, "1")
     store_root = tmp_path / "instance"
     preparing = anyio.Event()
     edited = anyio.Event()

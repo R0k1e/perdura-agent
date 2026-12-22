@@ -164,7 +164,7 @@ class ContextPythonRuntimeFactory:
             secret_backend=self.secret_backend,
             plugin_agent=self.plugin_agent,
             resources=self.authorities.resources,
-            submission_files=self.authorities.submission_files,
+            submission_files=None,
             file_sources=self.authorities.file_sources,
             interaction_support=im,
             im_admission=im_admission,

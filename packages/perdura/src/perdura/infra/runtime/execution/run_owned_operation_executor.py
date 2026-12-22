@@ -431,7 +431,7 @@ class RunOperationServices:
     filesystem_projection: ContextFilesystemProjection
     plugin_agent: PluginAgentUseCasesPort
     resources: ResourceRegistrarPort
-    submission_files: SubmissionFileReader
+    submission_files: SubmissionFileReader | None
     file_sources: FileWatchAuthority
     interaction_support: InteractionSupportPort
     live_permissions: LivePermissionResolver
@@ -1408,7 +1408,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     self.caller, MessageId(path.removeprefix("result:"))
                 )
             else:
-                item = await self.services.submission_files.read_held(self.caller, path)
+                item = await self._submission_files().read_held(self.caller, path)
                 staged.setdefault(item.canonical_path or path, item)
         return tuple(staged.values())
 
@@ -1446,6 +1446,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             )
         return tuple(attachments)
 
+    def _submission_files(self) -> SubmissionFileReader:
+        reader = self.services.submission_files
+        if reader is None:
+            raise PermissionError(
+                "Only a call of code reads the files its process holds"
+            )
+        return reader
+
     async def _stage_workdir_files_held(
         self, files: tuple[str, ...]
     ) -> tuple[SubmissionFile, ...]:
@@ -1453,7 +1461,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         await self._validate_source()
         return tuple(
             [
-                await self.services.submission_files.read_held(self.caller, path)
+                await self._submission_files().read_held(self.caller, path)
                 for path in files
             ]
         )

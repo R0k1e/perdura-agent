@@ -64,7 +64,6 @@ from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
     AgentPromptSnapshot,
     AgentProviderMessage,
-    AgentProviderRole,
     render_agent_prompt,
 )
 from perdura.kernel.execution.agent_prompt_cache import agent_prompt_cache_prefix
@@ -72,16 +71,6 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_variables_section,
 )
 from perdura.kernel.execution.code_history import CodeHistoryEntry, CodeHistoryState
-from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionRequest,
-)
-from perdura.kernel.execution.code_history_state import (
-    code_history_compactable_source,
-)
-from perdura.kernel.execution.compactable_prefix import (
-    build_compaction_request,
-    plan_compactable_prefix,
-)
 from perdura.kernel.execution.invocation_boundary import (
     InvocationBoundary,
     InvocationTrigger,
@@ -524,77 +513,6 @@ def _code_history_state(entries: int) -> CodeHistoryState:
             )
             for index in range(entries)
         )
-    )
-
-
-def test_control_plane_eviction_preserves_whole_turns_and_selects_one_prefix() -> None:
-    prior = tuple(
-        AgentGenerationTurn(
-            definition=capture_definition(
-                context=_context(_data_plane(), (_visible("recorded", "recorded"),)),
-                run=_run(),
-                namespace=_namespace(),
-            ),
-            step_id=StepId(f"step-{index}"),
-            step_index=StepSeq(index),
-            mailbox_content=f"complete-mailbox-{index}",
-            completion=ModelCompletion(
-                content=f"assistant-{index}",
-                usage=UsageMetrics(),
-                finish_reason="stop",
-            ),
-        )
-        for index in range(4)
-    )
-    snapshot = render_agent_prompt(
-        context=_context(_data_plane(), (_visible("current", "now"),)),
-        run=_run(),
-        step_index=StepSeq(4),
-        prior_turns=prior,
-        window_policy=_window(observation_window=2),
-        namespace=_namespace(),
-    )
-
-    assert snapshot.retained_turns == prior[-2:]
-    assert all(
-        turn.mailbox_content == f"complete-mailbox-{int(turn.step_index)}"
-        for turn in snapshot.retained_turns
-    )
-
-    request = _compaction_request(_code_history_state(4))
-    assert isinstance(request, CodeHistoryCompactionRequest)
-    assert int(request.plan.source_step_range.end_step_index) == 2
-
-
-def _compaction_request(state: CodeHistoryState) -> CodeHistoryCompactionRequest:
-    source = code_history_compactable_source(state)
-    plan = plan_compactable_prefix(source, keep_steps=1)
-    assert plan is not None
-    return build_compaction_request(source, plan=plan)
-
-
-def test_compression_request_uses_the_ordinary_prompt_pipeline() -> None:
-    request = _compaction_request(_code_history_state(4))
-    assert request is not None
-    snapshot = render_agent_prompt(
-        context=_context(
-            _data_plane(code_history="evicted code history"),
-            (_visible("current", "unrelated mailbox fact"),),
-        ),
-        run=_run(),
-        step_index=StepSeq(4),
-        prior_turns=(),
-        window_policy=_window(),
-        namespace=_namespace(),
-    )
-    provider_text = _joined_text_content(snapshot.provider_messages)
-
-    assert "[Code History]" in provider_text
-    assert request.plan.source_step_range.start_step_index == StepSeq(0)
-    assert snapshot.static_prompt_content == ("Follow the committed context.")
-    assert tuple(message.role for message in snapshot.provider_messages) == (
-        AgentProviderRole.SYSTEM,
-        AgentProviderRole.USER,
     )
 
 

@@ -28,7 +28,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.capability_listing import RunBoundCapabilityListing
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
-from perdura.kernel.execution.input_listing import RunInputListing
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
@@ -37,7 +36,6 @@ from perdura.kernel.execution.opening_brief import (
 )
 from perdura.kernel.execution.opening_statement import RunOpeningBriefStatement
 from perdura.kernel.execution.step_report import STEP_REPORT
-from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -85,8 +83,6 @@ START_STEP = CommandName("run.start_step")
 class RunOpeningFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    inputs: RunInputListing = Field(default_factory=RunInputListing)
-    workdir: WorkdirListing = Field(default_factory=WorkdirListing)
     capabilities: RunBoundCapabilityListing = Field(
         default_factory=RunBoundCapabilityListing
     )

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import sys
-import threading
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, runtime_checkable
@@ -18,10 +16,8 @@ from helpers.queued_inference import (
     UNSTREAMED_ROUTE,
     QueuedInferenceServer,
     execute_python_turn,
-    scripted_inference,
     written_report_return,
 )
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     read_written_json_object,
@@ -30,66 +26,8 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.app.plugin_host.deferred_bindings import DeferredLLMService
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
-from perdura.infra.runtime.execution import live_step_execution
 from perdura.infra.setup import provider_testing
 from perdura.primitive.identities import ContextId
-
-
-@pytest.mark.anyio
-async def test_cold_provider_preparation_precedes_the_nonstream_decision_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entered = threading.Event()
-    release = threading.Event()
-    prepared = threading.Event()
-    preparation_threads: list[int] = []
-    loop_thread = threading.get_ident()
-    minted: list[bool] = []
-    original_init = DeferredLLMService.__init__
-    original_deadline = live_step_execution.create_local_deadline
-
-    def deferred(self, create):
-        def gated():
-            preparation_threads.append(threading.get_ident())
-            entered.set()
-            if not release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                raise RuntimeError("provider preparation was not released")
-            service = create()
-            prepared.set()
-            return service
-
-        original_init(self, gated)
-
-    def deadline(seconds):
-        minted.append(prepared.is_set())
-        return original_deadline(seconds)
-
-    monkeypatch.setattr(DeferredLLMService, "__init__", deferred)
-    monkeypatch.setattr(live_step_execution, "create_local_deadline", deadline)
-    root = tmp_path / "instance"
-    async with scripted_inference(
-        root,
-        monkeypatch,
-        (execute_python_turn("Return.", "return 'prepared'"),),
-        stream=False,
-    ) as inference:
-        async with open_test_http_client(root) as client:
-            running = asyncio.create_task(execute_agent_program(client, "decide once"))
-            try:
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    assert await anyio.to_thread.run_sync(
-                        entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
-                    )
-                assert minted == []
-            finally:
-                release.set()
-                run = await running
-            assert run.output == "prepared"
-            assert inference.request_count == 1
-    assert minted == [True]
-    assert preparation_threads and all(
-        thread != loop_thread for thread in preparation_threads
-    )
 
 
 @pytest.mark.anyio

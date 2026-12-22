@@ -276,15 +276,6 @@ class SandboxSyscallExecutor(Protocol):
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome: ...
 
-    async def build_context(
-        self,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> StepKernelCtx: ...
-
 
 @runtime_checkable
 class EffectBarrierExecutor(Protocol):
@@ -361,34 +352,6 @@ class BoundVfsSyscallExecutor:
         if not isinstance(self.context_factory, MailboxHandleBindingReceiver):
             raise TypeError("Live Context factory cannot retain Host mailbox bindings")
         self.context_factory.bind_mailbox_handles(step_id, bindings)
-
-    async def build_context(
-        self,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> StepKernelCtx:
-        """Build one live StepKernelCtx without dispatching any kernel op.
-
-        Lets a host-triggered caller read task-scoped config (e.g.
-        ``ctx.resolve_runtime_config``) through the exact same context a real
-        kernel op would receive, before deciding whether to dispatch one.
-        """
-        return self.context_factory(
-            # No kernel op is dispatched with this request; it only satisfies
-            # the context factory's own required shape.
-            request=SyscallRequest(
-                name="host.context.build",
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={},
-            ),
-            operation_id=operation_id,
-            operation_origin=origin,
-            step_id=step_id,
-            deadline=deadline,
-        )
 
     async def execute(
         self,
@@ -1270,35 +1233,6 @@ class RecordedSandboxSyscallDispatcher:
             lock = anyio.Lock()
             self._operation_locks[key] = lock
         return lock
-
-    async def continue_pre_effect_authorizations(
-        self, *, current_step_id: StepId | None = None
-    ) -> None:
-        """Finish granted pre-effect calls of this Run once, without replaying Python.
-
-        Calls that belong to the Step about to run stay with that Step. A dead
-        source, a newer canonical request, or a recorded denial settles the
-        operation. An unanswered card stays until a later Step sees its answer.
-        """
-
-        state = self._access.resident_state(self._context_id)
-        if self._run_id is None:
-            return
-        operation_ids: list[OperationId] = []
-        for operation in state.operations.of_run(self._run_id):
-            if (
-                operation.phase is not OperationPhase.REQUEST_COMMITTED
-                or operation.authorization is None
-            ):
-                continue
-            if (
-                current_step_id is not None
-                and self._origin_step(state, operation) == current_step_id
-            ):
-                continue
-            operation_ids.append(operation.operation_id)
-        for operation_id in operation_ids:
-            await self.continue_pre_effect_authorization(operation_id)
 
     async def continue_pre_effect_authorization(
         self, operation_id: OperationId

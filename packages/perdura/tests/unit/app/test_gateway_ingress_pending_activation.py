@@ -45,19 +45,16 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    run_gateway_session_admission,
+    GatewaySessionAdmission,
 )
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -213,19 +210,10 @@ def _pending_activation(
         executor,
         services=replace(
             executor.services,
-            im_admission=run_gateway_session_admission(
-                RunActivation(
-                    file_policy=CurrentFilePolicy(
-                        instance_id=boundary.family.instance_id,
-                        context_id=boundary.state.record.context_id,
-                        goal_epoch=boundary.state.record.permission_goal_epoch,
-                        lineage=ContextLineage(nodes=(boundary.state.record,)),
-                    ),
-                    run=run,
-                    attempt=run.attempt,
-                    settings=run.configuration.settings,
-                ),
-                sessions,
+            im_admission=GatewaySessionAdmission(
+                context_id=run.invocation.context_id,
+                run_id=run.invocation.run_id,
+                sessions=sessions,
             ),
         ),
     )

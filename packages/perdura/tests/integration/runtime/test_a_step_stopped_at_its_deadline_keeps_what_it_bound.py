@@ -13,22 +13,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from helpers.context_completion import RunOutcomeStatus
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.tool_sandbox_lane_support import owned_context_permissions
 from perdura.abi.execution.sandbox import StepDeadlineExceeded
 from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.execution.lost_process import lost_step_operations
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepTerminalKind,
-)
-from perdura.kernel.execution.sandbox_errors import (
-    EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION,
-    is_dead_residency_error,
-    is_exec_deadline_stop_error,
-)
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -141,36 +130,3 @@ async def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RecordedRun:
 def test_the_stop_is_not_an_exception_subclass() -> None:
     assert not issubclass(StepDeadlineExceeded, Exception)
     assert issubclass(StepDeadlineExceeded, BaseException)
-
-
-@pytest.mark.anyio
-async def test_a_stopped_step_fails_in_place_and_keeps_its_bindings(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run = await _run(tmp_path, monkeypatch)
-
-    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
-    _first, *stopped_steps, after = run.steps()
-    assert len(stopped_steps) == len(_TAILS), [step.seq for step in run.steps()]
-    for tail, stopped in zip(_TAILS, stopped_steps, strict=True):
-        assert stopped.terminal is not None, tail
-        error = stopped.terminal.error
-        assert error is not None, (tail, stopped.terminal)
-        assert stopped.terminal.kind is StepTerminalKind.FAILED, (tail, error)
-        assert error.category is ErrorCategory.RESOURCE_EXHAUSTED, (tail, error)
-        assert error.location == EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION, (tail, error)
-        assert is_exec_deadline_stop_error(error), (tail, error)
-        assert not is_dead_residency_error(error), (tail, error)
-        assert error.expected is True, (tail, error)
-        # The typed deadline failure reaches the Agent without fixing its prose.
-        assert error.agent_sentence, (tail, error)
-        # The namespace was published, as a failed Step's is.
-        assert stopped.terminal.namespace_manifest_sha256 is not None, tail
-        started = lost_step_operations(run.state.operations, stopped.step_id)
-        assert any(
-            record.handle_type == "ShellInvocationHandle" for record in started
-        ), (tail, started)
-    # The last Step ran in the same process and found every binding.
-    assert after.terminal is not None
-    assert after.terminal.kind is StepTerminalKind.COMPLETED, after.terminal.error

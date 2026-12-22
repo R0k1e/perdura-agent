@@ -6,47 +6,22 @@ from importlib import resources
 from typing import Never
 
 import yaml
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.reference_input import StepReferenceInput
-from perdura.abi.json import validate_json_object_projection
 from perdura.abi.notice.agent_context import (
-    AgentDataPlane,
-    AgentDataPlaneContext,
-    AgentDataPlaneContribution,
-    AgentDataPlaneFilesystem,
-    AgentDataPlaneSkill,
     AgentDefinition,
-    TimezonePolicy,
-)
-from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
-from perdura.abi.notice.message_transform import (
-    DeliveryModelDisclosureBinding,
-    HandleNameBinding,
-    IMActivationUserAction,
-    IMActivationUserActionBinding,
 )
 from perdura.abi.plugin.channel import (
     AgentInteractionRequest,
     ModelPermissionRequestView,
 )
-from perdura.abi.plugin.delivery import DeliveryErrorCategory
-from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.abi.plugin.permission import PermissionDisclosure
 from perdura.abi.tool.catalog import project_callable_capabilities
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.abi.tool.taught_passage import (
     TaughtPassage,
     require_passages_occur,
     without_withdrawn_passages,
 )
-from perdura.kernel.communication.messages import (
-    ImDeliveryTarget,
-    PreparedAccountDeliveryBinding,
-)
 from perdura.kernel.communication.models import (
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MediaMessageContent,
@@ -57,31 +32,9 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.communication.transform import (
     MESSAGE_PREVIEW_CHARS,
-    CommunicationParentPreview,
     project_agent_interaction_request,
 )
-from perdura.kernel.context.observation import active_agent_subscriptions
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkState
-from perdura.kernel.delivery.messages import (
-    DELIVERY_ABANDONED,
-    DELIVERY_FAILED,
-    DeliveryAbandoned,
-    DeliveryFailed,
-)
-from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
-    DashboardWorkItem,
-    DashboardWorkItemAssembly,
-)
-from perdura.kernel.execution.code_history_state import (
-    render_code_history,
-    render_compacted_transcript,
-)
 from perdura.kernel.execution.instruction_parameters import fill_instruction_parameters
-from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.operation.handle_terminal_command import handle_public_identity
-from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -183,239 +136,7 @@ def project_agent_definition(
     )
 
 
-def published_namespace_observation(
-    state: ContextState,
-) -> StepNamespaceObservation | None:
-    """Read the most recent namespace observation committed by execution."""
-    return next(
-        (
-            step.execution.namespace_observation
-            for step in reversed(state.steps)
-            if step.execution is not None
-            and step.execution.namespace_observation is not None
-        ),
-        None,
-    )
-
-
-def handle_name_bindings(state: ContextState) -> tuple[HandleNameBinding, ...]:
-    """Use the latest published namespace, including nested Handle paths."""
-
-    observation = published_namespace_observation(state)
-    if observation is None:
-        return ()
-    return tuple(
-        HandleNameBinding(
-            handle_type=handle.handle_type,
-            public_path=handle.public_path,
-            identity=tuple(
-                (key, str(value))
-                for key, value in validate_json_object_projection(
-                    handle.state.identity, location="Handle name binding"
-                ).items()
-            ),
-        )
-        for handle in observation.handles
-    )
-
-
-def build_agent_data_plane(
-    *,
-    state: ContextState,
-    skills: tuple[AgentDataPlaneSkill, ...],
-    contributions: tuple[AgentDataPlaneContribution, ...],
-    filesystem: AgentDataPlaneFilesystem,
-    run: RunRecord,
-    settings: ExecutionSettings,
-    reference_inputs: tuple[StepReferenceInput, ...],
-) -> AgentDataPlane:
-    """Project Job-owned runtime truth into the non-historical Data Plane."""
-
-    return AgentDataPlane(
-        filesystem=filesystem,
-        active_subscriptions=active_agent_subscriptions(state),
-        context=AgentDataPlaneContext(
-            context_id=state.record.context_id,
-            instructions=state.record.instructions,
-            reference_inputs=reference_inputs,
-        ),
-        contributions=contributions,
-        skills=skills,
-        code_history=render_code_history(state.conversation.code_history),
-        compacted_transcript=render_compacted_transcript(
-            state.conversation.code_history
-        ),
-        timezone_policy=TimezonePolicy(user_timezone=settings.user_timezone),
-    )
-
-
-def build_dashboard_work_items(
-    work: WorkState,
-) -> tuple[DashboardWorkItemAssembly, ...]:
-    """Record committed Work as the Dashboard reads it for one historical Step.
-
-    Nothing here reaches the Provider: the Agent reads Work through
-    ``WorkItemHandle``'s own declared projection. The record is
-    built now rather than looked up later because ``WorkItemRecord.goal`` is
-    not unique and is revisable, so a goal-keyed lookup against live state
-    would be unsafe for a historical Step.
-    """
-
-    return tuple(
-        DashboardWorkItemAssembly(
-            work_item_id=item.work_item_id,
-            item=DashboardWorkItem(
-                goal=item.goal,
-                done_when=(item.done_when if item.done_when is not None else ()),
-                phase=item.phase.value,
-                active_wait=None,
-            ),
-        )
-        for item in work.items
-    )
-
-
-def inbox_communication_messages(
-    state: ContextState,
-    step: StepProjection,
-) -> tuple[PostedCommunicationMessage, ...]:
-    by_id = {message.message_id: message for message in state.communication.messages}
-    by_id.update(
-        (item.message_id, state.communication.posted_message(item.source_message_id))
-        for item in state.conversation_inputs
-        if item.channel_id is not None
-    )
-    return tuple(
-        by_id[message_id]
-        for message_id in step.inbox_message_ids
-        if message_id in by_id
-    )
-
-
-def delivery_model_disclosure_bindings(
-    state: ContextState, messages: tuple[Message, ...]
-) -> tuple[DeliveryModelDisclosureBinding, ...]:
-    """Join only the projected delivery facts to their canonical request provenance."""
-    bindings: list[DeliveryModelDisclosureBinding] = []
-    for message in messages:
-        if message.meta.name == DELIVERY_FAILED:
-            failure = require_closed_frozen_model_instance(
-                message.data,
-                model_type=DeliveryFailed,
-                location="agent_projection.delivery_failed",
-            )
-            delivery_id = failure.delivery_id
-        elif message.meta.name == DELIVERY_ABANDONED:
-            abandoned = require_closed_frozen_model_instance(
-                message.data,
-                model_type=DeliveryAbandoned,
-                location="agent_projection.delivery_abandoned",
-            )
-            delivery_id = abandoned.delivery_id
-        else:
-            continue
-        delivery = state.delivery.require(delivery_id)
-        posted = state.communication.posted_message(delivery.message_id)
-        content = posted.content
-        if not isinstance(content, InteractionRequestContent):
-            continue
-        disclosure = content.permission_disclosure
-        if disclosure.kind is not PermissionDisclosure.MODEL_CONFIGURATION:
-            continue
-        if disclosure.model_id is None:
-            raise ValueError("Model disclosure has no actual selected identity")
-        binding = DeliveryModelDisclosureBinding(
-            delivery_id=delivery_id, model_id=disclosure.model_id
-        )
-        if binding not in bindings:
-            bindings.append(binding)
-    return tuple(bindings)
-
-
-def im_activation_user_action_bindings(
-    state: ContextState, messages: tuple[Message, ...]
-) -> tuple[IMActivationUserActionBinding, ...]:
-    """An existing failed-send notice explains only a currently necessary action."""
-    bindings: list[IMActivationUserActionBinding] = []
-    for message in messages:
-        if message.meta.name != DELIVERY_ABANDONED:
-            continue
-        abandoned = require_closed_frozen_model_instance(
-            message.data,
-            model_type=DeliveryAbandoned,
-            location="agent_projection.im_activation_user_action",
-        )
-        if (
-            abandoned.error.category is not DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
-            or abandoned.error.possibly_delivered
-        ):
-            continue
-        delivery = state.delivery.require(abandoned.delivery_id)
-        target = delivery.provider_target
-        if (
-            not isinstance(target, ImDeliveryTarget)
-            or not target.setup_person
-            or not isinstance(target.binding, PreparedAccountDeliveryBinding)
-        ):
-            continue
-        if any(
-            isinstance((descriptor := row.endpoint.descriptor), ImEndpointDescriptor)
-            and descriptor.session is not None
-            and descriptor.setup_person == target.setup_person
-            and descriptor.setup_account == target.binding.account
-            for row in state.communication.endpoints
-        ):
-            continue
-        pending = any(
-            operation.request.name == IMOperation.ACTIVATION.value
-            and operation.outcome is None
-            and isinstance(
-                (identity := handle_public_identity(operation)), IMActivationIdentity
-            )
-            and identity.delivery is not None
-            and identity.delivery.message_id == delivery.message_id
-            and identity.delivery.setup_person == target.setup_person
-            for operation in state.operations.operations
-        )
-        if pending:
-            bindings.append(
-                IMActivationUserActionBinding(
-                    delivery_id=delivery.delivery_id,
-                    action=IMActivationUserAction(
-                        platform=target.provider,
-                        name=target.binding.account.profile_name,
-                    ),
-                )
-            )
-    return tuple(bindings)
-
-
 _PARENT_PREVIEW_MAX_CHARS = 512
-
-
-def parent_previews(
-    state: ContextState,
-    messages: tuple[PostedCommunicationMessage, ...],
-) -> tuple[CommunicationParentPreview, ...]:
-    parent_ids = dict.fromkeys(
-        message.reply_to for message in messages if message.reply_to is not None
-    )
-    # A reply to a task this Agent delegated answers a message that only its
-    # receiver holds; the delegation record keeps the task's text.
-    tasks = {item.request_message_id: item.task for item in state.delegations}
-    previews = []
-    for parent_id in parent_ids:
-        parent = message_by_id(state.communication, parent_id)
-        if parent is not None:
-            text = message_preview_text(parent, communication=state.communication)
-        elif parent_id in tasks:
-            text = tasks[parent_id][:_PARENT_PREVIEW_MAX_CHARS]
-        else:
-            continue
-        previews.append(
-            CommunicationParentPreview(parent_message_id=parent_id, text=text)
-        )
-    return tuple(previews)
 
 
 def interaction_request_headline(request: AgentInteractionRequest) -> str:

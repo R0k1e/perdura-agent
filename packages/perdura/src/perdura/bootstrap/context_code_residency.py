@@ -5,7 +5,7 @@ from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from secrets import token_hex
-from typing import Never, Protocol
+from typing import Protocol
 
 from anyio import CancelScope, Lock, to_thread
 from loguru import logger
@@ -1414,9 +1414,6 @@ class ContextCodeEffects:
                     "The Agent that owns this WorkItem is closed"
                 ) from None
             return source_policy
-
-    async def build_context(self, **_operation: object) -> Never:
-        raise PermissionError("CodeRun has no Step hook context")
 
 
 class _ResidentCodeRuns:

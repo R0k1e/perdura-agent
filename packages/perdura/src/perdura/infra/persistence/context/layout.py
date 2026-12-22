@@ -205,15 +205,6 @@ class ContextDirectories:
         )
 
 
-def folded_stdout_relative(step_seq: int) -> PurePosixPath:
-    """The path beneath `me.agentdir` holding one Step's folded stdout."""
-    return PurePosixPath("stdout") / f"{int(step_seq)}.txt"
-
-
-def folded_stdout_path(agentdir: Path, step_seq: int) -> Path:
-    return agentdir / folded_stdout_relative(step_seq)
-
-
 def step_output_root(runtime_artifacts_root: Path) -> Path:
     """Private transport spool under the Context's runtime artifacts root."""
     return runtime_artifacts_root / "step-output"

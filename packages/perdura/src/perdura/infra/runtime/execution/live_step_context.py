@@ -307,26 +307,6 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
             finally:
                 grant.lease.end()
 
-    @asynccontextmanager
-    async def filesystem_target(
-        self,
-        path: str,
-        *,
-        required_access: FileAccess = FileAccess.READ_ONLY,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-        follow_final_symlink: bool = True,
-    ) -> AsyncIterator[tuple[FilesystemTargetPort, VerifiedRoute]]:
-        target = self.prepare_filesystem_target(
-            path, extent=extent, follow_final_symlink=follow_final_symlink
-        )
-        try:
-            async with self.admit_filesystem_route(
-                target, required_access=required_access, extent=extent
-            ) as route:
-                yield target, route
-        finally:
-            target.close()
-
     def resolve_provider_capability(
         self, provider_name: str
     ) -> ProviderCapability | None:

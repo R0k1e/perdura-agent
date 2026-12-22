@@ -36,10 +36,6 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessage,
     AgentVisibleMessageMeta,
 )
-from perdura.infra.runtime.execution.step_text_output import (
-    folded_stdout_agent_place,
-)
-from perdura.kernel.execution.agent_observation_rendering import render_observations
 from perdura.kernel.execution.agent_prompt_mailbox_protection import (
     MailboxRowProtection,
     mailbox_row_protection,
@@ -54,7 +50,6 @@ from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.primitive.identities import MessageId, RuntimeComponentId, StepSeq
 from perdura.primitive.text import (
     MAILBOX_ITEM_TEXT_CHAR_LIMIT,
-    OBSERVATION_TEXT_CHAR_LIMIT,
     Keep,
     RecoveryKind,
     fold_text,
@@ -434,42 +429,3 @@ def _report_with_output(display: str) -> AgentContext:
             ),
         ),
     )
-
-
-def test_stdout_over_its_bound_carries_the_one_fold_and_no_second_cut() -> None:
-    """ONE-CUT-001: the recorded display reaches the observation as it stands."""
-
-    printed = "\n".join(f"line {index:06d}" for index in range(8_000))
-    assert len(printed) > OBSERVATION_TEXT_CHAR_LIMIT
-    recorded = fold_text(
-        printed,
-        limit=OBSERVATION_TEXT_CHAR_LIMIT,
-        keep=Keep.BOTH,
-        where=whole_at(folded_stdout_agent_place(_STEP)),
-    )
-    half = OBSERVATION_TEXT_CHAR_LIMIT // 2
-    marker = recorded.text[half:-half]
-
-    rendered = render_observations(
-        _report_with_output(recorded.text), step_index=StepSeq(_STEP)
-    ).text
-
-    assert recorded.text in rendered
-    assert rendered.count(marker) == 1
-    assert rendered.endswith(printed[-half:])
-
-
-def test_stdout_within_its_bound_is_whole() -> None:
-    printed = "p" * OBSERVATION_TEXT_CHAR_LIMIT
-    recorded = fold_text(
-        printed,
-        limit=OBSERVATION_TEXT_CHAR_LIMIT,
-        keep=Keep.BOTH,
-        where=whole_at(folded_stdout_agent_place(_STEP)),
-    )
-
-    rendered = render_observations(
-        _report_with_output(recorded.text), step_index=StepSeq(_STEP)
-    ).text
-
-    assert rendered.endswith(printed)

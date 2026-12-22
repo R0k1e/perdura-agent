@@ -133,17 +133,6 @@ class RunBoundCapabilities:
             )
         return tuple(servers)
 
-    def active_skills(
-        self, *, run: RunRecord, tool_docs: ToolDocsSnapshot | None = None
-    ) -> tuple[AgentDataPlaneSkill, ...]:
-        """Each active Skill's body, teaching only calls ``tool_docs`` offers."""
-
-        return self.skills_for_configuration(
-            configuration=run.configuration,
-            pins=run.execution_skills,
-            tool_docs=tool_docs,
-        )
-
     def skills_for_configuration(
         self,
         *,

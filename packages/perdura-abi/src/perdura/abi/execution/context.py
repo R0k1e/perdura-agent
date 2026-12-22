@@ -491,15 +491,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     @property
     def private_root(self) -> Path: ...
 
-    def filesystem_target(
-        self,
-        path: str,
-        *,
-        required_access: FileAccess = FileAccess.READ_ONLY,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-        follow_final_symlink: bool = True,
-    ) -> AbstractAsyncContextManager[tuple[FilesystemTargetPort, VerifiedRoute]]: ...
-
     @property
     def runtime_root(self) -> Path: ...
 

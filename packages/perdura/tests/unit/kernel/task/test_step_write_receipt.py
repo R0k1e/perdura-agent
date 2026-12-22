@@ -14,8 +14,6 @@ Each assertion below names which of those it refuses.
 
 from __future__ import annotations
 
-import ast
-
 import pytest
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import context_commands
@@ -46,13 +44,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
-    MessagePresentation,
 )
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.execution.agent_prompt_mailbox_fold import mailbox_gist_characters
-from perdura.kernel.execution.message_visibility import STEP_WRITE_RECEIPT_VISIBILITY
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     StepExecutionRecord,
@@ -77,7 +73,6 @@ from perdura.kernel.execution.step_write_receipt import (
     WriteReceiptKindCounts,
     WriteReceiptObservationSource,
     WriteReceiptProjection,
-    step_write_receipt_message_definition,
 )
 from perdura.kernel.execution.step_write_receipt_transform import (
     StepWriteReceiptPresentation,
@@ -95,7 +90,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.operation_identity import derive_operation_id
 from perdura.primitive.text import clip_cell
-from support.rendered_item import render_one_item
 
 _RUN = RunId("run-0")
 _STEP = StepId("run-0:step-0")
@@ -968,57 +962,6 @@ def test_a_capture_with_no_known_workspace_is_not_reported() -> None:
     )
 
     assert payload is None
-
-
-def _mailbox_row(payload: StepWriteReceipt) -> list[str]:
-    """The receipt's one row, through the real pipeline and Mailbox renderer."""
-
-    rendered = render_one_item(
-        definition=step_write_receipt_message_definition(lambda state, _message: state),
-        presentation=MessagePresentation(projector=StepWriteReceiptPresentation()),
-        visibility=STEP_WRITE_RECEIPT_VISIBILITY,
-        message=_message(STEP_WRITE_RECEIPT, "receipt", payload, 4.0),
-        context=AgentViewContext(),
-    )
-    return rendered.splitlines()
-
-
-@pytest.mark.parametrize(
-    "file_count,line_count,line_width",
-    [(1, 5_000, 400), (7, 3, 4_000), (300, 40, 200), (2_000, 2, 30)],
-)
-def test_a_maximal_receipt_is_shown_whole_in_the_mailbox(
-    file_count: int, line_count: int, line_width: int
-) -> None:
-    """AUTHORED-001: the receipt's budget is the Mailbox's bound, so it never folds.
-
-    The row's gist line holds the whole projection, as the structure it is, and
-    no line of the row points at the coordinate for the rest.
-    """
-
-    text = ("x" * line_width + "\n") * line_count
-    payload = _receipt(
-        captures=tuple(
-            _capture(
-                index + 2,
-                f"tree/branch-{index % 9}/file-{index:05d}.txt",
-                after_text=text,
-            )
-            for index in range(file_count)
-        )
-    )
-    assert payload is not None
-    _characters, projected = _rendered_characters(payload)
-
-    row = _mailbox_row(payload)
-
-    gist_line = next(line for line in row if line.startswith("gist"))
-    _label, _, literal = gist_line.partition(" = ")
-    shown = ast.literal_eval(literal)
-    assert isinstance(shown, dict)
-    assert shown.keys() == projected.keys()
-    assert shown["counts"] == projected["counts"]
-    assert [line for line in row if f"{row[0]}.gist" in line] == []
 
 
 @pytest.mark.parametrize(

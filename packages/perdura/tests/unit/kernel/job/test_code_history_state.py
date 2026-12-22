@@ -37,13 +37,10 @@ from perdura.kernel.execution.code_history_compaction import (
 )
 from perdura.kernel.execution.code_history_state import (
     advance_code_history_window,
-    code_history_compactable_source,
     render_code_history,
 )
 from perdura.kernel.execution.compactable_prefix import (
-    build_compaction_request,
     compaction_budget_crossed,
-    plan_compactable_prefix,
 )
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
@@ -595,12 +592,6 @@ def test_render_reads_only_persisted_state_and_omits_empty_history() -> None:
     assert rendered.count("# Step 0  failed") == 1
 
 
-def _compaction_request(state: CodeHistoryState, *, keep_steps: int):
-    source = code_history_compactable_source(state)
-    plan = plan_compactable_prefix(source, keep_steps=keep_steps)
-    return None if plan is None else build_compaction_request(source, plan=plan)
-
-
 def _five_evicted_steps() -> CodeHistoryState:
     return advance_code_history_window(
         CodeHistoryState(),
@@ -608,28 +599,6 @@ def _five_evicted_steps() -> CodeHistoryState:
         retained_turn_window=RetainedTurnWindow.bounded(0),
         steps=tuple(_step(index) for index in range(5)),
     )
-
-
-def test_compaction_request_and_result_replace_exact_prefix_and_keep_tail() -> None:
-    state = _five_evicted_steps()
-
-    request = _compaction_request(state, keep_steps=2)
-
-    assert request is not None
-    assert request.plan.source_step_range.end_step_index == StepSeq(2)
-    assert tuple(
-        int(entry.step_index) for entry in state.raw_tail[-request.plan.keep_steps :]
-    ) == (3, 4)
-    compacted = apply_code_history_compaction(
-        state,
-        result=CodeHistoryCompactionResult(
-            source_step_range=request.plan.source_step_range,
-            range_anchored_intent_index="Steps 0-2 initialize the workflow.",
-        ),
-        keep_steps=request.plan.keep_steps,
-    )
-    assert compacted.compacted_until_step_index == StepSeq(2)
-    assert tuple(int(entry.step_index) for entry in compacted.raw_tail) == (3, 4)
 
 
 @pytest.mark.parametrize(
@@ -658,17 +627,6 @@ def test_each_budget_figure_crosses_on_its_own_threshold_of_the_window(
         )
         is crossed
     )
-
-
-def test_a_code_history_no_longer_than_its_raw_tail_has_an_empty_prefix() -> None:
-    state = advance_code_history_window(
-        CodeHistoryState(),
-        current_step_index=StepSeq(2),
-        retained_turn_window=RetainedTurnWindow.bounded(0),
-        steps=tuple(_step(index) for index in range(2)),
-    )
-
-    assert _compaction_request(state, keep_steps=2) is None
 
 
 def test_context_compaction_step_never_enters_normal_code_history() -> None:

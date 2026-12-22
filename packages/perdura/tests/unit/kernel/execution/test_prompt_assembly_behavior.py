@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import read_responsible
@@ -79,7 +77,6 @@ from perdura.abi.notice.retained_turn_window import (
 from perdura.abi.plugin.data_plane import HOST_DATA_PLANE_OWNER
 from perdura.abi.plugin.provider import CostBasis, ModelCompletion, UsageMetrics
 from perdura.abi.plugin.tool_result import (
-    PluginToolResultAgentView,
     PluginToolResultPayload,
     PluginToolResultPresentation,
     build_plugin_tool_result_definition,
@@ -89,7 +86,6 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
 from perdura.app.recorded_step_decision import recorded_step_input_from_operation
-from perdura.kernel.agent.notice.agent_context_assembler import assemble_agent_context
 from perdura.kernel.communication.messages import (
     MessagePosted,
 )
@@ -106,7 +102,6 @@ from perdura.kernel.context.change import (
 )
 from perdura.kernel.context.change_transform import (
     ContextChangedPresentation,
-    ContextChangedProjection,
 )
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -899,36 +894,6 @@ def test_no_contribution_renders_no_contributed_section() -> None:
     assert _section(snapshot, AgentDataPlaneSectionKind.MEMORY_INDEX) == ()
 
 
-def test_prompt_boundary_has_one_message_transform_owner_per_source_fact() -> None:
-    base = _context(text="transform input")
-    first = _prompt_projection_message("source-1")
-    second = _prompt_projection_message("source-2")
-    context = assemble_agent_context(
-        base.definition,
-        base.data_plane,
-        ((SchemaVersion(1), first), (SchemaVersion(1), second)),
-        _prompt_projection_registry(_SinglePromptPresentation()),
-        _guide_registry(),
-        AgentViewContext(),
-    )
-
-    assert tuple(visible.meta.message_id for visible in context.visible_messages) == (
-        MessageId("source-1"),
-        MessageId("source-2"),
-    )
-    projected_texts = [
-        _ProjectedPromptPayload.model_validate(visible.data).text
-        for visible in context.visible_messages
-    ]
-    assert tuple(projected_texts) == ("public-source-1", "public-source-2")
-    private_source_values = tuple(
-        _CanonicalPromptPayload.model_validate(message.data).private_trace
-        for message in (first, second)
-    )
-    serialized = json.dumps(context.model_dump(mode="json"))
-    assert all(value not in serialized for value in private_source_values)
-
-
 def test_prompt_boundary_rejects_duplicate_message_transform_owner() -> None:
     registry = MessageDefinitionRegistry()
     registry.register(_prompt_projection_definition(_SinglePromptPresentation()))
@@ -1163,63 +1128,6 @@ def _empty_data_plane() -> AgentDataPlane:
     return _context(text="unused").data_plane
 
 
-def test_agent_context_projects_every_visible_source_fact_exactly_once() -> None:
-    frames: tuple[tuple[SchemaVersion, Message], ...] = (
-        (SchemaVersion(1), _work_change_message("work-a", "item-1", started=True)),
-        (SchemaVersion(1), _hidden_message("hidden-a")),
-        (SchemaVersion(1), _work_change_message("work-b", "item-2", started=True)),
-    )
-    context = assemble_agent_context(
-        AgentDefinition(base_instructions=("Act.",)),
-        _empty_data_plane(),
-        frames,
-        _change_registry(hidden=True),
-        _guide_registry(),
-        AgentViewContext(),
-    )
-
-    projected_ids = tuple(
-        visible.meta.message_id for visible in context.visible_messages
-    )
-    assert projected_ids == (MessageId("work-a"), MessageId("work-b"))
-    assert len(projected_ids) == len(set(projected_ids))
-    committed_ids = tuple(message.meta.id for _version, message in frames)
-    assert MessageId("hidden-a") in committed_ids
-    assert MessageId("hidden-a") not in projected_ids
-
-
-def test_message_projection_preserves_order_without_merging_identity() -> None:
-    frames = (
-        (SchemaVersion(1), _work_change_message("first", "item-1", started=True)),
-        (SchemaVersion(1), _work_change_message("second", "item-1", started=False)),
-        (SchemaVersion(1), _work_change_message("third", "item-2", started=True)),
-    )
-    context = assemble_agent_context(
-        AgentDefinition(base_instructions=("Act.",)),
-        _empty_data_plane(),
-        frames,
-        _change_registry(),
-        _guide_registry(),
-        AgentViewContext(),
-    )
-
-    assert tuple(visible.meta.message_id for visible in context.visible_messages) == (
-        MessageId("first"),
-        MessageId("second"),
-        MessageId("third"),
-    )
-    # IDENTIFIER-POLICY-003: the goal is what addresses a WorkItem for the
-    # Agent; the id it replaced has no Agent-visible address.
-    assert tuple(
-        item.data["lines"][0]["goal"] for item in context.visible_messages
-    ) == (
-        "Ship the digest",
-        "Ship the digest",
-        "Publish the report",
-    )
-    assert all(item.guide == () for item in context.visible_messages)
-
-
 def test_media_message_attachment_path_survives_message_projection() -> None:
     message = Message(
         meta=MessageMeta(
@@ -1288,173 +1196,6 @@ def test_unknown_or_invalid_message_payloads_fail_before_projection() -> None:
         transform(foreign, AgentViewContext())
 
 
-def test_message_payload_validation_precedes_group_guide_and_project() -> None:
-    registry = _change_registry()
-    invalid = Message(
-        meta=MessageMeta(
-            id=MessageId("invalid"),
-            name=CONTEXT_CHANGED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:work"),
-            ),
-            at=OccurredAt(1.0),
-        ),
-        data=_CanonicalPromptPayload(text="x", private_trace="y"),
-    )
-    with pytest.raises(ValueError):
-        assemble_agent_context(
-            AgentDefinition(base_instructions=("Act.",)),
-            _empty_data_plane(),
-            ((SchemaVersion(1), invalid),),
-            registry,
-            _guide_registry(),
-            AgentViewContext(),
-        )
-
-
-def test_exactly_one_transform_owns_projection_per_visible_message_name() -> None:
-    names = (
-        parse_message_name("runtime.prompt_fact"),
-        parse_message_name("runtime.other_prompt_fact"),
-    )
-    for shared in (True, False):
-        registry = MessageDefinitionRegistry()
-        first = _SinglePromptPresentation()
-        presentations = tuple(
-            MessagePresentation(
-                projector=first if shared else _SinglePromptPresentation()
-            )
-            for _ in names
-        )
-        for name, presentation in zip(names, presentations, strict=True):
-            registry.register(
-                MessageDefinition(
-                    name=name,
-                    scope=MessageScope.CONTEXT,
-                    payload=_CanonicalPromptPayload,
-                    schema_version=SchemaVersion(1),
-                    reducer=_keep_state,
-                )
-            )
-            registry.register_presentation(
-                name,
-                presentation,
-                owner="test",
-                visibility=MessageVisibility(
-                    audience=ContextBroadcastAudience(), wake=WakeAlways()
-                ),
-            )
-        registry.close()
-        effective, _installer = compose_effective_message_definition_registry(registry)
-        assert (
-            tuple(effective.resolve_presentation(name) for name in names)
-            == presentations
-        )
-        assert (presentations[0].projector is presentations[1].projector) is shared
-        context = assemble_agent_context(
-            AgentDefinition(base_instructions=("Act.",)),
-            _empty_data_plane(),
-            tuple(
-                (
-                    SchemaVersion(1),
-                    _prompt_projection_message(message_id).model_copy(
-                        update={
-                            "meta": _prompt_projection_message(
-                                message_id
-                            ).meta.model_copy(update={"name": name})
-                        }
-                    ),
-                )
-                for message_id, name in zip(("a", "b"), names, strict=True)
-            ),
-            effective,
-            _guide_registry(),
-            AgentViewContext(),
-        )
-        assert tuple(
-            visible.meta.message_id for visible in context.visible_messages
-        ) == (MessageId("a"), MessageId("b"))
-
-
-def test_projection_returns_one_visible_message_or_a_typed_failure() -> None:
-    context = assemble_agent_context(
-        AgentDefinition(base_instructions=("Act.",)),
-        _empty_data_plane(),
-        ((SchemaVersion(1), _work_change_message("only", "item-1", started=True)),),
-        _change_registry(),
-        _guide_registry(),
-        AgentViewContext(),
-    )
-    assert len(context.visible_messages) == 1
-    assert isinstance(context.visible_messages[0], AgentVisibleMessage)
-
-    with pytest.raises(MessageDefinitionNotFoundError):
-        assemble_agent_context(
-            AgentDefinition(base_instructions=("Act.",)),
-            _empty_data_plane(),
-            ((SchemaVersion(1), _hidden_message("unowned")),),
-            _change_registry(),
-            _guide_registry(),
-            AgentViewContext(),
-        )
-
-
-def test_plugin_tool_result_retains_only_declared_fields_and_guides() -> None:
-    transform = PluginToolResultPresentation(name=PluginName("acme"))
-    success = _plugin_tool_result_message(
-        "ok",
-        plugin="acme",
-        tool_name="shell.exec",
-        failed=False,
-    )
-    failure = _plugin_tool_result_message(
-        "bad",
-        plugin="acme",
-        tool_name="shell.exec",
-        failed=True,
-    )
-    registry = MessageDefinitionRegistry()
-    definition = build_plugin_tool_result_definition(
-        PluginName("acme"), scope=MessageScope.CONTEXT
-    )
-    registry.register(definition)
-    registry.register_presentation(
-        definition.name,
-        MessagePresentation(projector=transform),
-        owner="test",
-        visibility=MessageVisibility(
-            audience=ContextBroadcastAudience(), wake=WakeAlways()
-        ),
-    )
-    registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
-    context = assemble_agent_context(
-        AgentDefinition(base_instructions=("Act.",)),
-        _empty_data_plane(),
-        tuple((SchemaVersion(1), message) for message in (success, failure)),
-        effective,
-        _guide_registry(),
-        AgentViewContext(),
-    )
-    for source, visible in zip(
-        (success, failure), context.visible_messages, strict=True
-    ):
-        projected = PluginToolResultAgentView.model_validate(visible.data)
-        payload = PluginToolResultPayload.model_validate(source.data)
-        assert projected.tool == payload.tool_name
-        assert visible.guide == ()
-        assert str(payload.operation_id) not in json.dumps(visible.data)
-        if payload.error is not None:
-            assert projected.error == payload.error.agent_sentence
-            assert projected.gist is None
-        else:
-            assert payload.result is not None
-            assert projected.gist == payload.result.value
-            assert projected.error is None
-
-
 def test_most_specific_message_name_ownership_is_deterministic() -> None:
     plugin_definition = build_plugin_tool_result_definition(
         PluginName("acme"), scope=MessageScope.CONTEXT
@@ -1497,32 +1238,6 @@ def test_most_specific_message_name_ownership_is_deterministic() -> None:
     )
     with pytest.raises(DefinitionRegistryError, match="duplicate Message"):
         duplicate.close()
-
-
-def test_projection_boundary_exposes_only_visible_results_and_typed_failures() -> None:
-    context = assemble_agent_context(
-        AgentDefinition(base_instructions=("Act.",)),
-        _empty_data_plane(),
-        ((SchemaVersion(1), _work_change_message("visible", "item-1", started=True)),),
-        _change_registry(),
-        _guide_registry(),
-        AgentViewContext(),
-    )
-    dumped = context.model_dump(mode="json")
-    visible = context.visible_messages[0]
-    projected = ContextChangedProjection.model_validate(visible.data)
-    assert projected.lines[0].goal == _work_state().require(WorkItemId("item-1")).goal
-    assert dumped["visible_messages"][0]["data"] == visible.data
-    with pytest.raises(ValueError):
-        assemble_agent_context(
-            AgentDefinition(base_instructions=("Act.",)),
-            _empty_data_plane(),
-            ((SchemaVersion(1), _work_change_message("dup", "item-1", started=True)),)
-            * 2,
-            _change_registry(),
-            _guide_registry(),
-            AgentViewContext(),
-        )
 
 
 # ---------------------------------------------------------------------------

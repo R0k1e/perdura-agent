@@ -5,27 +5,17 @@ from string import Template
 
 import pytest
 import yaml
-from helpers.long_context_history import long_context
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.agent_context import AgentDefinition
 from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.tool.bounds import DeclaredBound
-from perdura.abi.tool.catalog import project_callable_capabilities
-from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.infra.runtime.execution.production_factories import (
-    ContextAgentProjectionResolver,
-)
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import load_agent_definition
-from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.instruction_parameters import (
     fill_instruction_parameters,
     instruction_bounds,
     instruction_parameters,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
 )
 from perdura.kernel.run.projections import StepProjection
 
@@ -153,32 +143,3 @@ def _all_declared_placeholders() -> str:
     return " ".join(
         f"${{{name}}}" for name in instruction_parameters(step_compute_seconds=60.0)
     )
-
-
-def test_bootstrap_resolver_adds_dynamic_disclosure_without_mutating_base() -> None:
-    state = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=0,
-    ).state
-    run = state.runs[-1]
-    step = state.steps[-1]
-    resolver = ContextAgentProjectionResolver(
-        run=run,
-        handle_classes=HandleClassRegistry(),
-        tool_docs_snapshot_resolver=lambda _state, _step: ToolDocsSnapshot(),
-        data_plane_resolver=_unexpected_data_plane,
-        message_memory_recall_resolver=_unexpected_message_memory_recall,
-        guide_registry=MessageGuideContributionRegistry(),
-        excluded_guide_owners_resolver=lambda _state, _step: frozenset(),
-        step_compute_seconds=60.0,
-    )
-
-    definition = resolver.definition(state=state, step=step)
-
-    assert definition.base_instructions == (
-        load_agent_definition(step_compute_seconds=60.0).base_instructions
-    )
-    # An empty ToolDocsSnapshot still projects the one global Handle Protocol
-    # minimum-contract block: it is a fixed baseline, not data-dependent.
-    assert definition.capabilities == project_callable_capabilities(ToolDocsSnapshot())

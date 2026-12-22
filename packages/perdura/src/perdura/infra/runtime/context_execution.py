@@ -185,7 +185,6 @@ from perdura.kernel.run.failure import (
     InferenceRequestFailed,
     RunFailure,
     RunFailureClaimOrigin,
-    RunPluginsUnavailable,
 )
 from perdura.kernel.run.fault_policy import (
     RunChildFaultStage,
@@ -803,16 +802,6 @@ class ContextRunLoop:
                 return
         self._refused_command = None
         self._consecutive_refusals = 0
-
-    async def _prepare_plugins(self, run: RunRecord) -> None:
-        """Load the Plugins this Run is pinned to, or state why it cannot go on."""
-
-        try:
-            await self._configurations.prepare_configuration(run.configuration)
-        except (LookupError, ValueError) as error:
-            raise RunPluginsUnavailable(
-                f"The Plugins of this Run could not be loaded: {error}"
-            ) from error
 
     async def _end_interrupted_maintenance(self) -> None:
         """Fail a Maintenance inference the last stop cut off after an edit.

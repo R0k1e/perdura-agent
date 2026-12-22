@@ -430,15 +430,9 @@ _PYTHON_VALUE_WRITER_PATTERNS = (
     # Host-owned Context preparation uses this repository's UTF-8 text encoding
     # under CONTEXT_CREATION_INPUT; the manifest and admission stay unchanged.
     "packages/perdura/src/perdura/infra/runtime/context_external_creation.py",
-    # A Step's text output above the inline display is stored as a body in the
-    # same repository, through the same write, under its own slot. It carries
-    # that store's class rather than declaring a second durable meaning for
-    # the same bytes: what differs is which slot names them, not how they are
-    # written or read back.
-    "packages/perdura/src/perdura/infra/runtime/execution/step_text_output.py",
     # A long string leaf in a syscall or tool result is stored as a body in
-    # the same repository, through the same write, under LONG_TEXT. Same
-    # class as step text: what differs is which slot names the bytes.
+    # the same repository, through the same write, under LONG_TEXT: what
+    # differs from other bodies is which slot names the bytes.
     "packages/perdura/src/perdura/infra/runtime/execution/long_text_spill.py",
 )
 _PYTHON_VALUE_CONTRACT_PATTERNS = (
@@ -915,8 +909,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # The Context shell creates empty launch roots before any Run exists.
                 "packages/perdura/src/perdura/infra/runtime/execution/subscription_shell_launch.py",
                 "packages/perdura/src/perdura/infra/resource/**",
-                "packages/perdura/src/perdura/infra/runtime/execution/"
-                "production_factories.py",
             ),
         ),
         PersistedWriteClassification(

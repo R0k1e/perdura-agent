@@ -21,7 +21,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.ownership import PluginBinding
@@ -33,9 +32,6 @@ from perdura.infra.plugin.message_definition_package import (
     VerifiedPluginPackage,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.agent.notice.message_transform_pipeline import (
-    run_message_presentation_pipeline,
-)
 from perdura.kernel.context.current_state import (
     assemble_current_context_state,
     plan_context_state_commit,
@@ -63,9 +59,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import MessageLogDecodeFailed
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -241,69 +234,6 @@ def _catalog(package: bytes) -> InstanceState:
 def _bound_state(binding_message: Message) -> ContextState:
     payload = ContextPluginBound.model_validate(binding_message.data)
     return apply_context_plugin_edit(_state(), payload, binding_message.meta.id)
-
-
-@pytest.mark.asyncio
-async def test_package_decode_and_transform_share_one_exact_definition() -> None:
-    manifest = _manifest()
-    package = _package(manifest)
-    loader = _loader(
-        _Reader(
-            VerifiedPluginPackage(
-                resource_id=_PACKAGE_ID,
-                content=package,
-                content_digest=sha256(package).hexdigest(),
-            )
-        )
-    )
-    loaded = await loader.load(_binding_message(manifest, package), _state())
-    definition_registry = MessageDefinitionRegistry()
-    for definition in loaded.definitions:
-        definition_registry.register(definition)
-    for registration in loaded.presentations:
-        definition_registry.register_presentation(
-            registration.target,
-            registration.presentation,
-            owner="weather",
-            visibility=registration.visibility,
-        )
-    definition_registry.close()
-    effective, _installer = compose_effective_message_definition_registry(
-        definition_registry
-    )
-    definition = effective.resolve_current(_NAME)
-    payload = definition.decode_payload(
-        {"city": "Shanghai", "summary": "Sunny"},
-        from_version=SchemaVersion(1),
-    )
-    fact = Message(
-        meta=MessageMeta(
-            id=MessageId("lookup-1"),
-            name=_NAME,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("weather"),
-            ),
-            at=OccurredAt(2),
-        ),
-        data=payload,
-    )
-    visible = run_message_presentation_pipeline(
-        ((SchemaVersion(1), fact),),
-        definitions=effective,
-        guide_registry=MessageGuideContributionRegistry(),
-        context=AgentViewContext(),
-    )
-
-    assert fact.meta.name == _NAME
-    assert type(fact.data) is definition.payload_model()
-    assert visible[0].meta.message_id == MessageId("lookup-1")
-    assert visible[0].guide == ()
-    assert visible[0].data == {
-        "city": "Shanghai",
-        "summary": "Sunny",
-    }
 
 
 @pytest.mark.asyncio

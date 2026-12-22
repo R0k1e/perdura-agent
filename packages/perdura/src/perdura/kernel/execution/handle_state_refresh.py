@@ -20,13 +20,11 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,
 )
-from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.tool.async_result import result_state_for_operation_outcome
 from perdura.abi.tool.handle import project_handle_details
 from perdura.abi.tool.handle_status import (
     HandleStates,
     ReferenceState,
-    SessionState,
     handle_state_summary,
 )
 from perdura.kernel.context.observation import ContextObservationMessages
@@ -34,7 +32,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_authorities import (
     CONTEXT_HANDLE_TYPE,
     DurableControlAuthority,
-    ResourceAuthorityIndex,
 )
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
@@ -143,56 +140,6 @@ class DurableControlStateSource:
             states=observed.states,
             details=project_handle_details(spec, question.identity, observed.data),
             data=observed.data,
-        )
-
-
-@dataclass(frozen=True)
-class DriverTableStateSource:
-    """The driver that holds a Handle's object says whether it still holds it.
-
-    The answer is a read of the driver's own table. A session the driver still
-    holds is open, unless the sandbox already reported it closed. A session
-    the driver no longer holds is what that table recorded: closed when its
-    owner ended it, crashed when it died without a close record. A driver that
-    is not bound on the Task's chain gives no answer, so nothing is turned
-    into gone because nobody was asked.
-    """
-
-    index: ResourceAuthorityIndex
-    chain: ContributionOwnerChain
-    context_id: ContextId
-
-    async def resolve(self, question: HandleStateQuestion) -> HandleStateAnswer | None:
-        driver = self.index.resolve_held_object_authority(
-            question.handle_type, chain=self.chain
-        )
-        if driver is None:
-            return None
-        held = driver.holds(question.identity, context_id=self.context_id)
-        reported = question.reported
-        if reported.session is None:
-            return HandleStateAnswer(
-                states=reported.model_copy(
-                    update={
-                        "reference": (
-                            ReferenceState.PRESENT if held else ReferenceState.GONE
-                        )
-                    }
-                )
-            )
-        if reported.session is SessionState.CLOSED:
-            session = SessionState.CLOSED
-        elif held:
-            session = SessionState.OPEN
-        else:
-            recorded = driver.recorded_end(
-                question.identity, context_id=self.context_id
-            )
-            session = recorded if recorded is not None else SessionState.CRASHED
-        return HandleStateAnswer(
-            states=reported.model_copy(
-                update={"reference": ReferenceState.PRESENT, "session": session}
-            )
         )
 
 

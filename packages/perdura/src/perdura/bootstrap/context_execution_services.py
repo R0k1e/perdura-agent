@@ -45,10 +45,6 @@ from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_reference_inputs import ContextReferenceInputs
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.context_submission_files import (
-    ContextSubmissionFileAccess,
-    NativePublicationFileSource,
-)
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.email_certificate_authority import EmailCertificateAuthority
@@ -95,7 +91,6 @@ class ContextExecutionAuthorities:
     exports: ContextExportReads
     operations: ContextHostOperations
     creation: ContextAgentCreation
-    submission_files: ContextSubmissionFileAccess
     filesystem_views: NativeFilesystemViews
     file_sources: FileWatchAuthority
     email_certificates: EmailCertificateAuthority
@@ -151,18 +146,6 @@ def compose_context_execution_authorities(
         profile,
         approval_grants,
     )
-    files = ContextSubmissionFileAccess(
-        access=access,
-        coordinator=coordinator,
-        source=NativePublicationFileSource(
-            access,
-            coordinator,
-            configurations,
-            filesystems,
-            filesystem_views,
-            clock,
-        ),
-    )
     agent_lifecycle = ContextAgentLifecycle(
         access=access,
         coordinator=coordinator,
@@ -217,7 +200,6 @@ def compose_context_execution_authorities(
         messages=ContextAgentMessages(
             access=access,
             coordinator=coordinator,
-            files=files,
             resources=resources,
             clock=clock,
             senders=agent_lifecycle.sender,
@@ -279,7 +261,6 @@ def compose_context_execution_authorities(
         exports=exports,
         operations=operations,
         creation=creation,
-        submission_files=files,
         filesystem_views=filesystem_views,
         file_sources=file_sources,
         email_certificates=EmailCertificateAuthority(

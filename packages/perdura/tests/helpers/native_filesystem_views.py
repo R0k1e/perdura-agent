@@ -28,7 +28,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HeldDirectoryAnchor,
     HeldFileAnchor,
     HeldFilesystemView,
-    NativeExecutionContextBuilder,
     NativeFilesystemViews,
     pin_constructor_private_tmp,
     walk_anchored,
@@ -75,7 +74,6 @@ async def acquired_native_filesystem_view(
     bootstrap_site: Path | None = None,
     before_ack: Callable[[], None] | None = None,
     after_ack: Callable[[ManagedProcess], Awaitable[None]] | None = None,
-    execution_context_builder: NativeExecutionContextBuilder | None = None,
     profile: SandboxProfile | None = None,
     private_tmp: bool = False,
     task_tmp_directory: str | None = None,
@@ -250,9 +248,7 @@ async def acquired_native_filesystem_view(
                     acknowledge_bootstrap_view(receiver, observation)
                     if after_ack is not None:
                         await after_ack(process)
-                    views.publish(
-                        instance_id, context_id, run_id, view, execution_context_builder
-                    )
+                    views.publish(instance_id, context_id, run_id, view)
                     release.callback(
                         views.withdraw, instance_id, context_id, run_id, view
                     )

@@ -113,7 +113,6 @@ class ContextAgentMessages:
         *,
         access: ContextExecutionAccess,
         coordinator: ContextAdmissionCoordinator,
-        files: AgentSubmissionFiles,
         resources: Callable[[ContextId], ResourceApplicationService],
         clock: Callable[[], OccurredAt],
         senders: Callable[[ContextCaller], ReclaimedWorkspaceSender] | None = None,
@@ -121,7 +120,6 @@ class ContextAgentMessages:
         self._senders = senders
         self._access = access
         self._coordinator = coordinator
-        self._files = files
         self._resources = resources
         self._clock = clock
 
@@ -425,7 +423,7 @@ class ContextAgentMessages:
         """Post one message into another Context.
 
         ``publications`` reads the files a call of code attaches, from the
-        files its own process holds; a Step's call reads its Step's.
+        files its own process holds.
         """
         command_id = CommandId(
             derive_intent_digest(
@@ -496,7 +494,11 @@ class ContextAgentMessages:
                 media_type = resources.resolve_record(attachment.resource_id).media_type
                 name = attachment.name
             else:
-                item = await (publications or self._files).read_held(caller, path)
+                if publications is None:
+                    raise PermissionError(
+                        "Only a call of code attaches the files its process holds"
+                    )
+                item = await publications.read_held(caller, path)
                 key = item.canonical_path or path
                 if key in seen:
                     continue

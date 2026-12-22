@@ -48,14 +48,8 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.agent.notice.message_transform_pipeline import (
-    run_message_presentation_pipeline,
-)
 from perdura.kernel.context.presentation_catalog import (
     install_context_message_presentations,
-)
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -69,7 +63,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RuntimeComponentId,
-    SchemaVersion,
 )
 
 _SUPPORTED_PLATFORMS = ("email", "feishu", "telegram", "weixin")
@@ -270,36 +263,3 @@ def test_a_foreign_message_and_a_missing_snapshot_add_nothing(
         == ()
     )
     assert im_no_configured_profile_guide(published, AgentViewContext()) == ()
-
-
-def test_the_empty_listing_reaches_the_agent_view_through_the_plugin_surface(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    """The plugin-declared surface projects into the same pipeline the kernel used."""
-
-    registry = MessageDefinitionRegistry()
-    for definition in _im_message_definitions():
-        registry.register(definition)
-    guides = _im_plugin_registry().message_guide_registry
-    install_context_message_presentations(
-        registry=registry,
-        guide_registry=guides,
-        additional_presentations=_im_message_presentations(),
-    )
-    registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
-
-    visible = run_message_presentation_pipeline(
-        ((SchemaVersion(1), _im_result(LIST_CONFIGURED_TOOL_NAME, [])),),
-        definitions=definitions,
-        guide_registry=guides,
-        context=AgentViewContext(tool_docs_snapshot=tool_docs),
-    )
-
-    assert len(visible) == 1
-    # agent_projections.toml invariant 1: {tool, gist}, not tool_name;
-    # MAILBOX-ITEM-002/the "an empty list renders as a list" scenario: an
-    # empty `gist` list is the tool result's own value and is kept, not
-    # dropped as if absent.
-    assert visible[0].data["tool"] == LIST_CONFIGURED_TOOL_NAME
-    assert visible[0].data["gist"] == []

@@ -24,9 +24,7 @@ from typing import Protocol, Self
 from perdura.abi.execution.context import (
     FilesystemCreationPort,
     FilesystemTargetPort,
-    StepKernelCtx,
 )
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
     FilesystemNamespace,
@@ -39,7 +37,6 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_excludes_path,
     sandbox_profile_write_veto,
 )
-from perdura.abi.execution.syscall import OperationOrigin
 from perdura.abi.execution.verified_route import RouteObservation, VerifiedRoute
 from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionRequirement
 from perdura.infra.process.process_liveness import capture_process_identity
@@ -55,9 +52,7 @@ from perdura.kernel.context.filesystem_sources import (
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    OperationId,
     RunId,
-    StepId,
 )
 
 
@@ -2912,21 +2907,9 @@ def retain_host_directory(
         root.close()
 
 
-class NativeExecutionContextBuilder(Protocol):
-    async def build_context(
-        self,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> StepKernelCtx: ...
-
-
 @dataclass(frozen=True)
 class _NativeExecution:
     view: HeldFilesystemView
-    context_builder: NativeExecutionContextBuilder | None
 
 
 class NativeFilesystemViews:
@@ -2945,7 +2928,6 @@ class NativeFilesystemViews:
         context_id: ContextId,
         run_id: RunId,
         view: HeldFilesystemView,
-        execution_context_builder: NativeExecutionContextBuilder | None = None,
     ) -> None:
         view.require_current()
         if view._sources.instance_id != instance_id:
@@ -2959,7 +2941,7 @@ class NativeFilesystemViews:
         with self._lock:
             if key in self._views:
                 raise PermissionError("Execution already owns a native filesystem view")
-            self._views[key] = _NativeExecution(view, execution_context_builder)
+            self._views[key] = _NativeExecution(view)
             if view._source_owner is not None:
                 self._source_owners.setdefault(key, []).append(view._source_owner)
 
@@ -3001,18 +2983,6 @@ class NativeFilesystemViews:
                     "Execution native filesystem observation is no longer current"
                 ) from error
             return execution.view
-
-    def lookup_execution(
-        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId
-    ) -> NativeExecutionContextBuilder:
-        with self._lock:
-            self.lookup(instance_id, context_id, run_id)
-            execution = self._views[(instance_id, context_id, run_id)]
-            if execution.context_builder is None:
-                raise NativeFilesystemViewUnavailable(
-                    "Native observation has no bound execution context"
-                )
-            return execution.context_builder
 
     def withdraw(
         self,

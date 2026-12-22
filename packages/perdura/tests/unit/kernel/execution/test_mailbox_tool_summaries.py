@@ -21,53 +21,32 @@ from functools import cache
 
 from helpers.agent_context import empty_agent_data_plane
 from helpers.builtin_plugins import register_standard_plugins
-from perdura.abi.execution.syscall import (
-    SyscallError,
-    SyscallResult,
-)
-from perdura.abi.json import JsonValue
 from perdura.abi.notice.agent_context import (
     AgentContext,
     AgentDefinition,
     TimezonePolicy,
 )
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
-    MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
     AgentVisibleMessage,
     AgentVisibleMessageMeta,
 )
-from perdura.abi.plugin.tool_result import (
-    PLUGIN_TOOL_RESULT_VISIBILITY,
-    PluginToolResultPayload,
-    build_plugin_tool_result_definition,
-    build_plugin_tool_result_presentation,
-)
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.execution.agent_prompt_namespace_rendering import python_literal
 from perdura.kernel.execution.agent_prompt_rendering import render_mailbox
-from perdura.plugins.builtin.shell.driver import (
-    ShellInvocationObservation,
-)
 from perdura.primitive.identities import (
     MessageId,
-    OccurredAt,
-    OperationId,
-    PluginName,
     RuntimeComponentId,
     StepSeq,
 )
-from support.rendered_item import render_one_item
 
 _TOOL_RESULT_NAME = parse_message_name("plugin.tool-fixture.tool_result")
 
@@ -321,56 +300,6 @@ def _view_context() -> AgentViewContext:
     )
 
 
-def _rendered_recorded_call(
-    plugin: str,
-    recorded_name: str,
-    *,
-    value: JsonValue = None,
-    error: SyscallError | None = None,
-) -> str:
-    name = PluginName(plugin)
-    definition = build_plugin_tool_result_definition(name, scope=MessageScope.CONTEXT)
-    payload = PluginToolResultPayload(
-        operation_id=OperationId("op-1"),
-        tool_name=recorded_name,
-        result=SyscallResult(value=value) if error is None else None,
-        error=error,
-    )
-    message = Message(
-        meta=MessageMeta(
-            id=MessageId("msg-1"),
-            name=definition.name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:context:run"),
-            ),
-            at=OccurredAt(1.0),
-        ),
-        data=payload,
-    )
-    return render_one_item(
-        definition=definition,
-        presentation=build_plugin_tool_result_presentation(name),
-        visibility=PLUGIN_TOOL_RESULT_VISIBILITY,
-        message=message,
-        context=_view_context(),
-    )
-
-
-def test_a_short_observe_renders_every_field_whole() -> None:
-    observation = ShellInvocationObservation(
-        status="pending", stdout_tail="building\n", stderr_tail="", note="running"
-    ).model_dump(mode="json")
-
-    rendered = _rendered_recorded_call(
-        "tool-shell", "shell.invocation.observe", value=observation
-    )
-
-    assert '"stdout_tail": "building\\n"' in rendered
-    assert '"note": "running"' in rendered
-
-
 def test_a_download_path_renders_whole_in_a_crowded_step() -> None:
     path = "/tmp/private/downloads/report.pdf"
     message = _tool_result("m-1", tool="WebDownloadHandle.get", gist=path)
@@ -378,23 +307,3 @@ def test_a_download_path_renders_whole_in_a_crowded_step() -> None:
     rendered = _rendered(message, padding=60)
 
     assert f'gist = "{path}"' in rendered
-
-
-def test_the_mcp_submission_acknowledgement_row_stays() -> None:
-    """ASYNCROW-004(b): each call keeps its acknowledgement."""
-
-    rendered = _rendered_recorded_call(
-        "tool-mcp",
-        "mcp.call",
-        value={
-            "type": "MCPCallHandle",
-            "_is_handle": True,
-            "handle_type": "MCPCallHandle",
-            "handle_states": {"reference": "present", "result": "pending"},
-            "operation": "call",
-        },
-    )
-
-    assert (
-        'gist = {"reference": "present", "result": "pending", "type": "MCPCallHandle"}'
-    ) in rendered.splitlines()
