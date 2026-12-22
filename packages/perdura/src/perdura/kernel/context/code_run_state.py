@@ -766,6 +766,38 @@ class CodeRunState(BaseModel):
             self, lambda: {item.origin.operation_id: item for item in self.admissions}
         ).get(inference_id)
 
+    def is_continued(self, inference_id: OperationId) -> bool:
+        """Whether another Inference goes on with this one's work and input."""
+
+        return inference_id in _CONTINUED.of(
+            self,
+            lambda: frozenset(
+                item.continued_from
+                for item in self.admissions
+                if item.continued_from is not None
+            ),
+        )
+
+    def admissions_reading(self, input_id: MessageId) -> tuple[InferenceAdmission, ...]:
+        """The Inferences that read one input, in admission order.
+
+        An Inference reads its own input and the inputs it took beside it,
+        such as one an Inference that failed left for the next.
+        """
+
+        return _READING_ADMISSIONS.of(self, self._admissions_by_input).get(input_id, ())
+
+    def _admissions_by_input(
+        self,
+    ) -> dict[MessageId, tuple[InferenceAdmission, ...]]:
+        grouped: dict[MessageId, list[InferenceAdmission]] = {}
+        for item in self.admissions:
+            for input_id in dict.fromkeys(
+                (item.origin.input_message_id, *item.additional_input_ids)
+            ):
+                grouped.setdefault(input_id, []).append(item)
+        return {input_id: tuple(items) for input_id, items in grouped.items()}
+
     def admission_for_legacy_run(self, run_id: RunId) -> InferenceAdmission | None:
         """Resolve only the actual recorded historical Run identity."""
 
@@ -1098,6 +1130,10 @@ _ACTIVE_INFERENCE: DerivedIndex[CodeRunState, tuple[InferenceAdmission, ...]] = 
 _ADMISSIONS: DerivedIndex[CodeRunState, dict[OperationId, InferenceAdmission]] = (
     DerivedIndex()
 )
+_CONTINUED: DerivedIndex[CodeRunState, frozenset[OperationId]] = DerivedIndex()
+_READING_ADMISSIONS: DerivedIndex[
+    CodeRunState, dict[MessageId, tuple[InferenceAdmission, ...]]
+] = DerivedIndex()
 _RUN_ADMISSIONS: DerivedIndex[CodeRunState, dict[RunId, InferenceAdmission]] = (
     DerivedIndex()
 )

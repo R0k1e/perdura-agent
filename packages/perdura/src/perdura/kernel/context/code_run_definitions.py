@@ -661,8 +661,22 @@ def _inputs_claimed_with(
     """
 
     if origin.run_id is None:
-        # A native Inference claims its inputs; it has no Run inbox.
-        return ()
+        # A native Inference took at its admission the inputs a failed one
+        # left, those before the input of the work it does.
+        admission = state.code_runs.inference_admission(origin.operation_id)
+        if admission is None:
+            return ()
+        work = state.inbox_id(_work_input(state, origin.input_message_id))
+        earlier: set[MessageId] = set()
+        for entry in state.conversation_inputs:
+            if entry.message_id == work:
+                break
+            earlier.add(entry.message_id)
+        return tuple(
+            input_id
+            for input_id in admission.additional_input_ids
+            if input_id in earlier
+        )
     own = state.inbox_id(origin.input_message_id)
     if state.inbox.delivery_position(origin.run_id, own) is None:
         return ()

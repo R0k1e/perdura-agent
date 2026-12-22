@@ -7,6 +7,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettlement,
@@ -17,7 +18,10 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.conversation import InferenceInvocation
+from perdura.kernel.context.conversation import (
+    ContextConversationInput,
+    InferenceInvocation,
+)
 from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.resolution import ResolvedContext
@@ -65,6 +69,59 @@ class InferenceAdmitted(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     admission: InferenceAdmission
     configuration: ResolvedContext | None = None
+
+
+def inputs_left_by_failed_inferences(
+    state: ContextState, input_id: MessageId
+) -> tuple[MessageId, ...]:
+    """The inputs failed Inferences left that the next one, answering `input_id`, takes.
+
+    An input is never lost: the next Inference takes every input an Inference
+    that failed still holds, when it arrived before the input whose work the
+    next one does. One that goes on with the work of an Inference that ran
+    full began with that work's input. An Inference its owner asked to retry
+    keeps its input for that retry.
+    """
+
+    continued = continued_inference(state, input_id)
+    work = state.inbox_id(input_id if continued is None else continued.input_message_id)
+    left: list[MessageId] = []
+    for entry in state.conversation_inputs:
+        if entry.message_id == work:
+            return tuple(left)
+        claim = entry.claimed_by
+        if (
+            _left_by_failed_inference(state, entry)
+            and claim is not None
+            and not (
+                state.record.control_action is ContextControlAction.RETRY
+                and state.record.control_inference_id == OperationId(claim.consumer_id)
+            )
+        ):
+            left.append(entry.message_id)
+    # A wake that is no conversation input came after every input held so far.
+    return tuple(left)
+
+
+def _left_by_failed_inference(
+    state: ContextState, entry: ContextConversationInput
+) -> bool:
+    """Whether an Inference that failed still holds this input.
+
+    A failed Inference another one continued handed its input on already.
+    """
+
+    claim = entry.claimed_by
+    if claim is None or claim.kind is not InputClaimKind.INFERENCE:
+        return False
+    code = state.code_runs
+    holder = code.inference_admission(OperationId(claim.consumer_id))
+    return (
+        holder is not None
+        and holder.lifecycle is not None
+        and holder.lifecycle.phase is InferencePhase.FAILED
+        and not code.is_continued(holder.origin.operation_id)
+    )
 
 
 def native_admission_fact(
@@ -159,6 +216,11 @@ def native_admission_fact(
                     for answer in answers
                     if (entry := state.conversation_input(answer)) is not None
                     and entry.unowned
+                ),
+                *(
+                    ()
+                    if invocation.maintenance
+                    else inputs_left_by_failed_inferences(state, input_id)
                 ),
             )
         )
@@ -442,8 +504,16 @@ def project_inference_admission(
                 )
             predecessors.add(str(continued_from))
             continued_from = prior.continued_from
+        # Inputs an Inference that failed left pass to this one.
+        handed_on = frozenset(
+            entry.message_id
+            for entry in selected
+            if entry.message_id in admission.additional_input_ids
+            and _left_by_failed_inference(state, entry)
+        )
         if any(
             entry.claimed
+            and entry.message_id not in handed_on
             and not (
                 entry.message_id == input_id
                 and entry.claimed_by is not None
@@ -467,7 +537,8 @@ def project_inference_admission(
                 update={
                     "conversation_inputs": tuple(
                         entry.model_copy(update={"claimed_by": claim})
-                        if entry.message_id in input_ids and not entry.claimed
+                        if entry.message_id in input_ids
+                        and (not entry.claimed or entry.message_id in handed_on)
                         else entry
                         for entry in state.conversation_inputs
                     )

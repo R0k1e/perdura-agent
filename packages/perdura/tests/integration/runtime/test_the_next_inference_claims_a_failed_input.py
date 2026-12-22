@@ -3,7 +3,7 @@
 Each inference claims every input pending when it begins. The provider
 refuses the inference that answers one message, so that message stays
 pending; the inference a later message starts claims it with its own input,
-and both are read when that inference ends.
+and both are read by that inference.
 """
 
 from pathlib import Path
@@ -18,8 +18,8 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
 )
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -27,6 +27,13 @@ from returns.result import Success
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
 
 _REFUSED = ProviderRefusal(status=400, body={"error": {"message": "refused"}})
+
+
+def _latest_phase(state: ContextState) -> InferencePhase | None:
+    admissions = state.code_runs.admissions
+    if not admissions or admissions[-1].lifecycle is None:
+        return None
+    return admissions[-1].lifecycle.phase
 
 
 async def test_the_next_inference_claims_the_input_a_failed_one_left(
@@ -50,8 +57,8 @@ async def test_the_next_inference_claims_the_input_a_failed_one_left(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: _latest_phase(state)
+                is InferencePhase.SUCCEEDED,
                 what="the opening inference to end",
             )
             failed_input = MessageId(
@@ -60,20 +67,24 @@ async def test_the_next_inference_claims_the_input_a_failed_one_left(
             failed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: state.runs[-1].phase is RunPhase.FAILED,
+                predicate=lambda state: _latest_phase(state) is InferencePhase.FAILED,
                 what="the refused inference to fail",
             )
-            failed_run = failed.runs[-1].invocation.run_id
-            later_run = await converse(host, context_id, "Then do this instead")
+            failed_inference = failed.code_runs.admissions[-1].origin.operation_id
+            await converse(host, context_id, "Then do this instead")
             state = await server.services.runtime.context_snapshot(
                 ContextId(context_id)
             )
-    deliveries = {
-        (str(item.run_id), item.phase)
-        for item in state.inbox.deliveries
-        if item.message_id == failed_input
-    }
-    assert deliveries == {
-        (str(failed_run), RunInboxDeliveryPhase.CONSUMED),
-        (later_run, RunInboxDeliveryPhase.CONSUMED),
-    }
+    input_id = state.inbox_id(failed_input)
+    later = state.code_runs.admissions[-1]
+    assert later.lifecycle is not None
+    assert later.lifecycle.phase is InferencePhase.SUCCEEDED
+    # The later inference took the input the failed one left, and read it.
+    assert input_id in later.additional_input_ids
+    assert [
+        admission.origin.operation_id
+        for admission in state.code_runs.admissions_reading(input_id)
+    ] == [failed_inference, later.origin.operation_id]
+    received = state.conversation_input(input_id)
+    assert received is not None and received.claimed_by is not None
+    assert received.claimed_by.consumer_id == str(later.origin.operation_id)

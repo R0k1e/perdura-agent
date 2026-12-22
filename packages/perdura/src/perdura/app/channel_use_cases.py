@@ -680,17 +680,21 @@ def channel_message_view(
                 inference_failed=inference_failed,
             )
         )
+    # Every Inference that read the Message: the one it started, each one it
+    # was handed on to after an Inference failed, and the one holding it now.
+    readers = list(
+        state.code_runs.admissions_reading(state.inbox_id(message.message_id))
+    )
     if claimed_by is not None and claimed_by.kind is InputClaimKind.INFERENCE:
-        admission = state.code_runs.inference_admission(
+        holder = state.code_runs.inference_admission(
             OperationId(claimed_by.consumer_id)
         )
-        if (
-            admission is not None
-            and admission.lifecycle is not None
-            and all(
-                delivery.inference_id != inference_public_id(admission.origin)
-                for delivery in deliveries
-            )
+        if holder is not None and holder not in readers:
+            readers.append(holder)
+    for admission in readers:
+        if admission.lifecycle is not None and all(
+            delivery.inference_id != inference_public_id(admission.origin)
+            for delivery in deliveries
         ):
             deliveries.append(
                 ChannelInferenceInboxDeliveryView(
