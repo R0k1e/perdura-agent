@@ -197,6 +197,7 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opened: list[ContextId] = []
+    entered = anyio.Event()
     closed = anyio.Event()
     open_residency = ContextCodeRuntimeFactory.__call__
 
@@ -212,6 +213,7 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
             async with open_residency(
                 self, submission, file_policy=file_policy
             ) as execute:
+                entered.set()
                 yield execute
         finally:
             closed.set()
@@ -233,6 +235,9 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
                 what="the code to run",
             )
             (claim,) = before.code_runs.running
+            # The code runs in its residency before the owner faults.
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await entered.wait()
             with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
                 connection.execute(
                     "CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END"
