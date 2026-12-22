@@ -47,7 +47,6 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.lifecycle_commands import ReopenContext
 from perdura.kernel.context.operation_source import (
-    CodeRunCaller,
     operation_source,
     validate_live_operation_permission_origin,
 )
@@ -63,7 +62,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OperationId,
-    RunId,
 )
 
 
@@ -223,7 +221,7 @@ class LocalContextExecutionAccess:
             intent.model_dump(mode="json", exclude_unset=True),
         )
 
-    async def snapshot(self, caller: ContextCaller | CodeRunCaller) -> ContextState:
+    async def snapshot(self, caller: ContextCaller) -> ContextState:
         """Validate the canonical operation while the application holds admission.
 
         Provider commands use this. An operation that has not crossed the
@@ -236,9 +234,7 @@ class LocalContextExecutionAccess:
             refusal="Context call operation is not executing",
         )
 
-    async def preparation_state(
-        self, caller: ContextCaller | CodeRunCaller
-    ) -> ContextState:
+    async def preparation_state(self, caller: ContextCaller) -> ContextState:
         """The active operation while its effect has not necessarily started.
 
         Preparation and permission checks run before the effect barrier.
@@ -256,7 +252,7 @@ class LocalContextExecutionAccess:
 
     async def _live_operation(
         self,
-        caller: ContextCaller | CodeRunCaller,
+        caller: ContextCaller,
         *,
         phases: frozenset[OperationPhase],
         refusal: str,
@@ -268,14 +264,14 @@ class LocalContextExecutionAccess:
         if (
             operation is None
             or operation.context_id != caller.context_id
-            or operation.run_id != _calling_run(caller)
+            or operation.run_id != caller.run_id
         ):
             raise ContextAccessDenied(
                 "Context call does not own its recorded operation"
             )
         if operation.phase not in phases:
             raise ContextAccessDenied(refusal)
-        if isinstance(caller, CodeRunCaller):
+        if caller.run_id is None:
             _require_live_source(state, operation, require_interactive=False)
             return state
         step_id = state.operations.origin_step_id(operation)
@@ -324,7 +320,6 @@ class LocalContextExecutionAccess:
         if (
             lifecycle is None
             or lifecycle.context_id != context_id
-            or lifecycle.run_id is None
             or lifecycle.phase is not OperationPhase.EXECUTING
             or lifecycle.request.name != SyscallName("im.setup.lifecycle")
             or lifecycle_arguments is None
@@ -386,6 +381,11 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup refresh does not match its exact session"
             )
+        if lifecycle.run_id is None:
+            # Code started it: it goes on while its Context is open and goes
+            # on with the same goal, after the code ended.
+            _require_live_source(state, lifecycle, require_interactive=False)
+            return state
         run = state.run(lifecycle.run_id)
         step_id = state.operations.origin_step_id(source)
         step = None if step_id is None else state.find_step(step_id)
@@ -461,7 +461,8 @@ class LocalContextExecutionAccess:
         state = await self._contexts.snapshot(context_id)
         lifecycle = state.operations.require(lifecycle_operation_id)
         if lifecycle.run_id is None:
-            raise ContextAccessDenied("IM setup replay has no original owning Run")
+            # Code reads the Context's configuration as it is now.
+            return self._configurations.resident_configuration(context_id)
         original = state.run(lifecycle.run_id)
         if original.invocation.context_id != context_id:
             raise ContextAccessDenied("IM setup replay Run belongs to another Context")
@@ -634,7 +635,7 @@ class LocalContextExecutionAccess:
         )
 
     async def result_attachment(
-        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
+        self, caller: ContextCaller, version_id: MessageId
     ) -> ResourceAttachment:
         state = await self.preparation_state(caller)
         positioned = await self._contexts.get_message(caller.context_id, version_id)
@@ -656,9 +657,7 @@ class LocalContextExecutionAccess:
             target_context_id, command, deadline=self._deadline()
         )
 
-    async def submit(
-        self, caller: ContextCaller | CodeRunCaller, command: Command
-    ) -> AppendReceipt:
+    async def submit(self, caller: ContextCaller, command: Command) -> AppendReceipt:
         if command.name in {ADMIT_PERMISSION_APPROVAL, RECORD_SYSCALL_AUTHORIZATION}:
             # The card and its pre-effect note are not provider work. Effect
             # commands still require the operation to be EXECUTING.
@@ -684,7 +683,7 @@ class LocalContextExecutionAccess:
         )
 
     async def _require_authorization_source(
-        self, caller: ContextCaller | CodeRunCaller, *, asks_for_a_decision: bool
+        self, caller: ContextCaller, *, asks_for_a_decision: bool
     ) -> None:
         """Admit one authorization command before the effect barrier.
 
@@ -702,7 +701,7 @@ class LocalContextExecutionAccess:
         if (
             operation is None
             or operation.context_id != caller.context_id
-            or operation.run_id != _calling_run(caller)
+            or operation.run_id != caller.run_id
             or operation.phase
             not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
         ):
@@ -710,10 +709,6 @@ class LocalContextExecutionAccess:
                 "Authorization command requires its unsettled operation"
             )
         _require_live_source(state, operation, require_interactive=asks_for_a_decision)
-
-
-def _calling_run(caller: ContextCaller | CodeRunCaller) -> RunId | None:
-    return caller.run_id if isinstance(caller, ContextCaller) else None
 
 
 def _require_live_source(

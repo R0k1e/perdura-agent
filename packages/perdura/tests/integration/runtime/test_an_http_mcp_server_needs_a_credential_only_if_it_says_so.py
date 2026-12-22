@@ -21,6 +21,7 @@ from helpers.mcp_fixture import running_mcp_fixture, running_unauthorized_http_s
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -70,7 +71,9 @@ else:
     report["blocks"] = await handle
 """
 
-_RETURN_REPORT = execute_python_turn("Returning what happened.", "return report")
+_RETURN_REPORT = execute_python_turn(
+    "Returning what happened.", return_expression("report")
+)
 
 
 def _no_auth_server() -> FastMCP:

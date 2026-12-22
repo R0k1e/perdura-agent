@@ -15,7 +15,11 @@ from helpers.conversation_runs import (
 )
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.mcp_fixture import running_unauthorized_http_server
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
@@ -32,7 +36,7 @@ _SHARED = "shared"
 _OWN_URL = "http://127.0.0.1:10/mcp"
 _OPEN_CONTEXT = execute_python_turn(
     "Open a Context with a complete server set.",
-    'return {"opened": True}',
+    return_expression('{"opened": True}'),
 )
 
 
@@ -210,7 +214,7 @@ else:
     raise AssertionError("connected")
 """,
         ),
-        execute_python_turn("Finish.", "return"),
+        execute_python_turn("Finish.", return_expression()),
     )
     received: list[str | None] = []
     async with running_unauthorized_http_server(received) as url:

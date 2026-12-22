@@ -13,6 +13,7 @@ failure is not progress, while different code or a file it wrote is.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -29,8 +30,8 @@ from helpers.http_app import (
     read_test_context_steps,
 )
 from helpers.queued_inference import (
+    ExecutePythonTurn,
     ScriptedTurn,
-    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
@@ -62,6 +63,11 @@ from perdura.sdk import (
 )
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 _RETURN = execute_python_turn("Returning.", """return {"done": True}""")
 
@@ -435,6 +441,42 @@ async def test_a_failing_step_that_writes_a_file_each_time_is_not_ended(
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
+_NATIVE_FIXED_PROGRAMS = frozenset(
+    {
+        "3",
+        "# same calculation\n3",
+        "3 # again",
+        "1 + 2",
+        "6 // 2",
+        "9 - 6",
+        "3 * 1",
+        "import time\nstamp = time.time_ns()\nraise ValueError('not ready')",
+        "import time\nprint(time.time_ns())\nraise ValueError('not ready')",
+        "import time\nraise ValueError(f'not ready at {time.time_ns()}')",
+        "from pathlib import Path\npath = Path('progress.txt')\nbefore = path.read_text() if path.exists() else ''\npath.write_text('b' if before == 'a' else 'a')\nraise ValueError('not ready')",
+        "from pathlib import Path\npath = Path('progress.txt')\npath.write_text('a')\nraise ValueError('not ready')",
+        "from pathlib import Path\npath = Path('progress.txt')\npath.write_text('temporary')\npath.write_text('a')\nraise ValueError('not ready')",
+        *(turn.code for turn in _DIFFERENT_FAILURES),
+    }
+)
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only exact checked-in arithmetic, timestamp, failure and scratch-file programs are accepted; none launches a process or installs dependencies.",
+)
+def _native_fixture_turn(program: str, *, title: str):
+    if program not in _NATIVE_FIXED_PROGRAMS:
+        raise ValueError("Unknown native progress fixture program")
+    summary = {"Calculate": "Calculate.", "Check": "Try again."}[title]
+    turn = execute_python_turn(summary, program)
+    return ExecutePythonTurn(
+        summary=turn.summary,
+        code=turn.code,
+        raw_arguments=json.dumps({"code": program, "title": title}),
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("programs", "streaks"),
@@ -468,10 +510,7 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
         store_root,
         monkeypatch,
         (
-            *(
-                code_tool_turn("Calculate.", code, title="Calculate")
-                for code in programs
-            ),
+            *(_native_fixture_turn(code, title="Calculate") for code in programs),
             "Finished observing.",
         ),
         task="calculate three repeatedly",
@@ -654,10 +693,7 @@ async def _native_failed_code_run(
         store_root,
         monkeypatch,
         (
-            *(
-                code_tool_turn("Try again.", program, title="Check")
-                for program in programs
-            ),
+            *(_native_fixture_turn(program, title="Check") for program in programs),
             "Finished checking.",
         ),
         task="observe what failed code changes",

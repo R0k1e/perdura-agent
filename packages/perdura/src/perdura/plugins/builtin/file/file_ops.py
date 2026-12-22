@@ -169,7 +169,8 @@ _SHOW_RESULT_SHAPE = (
 class ShowTool(Tool):
     """show() presents images, PDFs, and text. ``path=`` or raw bytes is a
     file/image/PDF window and the grounded-write gate. show(value) pages text
-    as a contiguous observation.show page in the Mailbox.
+    as a contiguous observation.show page. The model receives what code shows
+    once, with the result of that code.
 
     Name a file with ``path=`` under one of the current ``me`` filesystem
     capabilities; pass raw bytes or a Python value positionally. Exactly one
@@ -183,7 +184,7 @@ class ShowTool(Tool):
 
     Existing bounded bytes can be edited when this Context has read, shown or
     successfully written that canonical path/byte version, including Python
-    reads in the same Step and observations from earlier executions. Unknown
+    reads in the same code and observations from earlier executions. Unknown
     current bytes must be read before an intercepted overwrite.
     """
 
@@ -198,9 +199,9 @@ class ShowTool(Tool):
             "value, not a filename, and raw bytes need mime=. A listed path is not its "
             "content: read it before relying on wording, structure or pixels. "
             "An unsupported attachment yields a notice, not a read before overwrite. "
-            "show(value) puts a page of derived text or media in this Step's Mailbox; "
-            "read an existing page there. path accepts a string or Path. "
-            "Images and PDF pages become media in the next observation; PDF page is "
+            "show(value) shows the model a page of derived text. path accepts a "
+            "string or Path. What code shows reaches the model once, with the "
+            "result of that code; PDF page is "
             "1-based, default 1, and only that page is sent. Text pages are contiguous, at most ${show_page_chars} "
             "characters; offset and limit count characters. "
             "The returned dict describes the page; see man('ShowResultDict')."

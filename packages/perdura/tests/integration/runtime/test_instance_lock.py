@@ -6,11 +6,14 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import TextIO
 
+import portalocker
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
@@ -18,6 +21,7 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockFailure,
     InstanceLockHolder,
+    InstanceLockState,
     InstanceLockUnavailable,
     instance_lock_path,
     read_instance_lock_holder,
@@ -309,6 +313,71 @@ def test_unlock_failure_closes_stream_and_allows_reacquisition(
 
     with InstanceLock(path=lock_path, holder=_holder(pid=202, started_at=2.5)):
         pass
+
+
+@contextmanager
+def _an_observation_in_progress(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[threading.Event]:
+    """Stop another thread inside its observation until the event is set."""
+
+    observing, finish = threading.Event(), threading.Event()
+    unlock = portalocker.unlock
+
+    def unlock_when_told(stream: TextIO) -> None:
+        if threading.current_thread() is observer:
+            observing.set()
+            finish.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        unlock(stream)
+
+    observer = threading.Thread(target=InstanceLock.observe, args=(path,))
+    monkeypatch.setattr(portalocker, "unlock", unlock_when_told)
+    observer.start()
+    try:
+        assert observing.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        yield finish
+    finally:
+        finish.set()
+        observer.join()
+
+
+def test_an_owner_that_meets_an_observation_takes_the_lock_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = tmp_path / "instance.lock"
+    with InstanceLock(path=lock_path, holder=_holder(pid=101, started_at=1.5)):
+        pass
+    lock = portalocker.lock
+    refused: list[portalocker.LockFlags] = []
+    owner = _holder(pid=202, started_at=2.5)
+
+    with _an_observation_in_progress(lock_path, monkeypatch) as finish:
+
+        def report_refusal(stream: TextIO, flags: portalocker.LockFlags) -> None:
+            try:
+                lock(stream, flags)
+            except portalocker.LockException:
+                refused.append(flags)
+                finish.set()
+                raise
+
+        monkeypatch.setattr(portalocker, "lock", report_refusal)
+        with InstanceLock(path=lock_path, holder=owner):
+            assert read_instance_lock_holder(lock_path) == owner
+            assert InstanceLock.read_live_holder(lock_path) == owner
+
+    assert refused
+
+
+def test_two_observations_never_take_each_other_for_an_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = tmp_path / "instance.lock"
+    with InstanceLock(path=lock_path, holder=_holder(pid=101, started_at=1.5)):
+        pass
+
+    with _an_observation_in_progress(lock_path, monkeypatch):
+        assert InstanceLock.observe(lock_path).state is InstanceLockState.NOT_HELD
 
 
 def _hold_lock_in_child(path: str, control: Connection) -> None:
