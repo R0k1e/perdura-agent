@@ -36,6 +36,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
     ProviderRefusal,
     execute_python_turn,
     scripted_inference,
@@ -720,6 +721,19 @@ job = session.spawn([
 """,
 )
 
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Inserts the scenario's stop word into a fixed agents.create hand-off program.",
+)
+def _hand_the_listener_off(stop: str) -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Hand the listener to a helper.",
+        f"helper = await agents.create('Run a local listener until {stop}')\n"
+        + PARK_PROGRAM,
+    )
+
+
 _SHELL_CANCEL_TURN = execute_python_turn(
     "Cancel the listener and try the system process inspection program.",
     """await job.cancel()
@@ -766,11 +780,7 @@ with socket.socket() as sock:
             root,
             monkeypatch,
             (
-                execute_python_turn(
-                    "Hand the listener to a helper.",
-                    f"helper = await agents.create('Run a local listener until {stop}')\n"
-                    + PARK_PROGRAM,
-                ),
+                _hand_the_listener_off(stop),
                 _SHELL_LISTENER_TURN,
             ),
         ) as inference:
