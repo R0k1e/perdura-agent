@@ -24,7 +24,11 @@ import httpx
 import pytest
 from helpers.directory_storage_owner import directory_storage_guard
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 from helpers.task_environment import ensure_task_environment
@@ -153,7 +157,7 @@ async def test_a_queued_plugin_copy_cannot_publish_after_observed_instance_loss(
     with ZipFile(BytesIO(package.content)) as archive:
         archive.extractall(source)
     async with scripted_inference(
-        store_root, monkeypatch, (execute_python_turn("Finish", "return"),)
+        store_root, monkeypatch, (execute_python_turn("Finish", return_expression()),)
     ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):

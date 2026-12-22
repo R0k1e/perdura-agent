@@ -50,7 +50,8 @@ class EmailExecutionOwner(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
-    run_id: RunId
+    # The Run of a Step that asked; code names none.
+    run_id: RunId | None
 
 
 class EmailCertificateSelection(BaseModel):

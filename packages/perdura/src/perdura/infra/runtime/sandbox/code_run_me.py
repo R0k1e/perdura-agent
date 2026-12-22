@@ -169,6 +169,17 @@ class CodeRunMe:
         return build_parent_channel_handle(self._binding.parent)
 
     @property
+    def packages(self) -> BaseHandle:
+        """The Python packages of this Context's environment."""
+
+        handle = resolve_declared_handle_class("PackagesHandle").model_validate(
+            {"context_id": self._binding.context_id}
+        )
+        if not isinstance(handle, BaseHandle):
+            raise TypeError("Declared PackagesHandle is not a Handle")
+        return handle
+
+    @property
     def tools(self) -> tuple[str, ...]:
         """The Tools code can call, by the name code calls them with."""
 

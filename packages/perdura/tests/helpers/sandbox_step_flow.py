@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from perdura.abi.execution.sandbox_submission import SandboxSubmissionKind
 from perdura.infra.runtime.sandbox import exec_flow
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.primitive.identities import ContextId, RunId
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL

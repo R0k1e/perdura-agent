@@ -11,7 +11,7 @@ from perdura.infra.runtime.sandbox.bootstrap_commands import (
     handle_check_code,
     handle_exec_module,
 )
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 
 
 def _ctx() -> SimpleNamespace:

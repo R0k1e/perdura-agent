@@ -64,8 +64,9 @@ from perdura.infra.runtime.sandbox.bootstrap import (
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import Module
 from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, exec_step_flow
+from perdura.infra.runtime.sandbox.exec_flow import exec_step_flow
 from perdura.infra.runtime.sandbox.exec_output import PrintWriter
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.patches import resolve_compute_ceilings
 from perdura.infra.runtime.sandbox.process_contract import SandboxFailedOutcome
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
