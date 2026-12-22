@@ -1913,12 +1913,14 @@ class ContextRunLoop:
         )
 
     async def _reconcile_code_effects(
-        self, state: ContextState, claim: CodeRunClaim
+        self, state: ContextState, claim: CodeRunClaim, *, process_lives: bool
     ) -> None:
         """Settle what this CodeRun left unsettled and nothing still runs.
 
         A Handle whose work goes on records its own end, however its code
-        ended. A call that waits for an approval stays open for its answer.
+        ended: the Host's own work always, and work the Agent's process runs
+        while that process `process_lives`. A call that waits for an approval
+        stays open for its answer.
         """
 
         for operation in state.current_operations.operations:
@@ -1929,6 +1931,11 @@ class ContextRunLoop:
                 and not (
                     self._code_work is not None
                     and self._code_work.owns(self.context_id, operation.operation_id)
+                )
+                and not (
+                    process_lives
+                    and isinstance(operation, NativeOperationRecord)
+                    and operation.host_handle_source_operation_id is not None
                 )
             ):
                 decision = self._operation_recovery(
@@ -2505,7 +2512,12 @@ class ContextRunLoop:
                     CodeRunOutcome.CANCELLED,
                 }:
                     await self._reconcile_code_effects(
-                        await self._contexts.current(self.context_id), claim
+                        await self._contexts.current(self.context_id),
+                        claim,
+                        # Code that failed or was cancelled leaves its process
+                        # running, and with it the Handles it started.
+                        process_lives=settlement.outcome
+                        is not CodeRunOutcome.INTERRUPTED,
                     )
                 await self._settle_code_run(settlement, namespace=namespace)
             settled = True
@@ -2750,7 +2762,9 @@ class ContextRunLoop:
                     context_runtime_artifacts_root(self._instance_root, self.context_id)
                 )
                 for claim in state.code_runs.running:
-                    await self._reconcile_code_effects(state, claim)
+                    await self._reconcile_code_effects(
+                        state, claim, process_lives=False
+                    )
                     await self._settle_code_run(
                         CodeRunSettlement(
                             claim=claim,
