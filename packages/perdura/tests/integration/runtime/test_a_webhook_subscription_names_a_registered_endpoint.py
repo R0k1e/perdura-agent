@@ -3,7 +3,7 @@
 `events.subscribe` over `events.source.webhook(endpoint_id)` is refused at the
 call when no endpoint with that id is registered, or when another Context owns
 it, and the refusal names the id as a typed field. A registered endpoint
-subscribes as before. All three are read from one Agent Step through the
+subscribes as before. All three are read from one CodeRun through the
 Public HTTP run API.
 """
 
@@ -20,7 +20,7 @@ from helpers.context_completion import (
 from helpers.http_app import open_test_http_client
 from helpers.instance_administration import open_instance_administration
 from helpers.queued_inference import (
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
     written_report_return,
 )
@@ -46,13 +46,22 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 _ABSENT_ENDPOINT = "endpoint-nobody-registered"
 _FOREIGN_ENDPOINT = "endpoint-owned-by-another-context"
 _REGISTERED_ENDPOINT = "endpoint-the-instance-registered"
 
-_SUBSCRIBE_PROGRAM = execute_python_turn(
-    "Subscribing to three webhook endpoints.",
-    f"""async def subscribe(endpoint_id):
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the three fixture endpoint identifiers are inserted into a fixed subscription probe and report.",
+)
+def _subscription_source() -> str:
+    return f"""async def subscribe(endpoint_id):
     try:
         subscription = await events.subscribe(
             source=events.source.webhook(endpoint_id),
@@ -84,9 +93,14 @@ subscribe_report = {{
         for row in webhook_rows
     ],
 }}
-"""
-    + written_report_return("subscribe_report"),
-)
+""" + written_report_return("subscribe_report")
+
+
+def _subscribe_program():
+    return code_tool_turn(
+        "Subscribing to three webhook endpoints.",
+        _subscription_source(),
+    )
 
 
 async def _admitted_endpoint_owner(
@@ -140,8 +154,9 @@ async def test_only_a_registered_endpoint_this_context_may_use_is_subscribed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
-    async with scripted_inference(store_root, monkeypatch, (_SUBSCRIBE_PROGRAM,)):
+    async with scripted_inference(store_root, monkeypatch, (_subscribe_program(),)):
         await register_deliver_only_webhook_endpoint(store_root, _REGISTERED_ENDPOINT)
         await register_owned_webhook_endpoint(
             store_root,

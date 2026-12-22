@@ -42,15 +42,12 @@ from perdura.kernel.context.message_migrations import (
     is_retired_fact,
     without_retired_boundary,
 )
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStatePartitionDescriptor,
-    digest_partition_descriptors,
-)
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.primitive.identities import LogPosition, SchemaVersion
+from perdura.primitive.identities import SchemaVersion
 from perdura.primitive.json import canonical_json
 
 from .generation_upgrade import register_generation_migrator
+from .partition_rewrite import reseal_partition_root
 from .record_payload import pack_record_payload, unpack_record_payload
 
 type _Payload = JsonObject
@@ -108,7 +105,7 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
         for partition, rewrite in rewrites:
             removed = _rewrite_partition(connection, partition, rewrite) or removed
         if removed:
-            _redigest_root(connection)
+            reseal_partition_root(connection)
     connection.execute("PRAGMA user_version = 4")
 
 
@@ -411,24 +408,6 @@ def _rewrite_partition(
         (len(kept), position, partition.value),
     )
     return True
-
-
-def _redigest_root(connection: sqlite3.Connection) -> None:
-    descriptors = tuple(
-        ActorStatePartitionDescriptor(
-            partition=ActorStatePartition(partition),
-            record_count=count,
-            last_changed_position=LogPosition(changed),
-        )
-        for partition, count, changed in connection.execute(
-            "SELECT partition, record_count, last_changed_position "
-            "FROM actor_state_partition ORDER BY partition"
-        )
-    )
-    connection.execute(
-        "UPDATE actor_state_root SET root_sha256 = ? WHERE singleton = 1",
-        (str(digest_partition_descriptors(descriptors)),),
-    )
 
 
 __all__ = ["retire_waits_and_event_actions"]
