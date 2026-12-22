@@ -28,11 +28,12 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
     CodeRunSettlement,
+    InferencePhase,
 )
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, MessageId
+from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -88,6 +89,7 @@ def _quiet(state: ContextState) -> bool:
 
     return (
         not state.code_runs.pending
+        and state.code_runs.active_inference() is None
         and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
         and all(not item.unowned for item in state.conversation_inputs)
         and not any(
@@ -103,6 +105,25 @@ def _answer_input(state: ContextState, answer: str) -> ContextConversationInput:
     item = state.conversation_input(MessageId(answer))
     assert item is not None
     return item
+
+
+def _read_by_its_own_inference(state: ContextState, answer: str) -> bool:
+    """Whether an Inference the answer started read it, and ended."""
+
+    claim = _answer_input(state, answer).claimed_by
+    if claim is None or claim.kind is not InputClaimKind.INFERENCE:
+        return False
+    reader = state.code_runs.inference_admission(OperationId(claim.consumer_id))
+    return (
+        reader is not None
+        and reader.lifecycle is not None
+        and reader.lifecycle.phase is InferencePhase.SUCCEEDED
+        and answer
+        in {
+            str(state.inbox_id(reader.origin.input_message_id)),
+            *map(str, reader.additional_input_ids),
+        }
+    )
 
 
 def _claimed_by_code(state: ContextState, answer: str) -> bool:
@@ -307,9 +328,7 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
             )
             (run,) = quiet.code_runs.settled
             assert run.outcome is CodeRunOutcome.INTERRUPTED
-            taken = _answer_input(quiet, answer)
-            assert taken.claimed_by is None
-            assert taken.assigned_run_id == quiet.runs[-1].invocation.run_id
+            assert _read_by_its_own_inference(quiet, answer)
         assert inference.request_count == 3
         assert "red-option" in json.dumps(inference.received_payloads[-1])
 
@@ -353,7 +372,7 @@ async def test_an_answer_no_code_takes_wakes_the_model_once(
                 and _quiet(state),
                 "the answer to be read",
             )
-            assert _answer_input(quiet, answer).claimed_by is None
+            assert _read_by_its_own_inference(quiet, answer)
         assert inference.request_count == 3
 
 

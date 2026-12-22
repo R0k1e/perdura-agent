@@ -141,6 +141,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunSettlement,
+    InferenceAdmission,
     InferenceContextFull,
     InferencePhase,
     code_run_public_execution_id,
@@ -542,6 +543,38 @@ def _message_origin(
     )
 
 
+def _inference_in_flight_at_arrival(
+    state: ContextState, message: PostedCommunicationMessage
+) -> InferenceAdmission | None:
+    """The native Inference that ran when a Message arrived, if one did.
+
+    Inferences run one at a time in admission order, so it is the first one
+    admitted before the Message that had not ended. An Inference the Message
+    itself started or was handed to is its reader, not the one it arrived
+    beside.
+    """
+
+    arrived = message.occurred_at
+    input_id = state.inbox_id(message.message_id)
+    for admission in state.code_runs.admissions:
+        lifecycle = admission.lifecycle
+        if (
+            lifecycle is None
+            or admission.maintenance
+            or (lifecycle.settled_at is not None and lifecycle.settled_at < arrived)
+            or input_id
+            in {
+                state.inbox_id(admission.origin.input_message_id),
+                *admission.additional_input_ids,
+            }
+        ):
+            continue
+        # What the Message set off, such as the firing of a subscription it
+        # matched, is admitted at its time or later.
+        return admission if admission.admitted_at < arrived else None
+    return None
+
+
 def _reading_inference(
     state: ContextState, deliveries: Sequence[RunInboxDelivery]
 ) -> InferenceAddress | None:
@@ -680,17 +713,40 @@ def channel_message_view(
                 inference_failed=inference_failed,
             )
         )
+    holder = (
+        state.code_runs.inference_admission(OperationId(claimed_by.consumer_id))
+        if claimed_by is not None and claimed_by.kind is InputClaimKind.INFERENCE
+        else None
+    )
+    witness = (
+        None
+        if recorded or received is None
+        else _inference_in_flight_at_arrival(state, message)
+    )
+    if witness is not None and witness.lifecycle is not None:
+        # A native Inference keeps no inbox: the Message waits beside the one
+        # in flight until a consumer takes it.
+        deliveries.append(
+            ChannelInferenceInboxDeliveryView(
+                context_id=state.record.context_id,
+                inference_id=inference_public_id(witness.origin),
+                phase=ChannelInferenceInboxDeliveryPhase.PENDING
+                if claimed_by is None
+                else ChannelInferenceInboxDeliveryPhase.CONSUMED,
+                read_by_inference_id=None
+                if holder is None
+                else inference_public_id(holder.origin),
+                claimed_by=None if holder is not None else claimed_by,
+                inference_failed=witness.lifecycle.phase is InferencePhase.FAILED,
+            )
+        )
     # Every Inference that read the Message: the one it started, each one it
     # was handed on to after an Inference failed, and the one holding it now.
     readers = list(
         state.code_runs.admissions_reading(state.inbox_id(message.message_id))
     )
-    if claimed_by is not None and claimed_by.kind is InputClaimKind.INFERENCE:
-        holder = state.code_runs.inference_admission(
-            OperationId(claimed_by.consumer_id)
-        )
-        if holder is not None and holder not in readers:
-            readers.append(holder)
+    if holder is not None and holder not in readers:
+        readers.append(holder)
     for admission in readers:
         if admission.lifecycle is not None and all(
             delivery.inference_id != inference_public_id(admission.origin)
