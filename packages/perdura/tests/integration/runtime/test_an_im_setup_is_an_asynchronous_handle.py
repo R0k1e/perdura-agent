@@ -220,6 +220,16 @@ def _foreign_setup_program(*, operation_id: str, session_id: object):
     )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Re-emit this module's own scripted setup turn without its trailing Step suspend; no caller-supplied code, process or dependency acquisition.",
+)
+def _native_setup_turn(program: ExecutePythonTurn) -> ExecutePythonTurn:
+    return execute_python_turn(
+        program.summary, program.code.removesuffix("await suspend()")
+    )
+
+
 async def _run_setup_program(
     store_root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -235,9 +245,7 @@ async def _run_setup_program(
         directed = NativeCommunicationInference()
         directed.answer_when(
             owner_request,
-            execute_python_turn(
-                programs[0].summary, programs[0].code.removesuffix("await suspend()")
-            ),
+            _native_setup_turn(programs[0]),
         )
         selected = directed
     else:
