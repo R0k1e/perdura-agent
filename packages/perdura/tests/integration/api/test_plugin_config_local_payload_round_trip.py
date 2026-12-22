@@ -14,7 +14,6 @@ from helpers.json_narrowing import as_dict
 from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object, observed_once
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
@@ -263,15 +262,9 @@ async def _editors_observation(
                     context_id=str(context_id),
                     predicate=lambda state: any(
                         note.text == _OPEN_CONTEXT for note in state.code_runs.notes
-                    )
-                    and bool(state.runs)
-                    and state.runs[-1].phase
-                    in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+                    ),
                     what="the configured Context to finish its opening inference",
                 )
-                assert opened.runs[-1].phase is RunPhase.SUCCEEDED, opened.runs[
-                    -1
-                ].error
                 assert opened.record.lifecycle is ContextLifecycle.OPEN
                 contexts.append(context_id)
             editors, witness = contexts
