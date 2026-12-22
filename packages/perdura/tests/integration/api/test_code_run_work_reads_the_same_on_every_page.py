@@ -105,6 +105,10 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         assert [row["name"] for row in _rows(sales["operations"])] == [
             "work.create",
             "work.item.start",
+        ], [
+            row["args_excerpt"]
+            for row in _rows(sales["operations"])
+            if row["name"] == "file.read"
         ]
         costs = await _read(
             host,

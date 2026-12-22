@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
-from helpers.conversation_runs import converse, permitted_personal_context
+from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from loguru import logger
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.bootstrap import application_host
 from perdura.infra.persistence.context.layout import context_store_path
@@ -65,21 +64,33 @@ async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str,
 
     personal_id = await permitted_personal_context(host)
     inference.enqueue_response(
-        execute_python_turn(
+        code_tool_turn(
             "Give the project its own workspace.",
-            'await workspace.open("Keep this project going.")\nreturn',
+            'await workspace.open("Keep this project going.")',
         )
     )
-    inference.enqueue_response(
-        execute_python_turn("Wait for the next request.", "await suspend()")
+    inference.enqueue_response("The workspace is open.")
+    inference.answer_when(
+        r"{\"opening\": {\"message_id\"", "Ready for the next request."
     )
-    await converse(host, personal_id, "Start the project.")
+    message = await post_directed_message(host, personal_id, "Start the project.")
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=personal_id,
+        predicate=lambda state: any(
+            note.text == "The workspace is open."
+            and str(note.input_message_id) == message
+            for note in state.code_runs.notes
+        ),
+        what="Personal to finish opening the workspace",
+    )
     (workspace_id,) = _children(host, personal_id)
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=workspace_id,
-        predicate=lambda state: bool(state.runs)
-        and state.runs[-1].phase is RunPhase.WAITING,
+        predicate=lambda state: any(
+            note.text == "Ready for the next request." for note in state.code_runs.notes
+        ),
         what="the workspace to wait for its next request",
     )
     return personal_id, workspace_id
@@ -88,6 +99,7 @@ async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str,
 async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     shipped = canonical_builtin_plugin_packages()
     earlier = builtins_with_edited_source(tmp_path / "earlier", shipped, _EDITED)
     store = tmp_path / "instance"
@@ -146,6 +158,7 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
 async def test_a_builtin_the_host_no_longer_ships_is_released_and_every_context_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     shipped = canonical_builtin_plugin_packages()
     store = tmp_path / "instance"
     async with scripted_inference(store, monkeypatch, ()) as inference:
@@ -276,6 +289,7 @@ def _pin_an_absent_version(store: Path, context_id: str) -> None:
 async def test_a_context_whose_package_is_gone_fails_loudly_with_its_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store = tmp_path / "instance"
     async with scripted_inference(store, monkeypatch, ()) as inference:
         async with open_lane_host(store) as host:

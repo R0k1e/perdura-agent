@@ -7,17 +7,30 @@ from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
     CodeRunOperationOrigin,
+    OperationOrigin,
     OperationPhase,
     OperationState,
     StepOperationOrigin,
 )
-from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
-from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
+from perdura.abi.execution.web_transfer_admission import (
+    WebTransferAdmission,
+    WebTransferKind,
+)
+from perdura.abi.notice.message import (
+    Message,
+    MessageMeta,
+    require_closed_frozen_model_instance,
+)
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
+from perdura.kernel.execution.grounded_write_gate import (
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
+)
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
@@ -39,6 +52,41 @@ def select_context_operations(state: BaseModel) -> OperationState:
     ).operations
 
 
+def settle_captured_files(
+    context: ContextState,
+    captures: CapturedFileOperations,
+    *,
+    context_id: ContextId,
+    run_id: RunId | None,
+    origin: OperationOrigin,
+    anchor: MessageMeta,
+) -> ContextState:
+    """Commit the already completed captures and their observed byte versions."""
+    operations = captures.settle(
+        context.operations,
+        context_id=context_id,
+        run_id=run_id,
+        origin=origin,
+        anchor=anchor,
+    )
+    versions = merge_grounded_write_versions(
+        context.grounded_write_versions,
+        (
+            version
+            for capture in (*captures.writes, *captures.reads)
+            for version in operation_grounded_write_versions(
+                operations.require(capture.operation_id)
+            )
+        ),
+    )
+    return context.model_copy(
+        update={
+            "operations": operations,
+            "grounded_write_versions": versions,
+        }
+    )
+
+
 def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.reduce"
@@ -56,6 +104,15 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
         ):
             raise ValueError("CodeRun Handle does not match its live source operation")
     operations = reduce_syscall_message(context.operations, message)
+    grounded_versions = context.grounded_write_versions
+    if isinstance(data, SyscallSucceeded):
+        observed = operation_grounded_write_versions(
+            operations.require(data.operation_id)
+        )
+        if observed:
+            grounded_versions = merge_grounded_write_versions(
+                grounded_versions, observed
+            )
     history_blobs = context.history_blobs
     if (
         isinstance(message.data, SyscallSucceeded)
@@ -81,6 +138,7 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     return context.model_copy(
         update={
             "operations": operations,
+            "grounded_write_versions": grounded_versions,
             "history_blobs": history_blobs,
             "step_prompts": step_prompts,
             "prompt_definitions": prompt_definitions,
@@ -112,7 +170,12 @@ def _code_run_handle_source_is_live(
         return True
     return (
         admission.source_operation_id == handle_source_operation_id
-        and source.request.name == "web.download"
+        and source.request.name
+        == (
+            "web.download"
+            if admission.transfer_kind is WebTransferKind.DOWNLOAD
+            else "web.request_start"
+        )
         and source.host_admission is None
         and admission.goal_epoch == state.record.permission_goal_epoch
     )

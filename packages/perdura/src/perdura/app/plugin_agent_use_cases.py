@@ -61,6 +61,7 @@ from perdura.app.plugin.package import CapturedPluginPackage
 from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.skill.commands import (
     ACTIVATE_RUN_SKILL,
     DEACTIVATE_RUN_SKILL,
@@ -205,7 +206,7 @@ class PluginAgentUseCases:
     ) -> PreparedEffectPort:
         require_plugin_request_pair(operation, request)
         await self._configurations.require_context_access(caller.context_id)
-        run = self._require_caller(caller, filesystem_projection)
+        configuration = self._require_caller(caller, filesystem_projection)
         if (ctx.instance_id, ctx.context_id, ctx.run_id, ctx.operation_id) != (
             self._catalog.instance_id,
             caller.context_id,
@@ -255,7 +256,7 @@ class PluginAgentUseCases:
                 ctx=ctx, path=request.path
             )
             require_workspace_for_app_authoring(
-                run.configuration.layer, manifest=captured.package.manifest
+                configuration.layer, manifest=captured.package.manifest
             )
             install = isinstance(request, PluginInstallRequest)
             if isinstance(request, PluginInstallRequest) and (
@@ -362,7 +363,7 @@ class PluginAgentUseCases:
                 self._runtime,
                 operation=operation,
                 request=request,
-                role=run.configuration.layer,
+                role=configuration.layer,
                 filesystem_projection=filesystem_projection,
                 ctx=ctx,
             )
@@ -623,9 +624,9 @@ class PluginAgentUseCases:
         self,
         caller: ContextCaller,
         filesystem_projection: ContextFilesystemProjection,
-    ) -> RunRecord:
+    ) -> ResolvedContext:
         state = self._contexts.resident_state(caller.context_id)
-        run = _caller_run(state, caller)
+        configuration = _caller_configuration(state, caller, self._configurations)
         if (filesystem_projection.context_id, filesystem_projection.run_id) != (
             caller.context_id,
             caller.run_id,
@@ -633,7 +634,7 @@ class PluginAgentUseCases:
             raise ValueError(
                 "Plugin operation requires its caller's exact filesystem capability"
             )
-        return run
+        return configuration
 
     async def execute_skill(
         self,
@@ -686,9 +687,9 @@ class SkillAgentUseCases:
         caller: ContextCaller,
     ) -> tuple[RunRecord, tuple[EffectiveSkillPackage, ...]]:
         state = self._contexts.resident_state(caller.context_id)
-        run = _caller_run(state, caller)
         effective = self._use_cases.effective_skills(
-            self._runtime, configuration=run.configuration
+            self._runtime,
+            configuration=_caller_configuration(state, caller, self._configurations),
         )
         if operation is SkillOperation.LIST:
             if arguments:
@@ -699,7 +700,7 @@ class SkillAgentUseCases:
                 raise ValueError(
                     f"Skill is not effective in the admitted Run: {request.name}"
                 )
-        return run, effective
+        return _skill_run(state, caller), effective
 
     async def execute_skill(
         self,
@@ -754,7 +755,7 @@ class SkillAgentUseCases:
         data = (
             ActivateRunSkill(
                 context_id=caller.context_id,
-                run_id=caller.run_id,
+                run_id=run.invocation.run_id,
                 plugin_name=selected.plugin_name,
                 name=request.name,
                 message_id=derive_message_id(command_id, 0),
@@ -764,7 +765,7 @@ class SkillAgentUseCases:
             if operation is SkillOperation.ACTIVATE
             else DeactivateRunSkill(
                 context_id=caller.context_id,
-                run_id=caller.run_id,
+                run_id=run.invocation.run_id,
                 name=request.name,
                 message_id=derive_message_id(command_id, 0),
                 occurred_at=self._runtime.command_time(),
@@ -795,6 +796,30 @@ class SkillAgentUseCases:
             "state": SkillState.ACTIVE.value,
             "changed": changed,
         }
+
+
+def _caller_configuration(
+    state: ContextState, caller: ContextCaller, configurations: ContextRuntimeQueries
+) -> ResolvedContext:
+    """A Run keeps the configuration it was admitted with; code reads the current one."""
+
+    if caller.run_id is None:
+        return configurations.resident_configuration(caller.context_id)
+    return _caller_run(state, caller).configuration
+
+
+def _skill_run(state: ContextState, caller: ContextCaller) -> RunRecord:
+    """The Run a Skill is active in: the caller's own.
+
+    Code has none. Its next inference continues the Skills of the latest Run.
+    The latest Run serves because Skills are the Context's continuous state,
+    carried from Run to Run, and grant nothing, so which request that Run
+    answers does not matter.
+    """
+
+    if caller.run_id is None:
+        return state.runs[-1]
+    return _caller_run(state, caller)
 
 
 def _caller_run(state: ContextState, caller: ContextCaller) -> RunRecord:

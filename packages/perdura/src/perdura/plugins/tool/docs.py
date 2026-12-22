@@ -14,6 +14,7 @@ from perdura.abi.notice.message_transform import MAILBOX_META_SHAPE
 from perdura.abi.tool.catalog import (
     ABSENT_MODULE_STATE,
     absent_module_statement,
+    absent_name_statement,
     first_paragraph,
     handle_state_definition_lines,
     included_module_names,
@@ -645,6 +646,11 @@ class ToolDocProvider:
                 text=f"module {normalized} ({ABSENT_MODULE_STATE}): "
                 + absent_module_statement(absent),
             )
+        missing = self._absent_name_statement(normalized)
+        if missing is not None:
+            return _info_text(
+                kind="tool", target=normalized, summary=missing, text=missing
+            )
         return _info_text(
             kind=UNDOCUMENTED_INFO_KIND,
             target=normalized,
@@ -1090,6 +1096,18 @@ class ToolDocProvider:
             return None
         handle_name, method_name = remainder
         return self._render_handle_method_by_name(handle_name, method_name)
+
+    def _absent_name_statement(self, target: str) -> str | None:
+        if self._tool_docs_snapshot is None:
+            return None
+        return next(
+            (
+                absent_name_statement(name, instead)
+                for name, instead in self._tool_docs_snapshot.absent_names.items()
+                if target == name or target.startswith(f"{name}.")
+            ),
+            None,
+        )
 
     def _withdrawn_modules(self) -> frozenset[str]:
         if self._tool_docs_snapshot is None:

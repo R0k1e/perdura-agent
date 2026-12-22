@@ -1,9 +1,4 @@
-"""`perdura run` creates a workspace and its Agent settles execution.
-
-The run is a real `perdura` process against a temporary Host. It states the
-workspace it created and exits. The legacy returned workspace is reclaimed;
-the native continuing workspace remains open after the Inference finishes.
-"""
+"""A CLI run retains its workspace until the operator archives it."""
 
 from __future__ import annotations
 
@@ -13,7 +8,6 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -24,7 +18,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.served_http_app import serve_http_app
+from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.abi.context import ContextLifecycle
 from perdura.primitive.identities import ContextId
@@ -59,16 +53,20 @@ async def _run(store_root: Path, base_url: str, token_file: Path) -> bytes:
             "--api-token-file",
             str(token_file),
         ],
-        env=host_subprocess_environment(PERDURA_INSTANCE_DIR=str(store_root)),
+        env=host_subprocess_environment(
+            PERDURA_INSTANCE_DIR=str(store_root),
+            PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
+        ),
         check=False,
     )
     assert completed.returncode == 0, completed.stderr.decode("utf-8")[-4000:]
     return completed.stdout
 
 
-async def test_a_returned_run_exits_and_its_workspace_is_reclaimed(
+async def test_a_finished_run_keeps_its_workspace_until_operator_archives_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,
@@ -91,23 +89,32 @@ async def test_a_returned_run_exits_and_its_workspace_is_reclaimed(
                     directory.entry(workspace_id).intent.parent_context_id
                     == directory.personal_context_id
                 )
-                if native_execution():
-                    settled = await wait_for_context_state(
-                        state,
-                        context_id=str(workspace_id),
-                        predicate=lambda current: run_outcome(current).status
-                        is RunOutcomeStatus.RETURNED,
-                        what="the workspace inference to finish",
-                    )
-                    assert settled.record.lifecycle is ContextLifecycle.OPEN
-                else:
-                    settled = await wait_for_context_state(
-                        state,
-                        context_id=str(workspace_id),
-                        predicate=lambda current: current.record.lifecycle
-                        is ContextLifecycle.CLOSED,
-                        what="Perdura reclaimed the run's workspace",
-                    )
-                outcome = run_outcome(settled)
+                finished = await wait_for_context_state(
+                    state,
+                    context_id=str(workspace_id),
+                    predicate=lambda current: run_outcome(current).status
+                    is RunOutcomeStatus.RETURNED,
+                    what="the run finished",
+                )
+                assert finished.record.lifecycle is ContextLifecycle.OPEN
+                outcome = run_outcome(finished)
                 assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
                 assert outcome.output == {"answer": 42}
+
+                async with served_app_client(
+                    base_url, token=http_app_token(app)
+                ) as client:
+                    archived = await client.post(
+                        f"/ui-api/v1/workspaces/{workspace_id}:archive",
+                        params={"wait_for_archived": "true"},
+                        json={"expected_revision": finished.record.revision},
+                        headers={"Idempotency-Key": "archive-cli-run"},
+                    )
+                    assert archived.status_code == 200, archived.text
+                await wait_for_context_state(
+                    state,
+                    context_id=str(workspace_id),
+                    predicate=lambda current: current.record.lifecycle
+                    is ContextLifecycle.CLOSED,
+                    what="the operator archived the workspace",
+                )

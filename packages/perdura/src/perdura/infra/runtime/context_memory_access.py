@@ -330,10 +330,10 @@ class LocalContextMemoryAccess:
         if access is FileAccess.READ_WRITE:
             if source.record.lifecycle is not ContextLifecycle.OPEN:
                 raise ContextAccessDenied("A closed memory owner does not admit writes")
-            if caller.run(run.invocation.run_id).phase not in {
-                RunPhase.RUNNING,
-                RunPhase.PAUSING,
-            }:
+            # Code runs after the Run whose inference wrote it has ended.
+            if not caller.code_runs.running and caller.run(
+                run.invocation.run_id
+            ).phase not in {RunPhase.RUNNING, RunPhase.PAUSING}:
                 raise ContextAccessDenied(
                     "Memory writes require the caller's running Run"
                 )

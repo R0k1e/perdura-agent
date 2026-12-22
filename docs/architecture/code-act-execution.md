@@ -98,8 +98,8 @@ and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.
 
 A CodeRun runs under the security flags of the Run whose inference submitted
-it. A subscription's code runs under those of the Run that registered the
-subscription. A message from a person, or from the parent Agent, starts a
+it. A subscription records the flags of the request that registered it,
+and its code runs under them; it needs that request no longer. A message from a person, or from the parent Agent, starts a
 request under its own flags. Every other input continues work, so its Run keeps
 the flags of the request that started that work, until the goal changes:
 
@@ -107,7 +107,7 @@ the flags of the request that started that work, until the goal changes:
 | --- | --- |
 | A CodeRun result, a decision, a long-running reminder or a full inference | The Run that submitted the code |
 | The end of a call that outlived its code | The Run whose code made the call |
-| A subscription event or a missed timer | The Run that registered the subscription |
+| A subscription event (a timer, a file or a webhook) or a missed timer | The flags the subscription recorded; an older one names the Run that registered it |
 | A delegation result | The Run whose code delegated |
 | A message from an Agent below in the same Workspace | The Run whose work it answers, else its own request; never wider than the work that sent it |
 | A message from an Agent in another Workspace | The Run whose work it answers, else its own request |
@@ -143,6 +143,16 @@ is answered while background code runs. One process runs all of an Agent's code:
 
 Running code is never cancelled or widened for either case. A CodeRun with
 other sandbox flags gets a process of its own once nothing runs.
+
+A change of the Context or the Instance while code runs stops the code only when
+it takes back something its process holds in itself and no later check can take
+back: a narrower sandbox mode, changed file roots, the network switched off, or a
+revoked grant of a file or an endpoint. It does not matter who made the change.
+Every call to the Host is checked under the permissions of that moment, so a
+changed time zone, model, Plugin, secret, account grant or approval policy stops
+nothing. The code goes on with the Tools its process started with, and a call to
+one that is gone fails and says so. The next code gets a process with the new
+Tools and time zone, unless other code still runs in the old one.
 
 A killed coroutine cannot report where it stopped, so the Runtime records it.
 A monitor thread in the process periodically records the line each CodeRun's
@@ -260,7 +270,10 @@ entry that covers the leaving permits it under both policies. Allow once
 admits the pending call after its card is answered; the awaiting code
 continues in the same call without retrying it. The waiting call occupies no
 inference, and other CodeRuns and inferences proceed. Allow once covers that
-one Operation. A download or a workspace folder that waits for its card is still
+one Operation. For a file watch that Operation is its registration: the card
+names the watch, and the watch records the Allow once with itself, so it
+covers that watch's observations, across Host restarts, until it is
+cancelled, and no other read. A download or a workspace folder that waits for its card is still
 carried out when the answer arrives after its code ended or the Host restarted.
 A workspace grant is durable state of the requesting
 Context, recorded through its normal records and read from its snapshot. It
@@ -1402,6 +1415,9 @@ its concrete imports.
 - [`perdura.infra.runtime.sandbox.process`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process.py)
   owns the Sandbox subprocess. Named startup stages share its one boot deadline
   and preserve acquisition, handshake and cleanup order.
+- [`perdura.infra.runtime.sandbox.process_contract`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process_contract.py)
+  owns the Host-side subprocess outcome values and process capability protocol
+  consumed by the transport, launcher and Step adapter.
 - [`perdura.infra.runtime.sandbox.patches`](../../packages/perdura/src/perdura/infra/runtime/sandbox/patches.py)
   builds the file-operation interceptors and installs them in one ordered scope.
 - [`perdura.infra.runtime.sandbox.zmq_hub`](../../packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py)
