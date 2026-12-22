@@ -283,6 +283,7 @@ class CodeRunContextBinding(BaseModel):
     settings: StepSettingsBinding = StepSettingsBinding()
     dashboard_channel_id: ChannelId
     parent: StepParentBinding | None = None
+    grounded_write_grants: tuple[GroundedWriteGrant, ...] = ()
     # The Handle names, and the configured MCP servers behind them, that this
     # CodeRun connects before its code runs. Only the Context's first has any.
     connect_mcp: dict[str, str] = Field(default_factory=dict)

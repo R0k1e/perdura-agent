@@ -96,7 +96,6 @@ async def _code_outcome_after(
 ) -> tuple[CodeRunOutcome, str | None]:
     """The waiting code's outcome, and whether the next code has its process."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with QueuedInferenceServer(["Noted."] * 8) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         inference.answer_when(

@@ -52,13 +52,15 @@ from perdura.infra.runtime.sandbox.code_task_scope import (
     TaskOptions,
     bind_submitted_handles,
 )
-from perdura.infra.runtime.sandbox.exec_flow import (
+from perdura.infra.runtime.sandbox.deadline_stop import (
     LineTrackingInjector,
-    ToolMaps,
     make_track_line,
-    sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
+from perdura.infra.runtime.sandbox.function_provenance import (
+    ToolMaps,
+    sync_fn_registrations,
+)
 from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
@@ -343,6 +345,7 @@ def start_code_run(
         raise RuntimeError(f"CodeRun is already running: {token!r}")
     args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
     host.install(ns, loop, context)
+    ctx.extend_grounded_write_grants(context.grounded_write_grants)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(
@@ -582,6 +585,7 @@ async def _run(
         if callable(drain):
             drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
+        report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")

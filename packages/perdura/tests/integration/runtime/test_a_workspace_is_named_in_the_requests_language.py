@@ -13,18 +13,17 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, permitted_personal_context
+from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     NamingAnswer,
     QueuedInferenceServer,
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
 )
 from perdura.abi.context import ContextTitleSource
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
@@ -53,28 +52,37 @@ async def _open_workspace_for_the_request(
         if entry.intent.parent_context_id == ContextId(personal_id)
     }
     inference.enqueue_response(
-        execute_python_turn(
+        code_tool_turn(
             "Hand the request to its own workspace.",
-            f"await workspace.open({goal!r})\nreturn",
+            f"await workspace.open({goal!r})",
         )
     )
-    # The workspace parks rather than finishing, so it wakes nobody.
-    inference.enqueue_response(execute_python_turn("Wait for work.", "await suspend()"))
-    await converse(host, personal_id, request)
+    inference.enqueue_response("The workspace is open.")
+    inference.answer_when(r"{\"opening\": {\"message_id\"", "Ready to work.")
+    message_id = await post_directed_message(host, personal_id, request)
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=personal_id,
+        predicate=lambda state: any(
+            note.text == "The workspace is open."
+            for note in state.code_runs.notes
+            if note.input_message_id == message_id
+        ),
+        what="Personal to finish opening the workspace",
+    )
     (workspace_id,) = [
         str(entry.intent.context_id)
         for entry in runtime.state.contexts.entries
         if entry.intent.parent_context_id == ContextId(personal_id)
         and entry.intent.context_id not in opened_before
     ]
-    # Titled, and parked on its own turn, so the next scripted turn is the
-    # Personal Agent's rather than this workspace's.
+    # Wait for both the naming response and the completed opening inference.
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=workspace_id,
         predicate=lambda state: state.record.title is not None
-        and any(run.phase is RunPhase.WAITING for run in state.runs),
-        what="the workspace titled by its naming inference and parked",
+        and any(note.text == "Ready to work." for note in state.code_runs.notes),
+        what="the workspace titled by its naming inference and idle",
     )
 
 
@@ -96,6 +104,7 @@ def _naming_input(inference: QueuedInferenceServer, goal: str) -> str:
 async def test_an_opened_workspace_is_named_from_the_persons_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "unset"
     async with scripted_inference(store_root, monkeypatch, ()) as inference:
         inference.naming_answers.extend(
@@ -122,6 +131,7 @@ async def test_an_opened_workspace_is_named_from_the_persons_request(
 async def test_a_workspace_is_named_from_what_the_person_had_written_when_it_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     later_request = "Every Friday at 5pm, remind me to send the weekly status update."
     later_goal = "Remind the person every Friday at 17:00 to send the status update."
     store_root = tmp_path / "two-requests"

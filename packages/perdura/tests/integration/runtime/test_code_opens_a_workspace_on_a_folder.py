@@ -125,7 +125,6 @@ async def _wait_for_card(host: LaneHost, personal_id: str, *, asked: int):
 async def test_one_approval_opens_one_workspace_on_the_folder(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     instance = tmp_path / "instance"
     async with scripted_inference(
         instance,
@@ -183,7 +182,6 @@ async def test_one_approval_opens_one_workspace_on_the_folder(
 async def test_a_refused_folder_raises_in_the_waiting_code(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     instance = tmp_path / "instance"
     async with scripted_inference(
         instance,
@@ -231,7 +229,6 @@ async def test_a_refused_folder_raises_in_the_waiting_code(
 async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     instance = tmp_path / "instance"
     opening = f"await workspace.open('Keep the notes', folder={str(project)!r})"
     async with scripted_inference(
@@ -283,7 +280,6 @@ async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
 async def test_a_refused_folder_may_be_asked_again_for_the_next_request(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     instance = tmp_path / "instance"
     opening = f"await workspace.open('Keep the notes', folder={str(project)!r})"
     async with scripted_inference(

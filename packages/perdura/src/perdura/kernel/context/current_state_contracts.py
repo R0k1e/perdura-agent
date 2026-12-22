@@ -51,6 +51,7 @@ from perdura.kernel.context.scheduling.models import ScheduleRecord
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.delivery.models import CircuitBreakerRecord, DeliveryRecord
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionRecord
 from perdura.kernel.execution.step_prompt_record import StepPromptRecord
@@ -85,6 +86,7 @@ from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
+from perdura.primitive.json import canonical_json
 from pydantic import BaseModel, TypeAdapter
 
 
@@ -171,6 +173,13 @@ CONTEXT_SCHEDULE = keyed_partition_contract(
     ActorStatePartition.CONTEXT_SCHEDULE,
     ScheduleRecord,
     lambda item: actor_state_record_key(str(item.schedule_id)),
+)
+CONTEXT_GROUNDED_WRITE_VERSION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION,
+    GroundedWriteVersion,
+    lambda item: actor_state_record_key(
+        sha256(canonical_json([item.path, item.sha256]).encode("utf-8")).hexdigest()
+    ),
 )
 CONTEXT_OPERATION = keyed_partition_contract(
     ActorStatePartition.CONTEXT_OPERATION,
@@ -422,6 +431,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_SECTIONS_HEAD,
             CONTEXT_SECTION_ENTRY,
             CONTEXT_SCHEDULE,
+            CONTEXT_GROUNDED_WRITE_VERSION,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,
             CONTEXT_HISTORY_BLOB,

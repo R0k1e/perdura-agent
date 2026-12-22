@@ -125,7 +125,6 @@ def _timers(host: LaneHost, context_id: str) -> list[str | None]:
 async def test_a_hook_refuses_a_call_of_code_before_its_effect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     before = _Hook("gate", lambda item: "Secret" in str(item.args))
     after = _Hook("ledger", lambda _item: False)
     _install(
@@ -177,7 +176,6 @@ refused""",
 async def test_a_late_refusal_fails_only_the_code_that_made_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     late = _Hook("late", lambda _item: True)
     _install(monkeypatch, (HookPhase.TOOL_POST_USE, late))
     root = tmp_path / "instance"

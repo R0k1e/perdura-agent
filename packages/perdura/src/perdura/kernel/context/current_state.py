@@ -34,6 +34,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DELIVERY,
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
+    CONTEXT_GROUNDED_WRITE_VERSION,
     CONTEXT_HISTORY_BLOB,
     CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_INFERENCE_NOTE,
@@ -99,6 +100,7 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
@@ -414,6 +416,14 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 partition=CONTEXT_CURRENT_STEP.partition,
                 read_segments=lambda state: (
                     CONTEXT_CURRENT_STEP.segment(state.current_steps),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_GROUNDED_WRITE_VERSION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_GROUNDED_WRITE_VERSION.segment(
+                        state.grounded_write_versions
+                    ),
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
@@ -860,6 +870,7 @@ class _CurrentFields(TypedDict):
     definition_pins: tuple[ContextDefinitionPin, ...]
     references: tuple[ReferenceRecord, ...]
     resources: ResourceState
+    grounded_write_versions: tuple[GroundedWriteVersion, ...]
 
 
 def _current_fields(
@@ -997,6 +1008,9 @@ def _current_fields(
         ),
         "definition_pins": CONTEXT_DEFINITION_PIN.payloads(materialization),
         "references": CONTEXT_REFERENCE.payloads(materialization),
+        "grounded_write_versions": CONTEXT_GROUNDED_WRITE_VERSION.payloads(
+            materialization
+        ),
         "resources": ResourceState(
             scope=ResourceScope.CONTEXT,
             records=CONTEXT_RESOURCE.payloads(materialization),

@@ -1,0 +1,67 @@
+{
+  "contract_owner": "message_log_generation",
+  "fixture_version": 1,
+  "producer_commit": "a077555ba1cc01080b726dd072b4e4681306e8ad",
+  "artifacts": [
+    {
+      "path": "README.md",
+      "sha256": "70196e74dba3329a7772944f0163b80ddea0d184949a33b88196ef20e80d84c9"
+    },
+    {
+      "path": "identities.json",
+      "sha256": "494372a9c7de7e2a2afe28f23552f3417dc4915dfe8ac1b1e9c6ca8d078bd793"
+    },
+    {
+      "path": "instance/_instance/db/domain.db",
+      "sha256": "83c4cf1b6895cdd877ed582288d30281dff42e9aa36758c899b55fd53bc976b8"
+    },
+    {
+      "path": "instance/contexts/2110b8b959fb52341cc75a41913facdf33f324dc80f08cb02a39739cae356dc1/domain.db",
+      "sha256": "291d6dcf45703c097ca9818784debed7b4f571e0968eaaaddbd89483393e2e2f"
+    },
+    {
+      "path": "instance/contexts/2110b8b959fb52341cc75a41913facdf33f324dc80f08cb02a39739cae356dc1/namespace/db5da488f31806cf0258885204fb4233e4e26431ee619949761717b1c7d99e33/handles.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "instance/contexts/2110b8b959fb52341cc75a41913facdf33f324dc80f08cb02a39739cae356dc1/namespace/db5da488f31806cf0258885204fb4233e4e26431ee619949761717b1c7d99e33/manifest.json",
+      "sha256": "0c0488d99c8ef601cdaf8eb3cfb7b796720e1482b6a8f484d0aa5fa86a9a9106"
+    },
+    {
+      "path": "instance/contexts/2110b8b959fb52341cc75a41913facdf33f324dc80f08cb02a39739cae356dc1/namespace/db5da488f31806cf0258885204fb4233e4e26431ee619949761717b1c7d99e33/observation.json",
+      "sha256": "8c38b51f9c498b26a554131433dad1513d1397abfd33317953c0841aabc1641b"
+    },
+    {
+      "path": "instance/contexts/2110b8b959fb52341cc75a41913facdf33f324dc80f08cb02a39739cae356dc1/namespace/db5da488f31806cf0258885204fb4233e4e26431ee619949761717b1c7d99e33/value-graph.cloudpickle",
+      "sha256": "2546c2db046b4ba51e28fa9148acb9c9af6591fff3d2be309592aa375efc42f7"
+    },
+    {
+      "path": "instance/contexts/2110b8b959fb52341cc75a41913facdf33f324dc80f08cb02a39739cae356dc1/shared/skills/plugin/plugin-authoring/references/ui-design.md",
+      "sha256": "9b75dd10285a608f4a226d4a0f506a1efb235032241c1f07f5b2929259a88f9e"
+    },
+    {
+      "path": "instance/contexts/b71f6dcc05673192270a558ea10348dd415c98d0d1437d715d70e0fbc25e047c/domain.db",
+      "sha256": "d32d60db9298e5db582730746c1d0f3344f18788581174076848187b16844771"
+    },
+    {
+      "path": "instance/contexts/b71f6dcc05673192270a558ea10348dd415c98d0d1437d715d70e0fbc25e047c/namespace/c5a9c87e31676b0769cb37c67fd4e3be62e02fa43d938e4a7136c15b1e62cd47/handles.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "instance/contexts/b71f6dcc05673192270a558ea10348dd415c98d0d1437d715d70e0fbc25e047c/namespace/c5a9c87e31676b0769cb37c67fd4e3be62e02fa43d938e4a7136c15b1e62cd47/manifest.json",
+      "sha256": "70d0ca287347a30ea595f6882f79312b91a42367455ceea95a44a3d42df1f9e1"
+    },
+    {
+      "path": "instance/contexts/b71f6dcc05673192270a558ea10348dd415c98d0d1437d715d70e0fbc25e047c/namespace/c5a9c87e31676b0769cb37c67fd4e3be62e02fa43d938e4a7136c15b1e62cd47/observation.json",
+      "sha256": "cc7a00395bf5143b104abc3327ca2d1331ac67bd6682dd0ec2c9154496aa1ff4"
+    },
+    {
+      "path": "instance/contexts/b71f6dcc05673192270a558ea10348dd415c98d0d1437d715d70e0fbc25e047c/namespace/c5a9c87e31676b0769cb37c67fd4e3be62e02fa43d938e4a7136c15b1e62cd47/value-graph.cloudpickle",
+      "sha256": "2546c2db046b4ba51e28fa9148acb9c9af6591fff3d2be309592aa375efc42f7"
+    },
+    {
+      "path": "instance/contexts/b71f6dcc05673192270a558ea10348dd415c98d0d1437d715d70e0fbc25e047c/shared/skills/plugin/plugin-authoring/references/ui-design.md",
+      "sha256": "9b75dd10285a608f4a226d4a0f506a1efb235032241c1f07f5b2929259a88f9e"
+    }
+  ]
+}

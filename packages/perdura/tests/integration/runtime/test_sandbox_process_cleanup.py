@@ -47,10 +47,6 @@ from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.infra.persistence.context.layout import sandbox_boot_path
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxContinueOutcome,
-    SandboxStepOutcome,
-)
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.held_filesystem_view import HeldDirectoryAnchor
@@ -61,6 +57,10 @@ from perdura.infra.runtime.sandbox.process import (
     SandboxLaunchConfig,
     SandboxProcess,
     SandboxProcessState,
+)
+from perdura.infra.runtime.sandbox.process_contract import (
+    SandboxContinueOutcome,
+    SandboxStepOutcome,
 )
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
 from perdura.infra.runtime.sandbox.process_home import (

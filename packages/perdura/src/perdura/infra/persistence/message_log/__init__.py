@@ -4,6 +4,9 @@ from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_ID,
     PERSISTENCE_FORMAT_REVISION,
 )
+from perdura.infra.persistence.message_log.grounded_write_upgrade import (
+    materialize_grounded_write_versions,
+)
 from perdura.infra.persistence.message_log.inference_admission_upgrade import (
     materialize_inference_admissions,
 )
@@ -28,6 +31,7 @@ __all__ = [
     "PERSISTENCE_FORMAT_REVISION",
     "MessageLogStoreAlreadyExists",
     "SQLiteMessageLog",
+    "materialize_grounded_write_versions",
     "materialize_inference_admissions",
     "pack_history_and_current_steps",
     "release_settled_input_and_prompt_copies",

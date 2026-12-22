@@ -130,7 +130,6 @@ async def test_a_failed_run_states_its_cause_and_is_logged_once(
 async def test_a_failed_model_request_is_stated_as_the_cause_of_its_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, (400,)):
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
