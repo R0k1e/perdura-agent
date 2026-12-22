@@ -15,6 +15,7 @@ from perdura.abi.plugin.host_ports import (
     EffectPreparation,
     KernelOperationRegistration,
     PluginKernelOpContextScope,
+    PluginKernelOpProcessScope,
     PluginKernelOpRegistrar,
     PluginKernelOpRunScope,
     PluginKernelOpRuntimeOwner,
@@ -30,7 +31,7 @@ from perdura.abi.plugin.ui import PluginUiResolver
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.port import IVFSDispatcher
@@ -295,6 +296,13 @@ class RuntimeDriverRegistry:
             if isinstance(registrar, PluginKernelOpContextScope)
         )
 
+    async def release_process(self, context_id: ContextId) -> None:
+        """Release what the resident process of the Context's code held."""
+
+        for registrar in self._registrars():
+            if isinstance(registrar, PluginKernelOpProcessScope):
+                await registrar.release_process(context_id)
+
     def _run_scoped_registrars(self) -> tuple[PluginKernelOpRunScope, ...]:
         return tuple(
             registrar
@@ -355,20 +363,20 @@ class RuntimeDriverRegistry:
             return holders[0]
         return None
 
-    def run_resource_authorities(
+    def session_authorities(
         self,
         *,
         chain: ContributionOwnerChain,
-    ) -> tuple[RunResourceAuthority, ...]:
-        """Return every driver on *chain* that lists the sessions a Task holds."""
+    ) -> tuple[HeldSessionAuthority, ...]:
+        """Return every driver on *chain* that lists the sessions a Context holds."""
 
         scopes = frozenset(chain)
-        found: list[RunResourceAuthority] = []
+        found: list[HeldSessionAuthority] = []
         for entry in self._entries():
             registrar = entry.registrar
             if entry.scope not in scopes:
                 continue
-            if not isinstance(registrar, RunResourceAuthority):
+            if not isinstance(registrar, HeldSessionAuthority):
                 continue
             if any(registrar is seen for seen in found):
                 continue

@@ -23,7 +23,7 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 @pytest.mark.parametrize("native", (False, True))
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed script assigns a literal inventory report and returns a Boolean without process or package operations.",
+    reason="The fixed Agent script binds a literal inventory and writes it as a JSON report, with a constant result on both execution paths; it launches no process or dependency installation.",
 )
 async def test_recorded_run_retains_its_report_and_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool

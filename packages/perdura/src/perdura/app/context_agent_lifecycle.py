@@ -23,6 +23,7 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
@@ -112,7 +113,7 @@ class ContextAgentLifecycle:
                 occurred_at=self._clock(),
                 source=EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=source.run(caller.run_id).responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
             )
             await self._access.submit_target(
@@ -178,7 +179,7 @@ class ContextAgentLifecycle:
                 ports,
                 source=EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=source.run(caller.run_id).responsible_endpoint_id,
+                    endpoint_id=caller_endpoint(source, caller),
                 ),
                 clock=self._clock,
             ).restore_held(directory, context_id, observed.record.revision, command_id)

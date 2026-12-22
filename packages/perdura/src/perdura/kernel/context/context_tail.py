@@ -40,6 +40,7 @@ from perdura.kernel.context.context_sections import (
     context_entry_id,
 )
 from perdura.kernel.context.messages import RunAdmitted
+from perdura.kernel.context.received_message import ContextMessageReceived
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_UPDATED
 from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
@@ -363,8 +364,13 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
     sections = seeded_sections(state)
     name = str(message.meta.name)
     data = message.data
-    if message.meta.name == MESSAGE_POSTED:
-        posted = message_by_id(state.communication, message.meta.id)
+    if message.meta.name == MESSAGE_POSTED or isinstance(data, ContextMessageReceived):
+        posted = message_by_id(
+            state.communication,
+            data.source_message_id
+            if isinstance(data, ContextMessageReceived)
+            else message.meta.id,
+        )
         if posted is not None:
             sections = sections.appended(message_entry(state, posted))
     elif name == _INFERENCE_ENDED:

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "main-shell-and-directory-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Two defects met by Agent code: strict shell options end a shell session at its next external command, and opening a directory descriptor raises an error although the system allows it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-20
+statement = "Authorized opening the fix batch for main."
+
+[change.contract]
+version = 1
+approved_base = "c15c378ad3188c81ca80c2bd80cbc67a228013bc" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A shell session goes on after a command sets strict options, and the options keep their meaning for the commands of the user."
+acceptance = ["After set -eu, a following external command that succeeds returns its output and the session stays open."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Agent code can open a directory descriptor as it can in plain Python."
+acceptance = ["os.open on a permitted directory returns a descriptor, and a directory outside the permitted roots is still refused."]
+
+[change.contract.autonomy]
+allowed = ["Fix the shell session wrapper and the file access wrapper in their owner modules"]
+requires_confirmation = ["Weakening a file permission check"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each with a test that fails first, then fix the owner module."

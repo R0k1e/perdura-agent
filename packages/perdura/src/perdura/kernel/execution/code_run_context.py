@@ -11,6 +11,7 @@ from perdura.kernel.communication.queries import (
     context_operator_channel,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.grounded_write_gate import grants_for_known_versions
 from perdura.kernel.execution.namespace_state import CodeRunContextBinding
 from perdura.kernel.execution.runtime_context import (
     StepParentBinding,
@@ -59,6 +60,8 @@ def code_run_context_binding(
     agentdir: Path,
     userdir: Path,
     user_timezone: str | None,
+    threshold_bytes: int,
+    connect_mcp: dict[str, str] | None = None,
 ) -> CodeRunContextBinding:
     """The ``me`` binding of a Context's CodeRuns at this committed state."""
 
@@ -75,6 +78,10 @@ def code_run_context_binding(
         settings=StepSettingsBinding(user_timezone=user_timezone),
         dashboard_channel_id=channel.definition.channel_id,
         parent=parent_channel_binding(state, context_id=context_id),
+        grounded_write_grants=grants_for_known_versions(
+            state.grounded_write_versions, threshold_bytes=threshold_bytes
+        ),
+        connect_mcp=connect_mcp or {},
     )
 
 
