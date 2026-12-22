@@ -32,6 +32,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
@@ -184,16 +185,47 @@ async def _reached(
     return await runtime.snapshot(context)
 
 
-async def _settled(host: LaneHost, context_id: str) -> ContextState:
-    return await _reached(
-        host,
-        context_id,
-        lambda state: (
-            state.runs[-1].phase in SETTLED_RUN_PHASES - {RunPhase.PAUSED}
-            and not awaits_system_recovery(state.runs[-1])
-        ),
-        "the Agent to answer natively",
+def _answered(state: ContextState) -> bool:
+    """The old work ended for good, or the latest native Inference has ended.
+
+    A native Inference is no Run: the Step-era Run keeps the phase it ended in.
+    """
+
+    if any(run.phase in _OPEN for run in state.runs):
+        return False
+    code = state.code_runs
+    if code.admissions:
+        lifecycle = code.admissions[-1].lifecycle
+        return (
+            code.active_inference() is None
+            and not code.pending
+            and lifecycle is not None
+            and lifecycle.phase is not InferencePhase.QUEUED
+        )
+    latest = state.runs[-1]
+    return latest.phase in SETTLED_RUN_PHASES - {
+        RunPhase.PAUSED
+    } and not awaits_system_recovery(latest)
+
+
+def _answer_of_the_failed_run(state: ContextState) -> InferenceAdmission:
+    """The one native Inference that answered the Step-era Run that failed."""
+
+    (failed,) = state.runs
+    assert failed.phase is RunPhase.FAILED
+    (answer,) = state.code_runs.admissions
+    assert answer.lifecycle is not None
+    assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
+    # It answers what the Run was started for.
+    assert (
+        answer.origin.input_message_id
+        == state.original_invocation(failed).input_message_id
     )
+    return answer
+
+
+async def _settled(host: LaneHost, context_id: str) -> ContextState:
+    return await _reached(host, context_id, _answered, "the Agent to answer natively")
 
 
 def _last(inference: QueuedInferenceServer) -> str:
@@ -334,10 +366,8 @@ async def test_interrupted_code_is_answered_without_running_again(
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
         request = _last(inference)
-    assert [run.phase for run in state.runs] == [RunPhase.FAILED, RunPhase.SUCCEEDED]
-    assert state.runs[1].invocation.recovery_of == state.runs[0].invocation.run_id
+    _answer_of_the_failed_run(state)
     assert len(state.runs[0].step_ids) == 1
-    assert not state.runs[1].step_ids
     assert len(inference.received_payloads) == 1
     assert _marks(store) == "x"
     assert "Add up the ledger." in request
@@ -360,8 +390,7 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
         (request,) = map(_request_text, inference.received_payloads)
-    assert [run.phase for run in state.runs] == [RunPhase.FAILED, RunPhase.SUCCEEDED]
-    assert state.runs[1].invocation.recovery_of == state.runs[0].invocation.run_id
+    _answer_of_the_failed_run(state)
     assert len(state.steps) == 1
     assert "Add up the ledger." in request
     assert request.count("the first part is done") == 2
@@ -380,7 +409,7 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
         assert "Add up the ledger." in _last(inference)
-    assert [run.phase for run in state.runs] == [RunPhase.FAILED, RunPhase.SUCCEEDED]
+    _answer_of_the_failed_run(state)
     assert len(state.runs[0].step_ids) == 1
 
 
@@ -412,7 +441,12 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
             await converse(host, context_id, "Where are you?")
             state = await _settled(host, context_id)
         request = _last(inference)
-    assert state.runs[-1].phase is RunPhase.SUCCEEDED
+    # The Step-era Run keeps the end it was asked for; a native Inference
+    # answered the later message.
+    assert [run.phase for run in state.runs] == [ended]
+    answer = state.code_runs.admissions[-1]
+    assert answer.lifecycle is not None
+    assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
     assert len(state.runs[0].step_ids) == 1
     assert "await asyncio.sleep(900)" in request
     assert _marks(store) == "x"
