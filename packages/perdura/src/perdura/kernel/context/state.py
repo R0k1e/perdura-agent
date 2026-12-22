@@ -530,10 +530,6 @@ class ContextState(BaseModel):
     def step_progress_history(self) -> StepProgressHistory:
         return _INDEXES.of(self, lambda: _index(self)).progress
 
-    def has_normal_steps_since_maintenance(self) -> bool:
-        """Whether a normal Step settled after the last maintenance Step."""
-        return bool(self.step_progress_history().normal_since_maintenance)
-
     def latest_step(self, run_id: RunId) -> StepProjection | None:
         run = self.run(run_id)
         return None if not run.step_ids else self.step(run.step_ids[-1])
@@ -1953,11 +1949,6 @@ class CurrentContextState(ContextState):
 
     def step_progress_history(self) -> StepProgressHistory:
         raise ContextHistoryNotLoaded(self.record.context_id, "step_progress_history")
-
-    def has_normal_steps_since_maintenance(self) -> bool:
-        # The newest Step that counts toward the cadence is current state.
-        marker = _maintenance_marker(self.current_steps)
-        return marker is not None and marker.mode is StepMode.NORMAL
 
     def prepare_execution_indexes(self) -> None:
         raise ContextHistoryNotLoaded(self.record.context_id, "execution_indexes")
