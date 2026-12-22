@@ -22,18 +22,50 @@ noted.
 
 ## Capture
 
-These functions were added at the producer commit, the first group to
-`test_old_work_reaches_a_native_inference.py` and the second to
-`test_context_receipt_recovery.py`, and run with `just targeted`. Each calls
-the module's own Step scenario, unchanged.
+This code was added at the producer commit to
+`test_old_work_reaches_a_native_inference.py`, and its header with
+`test_capture_receipt` to `test_context_receipt_recovery.py`, and run with
+`just targeted`. Each calls
+the module's own Step scenario, unchanged. On import they fix the Instance
+root under `/Users/Shared/perdura-step-era`, the Home of the default File
+refusals at `/perdura-fixture-home` and the Host principal at
+`posix-euid:1000`, so the stores carry no value of the machine that wrote
+them.
 
 ```python
 import json as _json
 import os
 import shutil as _shutil
+
+import perdura.bootstrap.application_host as _application_host
+import perdura.infra.process.host_cli as _host_cli
 from perdura.bootstrap.application_host import ShutdownClock as _ShutdownClock
 
 OUT = Path(os.environ["STEP_ERA_CAPTURE_DIR"])
+# A fixed root, Home and Host principal, so the stores keep no value of the
+# machine that wrote them. Set on import, so a spawned Host worker has them too.
+ROOT = Path("/Users/Shared/perdura-step-era")
+_refusals = _application_host.default_file_refusals
+_application_host.default_file_refusals = lambda *, host_home: _refusals(
+    host_home=Path("/perdura-fixture-home")
+)
+_environment = _host_cli.HostCliExecutor.execution_environment
+
+
+def _neutral_environment(self, *, instance_id, context_id):
+    return _environment(
+        self, instance_id=instance_id, context_id=context_id
+    ).model_copy(update={"principal_identity": "posix-euid:1000"})
+
+
+_host_cli.HostCliExecutor.execution_environment = _neutral_environment
+
+
+def _store(name: str) -> Path:
+    if (ROOT / name).exists():
+        _shutil.rmtree(ROOT / name)
+    (ROOT / name).mkdir(parents=True)
+    return ROOT / name / "instance"
 
 
 def _keep(store: Path, name: str, **facts: object) -> None:
@@ -45,7 +77,7 @@ def _keep(store: Path, name: str, **facts: object) -> None:
 
 
 async def test_capture_three_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = tmp_path / "instance"
+    store = _store("three_steps")
     context_id = await _work_in_steps(
         store,
         monkeypatch,
@@ -57,7 +89,7 @@ async def test_capture_three_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 async def test_capture_two_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = tmp_path / "instance"
+    store = _store("two_steps")
     context_id = await _work_in_steps(
         store,
         monkeypatch,
@@ -68,7 +100,7 @@ async def test_capture_two_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 async def test_capture_native_then_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = tmp_path / "instance"
+    store = _store("native_then_steps")
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     edits = code_tool_turn(
         "Keep a note.",
@@ -96,20 +128,20 @@ async def test_capture_native_then_steps(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 async def test_capture_approval(tmp_path: Path) -> None:
-    store = tmp_path / "instance"
+    store = _store("awaiting_approval")
     killed = await kill_host_at_cut(_hold_while_approval_waits, store, "approval")
     _keep(store, "awaiting_approval", context_id=killed.decode())
 
 
 @pytest.mark.parametrize("cut", ["last", "python", "effect", "pause", "cancel"])
 async def test_capture_killed(tmp_path: Path, cut: str) -> None:
-    store = tmp_path / "instance"
+    store = _store(f"killed_{cut}")
     killed = await kill_host_at_cut(_hold_while_code_runs, store, cut)
     _keep(store, f"killed_{cut}", context_id=killed.decode())
 
 
 async def test_capture_between_two_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = tmp_path / "instance"
+    store = _store("stopped_between_steps")
     shutdown = _ShutdownClock()
 
     async def release_on_stop() -> None:
@@ -132,7 +164,7 @@ async def test_capture_between_two_steps(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 async def test_capture_never_answered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = tmp_path / "instance"
+    store = _store("model_never_answered")
     monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
     async with scripted_inference(store, monkeypatch, ("Never read.",)) as inference:
         inference.hold_first_response()
@@ -148,7 +180,7 @@ async def test_capture_never_answered(tmp_path: Path, monkeypatch: pytest.Monkey
 
 async def test_capture_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    store = tmp_path / "instance"
+    store = _store("work_fact_before_receipt")
     proposed = _ReceiptCut.model_validate_json(
         await kill_host_at_cut(
             _crash_between_fact_and_receipt, store, "before-receipt"
@@ -166,8 +198,7 @@ The copy kept each Instance and Context `domain.db`, with the WAL a killed Host
 left checkpointed into it as the next opening would, and each Context's
 `namespace` and `shared` files. It left out the API token, credentials,
 secrets, configuration, caches, Task environments and diagnostics; a consumer
-configures its own scripted provider. Recorded operations keep the producer's
-temporary test paths, such as the command line of `awaiting_approval`.
+configures its own scripted provider.
 
 ```python
 import json, shutil, sqlite3, sys
