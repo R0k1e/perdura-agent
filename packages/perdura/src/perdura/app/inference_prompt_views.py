@@ -15,6 +15,7 @@ from perdura.contracts.dashboard.inferences import (
 )
 from perdura.kernel.context.inference_prompt_record import InferencePromptRecorded
 from perdura.kernel.messaging.message_log import PositionedMessage
+from perdura.primitive.identities import InferenceAddress
 from perdura.primitive.json import JsonObject
 from pydantic import TypeAdapter
 
@@ -39,12 +40,20 @@ def request_ref(positioned: PositionedMessage) -> DashboardInferenceRequestRef:
     )
 
 
-def request_view(positioned: PositionedMessage) -> DashboardInferenceRequestView:
+def request_view(
+    positioned: PositionedMessage, *, inference_id: InferenceAddress | None = None
+) -> DashboardInferenceRequestView:
     fact = recorded_prompt(positioned)
+    if inference_id is None and fact.run_id is not None:
+        inference_id = InferenceAddress(str(fact.run_id))
+    if inference_id is None:
+        if fact.inference_id is None:
+            raise ValueError("A model request has no execution identity")
+        inference_id = InferenceAddress(str(fact.inference_id))
     return DashboardInferenceRequestView(
         **request_ref(positioned).model_dump(),
         context_id=fact.context_id,
-        run_id=fact.run_id,
+        inference_id=inference_id,
         messages=request_messages(fact),
         tools=_OBJECTS.validate_python(fact.tools),
     )

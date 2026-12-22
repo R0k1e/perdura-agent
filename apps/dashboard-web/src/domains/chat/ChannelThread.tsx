@@ -35,7 +35,7 @@ export function ChannelThread({
   events: ChannelChatEventViewModel[];
   interactionContext?: InteractionContext;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, runId: string) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   // Both receive the sending Task's identity: a body link names a path inside that
   // Task's own workdir, and the avatar names the Task itself.
@@ -120,20 +120,20 @@ function approvalChecklistsOf(
   const joined = new Set<string>();
   for (const event of events) {
     const request = event.interactionRequest;
-    const runId = event.interactionOwner?.run_id;
+    const inferenceId = event.interactionOwner?.inference_id;
     if (
       request?.intent !== "approval" ||
-      runId === undefined ||
-      runId === null ||
+      inferenceId === undefined ||
+      inferenceId === null ||
       !isSandboxApproval(request) ||
       event.interactionLifecycle?.state !== "awaiting_response" ||
       (responsesByRequest.get(event.messageId)?.length ?? 0) > 0
     ) {
       continue;
     }
-    const head = heads.get(runId);
+    const head = heads.get(inferenceId);
     if (head === undefined) {
-      heads.set(runId, event.messageId);
+      heads.set(inferenceId, event.messageId);
       members.set(event.messageId, []);
       continue;
     }
@@ -185,7 +185,7 @@ export function renderMessageThreadRow(
 export type ThreadRowContext = {
   interactionContext?: InteractionContext;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, runId: string) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
@@ -299,7 +299,7 @@ function MessageEventRow({
   api: ApiClient | undefined;
   event: ChannelChatEventViewModel;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
-  onOpenReceivingInference?: (contextId: string, runId: string) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;

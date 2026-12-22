@@ -320,7 +320,7 @@ async def test_enabled_capture_records_one_root_with_correctly_parented_children
     summary = summaries[0]
     assert summary.root_name == ROOT_SPAN_NAME
     assert summary.context_id == "context-topology"
-    assert summary.run_id == "run-topology"
+    assert summary.inference_id == "run-topology"
     assert summary.span_count == 3
 
     spans = await store.get_trace_spans(summary.trace_id)

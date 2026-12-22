@@ -70,7 +70,7 @@ def test_terminal_after_high_water_cannot_enrich_a_started_code_run() -> None:
             "message_id": "started",
             "source_seq": 2,
             "recorded_at": 101,
-            "run_id": "run",
+            "inference_id": "run",
             "code_run_id": "code",
             "number": 1,
             "origin": "inference",
@@ -84,7 +84,7 @@ def test_terminal_after_high_water_cannot_enrich_a_started_code_run() -> None:
             "detail": {
                 "kind": "code_run",
                 "context_id": "work",
-                "run_id": "run",
+                "inference_id": "run",
                 "code_run_id": "code",
             },
         }

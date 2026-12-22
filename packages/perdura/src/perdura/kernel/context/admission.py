@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.kernel.communication.models import ContextEndpointDescriptor
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.request_flags import carried_flags
@@ -17,7 +18,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import explicit_run_security
-from perdura.primitive.identities import MessageId, RunId
+from perdura.primitive.identities import EndpointId, MessageId, RunId
 
 
 def resolve_run_configuration(
@@ -47,24 +48,15 @@ def resolve_run_configuration(
     )
 
 
-def admit_run(
+def validate_admission(
     state: ContextState,
-    invocation: RunInvocation,
+    invocation: RunInvocation | InferenceInvocation,
     lineage: ContextLineage,
     *,
     configuration: ResolvedContext,
     responsible: ContextEndpointDescriptor,
-    system_recovery_ceiling: int,
-) -> ContextState:
-    """Admit once by source Operation identity while freezing the policy lineage."""
-
-    existing = state.run_for_operation(invocation.operation_id)
-    if existing is not None:
-        if existing.invocation != invocation:
-            raise ValueError(
-                "Run operation identity was reused with another invocation"
-            )
-        return state
+) -> EndpointId:
+    """Check the actual Context lineage and immutable request authority."""
     if invocation.context_id != state.record.context_id:
         raise ValueError("Run targets another Context")
     if state.record.paused:
@@ -104,6 +96,30 @@ def admit_run(
         raise ValueError(
             "Run admission configuration does not resolve its actual lineage"
         )
+    return responsible_endpoint_id
+
+
+def admit_run(
+    state: ContextState,
+    invocation: RunInvocation,
+    lineage: ContextLineage,
+    *,
+    configuration: ResolvedContext,
+    responsible: ContextEndpointDescriptor,
+    system_recovery_ceiling: int,
+) -> ContextState:
+    """Admit once by source Operation identity while freezing the policy lineage."""
+
+    existing = state.run_for_operation(invocation.operation_id)
+    if existing is not None:
+        if existing.invocation != invocation:
+            raise ValueError(
+                "Run operation identity was reused with another invocation"
+            )
+        return state
+    responsible_endpoint_id = validate_admission(
+        state, invocation, lineage, configuration=configuration, responsible=responsible
+    )
     recovery_restarts = 0
     if invocation.recovery_of is not None:
         previous = state.run(invocation.recovery_of)
@@ -122,7 +138,7 @@ def admit_run(
         responsible_endpoint_id=responsible_endpoint_id,
         invocation=invocation,
         configuration=configuration,
-        driver=descriptor.driver,
+        driver=responsible.driver,
     )
     return state.with_admitted_run(
         admitted,

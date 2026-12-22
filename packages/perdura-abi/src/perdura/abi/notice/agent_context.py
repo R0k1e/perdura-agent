@@ -173,18 +173,12 @@ class AgentDefinition(DeferredBoundaryModel):
     base_instructions: tuple[str, ...]
     capability_instruction: str = ""
     capabilities: tuple[AgentCapability, ...] = ()
-    # CAP-004: the declared module order this prompt's own file states, read
-    # by `task_supervision_projection.load_job_agent_definition` and passed
-    # through to `project_callable_capabilities` at
-    # `project_agent_definition`. Carried here (rather than only as a loose
-    # argument) so a caller that already holds one `AgentDefinition` -- the
-    # loaded prompt file -- has the order beside the instructions it came
-    # from. Empty reproduces the alphabetical, flat module ordering the
-    # projection produces with no order given.
+    # CAP-004: the declared order the capability block lists modules in,
+    # passed to `project_callable_capabilities`. Empty reproduces the
+    # alphabetical, flat module ordering.
     module_order: tuple[str, ...] = ()
     # Passages of `base_instructions` that teach one tool module, carried
-    # beside the instructions for the same reason `module_order` is:
-    # `project_agent_definition` drops those whose module the run withdrew.
+    # beside the instructions so a run that withdrew the module drops them.
     taught_passages: tuple[TaughtPassage, ...] = ()
 
     @field_validator(
@@ -295,7 +289,7 @@ class AgentDataPlaneHandleOperation(DeferredBoundaryModel):
     """What the Job records of the Operation one observed Handle names.
 
     ``outcome`` is absent while the Operation has not ended. ``elapsed_seconds``
-    runs from the request to the observing Step's start while it runs and to
+    runs from the request to the observation clock while it runs and to
     the ending once it ended. ``deadline_seconds`` is the budget the request
     declared, absent when it declared none. ``read`` is whether the observing
     Task has a recorded read of the result that returned the ending.

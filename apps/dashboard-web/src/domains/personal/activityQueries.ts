@@ -99,7 +99,7 @@ export function useContextActivity(api: ApiClient | null, target: ContextTarget,
 
 /** Every recorded work fact of one job, read page by page until the record is whole. */
 export function useJobActivity(api: ApiClient | null, target: ContextTarget) {
-  const query = useContextActivity(api, { ...target, runId: null }, { filter: "all", range: "all", dates: null, workItemId: null, eventId: null });
+  const query = useContextActivity(api, { ...target, inferenceId: null }, { filter: "all", range: "all", dates: null, workItemId: null, eventId: null });
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
   useEffect(() => { if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage(); }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
   const items = useMemo(() => query.data?.pages.flatMap(page => page.items), [query.data]);

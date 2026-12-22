@@ -18,15 +18,12 @@ from helpers.queued_inference import (
     ExecutePythonTurn,
     ItemCeilingTurn,
     QueuedInferenceServer,
-    SeveralCallsTurn,
     execute_python_turn,
 )
 from helpers.recorded_run import run_and_record
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.kernel.execution.execution_identity import derive_step_report_message_id
-from perdura.kernel.execution.step_report import StepReport
 from perdura.kernel.execution.usage import run_inference_totals
 from perdura.sdk import (
     ContextCreateRequest,
@@ -206,53 +203,6 @@ async def test_investigation_sequences_recover_with_explicit_call(
     assert inference.request_count == len(sequence) + 2
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert len(steps) == 3
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_malformed_call_is_corrected_in_the_same_step(
-    host: LaneHost, lane_inference: QueuedInferenceServer
-) -> None:
-    inference = lane_inference.load(
-        (
-            ExecutePythonTurn("", "", raw_arguments="{broken"),
-            execute_python_turn("Executing the correction.", "return 55"),
-        )
-    )
-    run = await _run(host, "correct unreadable call arguments")
-    assert run.error is None
-    assert inference.request_count == 2
-    steps = await host.read(read_test_context_steps, ContextId(run.context_id))
-    assert len(steps) == 1
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_only_the_first_call_runs_and_the_result_reports_the_rest(
-    host: LaneHost, lane_inference: QueuedInferenceServer
-) -> None:
-    recorded = await run_and_record(
-        host,
-        lane_inference,
-        (
-            SeveralCallsTurn(
-                "Run the first.", ("value = 55\nprint(value)", "value = 99")
-            ),
-            execute_python_turn("Return the value.", "return value"),
-        ),
-        task="first call with omitted later calls",
-    )
-    assert recorded.result.error is None
-    assert recorded.result.output == 55
-    assert recorded.inference.request_count == 2
-    steps = recorded.steps()
-    terminal_id = steps[0].terminal_message_id
-    assert terminal_id is not None
-    report = StepReport.model_validate(
-        recorded.state.inbox.frame(derive_step_report_message_id(terminal_id)).payload
-    )
-    assert report.completion_notice is not None
-    assert report.completion_notice.strip()
-    totals = run_inference_totals(recorded.state, recorded.context_id, recorded.run_id)
-    assert totals.deviation_counts["execute_first_of_many"] == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")

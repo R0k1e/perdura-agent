@@ -1,6 +1,6 @@
-"""A namespace the checkpoint cannot hold whole does not end its Run.
+"""A namespace the checkpoint cannot hold whole does not end its work.
 
-Real Runs under a low `rlimit_fsize_mb` bind values whose namespace cannot be
+Real Contexts under a low `rlimit_fsize_mb` bind values whose namespace cannot be
 handed over as one object within that limit. The sandbox's own file-size
 ceiling is what a shared-memory segment obeys, so nothing here is observable
 through a stand-in. A value that cannot be pickled at all costs only its own
@@ -13,25 +13,22 @@ from pathlib import Path
 
 import pytest
 import yaml
+from helpers.context_completion import RunOutcomeStatus
 from helpers.package_cache import LocalDistributionWheels, install_wheels_and_wait_turn
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.tool_sandbox_lane_support import owned_context_permissions
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneBufferOverLimitOmission,
-    AgentDataPlaneUnserializableOmission,
-)
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_namespace_root
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     context_namespace_generations_root,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_REVISION,
     NamespaceGenerationDiskManifest,
     NamespaceValueGraphUnavailableReason,
 )
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -111,35 +108,27 @@ async def test_a_value_larger_than_the_file_size_limit_costs_only_its_name(
                 "Binding a value twice the file-size limit beside a small one.",
                 f'blob = bytearray({_BIG_BYTES})\nsmall = "kept"',
             ),
+            _KILL_THE_SANDBOX,
             execute_python_turn(
-                "Failing so the generations stay readable.",
-                'raise RunFailed("after the large binding")',
+                "Checking which names survived the restore.",
+                """names = set(globals())
+checks = {
+    "small": small == "kept",
+    "blob": "blob" not in names,
+}
+sorted(name for name, passed in checks.items() if not passed)  # perdura-test: report returned""",
             ),
         ),
         task="bind a value larger than the file-size limit",
     )
 
-    assert run.result.error is not None
-    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
-        run.result.error
-    )
-    steps = run.steps()
-    assert len(steps) == 2
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    assert run.result.output == []
     manifests = _manifests(run)
     assert manifests
     for _directory, manifest in manifests:
         assert manifest.format_revision == NAMESPACE_GENERATION_FORMAT_REVISION
         assert manifest.value_graph_unavailable is None
-    bound = steps[0]
-    assert bound.execution is not None
-    observation = bound.execution.namespace_observation
-    assert observation is not None
-    rows = {variable.public_path: variable for variable in observation.variables}
-    omission = rows["blob"].checkpoint_omission
-    assert isinstance(omission, AgentDataPlaneBufferOverLimitOmission), rows["blob"]
-    assert omission.buffer_bytes >= _BIG_BYTES
-    assert omission.limit_bytes == _FILE_SIZE_LIMIT_BYTES
-    assert rows["small"].checkpoint_omission is None
 
 
 @local_launch_effect(
@@ -164,19 +153,14 @@ size = mmap.PAGESIZE // 2
 for index in range({_BIG_BYTES} // size):
     globals()[f"part_{{index}}"] = bytes(size)""",
             ),
-            execute_python_turn(
-                "Failing so the generations stay readable.",
-                'raise RunFailed("after the many bindings")',
-            ),
+            "The values are bound.",
         ),
         task="bind a namespace whose skeleton is larger than the file-size limit",
     )
 
-    assert run.result.error is not None
-    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
-        run.result.error
-    )
-    assert len(run.steps()) == 2
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    (bound,) = run.state.code_runs.settled
+    assert bound.outcome is CodeRunOutcome.SUCCEEDED, bound
     manifests = _manifests(run)
     assert manifests
     for _directory, manifest in manifests:
@@ -203,8 +187,8 @@ async def test_large_buffers_cross_one_by_one_and_restore_as_bound(
     local_distribution_wheels: LocalDistributionWheels,
 ) -> None:
     store_root = tmp_path / "instance"
-    # An Agent environment starts empty, so a Run installs numpy and parks on
-    # the install before a Step imports it.
+    # An Agent environment starts empty, so the Agent installs numpy and waits on
+    # the install before a CodeRun imports it.
     install_numpy = install_wheels_and_wait_turn(
         local_distribution_wheels.closure("numpy")
     )
@@ -231,19 +215,15 @@ async def test_large_buffers_cross_one_by_one_and_restore_as_bound(
 }}
 first[0] = -1.0
 checks["separate"] = float(frames[1][0]) == 1.0 and float(frames[0][0]) == -1.0
-failed = sorted(name for name, passed in checks.items() if not passed)
-if failed:
-    raise RunFailed(f"restored namespace differs: {{failed}}")
-raise RunFailed("restored namespace matches")""",
+sorted(name for name, passed in checks.items() if not passed)  # perdura-test: report returned""",
             ),
         ),
         task="restore frames handed over one by one",
         permissions=owned_context_permissions(),
     )
 
-    assert run.result.error is not None
-    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
-    assert run.result.error is not None
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    assert run.result.output == []
     bound = [
         (directory, manifest)
         for directory, manifest in _manifests(run)
@@ -272,8 +252,8 @@ async def test_an_oversized_buffer_omits_only_the_names_that_reach_it(
     local_distribution_wheels: LocalDistributionWheels,
 ) -> None:
     store_root = tmp_path / "instance"
-    # An Agent environment starts empty, so a Run installs numpy and parks on
-    # the install before a Step imports it.
+    # An Agent environment starts empty, so the Agent installs numpy and waits on
+    # the install before a CodeRun imports it.
     install_numpy = install_wheels_and_wait_turn(
         local_distribution_wheels.closure("numpy")
     )
@@ -306,31 +286,15 @@ try:
     checks["limit"] = False
 except OSError as error:
     checks["limit"] = error.errno == 27
-failed = sorted(name for name, passed in checks.items() if not passed)
-if failed:
-    raise RunFailed(f"omission differs: {{failed}}")
-raise RunFailed("omission matches")""",
+sorted(name for name, passed in checks.items() if not passed)  # perdura-test: report returned""",
             ),
         ),
         task="omit only the names that reach an oversized buffer",
         permissions=owned_context_permissions(),
     )
 
-    assert run.result.error is not None
-    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
-    assert run.result.error is not None
-    assert "omission matches" in run.result.error, run.result.error
-    bound = run.steps()[1]
-    assert bound.execution is not None
-    observation = bound.execution.namespace_observation
-    assert observation is not None
-    rows = {variable.public_path: variable for variable in observation.variables}
-    for name in ("big", "alias"):
-        omission = rows[name].checkpoint_omission
-        assert isinstance(omission, AgentDataPlaneBufferOverLimitOmission), rows[name]
-        assert omission.buffer_bytes == _BIG_BYTES
-        assert omission.limit_bytes == _FILE_SIZE_LIMIT_BYTES
-    assert rows["small"].checkpoint_omission is None
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    assert run.result.output == []
 
 
 @pytest.mark.anyio
@@ -355,36 +319,17 @@ checks = {
     "kept": kept == {"answer": 42, "items": [1, 2]},
     "stream": "stream" not in names,
 }
-failed = sorted(name for name, passed in checks.items() if not passed)
-if failed:
-    raise RunFailed(f"restore differs: {failed}")
-raise RunFailed("restore matches")""",
+sorted(name for name, passed in checks.items() if not passed)  # perdura-test: report returned""",
             ),
         ),
         task="omit only the name of a value that cannot be pickled",
         permissions=owned_context_permissions(),
     )
 
-    assert run.result.error is not None
-    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
-    assert "restore matches" in run.result.error, run.result.error
-    steps = run.steps()
-    bound = steps[0]
-    assert bound.execution is not None
-    observation = bound.execution.namespace_observation
-    assert observation is not None
-    rows = {variable.public_path: variable for variable in observation.variables}
-    assert isinstance(
-        rows["stream"].checkpoint_omission, AgentDataPlaneUnserializableOmission
-    ), rows["stream"]
-    assert rows["kept"].checkpoint_omission is None
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    assert run.result.output == []
     manifests = _manifests(run)
     assert manifests
     assert all(
         manifest.value_graph_unavailable is None for _directory, manifest in manifests
     )
-    restored = await run.step_context(steps[-1].step_id)
-    assert restored.live_variables is not None
-    restored_names = {variable.public_path for variable in restored.live_variables}
-    assert "stream" not in restored_names
-    assert "kept" in restored_names

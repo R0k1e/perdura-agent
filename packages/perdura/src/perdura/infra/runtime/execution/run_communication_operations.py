@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
+from anyio import to_thread
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.workdir import attachment_absolute_path
@@ -65,12 +67,19 @@ from perdura.app.prepared_communication_targets import (
     channel_target_requirements,
     setup_person_for_conversation,
 )
+from perdura.infra.runtime.execution.attachment_materialization import (
+    materialize_context_attachments,
+)
 from perdura.infra.runtime.execution.run_work_operations import RunMessageContext
 from perdura.kernel.communication.channel_commands import (
     ADD_MEMBER,
     REMOVE_MEMBER,
     AddChannelMember,
     RemoveChannelMember,
+)
+from perdura.kernel.communication.command_support import (
+    activation_owned_message_command_id,
+    setup_person_greeting_identity,
 )
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
@@ -164,6 +173,8 @@ class PreparedCrossContextChannelSend(BaseModel):
     target_context_id: ContextId
     targets: tuple[DirectDeliveryTarget, ...]
     members: tuple[EndpointId, ...]
+    requirements: tuple[PermissionRequirement, ...]
+    ownership: tuple[PermissionRequirement, ...]
 
 
 @dataclass(frozen=True)
@@ -289,7 +300,12 @@ class RunCommunicationOperations:
         )
 
     async def prepare_channel(
-        self, operation: ChannelOperation, arguments: JsonObject, ctx: StepKernelCtx
+        self,
+        operation: ChannelOperation,
+        arguments: JsonObject,
+        ctx: StepKernelCtx,
+        *,
+        instance_root: Path,
     ) -> PreparedEffectPort:
         if operation in {
             ChannelOperation.ATTACH_IM_SESSION,
@@ -380,7 +396,9 @@ class RunCommunicationOperations:
         )
         return PreparedEffect(
             provider_input=PreparedChannelHistory(operation=operation, intent=intent),
-            _execute=self._execute_channel_history,
+            _execute=partial(
+                self._execute_channel_history, instance_root=instance_root
+            ),
             requirements=requirements,
             ownership=ownership,
         )
@@ -442,15 +460,20 @@ class RunCommunicationOperations:
         return self._channel_send_receipt(posted)
 
     async def _execute_channel_history(
-        self, prepared: PreparedChannelHistory, ctx: StepKernelCtx
+        self,
+        prepared: PreparedChannelHistory,
+        ctx: StepKernelCtx,
+        *,
+        instance_root: Path,
     ) -> JsonObject:
         intent = prepared.intent
         state = self.context.snapshot()
         self.require_member(intent.channel_id)
-        return channel_history_page(
+        return await channel_history_page(
             state,
             prepared.operation,
             intent,
+            instance_root=instance_root,
             private_root=self.filesystem_projection.shared_root,
         )
 
@@ -737,6 +760,11 @@ class RunCommunicationOperations:
         MessageId and none needs the Channel's history to find the Message.
         """
 
+        source = self.operation_origin
+        if isinstance(source, CodeRunOperationSource):
+            return activation_owned_message_command_id(
+                self.context.context_id, source.operation_id, channel_id, identity
+            )
         return owned_message_command_id(
             self.context.context_id, self.context.run_id, channel_id, identity
         )
@@ -756,11 +784,15 @@ class RunCommunicationOperations:
         posted = message_by_id(snapshot.communication, message_id)
         if posted is None:
             return None
-        if posted.origin is None or (
-            posted.origin.context_id,
-            posted.origin.run_id,
-        ) != (self.context.context_id, self.context.run_id):
-            raise PermissionError("Owned Message belongs to another Context or Run")
+        if self.from_code:
+            owns = posted.code_run_id == self.code_run_id and posted.origin is None
+        else:
+            owns = posted.origin is not None and (
+                posted.origin.context_id,
+                posted.origin.run_id,
+            ) == (self.context.context_id, self.context.run_id)
+        if not owns:
+            raise PermissionError("Owned Message belongs to another execution")
         self.require_member(ChannelId(channel_id))
         return sent_message_delivery(snapshot.delivery, message_id)
 
@@ -843,19 +875,20 @@ class RunCommunicationOperations:
             member_endpoint_id=self.sender_endpoint_id,
         )
         generation = 0
-        identity = f"im-setup-person-verification:{generation}"
+        identity = setup_person_greeting_identity(generation)
         existing = self.owned_message_delivery(
             channel_id=str(channel_id), identity=identity
         )
         while (
-            existing is not None
+            not self.from_code
+            and existing is not None
             and existing.state is SentMessageDeliveryState.FAILED
             and not existing.possibly_delivered
             and existing.error_category
             != DeliveryErrorCategory.UNSUPPORTED_CAPABILITY.value
         ):
             generation += 1
-            identity = f"im-setup-person-verification:{generation}"
+            identity = setup_person_greeting_identity(generation)
             existing = self.owned_message_delivery(
                 channel_id=str(channel_id), identity=identity
             )
@@ -981,9 +1014,11 @@ class RunCommunicationOperations:
         execution = intent.route.execution
         if (execution.context_id, execution.run_id) != (
             self.context.context_id,
-            self.context.run_id,
+            self.asking_run_id,
         ):
-            raise ValueError("Outbound Email route must belong to its submitting Run")
+            raise ValueError(
+                "Outbound Email route must belong to its submitting execution"
+            )
         state_before = self.context.snapshot()
         communication = state_before.communication
         channel = context_operator_channel(
@@ -1114,14 +1149,32 @@ class RunCommunicationOperations:
         )
 
 
-def channel_history_page(
+async def channel_history_page(
     state: ContextState,
     operation: ChannelOperation,
     intent: ChannelHistoryIntent,
     *,
+    instance_root: Path,
     private_root: Path,
 ) -> JsonObject:
     """One page of a Channel's messages, or of one reply thread in it."""
+
+    async def materialize(messages: tuple[PostedCommunicationMessage, ...]) -> None:
+        attachments = tuple(
+            attachment for message in messages for attachment in message.attachments
+        )
+        if attachments:
+            await to_thread.run_sync(
+                partial(
+                    materialize_context_attachments,
+                    state=state,
+                    instance_root=instance_root,
+                    context_id=state.record.context_id,
+                    private_root=private_root,
+                    only_missing=True,
+                    selected_attachments=attachments,
+                )
+            )
 
     before = MessageId(intent.cursor) if intent.cursor else None
     if operation is ChannelOperation.MESSAGES:
@@ -1131,6 +1184,7 @@ def channel_history_page(
             limit=intent.limit,
             before_message_id=before,
         )
+        await materialize(page.messages)
         return {
             "messages": [
                 agent_channel_message_view(
@@ -1152,6 +1206,7 @@ def channel_history_page(
         limit=intent.limit,
         cursor=before,
     )
+    await materialize((page.root, *page.replies))
     return {
         "root": agent_channel_message_view(
             page.root,

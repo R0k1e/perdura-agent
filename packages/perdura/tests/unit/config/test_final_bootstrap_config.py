@@ -97,8 +97,8 @@ def test_final_bootstrap_config_rejects_non_bootstrap_authorities(
         "runtime.max_hot_agents",
         "runtime.max_concurrent_sandboxes",
         "runtime.profiling_enabled",
-        "runtime.step_execution.max_consecutive_agent_failures",
-        "runtime.step_execution.code_similarity_threshold",
+        "runtime.execution.max_consecutive_agent_failures",
+        "runtime.execution.code_similarity_threshold",
         "runtime.profiling_sample_scheduler",
         "runtime.profiling_sample_resources",
         "runtime.scheduler_sample_interval_ms",
@@ -151,7 +151,7 @@ def test_final_bootstrap_rejects_every_deleted_static_path(
     ("case_value_1", "case_value_2"),
     [
         pytest.param(
-            "strategy_kind: react\nprovider_app_config:\n  openrouter:\n    url: https://example.test\n    title: Example\n    categories: test\nruntime:\n  step_execution:\n    runtime_operation_timeout_seconds: 30\n  security:\n    secret_backend: local\n",
+            "strategy_kind: react\nprovider_app_config:\n  openrouter:\n    url: https://example.test\n    title: Example\n    categories: test\nruntime:\n  execution:\n    runtime_operation_timeout_seconds: 30\n  security:\n    secret_backend: local\n",
             "openrouter",
             id="read_final_bootstrap_config_rejects_removed_provider_without_writeback",
         ),
@@ -182,7 +182,7 @@ def test_read_final_bootstrap_config_resolves_standard_environment_input(
     path.write_text(
         'public_base_url: ${oc.env:FINAL_BOOTSTRAP_URL, ""}\n'
         "runtime:\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n",
         encoding="utf-8",
     )
@@ -190,6 +190,213 @@ def test_read_final_bootstrap_config_resolves_standard_environment_input(
     config = read_final_bootstrap_config(path, providers=_provider_registry())
 
     assert config.public_base_url == "https://runtime.example.test"
+
+
+def test_legacy_execution_keys_and_interpolations_read_as_canonical(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(
+        "runtime:\n"
+        "  step_execution:\n"
+        "    runtime_operation_timeout_seconds: 45\n"
+        "    decision_phase_timeout_seconds: ${runtime.step_execution.runtime_operation_timeout_seconds}\n"
+        "    max_steps_without_progress: 7\n"
+        "    max_kernel_recovery_attempts: ${.max_steps_without_progress}\n"
+        "    step_settlement_timeout_seconds: 9\n"
+        "    compute_stop_grace_seconds: ${.step_settlement_timeout_seconds}\n",
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+
+    config = read_final_bootstrap_config(path, providers=_provider_registry())
+
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 45
+    assert config.runtime.execution.decision_phase_timeout_seconds == 45
+    assert config.runtime.execution.max_code_runs_without_progress == 7
+    assert config.runtime.execution.max_kernel_recovery_attempts == 7
+    assert config.runtime.execution.settlement_timeout_seconds == 9
+    assert config.runtime.execution.compute_stop_grace_seconds == 9
+    assert config.runtime.execution.cancellation_escalation_seconds == 108
+    for model in (config.runtime, project_runtime_wiring_config(config).runtime):
+        dumped = model.model_dump()
+        assert "step_execution" not in dumped
+        assert "max_steps_without_progress" not in dumped["execution"]
+        assert "step_settlement_timeout_seconds" not in dumped["execution"]
+        assert dumped["execution"]["max_code_runs_without_progress"] == 7
+        assert dumped["execution"]["settlement_timeout_seconds"] == 9
+    assert read_final_bootstrap_config(path, providers=_provider_registry()) == config
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("base_key", "base_progress", "overlay_key", "overlay_progress"),
+    (
+        (
+            "execution",
+            "max_code_runs_without_progress",
+            "step_execution",
+            "max_steps_without_progress",
+        ),
+        (
+            "step_execution",
+            "max_steps_without_progress",
+            "execution",
+            "max_code_runs_without_progress",
+        ),
+        (
+            "step_execution",
+            "max_code_runs_without_progress",
+            "execution",
+            "max_steps_without_progress",
+        ),
+    ),
+)
+@pytest.mark.parametrize(
+    ("base_settlement", "overlay_settlement"),
+    (
+        ("settlement_timeout_seconds", "step_settlement_timeout_seconds"),
+        ("step_settlement_timeout_seconds", "settlement_timeout_seconds"),
+    ),
+)
+def test_execution_key_migration_keeps_overlay_precedence(
+    tmp_path: Path,
+    base_key: str,
+    base_progress: str,
+    overlay_key: str,
+    overlay_progress: str,
+    base_settlement: str,
+    overlay_settlement: str,
+) -> None:
+    base = tmp_path / "base.yml"
+    overlay = tmp_path / "config.yml"
+    base.write_text(
+        f"runtime:\n  {base_key}:\n"
+        "    runtime_operation_timeout_seconds: 40\n"
+        "    decision_phase_timeout_seconds: ${runtime[step_execution][runtime_operation_timeout_seconds]}\n"
+        f"    {base_progress}: 4\n"
+        f"    {base_settlement}: 3\n"
+        "    compute_stop_grace_seconds: ${runtime[step_execution][step_settlement_timeout_seconds]}\n"
+        "    max_kernel_recovery_attempts: 2\n",
+        encoding="utf-8",
+    )
+    overlay.write_text(
+        f"runtime:\n  {overlay_key}:\n"
+        "    runtime_operation_timeout_seconds: 55\n"
+        f"    {overlay_progress}: 8\n"
+        f"    {overlay_settlement}: 6\n",
+        encoding="utf-8",
+    )
+    before = {path: path.read_bytes() for path in (base, overlay)}
+
+    config = read_merged_final_bootstrap_config(
+        base, overlay, providers=_provider_registry()
+    )
+
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 55
+    assert config.runtime.execution.decision_phase_timeout_seconds == 55
+    assert config.runtime.execution.max_code_runs_without_progress == 8
+    assert config.runtime.execution.max_kernel_recovery_attempts == 2
+    assert config.runtime.execution.settlement_timeout_seconds == 6
+    assert config.runtime.execution.compute_stop_grace_seconds == 6
+    assert config.runtime.execution.cancellation_escalation_seconds == 122
+    assert {path: path.read_bytes() for path in (base, overlay)} == before
+
+
+@pytest.mark.parametrize(
+    ("contents", "old", "new"),
+    (
+        (
+            "runtime:\n  step_execution:\n    runtime_operation_timeout_seconds: 40\n"
+            "  execution:\n    runtime_operation_timeout_seconds: 50\n",
+            "runtime.step_execution",
+            "runtime.execution",
+        ),
+        (
+            "runtime:\n  step_execution:\n    runtime_operation_timeout_seconds: 40\n"
+            "    max_steps_without_progress: 4\n    max_code_runs_without_progress: 8\n",
+            "runtime.execution.max_steps_without_progress",
+            "runtime.execution.max_code_runs_without_progress",
+        ),
+        (
+            "runtime:\n  execution:\n    runtime_operation_timeout_seconds: 40\n"
+            "    step_settlement_timeout_seconds: 5\n    settlement_timeout_seconds: 5\n",
+            "runtime.execution.step_settlement_timeout_seconds",
+            "runtime.execution.settlement_timeout_seconds",
+        ),
+    ),
+)
+@pytest.mark.parametrize("merged", (False, True))
+def test_execution_key_migration_refuses_both_spellings_in_one_source(
+    tmp_path: Path, contents: str, old: str, new: str, merged: bool
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(contents, encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(
+        ValueError, match="conflicting configuration spellings"
+    ) as error:
+        if merged:
+            defaults = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
+            read_merged_final_bootstrap_config(
+                defaults, path, providers=_provider_registry()
+            )
+        else:
+            read_final_bootstrap_config(path, providers=_provider_registry())
+
+    assert old in str(error.value)
+    assert new in str(error.value)
+    assert str(path) in str(error.value)
+    assert path.read_bytes() == before
+
+
+def test_execution_key_migration_does_not_admit_other_unknown_keys(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yml"
+    path.write_text(
+        "runtime:\n  step_execution:\n    runtime_operation_timeout_seconds: 30\n"
+        "    code_similarity_threshold: 0.9\n",
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+
+    with pytest.raises(
+        ValueError, match=r"runtime\.execution\.code_similarity_threshold"
+    ):
+        read_final_bootstrap_config(path, providers=_provider_registry())
+
+    assert path.read_bytes() == before
+
+
+def test_typed_bootstrap_model_accepts_only_canonical_execution_names() -> None:
+    with pytest.raises(ValidationError):
+        FinalBootstrapConfig.model_validate(
+            {"runtime": {"step_execution": {"runtime_operation_timeout_seconds": 30}}}
+        )
+    with pytest.raises(ValidationError):
+        FinalBootstrapConfig.model_validate(
+            {
+                "runtime": {
+                    "execution": {
+                        "runtime_operation_timeout_seconds": 30,
+                        "max_steps_without_progress": 3,
+                    }
+                }
+            }
+        )
+    with pytest.raises(ValidationError):
+        FinalBootstrapConfig.model_validate(
+            {
+                "runtime": {
+                    "execution": {
+                        "runtime_operation_timeout_seconds": 30,
+                        "step_settlement_timeout_seconds": 5,
+                    }
+                }
+            }
+        )
 
 
 def test_bootstrap_reader_rejects_forbidden_paths_before_resolving_values(
@@ -221,23 +428,23 @@ def test_package_defaults_supply_operation_timeout() -> None:
         providers=_provider_registry(),
     )
 
-    assert config.runtime.step_execution.runtime_operation_timeout_seconds == 60.0
-    assert config.runtime.step_execution.decision_phase_timeout_seconds == 300.0
+    assert config.runtime.execution.runtime_operation_timeout_seconds == 60.0
+    assert config.runtime.execution.decision_phase_timeout_seconds == 300.0
 
 
 def test_package_defaults_escalate_after_every_phase_can_settle() -> None:
     defaults_path = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
 
-    step_execution = read_final_bootstrap_config(
+    execution = read_final_bootstrap_config(
         defaults_path,
         providers=_provider_registry(),
-    ).runtime.step_execution
+    ).runtime.execution
 
-    assert step_execution.cancellation_escalation_seconds == (
-        step_execution.decision_phase_timeout_seconds
-        + step_execution.runtime_operation_timeout_seconds
-        + step_execution.compute_stop_grace_seconds
-        + step_execution.step_settlement_timeout_seconds
+    assert execution.cancellation_escalation_seconds == (
+        execution.decision_phase_timeout_seconds
+        + execution.runtime_operation_timeout_seconds
+        + execution.compute_stop_grace_seconds
+        + execution.settlement_timeout_seconds
     )
 
 
@@ -257,7 +464,7 @@ def test_programmatic_input_produces_one_final_authority_and_disposable_wiring_v
             "public_base_url": "https://runtime.example.test",
             "runtime": {
                 "mailbox_queue_maxsize": 7,
-                "step_execution": {
+                "execution": {
                     "runtime_operation_timeout_seconds": 30,
                 },
             },
@@ -287,9 +494,9 @@ def test_runtime_and_otel_sentinels_survive_the_final_projection() -> None:
                     "max_resident_tasks": 7,
                     "namespace_generation_keep": 2,
                 },
-                "step_execution": {
+                "execution": {
                     "runtime_operation_timeout_seconds": 30,
-                    "max_steps_without_progress": 5,
+                    "max_code_runs_without_progress": 5,
                     "max_kernel_recovery_attempts": 2,
                 },
                 "security": {},
@@ -303,8 +510,8 @@ def test_runtime_and_otel_sentinels_survive_the_final_projection() -> None:
     assert final.otel.endpoint == "http://sentinel.invalid:4317"
     assert wiring.runtime.residency.max_resident_tasks == 7
     assert wiring.runtime.residency.namespace_generation_keep == 2
-    assert wiring.runtime.step_execution.max_steps_without_progress == 5
-    assert wiring.runtime.step_execution.max_kernel_recovery_attempts == 2
+    assert wiring.runtime.execution.max_code_runs_without_progress == 5
+    assert wiring.runtime.execution.max_kernel_recovery_attempts == 2
 
 
 def test_merged_bootstrap_reader_is_read_only_and_validates_the_merged_mapping(
@@ -321,7 +528,7 @@ def test_merged_bootstrap_reader_is_read_only_and_validates_the_merged_mapping(
         "public_base_url: https://instance.example.test\n"
         "runtime:\n"
         "  mailbox_queue_maxsize: 9\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n",
         encoding="utf-8",
     )
@@ -351,7 +558,7 @@ def test_the_removed_completion_mode_is_refused_as_an_unknown_path() -> None:
             validate_mapping_against_model(
                 {
                     "runtime": {
-                        "step_execution": {"runtime_operation_timeout_seconds": 30},
+                        "execution": {"runtime_operation_timeout_seconds": 30},
                         "work_completion": {"mode": mode},
                     }
                 },

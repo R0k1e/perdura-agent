@@ -36,8 +36,8 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.kernel.context.state import ContextState
@@ -55,7 +55,6 @@ from perdura.sdk._generated.models import (
 )
 from returns.result import Success
 
-from helpers.execution_path import native_execution
 from helpers.host_state import host_server_state
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.permissions_preview import state_harness_permissions
@@ -126,8 +125,8 @@ def create_test_http_app(
     *,
     authority_reader: HttpTransportAuthorityReader | None = None,
     app_shell_invocation: RunAppShellInvocation | None = None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    task_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     ),
     shutdown_clock: ShutdownClock | None = None,
     shutdown_deadline: float | None = None,
@@ -289,7 +288,7 @@ async def _read_test_code_runs(
     after: int | None = None
     while True:
         query = {
-            **({} if run_id is None else {"run_id": str(run_id)}),
+            **({} if run_id is None else {"inference_id": str(run_id)}),
             **({} if after is None else {"after": str(after)}),
         }
         content = await _read_test_dashboard_response(
@@ -347,23 +346,23 @@ async def read_test_context_step_context(
     Provider messages the Dashboard serves for it.
     """
 
-    if native_execution():
-        detail = await read_test_context_step_detail(store_root, context_id, step_id)
-        content = await _read_test_dashboard_response(
-            store_root,
-            path=(
-                f"/ui-api/v1/contexts/{_context_text(context_id)}"
-                f"/code-runs/{step_id}/prompt"
-            ),
-        )
-        return native_code_run_prompt(
-            RecordedStep(code_run=detail.code_run),
-            DashboardCodeRunPromptView.model_validate_json(content),
-        )
     state = await read_test_context_state(
         store_root, ContextId(_context_text(context_id))
     )
-    return step_decision_prompt(state, step_id)
+    if state.find_step(step_id) is not None:
+        return step_decision_prompt(state, step_id)
+    detail = await read_test_context_step_detail(store_root, context_id, step_id)
+    content = await _read_test_dashboard_response(
+        store_root,
+        path=(
+            f"/ui-api/v1/contexts/{_context_text(context_id)}"
+            f"/code-runs/{step_id}/prompt"
+        ),
+    )
+    return native_code_run_prompt(
+        RecordedStep(code_run=detail.code_run),
+        DashboardCodeRunPromptView.model_validate_json(content),
+    )
 
 
 async def read_test_contextdir_file(

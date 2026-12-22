@@ -21,22 +21,17 @@ from perdura.kernel.context.resolution import ResolvedContext
 # A Tool, or a module with everything below it.
 _ABSENT = {
     "suspend": "Code simply ends; a new message starts the next inference.",
-    **dict.fromkeys(
-        (
-            "comms.email",
-            "comms.feishu",
-            "comms.list_configured",
-            "comms.telegram",
-            "comms.weixin",
-        ),
-        "Code cannot set up an account yet; a person adds one in the settings.",
-    ),
 }
 # What ``me`` of a CodeRun does not have, or has with another meaning: its
 # ``me.context`` is the context lists, not this Agent's Handle.
-_ABSENT_BINDINGS = ("me.context", "me.mailbox", "me.packages")
+_ABSENT_BINDINGS = ("me.context", "me.mailbox")
 # Handle types code receives from ``me`` instead of from a Tool.
-_RECEIVERS = ("ChannelHandle", "CommunicationMessageHandle", "AgentHandle")
+_RECEIVERS = (
+    "ChannelHandle",
+    "CommunicationMessageHandle",
+    "AgentHandle",
+    "PackagesHandle",
+)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _ABSENT_NAMES = re.compile(
     "|".join(
@@ -58,7 +53,16 @@ def code_run_tool_docs(
 
     full = registry.build_context_tool_docs_snapshot(configuration)
     tools = tuple(tool for tool in full.tool_specs if not _is_absent(tool))
-    declared = {handle.handle_type: handle for handle in full.handle_specs}
+    bindings = {
+        binding.contract.handle_type: binding
+        for binding in registry.iter_handle_classes()
+    }
+    declared = {
+        handle.handle_type: bindings[handle.handle_type].native_contract(handle)
+        if handle.handle_type in bindings
+        else handle
+        for handle in full.handle_specs
+    }
     reached = reachable_handle_specs(
         [*(tool.handle_type for tool in tools if tool.handle_type), *_RECEIVERS],
         declared.get,

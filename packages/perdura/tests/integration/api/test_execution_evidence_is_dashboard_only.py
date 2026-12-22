@@ -6,15 +6,26 @@ import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _EXECUTION_ID_FIELDS = frozenset(
-    {"run_id", "owner_run_id", "source_run_id", "origin_run_id", "registered_by_run_id"}
+    {
+        "run_id",
+        "owner_run_id",
+        "source_run_id",
+        "origin_run_id",
+        "registered_by_run_id",
+        "inference_id",
+        "owner_inference_id",
+        "source_inference_id",
+        "origin_inference_id",
+        "registered_by_inference_id",
+    }
 )
 
 
@@ -37,12 +48,15 @@ def _execution_identity_locations(value: object, path: str = "") -> list[str]:
 async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "evidence-planes"
-    turn = execute_python_turn(
+    turn = code_tool_turn(
         "Replying and reading the addressable Channel projection.",
-        'await me.mailbox[0][0].reply("retained reply")\n'
+        "received = await me.dashboard.messages()\n"
+        'request = next(row for row in received["messages"] if row["data"].get("text") == "Read the retained reply")\n'
+        'await me.get(request["message_id"]).reply("retained reply")\n'
         "page = await me.dashboard.messages()\n"
-        'execution_fields = {"run_id", "owner_run_id", "origin_run_id", "source_run_id"}\n'
+        'execution_fields = {"run_id", "owner_run_id", "origin_run_id", "source_run_id", "inference_id", "owner_inference_id", "origin_inference_id", "source_inference_id"}\n'
         "def execution_keys(value):\n"
         "    if isinstance(value, dict):\n"
         "        return [key for key in value if key in execution_fields] + "
@@ -50,17 +64,18 @@ async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
         "    if isinstance(value, list):\n"
         "        return [key for nested in value for key in execution_keys(nested)]\n"
         "    return []\n"
-        "assert execution_keys(page) == [], page\nreturn",
+        "assert execution_keys(page) == [], page",
     )
-    async with scripted_inference(root, monkeypatch, (turn,)):
+    async with scripted_inference(root, monkeypatch, (turn, "Evidence verified.")):
         async with open_lane_host(root) as host:
             context_id = await permitted_personal_context(host)
             execution_id = await converse(host, context_id, "Read the retained reply")
             state = await host_server_state(host.app).services.runtime.snapshot(
                 ContextId(context_id)
             )
-            assert state.steps[0].terminal is not None
-            assert state.steps[0].terminal.kind is StepTerminalKind.COMPLETED
+            (code_run,) = state.code_runs.settled
+            assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
+            assert not state.steps
             channel_id = operator_channel_id(ContextId(context_id))
             channel_path = f"/api/v1/contexts/{context_id}/channels/{channel_id}"
             for path in (
@@ -76,7 +91,7 @@ async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
             )
             assert evidence.status_code == 200, evidence.text
             retained_execution_ids = {
-                message["meta"]["origin"]["run_id"]
+                message["meta"]["origin"]["inference_id"]
                 for message in evidence.json()["messages"]
                 if message["meta"]["origin"] is not None
             }

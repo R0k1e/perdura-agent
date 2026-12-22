@@ -9,7 +9,9 @@ from unittest.mock import MagicMock
 import anyio
 import pytest
 from helpers.builtin_plugins import builtin_registry
+from helpers.live_step_contexts import live_step_contexts
 from helpers.long_context_history import long_context
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_handle_result import bind_handle_runtime, native_handle_result
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.run_operation_services import isolated_run_services
@@ -89,14 +91,10 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_live_permissions import HeldPermissionLineage
-from perdura.infra.runtime.execution.live_step_context import (
-    LiveStepKernelContextFactory,
-    MemoryRuntimeResolver,
-)
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
@@ -309,7 +307,7 @@ class _Fixture:
             secret_backend=backend,
             services=services,
         )
-        self.factory = LiveStepKernelContextFactory(
+        self.factory = live_step_contexts(
             context_id=record.context_id,
             workspace_context_id=None,
             context_lineage=(
@@ -320,7 +318,7 @@ class _Fixture:
             workdir=root,
             private_root=root / "private",
             filesystem_projection=projection,
-            filesystem_views=NativeFilesystemViews(),
+            filesystem_views=HeldViewLookup(),
             file_policy_resolver=self.policy,
             execution_profile_resolver=reject_unused_execution_profile,
             runtime_root=context_runtime_root(root, record.context_id),
@@ -333,8 +331,6 @@ class _Fixture:
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),
             settings=run.configuration.settings,
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(spec=MemoryRuntimeResolver),

@@ -48,7 +48,7 @@ it("names the parent a workspace is waiting on and opens the parent", async () =
   try {
     expect(view.text()).toContain("Finance app cannot open because Personal is unavailable.");
     await view.click("Open Personal");
-    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "personal", runId: null });
+    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "personal", inferenceId: null });
   } finally { await view.close(); }
 });
 

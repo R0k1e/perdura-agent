@@ -34,7 +34,7 @@ export type ChannelAttachmentViewModel = {
 export type ChannelRunInboxDeliveryViewModel = {
   phase: "pending" | "reserved" | "consumed";
   contextId: string;
-  runId: string;
+  inferenceId: string;
   // The receiving Run failed and nothing will replace it by itself.
   runFailed: boolean;
 };
@@ -83,8 +83,8 @@ export type ChannelChatEventViewModel = {
   workItemIds: string[];
   tagLabel: string | null;
   interactionRequest: InteractionRequestView | null;
-  // run_id is null for a card a subscription raised; no Run owns it.
-  interactionOwner: { context_id: string; run_id: string | null } | null;
+  // inference_id is null for a card a subscription raised; no Run owns it.
+  interactionOwner: { context_id: string; inference_id: string | null } | null;
   interactionLifecycle: InteractionRequestLifecycleViewOutput | null;
   interactionResponse: InteractionResponseView | null;
   // Whether the response came from existing policy rather than a new operator grant.
@@ -226,19 +226,19 @@ export function toChannelChatEvent(
     sentAt,
     sentAtLabel: formatChannelChatTime(sentAt),
     originatingCodeRun: meta.origin,
-    runInboxDeliveries: message.run_inbox_deliveries.map((delivery) => ({
+    runInboxDeliveries: message.inference_inbox_deliveries.map((delivery) => ({
       phase: delivery.phase,
       contextId: delivery.context_id,
-      runId: delivery.run_id,
-      runFailed: delivery.run_failed,
+      inferenceId: delivery.inference_id,
+      runFailed: delivery.inference_failed,
     })),
     workItemIds:
       meta.origin === null
         ? []
-        : [...(options.workItemIdsByCodeRunId?.get(JSON.stringify([meta.origin.context_id, meta.origin.run_id, meta.origin.code_run_id])) ?? [])],
+        : [...(options.workItemIdsByCodeRunId?.get(JSON.stringify([meta.origin.context_id, meta.origin.inference_id, meta.origin.code_run_id])) ?? [])],
     tagLabel: data.kind === "interaction_request" ? "interaction" : null,
     interactionRequest: data.kind === "interaction_request" ? data.request : null,
-    interactionOwner: data.kind === "interaction_request" ? { context_id: data.context_id, run_id: data.run_id } : null,
+    interactionOwner: data.kind === "interaction_request" ? { context_id: data.context_id, inference_id: data.inference_id } : null,
     interactionLifecycle: data.kind === "interaction_request" ? data.lifecycle : null,
     interactionResponse: data.kind === "interaction_response" ? data.response : null,
     interactionDecision: data.kind === "interaction_response" ? { answeredByPolicy: data.answered_by_policy ?? false } : null,

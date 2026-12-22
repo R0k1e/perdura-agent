@@ -445,13 +445,35 @@ async def test_public_web_lifecycle_and_input_guards(
         assert download_path.is_file()
         assert download_path.read_text(encoding="utf-8") == "download fixture\n"
         assert success_output["downloaded"] == "download fixture\n"
-        assert success_output["download_state"] == {
+        download_state = success_output["download_state"]
+        assert isinstance(download_state, dict)
+        # A Handle's state also states its Operation's outcome, how long it
+        # ran, its deadline and whether the Context read its result.
+        assert {
+            key: value
+            for key, value in download_state.items()
+            if key not in {"elapsed_seconds", "deadline_seconds"}
+        } == {
             "reference": "present",
             "url": f"http://{_LocalHttpFixture.ORIGIN_HOST}:{http_fixture.port}/file.txt",
+            "outcome": "succeeded",
+            "read": True,
         }
-        assert (
-            success_output["state_after_completion"] == success_output["download_state"]
+        assert isinstance(download_state["elapsed_seconds"], int | float)
+        assert download_state["deadline_seconds"] is None or isinstance(
+            download_state["deadline_seconds"], int | float
         )
+        after_completion = success_output["state_after_completion"]
+        assert isinstance(after_completion, dict)
+        assert {
+            key: value
+            for key, value in after_completion.items()
+            if key != "elapsed_seconds"
+        } == {
+            key: value
+            for key, value in download_state.items()
+            if key != "elapsed_seconds"
+        }
         reuse = success_output["reuse_after_completion"]
         assert isinstance(reuse, dict)
         assert reuse["rejected"] is False
@@ -509,10 +531,11 @@ async def test_public_web_lifecycle_and_input_guards(
         # An unconfigured search never reached a provider, so the Agent is told
         # the effect did not apply rather than that it might have.
         assert search["type"] == "OperationFailed"
-        # Eight turns for four Runs: success starts handles then reads them;
-        # the unaddressable guard spends a second turn correcting; data-wins
-        # starts then reads; search starts then reads its failure.
-        assert inference.request_count == 8
+        # Eight scripted turns for four inferences: success starts handles then
+        # reads them; the unaddressable guard spends a second turn correcting;
+        # data-wins starts then reads; search starts then reads its failure.
+        # Each inference then reads its written report once more.
+        assert inference.request_count == 12
         assert http_fixture.request_count > 0
 
 
@@ -603,7 +626,8 @@ async def test_public_web_search_uses_api_key_responses_capability(
     assert inference.search_authorizations == ["Bearer local-test-key"]
     assert inference.search_requests[0]["model"] == "gpt-5.4"
     assert inference.search_requests[0]["tools"] == [{"type": "web_search"}]
-    assert inference.request_count == 1
+    # The program's request and the one that reads its written report.
+    assert inference.request_count == 2
 
 
 pytestmark = pytest.mark.contract_family("runtime.web")

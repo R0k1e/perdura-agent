@@ -1,37 +1,42 @@
-"""A Context opens without the configurations of its ended Runs."""
+"""A Context opens without the configurations of its ended Inferences."""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
 from helpers.aging_context import CONTEXT_ID, AgingContext, open_aging_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.run_operation_services import IsolatedRuntimeMaterializer
+from helpers.native_aging_context import native_code_wake
+from helpers.queued_inference import scripted_inference
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
-    damage_run_configuration,
 )
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
-from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.state import CurrentContextState
+from perdura.kernel.context.unread_configuration import (
+    StoredRunConfigurationInvalid,
+)
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
-from perdura.kernel.run.configuration_storage import configuration_ref
-from perdura.primitive.identities import ContextId, OccurredAt, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OccurredAt,
+    OperationId,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
 
@@ -40,19 +45,47 @@ def _model(number: int) -> str:
     return f"model-{number}"
 
 
-async def _ended_runs(root: Path, count: int) -> tuple[RunId, ...]:
-    """A store of `count` ended Runs, each admitted under its own settings."""
+async def _wake(
+    context: AgingContext,
+    label: str,
+    *,
+    code: bool,
+    settings: ExecutionSettings | None = None,
+) -> OperationId:
+    if code:
+        return await native_code_wake(context, label, settings=settings)
+    return await context.failing_wake(label, settings=settings)
+
+
+@pytest.fixture(params=[False, True], ids=["failed", "code"])
+def code_history(request: pytest.FixtureRequest) -> bool:
+    """Whether each ended Inference ran code and succeeded, or failed."""
+    return bool(request.param)
+
+
+async def _ended_inferences(
+    root: Path, count: int, *, code: bool
+) -> tuple[OperationId, ...]:
+    """A store of `count` ended Inferences, each admitted under its own settings."""
 
     async with open_aging_context(root) as context:
         return tuple(
             [
-                await context.failing_wake(
+                await _wake(
+                    context,
                     f"run-{number}",
+                    code=code,
                     settings=ExecutionSettings(default_model_id=_model(number)),
                 )
                 for number in range(count)
             ]
         )
+
+
+async def _read(
+    context: AgingContext, _context_id: ContextId, inference_id: OperationId
+) -> ResolvedContext:
+    return await context.actor.read_inference_configuration(inference_id)
 
 
 def _queries(context: AgingContext) -> ContextDashboardQueries:
@@ -65,12 +98,18 @@ def _queries(context: AgingContext) -> ContextDashboardQueries:
         reads,
         clock=clock,
         result_queries=ContextResultQueries(reads, clock=clock),
-        read_run=lambda _context, run_id: context.actor.read_run(run_id),
+        read_inference_configuration=partial(_read, context),
     )
 
 
-def _digest(context: AgingContext, run_id: RunId) -> str:
-    return configuration_ref(context.state.run(run_id).configuration).sha256
+def _admission(context: AgingContext, inference_id: OperationId) -> InferenceAdmission:
+    admission = context.state.code_runs.inference_admission(inference_id)
+    assert admission is not None
+    return admission
+
+
+def _digest(context: AgingContext, inference_id: OperationId) -> str:
+    return _admission(context, inference_id).configuration_ref.sha256
 
 
 def _on_store(root: Path, statement: str, *values: object) -> None:
@@ -79,8 +118,8 @@ def _on_store(root: Path, statement: str, *values: object) -> None:
 
 
 @pytest.mark.anyio
-async def test_opening_reads_no_more_configurations_with_more_ended_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_opening_reads_no_more_configurations_with_more_ended_inferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
 ) -> None:
     decoded: list[str] = []
     hydrate = StoredRunConfiguration.hydrate
@@ -94,13 +133,13 @@ async def test_opening_reads_no_more_configurations_with_more_ended_runs(
     for count in (2, 25):
         root = tmp_path / str(count)
         root.mkdir()
-        await _ended_runs(root, count)
+        await _ended_inferences(root, count, code=code_history)
         with monkeypatch.context() as patch:
             patch.setattr(StoredRunConfiguration, "hydrate", counted)
             decoded.clear()
             async with open_aging_context(root, reopen=True) as context:
                 opened[count] = len(decoded)
-                assert len(context.state.runs) == count
+                assert len(context.state.code_runs.admissions) == count
                 await context.actor.complete_state()
                 loaded[count] = len(decoded)
     assert opened == {2: 0, 25: 0}
@@ -108,10 +147,10 @@ async def test_opening_reads_no_more_configurations_with_more_ended_runs(
 
 
 @pytest.mark.anyio
-async def test_a_query_reads_the_configuration_of_the_one_run_it_asks_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_history: bool
 ) -> None:
-    runs = await _ended_runs(tmp_path, 6)
+    ended = await _ended_inferences(tmp_path, 6, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         decoded: list[str] = []
         hydrate = StoredRunConfiguration.hydrate
@@ -121,11 +160,13 @@ async def test_a_query_reads_the_configuration_of_the_one_run_it_asks_for(
             return hydrate(stored, part)
 
         monkeypatch.setattr(StoredRunConfiguration, "hydrate", counted)
-        asked = _digest(context, runs[2])
-        detail = await _queries(context).run(call_context(), CONTEXT_ID, runs[2])
+        asked = _digest(context, ended[2])
+        detail = await _queries(context).inference(
+            call_context(), CONTEXT_ID, InferenceAddress(str(ended[2]))
+        )
         assert detail.configuration.settings.default_model_id == _model(2)
         # A second read finds it held.
-        await context.actor.read_run(runs[2])
+        await context.actor.read_inference_configuration(ended[2])
         assert decoded == [asked]
 
 
@@ -141,48 +182,67 @@ async def test_a_query_reads_the_configuration_of_the_one_run_it_asks_for(
     ],
     ids=("missing", "corrupt"),
 )
-async def test_a_lost_configuration_of_an_ended_run_fails_only_its_own_reads(
-    tmp_path: Path, damage: str, lost: int
+async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_reads(
+    tmp_path: Path, damage: str, lost: int, code_history: bool
 ) -> None:
-    runs = await _ended_runs(tmp_path, 4)
+    ended = await _ended_inferences(tmp_path, 4, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
-        digest = _digest(context, runs[lost])
+        digest = _digest(context, ended[lost])
     _on_store(tmp_path, damage, str(actor_state_record_key(digest)))
     # Other definitions than those it was checked under: the whole log is checked.
     _on_store(tmp_path, "UPDATE history_check SET definitions_sha256 = ?", "f" * 64)
 
     async with open_aging_context(tmp_path, reopen=True) as context:
         queries = _queries(context)
-        with pytest.raises(ValueError, match="configuration of an ended Run") as failed:
-            await queries.run(call_context(), CONTEXT_ID, runs[lost])
+        with pytest.raises(StoredRunConfigurationInvalid) as failed:
+            await queries.inference(
+                call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))
+            )
         assert failed.value.__cause__ is not None
-        other = await queries.run(call_context(), CONTEXT_ID, runs[0])
+        other = await queries.inference(
+            call_context(), CONTEXT_ID, InferenceAddress(str(ended[0]))
+        )
         assert other.configuration.settings.default_model_id == _model(0)
-        # The Context goes on working: its next Run is admitted and ends.
-        later = await context.failing_wake("later")
-        assert context.state.run(later).phase is RunPhase.FAILED
+        # The Context goes on working: its next Inference is admitted and ends.
+        later = await _wake(context, "later", code=code_history)
+        lifecycle = _admission(context, later).lifecycle
+        assert lifecycle is not None and lifecycle.phase is (
+            InferencePhase.SUCCEEDED if code_history else InferencePhase.FAILED
+        )
         if damage.startswith("DELETE"):
             # The same settings admitted again are recorded, and read by both.
-            await context.failing_wake(
-                "same", settings=ExecutionSettings(default_model_id=_model(lost))
+            await _wake(
+                context,
+                "same",
+                code=code_history,
+                settings=ExecutionSettings(default_model_id=_model(lost)),
             )
-            restored = await queries.run(call_context(), CONTEXT_ID, runs[lost])
+            restored = await queries.inference(
+                call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))
+            )
             assert restored.configuration.settings.default_model_id == _model(lost)
 
 
 @pytest.mark.anyio
 async def test_work_after_a_restart_keeps_every_stored_configuration(
     tmp_path: Path,
+    code_history: bool,
 ) -> None:
-    runs = await _ended_runs(tmp_path, 5)
+    ended = await _ended_inferences(tmp_path, 5, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         assert isinstance(context.state, CurrentContextState)
-        new = await context.failing_wake(
-            "new", settings=ExecutionSettings(default_model_id=_model(9))
+        new = await _wake(
+            context,
+            "new",
+            code=code_history,
+            settings=ExecutionSettings(default_model_id=_model(9)),
         )
         # An earlier configuration is named again, not stored again.
-        again = await context.failing_wake(
-            "again", settings=ExecutionSettings(default_model_id=_model(1))
+        again = await _wake(
+            context,
+            "again",
+            code=code_history,
+            settings=ExecutionSettings(default_model_id=_model(1)),
         )
     with closing(sqlite3.connect(tmp_path / "domain.db")) as store:
         ordinals = [
@@ -195,95 +255,66 @@ async def test_work_after_a_restart_keeps_every_stored_configuration(
     assert ordinals == list(range(6))
     async with open_aging_context(tmp_path, reopen=True) as context:
         assert [
-            (await context.actor.read_run(run)).configuration.settings.default_model_id
-            for run in (*runs, new, again)
+            (
+                await context.actor.read_inference_configuration(inference_id)
+            ).settings.default_model_id
+            for inference_id in (*ended, new, again)
         ] == [_model(number) for number in (0, 1, 2, 3, 4, 9, 1)]
 
 
-@dataclass
-class _Port:
-    """The reads of one running owner."""
-
-    context: AgingContext
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.context.actor.complete_state()
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return self.context.state
-
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        return self.context.state
+def _latest_admission(host: LaneHost, context_id: str) -> InferenceAdmission:
+    state = host_server_state(host.app).services.runtime.resident_state(
+        ContextId(context_id)
+    )
+    return state.code_runs.admissions[-1]
 
 
 @pytest.mark.anyio
-async def test_a_decision_on_an_earlier_state_finds_what_its_preparation_read(
-    tmp_path: Path,
-) -> None:
-    """A delivery takes its state first, prepares, and then decides at once."""
-
-    runs = await _ended_runs(tmp_path, 3)
-    async with open_aging_context(tmp_path, reopen=True) as context:
-        queries = ContextRuntimeQueries(
-            _Port(context),
-            coordinator=ContextAdmissionCoordinator(),
-            defaults=ExecutionSettings(),
-            materializer=IsolatedRuntimeMaterializer(),
-            read_run=lambda _context, run_id: context.actor.read_run(run_id),
-        )
-        earlier = context.state.run(runs[0])
-        await queries.run_configuration(earlier)
-        decided = queries.resident_run_configuration(earlier)
-        assert decided.settings.default_model_id == _model(0)
-
-
-@pytest.mark.anyio
-async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_runs(
+async def test_a_host_that_starts_again_leaves_the_configurations_of_ended_inferences(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Also once it has supervised the Context and answered in it."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ["Noted."] * 4):
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
-            ended = RunId(await converse(host, context_id, "First"))
+            await converse(host, context_id, "First")
+            ended = _latest_admission(host, context_id).configuration_ref.sha256
             await admit_later_runs_under_another_configuration(host)
         async with open_lane_host(root) as host:
             await converse(host, context_id, "Second")
             state = host_server_state(host.app).services.runtime.resident_state(
                 ContextId(context_id)
             )
-            assert isinstance(state.run(ended).configuration, UnreadRunConfiguration)
+            with pytest.raises(StoredRunConfigurationInvalid):
+                state.inference_configuration(ended)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("native", ["1", "0"], ids=["code", "steps"])
-async def test_a_context_answers_after_the_configuration_of_its_latest_run_is_lost(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: str
+async def test_a_context_answers_after_the_configuration_of_its_latest_inference_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The next prompt compares its model with that of the Run before it."""
+    """The next prompt compares its model with that of the Inference before it."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", native)
     root = tmp_path / "instance"
-    answer = "Noted." if native == "1" else execute_python_turn("Noted.", "return")
-    answers = [answer] * 4
-    async with scripted_inference(root, monkeypatch, answers):
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 4):
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
-            lost = RunId(await converse(host, context_id, "First"))
-            latest = (
-                host_server_state(host.app)
-                .services.runtime.resident_state(ContextId(context_id))
-                .runs[-1]
-            )
-            assert latest.invocation.run_id == lost
+            await converse(host, context_id, "First")
+            lost = _latest_admission(host, context_id)
             await admit_later_runs_under_another_configuration(host)
-        damage_run_configuration(root, latest)
-        async with open_lane_host(root) as host:
-            later = RunId(await converse(host, context_id, "Second"))
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
+        store = context_store_path(root, ContextId(context_id))
+        with closing(sqlite3.connect(store)) as connection, connection:
+            damaged = connection.execute(
+                "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
+                "'context.run_configuration' AND record_key = ?",
+                (str(actor_state_record_key(lost.configuration_ref.sha256)),),
             )
-            assert state.run(later).phase is RunPhase.SUCCEEDED
+            assert damaged.rowcount == 1
+        async with open_lane_host(root) as host:
+            await converse(host, context_id, "Second")
+            later = _latest_admission(host, context_id)
+            assert later.origin.operation_id != lost.origin.operation_id
+            assert later.lifecycle is not None
+            assert later.lifecycle.phase is InferencePhase.SUCCEEDED

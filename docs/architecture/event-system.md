@@ -322,7 +322,12 @@ WorkItem in its own Context is open. The next completion or cancellation and the
 matching one-shot `event.fired` commit in the same batch. The action receives
 the exact terminal message ID, phase, and any immutable result attachments.
 Reopening the WorkItem preserves that occurrence. After a restart the action
-runs from the committed firing without a waiting Python coroutine.
+runs from the committed firing without a waiting Python coroutine. The Context
+retains each unsubmitted action occurrence in its current event firing
+projection. The existing CodeRun submission consumes that occurrence in the
+same commit using its firing identity. A hold retains committed occurrences
+until resume. Cancelling the subscription, replacing its action or revising
+its instructions discards its outstanding occurrences.
 
 A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other

@@ -172,15 +172,15 @@ async def _assert_step_reads_interrupted(
 
 async def _assert_nothing_failed(host: LaneHost, context_id: str) -> None:
     progress = await _progress(host, context_id)
-    assert progress["attention_run_id"] is None
-    runs = progress["runs"]
+    assert progress["attention_inference_id"] is None
+    runs = progress["inferences"]
     assert isinstance(runs, list)
     assert all(run["phase"] != RunPhase.FAILED.value for run in runs)
     assert all(run.get("failure_cause") is None for run in runs)
     listed = await _listed(host, context_id)
-    assert listed["failed_run_count"] == 0
+    assert listed["failed_inference_count"] == 0
     attention = await _read(host, "/ui-api/v1/attention")
-    assert attention["failed_runs"] == []
+    assert attention["failed_inferences"] == []
 
 
 async def test_a_stop_during_a_provider_retry_resumes_the_run_and_keeps_the_timer(
@@ -379,7 +379,7 @@ async def test_a_provider_answering_503_until_retries_run_out_is_unavailable(
             assert error.model_failure.attempts == 2
             assert error.model_failure.status == 503
             progress = await _progress(host, context_id)
-            runs = progress["runs"]
+            runs = progress["inferences"]
             assert isinstance(runs, list)
             assert runs[0]["failure_cause"] == "model_request_failed"
             model_failure = runs[0]["model_failure"]

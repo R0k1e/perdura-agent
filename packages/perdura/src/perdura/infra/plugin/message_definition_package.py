@@ -38,6 +38,8 @@ from perdura.infra.plugin.package_archive import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.inference_admission import InferenceAdmitted
+from perdura.kernel.context.inference_reading import active_execution_configurations
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.plugin_commands import ContextPluginBound
 from perdura.kernel.context.state import ContextState
@@ -50,11 +52,12 @@ from perdura.kernel.messaging.definition_publication import (
 )
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
+    INFERENCE_ADMITTED,
     RUN_ADMITTED,
 )
 from perdura.kernel.resource.definitions import ResourceStateSelector
 from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
     PluginContentDigest,
     PluginName,
@@ -249,30 +252,52 @@ class PinnedPluginMessageDefinitionPublicationLoader:
         message: Message,
         state: BaseModel,
     ) -> ValidatedMessageDefinitionPublication:
-        if isinstance(message.data, RunAdmitted):
-            payload = revalidate_closed_frozen_model(
-                message.data,
-                model_type=RunAdmitted,
-                location="message_definition_package.run_publication",
-            )
+        if isinstance(message.data, RunAdmitted | InferenceAdmitted):
             context = require_closed_frozen_model_instance(
                 state,
                 model_type=ContextState,
-                location="message_definition_package.run_context",
+                location="message_definition_package.execution_context",
             )
-            leaf = payload.run.configuration.lineage[-1]
+            if isinstance(message.data, InferenceAdmitted):
+                admitted = revalidate_closed_frozen_model(
+                    message.data,
+                    model_type=InferenceAdmitted,
+                    location="message_definition_package.inference_publication",
+                )
+                configuration = admitted.configuration
+                if (
+                    configuration is None
+                    or configuration_ref(configuration)
+                    != admitted.admission.configuration_ref
+                    or message.meta.id != admitted.admission.admission_message_id
+                ):
+                    raise PluginDefinitionPackageError(
+                        "Inference definition publication requires its exact admitted configuration"
+                    )
+                target = admitted.admission.context_id
+                expected_name = INFERENCE_ADMITTED
+            else:
+                payload = revalidate_closed_frozen_model(
+                    message.data,
+                    model_type=RunAdmitted,
+                    location="message_definition_package.run_publication",
+                )
+                configuration = payload.run.configuration
+                target = payload.run.invocation.context_id
+                expected_name = RUN_ADMITTED
+            leaf = configuration.lineage[-1]
             if (
-                message.meta.name != RUN_ADMITTED
-                or payload.run.invocation.context_id != context.record.context_id
+                message.meta.name != expected_name
+                or target != context.record.context_id
                 or leaf.context_id != context.record.context_id
                 or leaf.revision != context.record.revision
             ):
                 raise PluginDefinitionPackageError(
-                    "Run definition publication owner or revision mismatch"
+                    "Execution definition publication owner or revision mismatch"
                 )
             bindings = tuple(
                 item.binding
-                for item in payload.run.configuration.plugins
+                for item in configuration.plugins
                 if item.binding is not None
             )
             catalog = self._catalog_for(context) if bindings else None
@@ -539,10 +564,8 @@ def _current_definition_pins(
         if state.record.lifecycle in {ContextLifecycle.OPEN, ContextLifecycle.CLOSING}:
             for binding in state.record.declarations.plugin_bindings:
                 current.add((binding.name, binding.version, binding.content_digest))
-        for run in state.runs:
-            if run.phase in SETTLED_RUN_PHASES:
-                continue
-            for plugin in run.configuration.plugins:
+        for _, configuration in active_execution_configurations(state):
+            for plugin in configuration.plugins:
                 if plugin.binding is not None:
                     binding = plugin.binding
                     current.add((binding.name, binding.version, binding.content_digest))

@@ -17,7 +17,7 @@ vi.mock("@/app/useConnectionApi", async () => {
   return { useConnectionApi: () => ({ api }) };
 });
 
-const target = { connectionId: "local", contextId: "owner", runId: "run" };
+const target = { connectionId: "local", contextId: "owner", inferenceId: "run" };
 const CODE_RUN_COUNT = 148;
 const PAGE = 100;
 const FAILED_AT = 92;
@@ -29,7 +29,7 @@ function codeRunId(index: number) { return `code-run-${index}`; }
 
 function codeRunAt(index: number) {
   return {
-    code_run_id: codeRunId(index), number: index, run_id: index < SECOND_INFERENCE_AT ? "run" : "run-2", status: index === FAILED_AT ? "failed" as const : "succeeded" as const,
+    code_run_id: codeRunId(index), number: index, inference_id: index < SECOND_INFERENCE_AT ? "run" : "run-2", status: index === FAILED_AT ? "failed" as const : "succeeded" as const,
     title: index === 7 ? "Count errors per service" : null,
     operations: index === WAITING_AT ? [recordedOperation({ operation_id: "operation-a", outcome: null, certainty: "not_started" })] : [],
   };

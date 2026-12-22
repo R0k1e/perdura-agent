@@ -12,12 +12,12 @@ from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
     get_sandbox_ctx_optional,
 )
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.tool_invocation import get_tool_invoker
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import Tool, returned_value
-from perdura.abi.tool.gist import gist_of
 from perdura.abi.tool.handle_status import (
     HandleCapability,
     HandleStates,
@@ -352,6 +352,7 @@ class BaseHandle(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     contract: ClassVar[HandleSpec]
+    native_method_signatures: ClassVar[Mapping[str, str]] = {}
     __perdura_builtin_handle__: ClassVar[bool]
 
     reference: ReferenceState = Field(default=ReferenceState.PRESENT, exclude=True)
@@ -392,6 +393,26 @@ class BaseHandle(BaseModel):
     class state(HandleTool):
         async def __call__(self) -> JsonObject:
             observation = project_local_handle_state(self._handle)
+            operation: JsonObject = {}
+            operation_id = observation.identity.get("operation_id")
+            ctx = get_sandbox_ctx_optional()
+            if (
+                isinstance(operation_id, str)
+                and operation_id
+                and isinstance(self._handle, ResultCapability)
+                and _handle_spec(type(self._handle)).result_reader() is not None
+                and ctx is not None
+                and ctx.run_id is None
+            ):
+                operation = validate_json_object_projection(
+                    await ctx.sys_call(
+                        OperationOperation.STATE_READ.value,
+                        operation_target_arguments(
+                            self._handle, operation_id=operation_id
+                        ),
+                    ),
+                    location="BaseHandle.state.operation",
+                )
             return {
                 "reference": observation.reference.value,
                 **(
@@ -400,6 +421,7 @@ class BaseHandle(BaseModel):
                     else {}
                 ),
                 **observation.details,
+                **operation,
             }
 
     def identity_data(self) -> dict[str, object]:
@@ -553,19 +575,6 @@ class ResultCapability:
         """Whether this Handle type supplies its own ``result_digest``."""
 
         return cls.result_digest.__func__ is not ResultCapability.result_digest.__func__
-
-    @classmethod
-    def result_gist(cls, value: object) -> object:
-        """What a delivered ``handle.ready`` says of ``value``.
-
-        The one gist of a Handle type's result, so the two never state one
-        result two ways: the value itself for a result that declares
-        ``ToolGist.VALUE`` or when it is small, else ``result_digest``.
-        """
-
-        if not cls.declares_result_digest():
-            return value
-        return gist_of(value, cls.result_digest)
 
 
 def mark_result(handle: BaseHandle, state: ResultState) -> None:
@@ -825,6 +834,34 @@ def project_local_handle_state(handle: BaseHandle) -> HandleStateResult:
     )
 
 
+def operation_target_arguments(handle: BaseHandle, *, operation_id: str) -> JsonObject:
+    """Name the exact Operation and any returned Handle owner provenance."""
+    request: JsonObject = {"operation_id": operation_id}
+    owner_context_id = handle._result_owner_context_id
+    owner_run_id = handle._result_owner_run_id
+    source_operation_id = handle._result_source_operation_id
+    if any(
+        value is not None
+        for value in (owner_context_id, owner_run_id, source_operation_id)
+    ):
+        if (
+            owner_context_id is None
+            or owner_run_id is None
+            or source_operation_id is None
+        ):
+            raise ValueError(
+                "Run-returned Handle is missing its exact owner provenance"
+            )
+        request.update(
+            {
+                "result_owner_context_id": str(owner_context_id),
+                "result_owner_run_id": str(owner_run_id),
+                "result_source_operation_id": str(source_operation_id),
+            }
+        )
+    return request
+
+
 __all__ = [
     "BaseHandle",
     "HandleTool",
@@ -834,6 +871,7 @@ __all__ = [
     "handle_states",
     "handle_tool_result_name",
     "handle_tool_result_name_for_spec",
+    "operation_target_arguments",
     "require_declared_states",
     "require_dispatchable_handle",
     "restore_handle_states",

@@ -16,6 +16,7 @@ from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_workspace_root,
 )
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -39,25 +40,25 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             "assert me.workspace == me.userdir\n"
             '(me.agentdir / "private.txt").write_text("personal bytes")\n'
             'await wiki.write("private.md", "insight", "Personal note", "isolation-marker personal", description="Personal only")\n'
-            'result_item = await work.create("Publish result", refs=[me.context], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "personal.md").write_text("Personal only")\nawait result_item.complete(title="Personal result", files=[str(me.agentdir / "personal.md")])\nreturn',
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "personal.md").write_text("Personal only")\nawait result_item.complete(title="Personal result", files=[str(me.agentdir / "personal.md")])\nNone  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Keep a sibling workspace separate.",
             '(me.workspace / "private.txt").write_text("sibling bytes")\n'
             'await wiki.write("private.md", "insight", "Sibling note", "isolation-marker sibling", description="Sibling only")\n'
-            'result_item = await work.create("Publish result", refs=[me.context], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "sibling.md").write_text("Sibling only")\nawait result_item.complete(title="Sibling result", files=[str(me.agentdir / "sibling.md")])\nreturn True',
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "sibling.md").write_text("Sibling only")\nawait result_item.complete(title="Sibling result", files=[str(me.agentdir / "sibling.md")])\nTrue  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Start shared workspace work.",
             'x = "root namespace"\n'
             '(me.workspace / "brief.txt").write_text("shared brief")\n'
             'await wiki.write("shared.md", "insight", "Workspace note", "isolation-marker workspace", description="Workspace shared evidence")\n'
-            'result_item = await work.create("Publish result", refs=[me.context], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "workspace.md").write_text("Root deliverable")\nawait result_item.complete(title="Workspace result", files=[str(me.agentdir / "workspace.md")])\n'
-            'child = await agents.create(me.instructions)\nreturn {"child_id": str(child.context_id)}',
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "workspace.md").write_text("Root deliverable")\nawait result_item.complete(title="Workspace result", files=[str(me.agentdir / "workspace.md")])\n'
+            'child = await agents.create(me.instructions)\n{"child_id": str(child.context_id)}  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Delegate one level deeper.",
-            'grandchild = await agents.create(me.instructions)\nreturn {"grandchild_id": str(grandchild.context_id)}',
+            'grandchild = await agents.create(me.instructions)\n{"grandchild_id": str(grandchild.context_id)}  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Read shared evidence and refuse unrelated scopes.",
@@ -81,8 +82,8 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             "    except PermissionError as refusal:\n"
             "        assert refusal.errno == 13\n"
             "        denied.append(path)\n"
-            'result_item = await work.create("Publish result", refs=[me.context], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "descendant.md").write_text(brief)\nawait result_item.complete(title="Descendant result", files=[str(me.agentdir / "descendant.md")])\n'
-            'report = {"context_id": str(me.context.context_id), "brief": brief, "memory": note["content"], "hits": [hit["context_id"] for hit in hits], "denied": denied, "fresh_namespace": "x" not in globals(), "own_directory": me.agentdir != me.workspace}\nreturn report',
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "descendant.md").write_text(brief)\nawait result_item.complete(title="Descendant result", files=[str(me.agentdir / "descendant.md")])\n'
+            'report = {"context_id": me.context_id, "brief": brief, "memory": note["content"], "hits": [hit["context_id"] for hit in hits], "denied": denied, "fresh_namespace": "x" not in globals(), "own_directory": me.agentdir != me.workspace}\n(me.agentdir / "report.json").write_text(json.dumps(report))\nNone  # perdura-test: report returned',
         ),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
@@ -113,8 +114,8 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                         (
                             result,
                             [
-                                (run.phase.value, repr(run.error))
-                                for run in snapshot.runs
+                                (fact.phase.value, repr(fact.error))
+                                for fact in inference_read_facts(snapshot)
                             ],
                             [
                                 (
@@ -124,7 +125,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                                 )
                                 for item in snapshot.operations.operations
                             ],
-                            [repr(step.terminal) for step in snapshot.steps],
+                            [repr(item) for item in snapshot.code_runs.settled],
                         )
                     )
                 return context_id.root, result.unwrap()
@@ -158,7 +159,13 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             descendant = await wait_for_store_outcome(
                 store_root, ContextId(grandchild_id)
             )
-            report = descendant.output
+            # The report is longer than a CodeRun's value excerpt: it is a file.
+            report = json.loads(
+                (
+                    context_shared_root(store_root, ContextId(grandchild_id))
+                    / "report.json"
+                ).read_text()
+            )
             assert isinstance(report, dict), descendant
             assert report["brief"] == "shared brief"
             assert report["memory"] == "isolation-marker workspace"

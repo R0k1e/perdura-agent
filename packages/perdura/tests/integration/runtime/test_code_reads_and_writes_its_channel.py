@@ -54,7 +54,6 @@ thread = await me.dashboard.thread(reply_to=sent)
 async def test_code_sends_a_file_and_reads_its_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -184,7 +183,6 @@ async def test_code_asks_for_a_permission_and_uses_the_answer(
     read: tuple[str | None, ...],
     cards: int,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         async with scripted_inference(
             tmp_path,

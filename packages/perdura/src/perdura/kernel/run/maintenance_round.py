@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Annotated
 
 from perdura.kernel.messaging.idempotency import derive_intent_digest
-from perdura.primitive.identities import ChannelId, ContextId, MessageId, RunId
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    MessageId,
+    OperationId,
+    RunId,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
@@ -23,6 +29,16 @@ def normal_steps_since_maintenance(state: ContextState) -> tuple[StepProjection,
 
 def idle_maintenance_run_id(context_id: ContextId, settlement: MessageId) -> RunId:
     return RunId(
+        derive_intent_digest(
+            "context.idle-maintenance", str(context_id), str(settlement)
+        )
+    )
+
+
+def idle_maintenance_inference_id(
+    context_id: ContextId, settlement: MessageId
+) -> OperationId:
+    return OperationId(
         derive_intent_digest(
             "context.idle-maintenance", str(context_id), str(settlement)
         )

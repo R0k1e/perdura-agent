@@ -36,6 +36,12 @@ from .receipt_work import (
     write_receipt_work_on,
 )
 from .record_payload import pack_record_payload
+from .work_terminal import (
+    WORK_TERMINAL_INDEX,
+    WORK_TERMINAL_INDEX_SQL,
+    WORK_TERMINAL_TABLE,
+    WORK_TERMINAL_TABLE_SQL,
+)
 
 CURRENT_MESSAGE_LOG_GENERATION = PERSISTENCE_FORMAT_REVISION
 
@@ -172,6 +178,8 @@ async def initialize_store(
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
+            await connection.execute(WORK_TERMINAL_TABLE_SQL)
+            await connection.execute(WORK_TERMINAL_INDEX_SQL)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
         for statement in (*INDEX_SQL.values(), *AUXILIARY_INDEX_SQL.values()):
             await connection.execute(statement)
@@ -459,6 +467,7 @@ def _validate_store_on_connection(
         HISTORY_CHECK_TABLE: (HISTORY_CHECK_TABLE_SQL, None),
         # What recorded requests said; unlike the rows above, nothing rebuilds it.
         PROMPT_SECTION_TABLE: (PROMPT_SECTION_TABLE_SQL, MessageScope.CONTEXT),
+        WORK_TERMINAL_TABLE: (WORK_TERMINAL_TABLE_SQL, MessageScope.CONTEXT),
         "receipt_step": (
             """
             CREATE TABLE receipt_step (
@@ -508,6 +517,26 @@ def _validate_store_on_connection(
                 actual_generation=actual_generation,
                 reason="derived_projection_schema_mismatch",
             )
+    if generation >= 6:
+        owner = connection.execute(
+            "SELECT scope FROM actor_state_root WHERE singleton = 1"
+        ).fetchone()
+        if owner is not None and owner[0] == MessageScope.CONTEXT.value:
+            indexes = connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name = ? AND sql IS NOT NULL",
+                (WORK_TERMINAL_TABLE,),
+            ).fetchall()
+            if WORK_TERMINAL_TABLE not in tables or (
+                tuple((name, _normalize_sql(sql)) for name, sql in indexes)
+                != ((WORK_TERMINAL_INDEX, _normalize_sql(WORK_TERMINAL_INDEX_SQL)),)
+            ):
+                _raise_legacy(
+                    path=path,
+                    tables=tables,
+                    actual_generation=actual_generation,
+                    reason="work_terminal_projection_schema_mismatch",
+                )
     _validate_message_log_schema(
         connection,
         path=path,

@@ -330,18 +330,11 @@ def _post_call_result(port: int, code: str) -> tuple[int, bytes]:
     return response.status_code, response.content
 
 
-def test_a_native_report_ends_with_its_value_not_a_return(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_native_report_ends_with_its_value_not_a_return() -> None:
     """A CodeRun has no `me.step` and compiles no top-level `return`."""
 
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    step_code = queued_inference.written_report_return()
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     native_code = queued_inference.written_report_return()
 
-    assert "me.step" in step_code
-    assert step_code.rstrip().endswith("return True")
     assert "me.step" not in native_code
     assert queued_inference.NATIVE_REPORT_FILE_NAME in native_code
     module = ast.parse(native_code)
@@ -352,12 +345,9 @@ def test_a_native_report_ends_with_its_value_not_a_return(
     assert last.value.value is True
 
 
-def test_the_result_of_a_native_report_ends_the_inference_off_the_script(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_result_of_a_native_report_ends_the_inference_off_the_script() -> None:
     """Where a Step's `return` ended its Run, a reply without a call ends it."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     report = queued_inference.written_report_return()
     with QueuedInferenceServer(()) as server:
         status, body = _post_call_result(server.port, report)

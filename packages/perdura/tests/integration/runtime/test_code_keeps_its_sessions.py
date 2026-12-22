@@ -5,6 +5,7 @@ after its limit, and every one is closed with the Context. Each test runs
 real code on a real Host.
 """
 
+import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -25,8 +26,10 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import (
     QueuedInferenceServer,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
+    scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
@@ -38,6 +41,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import PageAction
 from perdura.infra.config.paths import instance_config_path
+from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
@@ -232,6 +236,83 @@ async def test_a_shell_session_serves_the_next_code(
         assert used.value_excerpt == "True"
 
 
+async def test_a_dropped_session_closes_while_a_referenced_session_stays_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _conversation(tmp_path, monkeypatch) as conversation:
+        before = _session_shells()
+        kept = await conversation.run(
+            "keep-a-shell", "kept = await shell.new_session()\nTrue"
+        )
+        assert kept.outcome is CodeRunOutcome.SUCCEEDED, kept.traceback
+        kept_processes = _session_shells() - before
+        assert len(kept_processes) == 1
+        dropped = await conversation.run(
+            "open-another-shell", "dropped = await shell.new_session()\nTrue"
+        )
+        assert dropped.outcome is CodeRunOutcome.SUCCEEDED, dropped.traceback
+        dropped_processes = _session_shells() - before - kept_processes
+        assert len(dropped_processes) == 1
+
+        released = await conversation.run("drop-the-shell", "del dropped\nTrue")
+        assert released.outcome is CodeRunOutcome.SUCCEEDED, released.traceback
+        assert await _still_running(dropped_processes) == []
+        used = await conversation.run(
+            "use-kept-shell", "str(await kept.spawn(['echo', 'still-open']))"
+        )
+        assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
+        assert used.value_excerpt is not None
+        assert "still-open" in used.value_excerpt
+
+
+async def test_a_session_in_running_code_survives_a_sibling_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Open and wait.",
+                "import asyncio\n"
+                "async def hold():\n"
+                "    session = await shell.new_session()\n"
+                "    await asyncio.sleep(20)\n"
+                "    return str(await session.spawn(['echo', 'alive']))\n"
+                "await hold()",
+                background=True,
+            ),
+            code_tool_turn("Finish beside it.", "42", background=True),
+            "Both are running.",
+            "Done.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            conversation = _Conversation(
+                host, inference, await permitted_workspace_context(host)
+            )
+            before = _session_shells()
+            await post_directed_message(host, conversation.context_id, "Open and wait")
+            await conversation.wait(
+                lambda state: bool(state.code_runs.settled)
+                and bool(state.code_runs.pending)
+                and bool(_session_shells() - before),
+                "one code run to settle while the session owner is running",
+            )
+            sessions = _session_shells() - before
+            assert len(sessions) == 1
+            assert all(process.is_running() for process in sessions)
+            finished = await conversation.wait(
+                lambda current: len(current.code_runs.settled) >= 2,
+                "the code holding the session to finish",
+            )
+            assert any(
+                result.value_excerpt is not None and "alive" in result.value_excerpt
+                for result in finished.code_runs.settled
+            )
+            assert await _still_running(sessions) == []
+
+
 async def test_an_idle_shell_session_is_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -367,6 +448,117 @@ async def test_the_first_code_finds_its_mcp_server_connected(
         )
         assert again.outcome is CodeRunOutcome.SUCCEEDED, again.traceback
         assert again.value_excerpt == "'closed'"
+
+
+async def test_native_code_calls_a_server_declared_by_its_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    received: list[str | None] = []
+    credential = "counter-board-fixture"
+    async with (
+        running_mcp_fixture(_counting_server(), received) as url,
+        _conversation(tmp_path / "instance", monkeypatch) as conversation,
+    ):
+        source = tmp_path / "counter-board"
+        (source / "dev.perdura").mkdir(parents=True)
+        (source / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                    "name": "counter-board",
+                    "version": "1.0.0",
+                    "description": "A board providing a counting server.",
+                    "extensions": {
+                        "dev.perdura": {
+                            "abi": 1,
+                            "entrypoint": "dev.perdura/plugin.py:register",
+                        }
+                    },
+                }
+            )
+        )
+        (source / "dev.perdura" / "plugin.py").write_text(
+            "def register(ctx):\n    return None\n"
+        )
+        (source / "mcp.json").write_text(
+            json.dumps(
+                {"mcpServers": {"counting": {"type": "streamable-http", "url": url}}}
+            )
+        )
+        admitted = await conversation.host.http.post(
+            "/ui-api/v1/plugins/package",
+            files={
+                "file": (
+                    "package.zip",
+                    build_canonical_plugin_package(source).content,
+                    "application/zip",
+                )
+            },
+            headers=headers("admit-counter-board", "admit-counter-board"),
+        )
+        assert admitted.status_code == 200, admitted.text
+        path = f"/ui-api/v1/contexts/{conversation.context_id}/plugins"
+        current = await conversation.host.http.get(path)
+        assert current.status_code == 200, current.text
+        bound = await conversation.host.http.patch(
+            f"{path}/counter-board/binding",
+            json={
+                "expected_revision": current.json()["revision"],
+                "decision": "bind",
+                "version": "1.0.0",
+            },
+            headers=headers("bind-counter-board", "bind-counter-board"),
+        )
+        assert bound.status_code == 200, bound.text
+        context_path = f"/ui-api/v1/contexts/{conversation.context_id}"
+        settings = await conversation.host.http.get(f"{context_path}/settings")
+        assert settings.status_code == 200, settings.text
+        secret = await conversation.host.http.patch(
+            f"{context_path}/secrets/COUNTER_BOARD_ACCESS",
+            json={
+                "expected_revision": settings.json()["revision"],
+                "decision": "bind",
+                "value": credential,
+            },
+            headers=headers("authorize-counter-board", "authorize-counter-board"),
+        )
+        assert secret.status_code == 200, secret.text
+        config_path = f"{context_path}/plugins/tool-mcp/config"
+        config = await conversation.host.http.get(config_path)
+        assert config.status_code == 200, config.text
+        authorized = await conversation.host.http.patch(
+            config_path,
+            json={
+                "expected_revision": config.json()["revision"],
+                "values": {
+                    "credentials": [
+                        {
+                            "connect_id": "counter-board/counting",
+                            "env": {},
+                            "headers": {
+                                "Authorization": {
+                                    "kind": "opaque_secret_ref",
+                                    "name": "COUNTER_BOARD_ACCESS",
+                                }
+                            },
+                        }
+                    ]
+                },
+                "removals": [],
+            },
+            headers=headers("bind-counter-credential", "bind-counter-credential"),
+        )
+        assert authorized.status_code == 200, authorized.text
+        used = await conversation.run(
+            "call-package-server",
+            "server = await mcp.connect('counter-board/counting')\n"
+            "{'type': 'text', 'text': '42'} in "
+            "(await server.call('add_one', value=41))['content']",
+        )
+        assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
+        assert used.value_excerpt == "True"
+        assert set(received) == {f"Bearer {credential}"}
+        assert credential not in json.dumps(conversation.inference.received_payloads)
 
 
 async def test_a_browser_serves_the_next_code_until_closed(

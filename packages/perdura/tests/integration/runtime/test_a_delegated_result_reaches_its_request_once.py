@@ -1,12 +1,13 @@
 """The files of a delegated task reach Personal with the task's end, once.
 
-Personal opened the Workspace, so both the end of the delegation and the
-notice of a delivered result could wake it. Its code awaits the task: the
+Personal opened the Workspace before native execution. Both the end of the
+delegation and the notice of a delivered result could wake it. Its code awaits the task: the
 result and the file names go there, the person sees one receipt under their
 request, and no model turn is spent on announcing it.
 """
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,9 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
@@ -31,6 +34,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
+_RETAINED = (
+    Path(__file__).parents[2] / "fixtures/persisted/delegated_workspace_step_history_1"
+)
+
 _DELIVER = """from pathlib import Path
 path = Path(me.workspace) / "tracker.html"
 path.write_text("<h1>Tracker</h1>")
@@ -38,7 +45,22 @@ await item.complete(result="built", files=[path])"""
 
 
 def _settled(state: ContextState) -> bool:
+    """The retained Step-era Run ended."""
+
     return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+
+
+def _answered(state: ContextState) -> bool:
+    """The latest native Inference ended and no code waits to run.
+
+    A native Inference is no Run: the Step-era Runs keep the phase they ended in.
+    """
+
+    code = state.code_runs
+    if not code.admissions or code.active_inference() is not None or code.pending:
+        return False
+    lifecycle = code.admissions[-1].lifecycle
+    return lifecycle is not None and lifecycle.phase is not InferencePhase.QUEUED
 
 
 @local_launch_effect(
@@ -49,41 +71,18 @@ def _settled(state: ContextState) -> bool:
 async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    identities = json.loads((_RETAINED / "identities.json").read_text())
+    personal_id = str(identities["personal_id"])
+    workspace_id = str(identities["workspace_id"])
+    shutil.copytree(_RETAINED / "instance", tmp_path, dirs_exist_ok=True)
+    # The fixture's empty owned directories have no tracked files.
+    for owner in (personal_id, workspace_id):
+        directory = context_store_root(tmp_path, ContextId(owner))
+        for name in ("workspace", "shared", "resources"):
+            (directory / name).mkdir(exist_ok=True)
+
     with DelegatedWorkInference(tasks={"build-tracker": _DELIVER}) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
-        # `workspace.open` is bound on the Step runtime only.
-        inference.answer_when(
-            "open-a-workspace",
-            execute_python_turn(
-                "Open it.", "await workspace.open('tracker-' + 'owner')\nreturn"
-            ),
-        )
-        inference.answer_when(
-            "tracker-owner", execute_python_turn("Nothing to do yet.", "return")
-        )
-        async with open_lane_host(tmp_path) as host:
-            personal_id = await personal_context_id(host)
-            await post_directed_message(host, personal_id, "open-a-workspace")
-            state = host_server_state(host.app)
-            await wait_for_context_state(
-                state,
-                context_id=personal_id,
-                predicate=_settled,
-                what="Personal to open the Workspace",
-            )
-            (workspace_id,) = (
-                str(entry.intent.context_id)
-                for entry in state.services.runtime.state.contexts.entries
-                if entry.intent.parent_context_id == ContextId(personal_id)
-            )
-            await wait_for_context_state(
-                state,
-                context_id=workspace_id,
-                predicate=_settled,
-                what="the Workspace's opening execution",
-            )
-
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with open_lane_host(tmp_path) as host:
             state = host_server_state(host.app)
             inference.answer_when(
@@ -96,15 +95,21 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             )
             for _ in range(3):
                 inference.enqueue_response("The app is ready.")
-            before = await state.services.runtime.current(ContextId(personal_id))
+            assert await personal_context_id(host) == personal_id
+            before = await state.services.runtime.snapshot(ContextId(personal_id))
+            old_workspace = await state.services.runtime.snapshot(
+                ContextId(workspace_id)
+            )
+            assert old_workspace.record.parent_context_id == ContextId(personal_id)
+            assert _settled(before) and _settled(old_workspace)
+            assert before.steps and old_workspace.steps
+            assert not before.code_runs.records and not old_workspace.code_runs.records
             request = await post_directed_message(host, personal_id, "make-the-app")
 
             def answered(current: ContextState) -> bool:
-                return (
-                    bool(current.delegations and current.delegations[0].outcome)
-                    and not current.code_runs.pending
-                    and _settled(current)
-                )
+                return bool(
+                    current.delegations and current.delegations[0].outcome
+                ) and _answered(current)
 
             personal = await wait_for_context_state(
                 state,
@@ -115,11 +120,18 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             workspace = await wait_for_context_state(
                 state,
                 context_id=workspace_id,
-                predicate=lambda current: not current.code_runs.pending
-                and _settled(current),
+                predicate=_answered,
                 what="the Workspace to go idle",
             )
 
+            personal_history = await state.services.runtime.snapshot(
+                ContextId(personal_id)
+            )
+            workspace_history = await state.services.runtime.snapshot(
+                ContextId(workspace_id)
+            )
+            assert personal_history.steps == before.steps
+            assert workspace_history.steps == old_workspace.steps
             assert [version.ref.name for version in workspace.results.versions] == [
                 "tracker.html"
             ]
@@ -139,7 +151,11 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert receipt.content.text == "built"
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
             assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
-            assert len(personal.runs) == len(before.runs) + 1
+            assert personal.runs == before.runs
+            assert (
+                len(personal.code_runs.admissions)
+                == len(before.code_runs.admissions) + 1
+            )
             # The awaiting code is the recorded consumer of the result, although
             # it arrived while the inference that ran the code was in flight.
             (result,) = (

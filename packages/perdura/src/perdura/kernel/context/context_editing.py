@@ -52,10 +52,11 @@ from perdura.primitive.identities import (
     CommandName,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTEXT_EDITED = parse_message_name("context.edited")
 REQUEST_MAINTENANCE = CommandName("context.maintenance.request")
@@ -125,19 +126,11 @@ class ContextView(BaseModel):
         }
 
 
-def maintenance_run_of(state: ContextState, run_id: RunId | None) -> RunId | None:
-    """``run_id`` when it is the Maintenance inference now staging a revision."""
-
-    staged = state.context_sections.head.maintenance
-    if run_id is None or staged is None or staged.run_id != run_id:
-        return None
-    return run_id
-
-
 def context_view(
     state: ContextState,
     *,
     maintenance_run: RunId | None = None,
+    maintenance_inference: OperationId | None = None,
     now: OccurredAt | None = None,
     workspaces: tuple[WorkspaceReading, ...] = (),
 ) -> ContextView:
@@ -146,7 +139,10 @@ def context_view(
     sections = state.context_sections
     staged = (
         sections.head.maintenance
-        if maintenance_run_of(state, maintenance_run) is not None
+        if sections.head.maintenance is not None
+        and sections.head.maintenance.matches(
+            maintenance_run, inference_id=maintenance_inference
+        )
         else None
     )
     facts = current_state_entries(StateReading(state, now=now, workspaces=workspaces))
@@ -172,11 +168,22 @@ class ContextEdited(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim_id: MessageId
-    maintenance_run: RunId | None = None
+    maintenance_run: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    maintenance_inference: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     edit: ContextEdit
     sources: EditSources = Field(
         default=NO_EDIT_SOURCES, exclude_if=lambda value: value == NO_EDIT_SOURCES
     )
+
+    @model_validator(mode="after")
+    def _one_maintenance_owner(self) -> ContextEdited:
+        if self.maintenance_run is not None and self.maintenance_inference is not None:
+            raise ValueError("A context edit names one Maintenance owner")
+        return self
 
 
 def _segment_edit(
@@ -382,6 +389,7 @@ def apply_context_edit(
     *,
     author: str,
     maintenance_run: RunId | None,
+    maintenance_inference: OperationId | None = None,
     now: OccurredAt | None,
     links: EditSources = NO_EDIT_SOURCES,
 ) -> tuple[ContextSections, tuple[str, ...]]:
@@ -391,7 +399,10 @@ def apply_context_edit(
     sections, version = state.context_sections.bumped()
     staged = (
         sections.head.maintenance
-        if maintenance_run_of(state, maintenance_run) is not None
+        if sections.head.maintenance is not None
+        and sections.head.maintenance.matches(
+            maintenance_run, inference_id=maintenance_inference
+        )
         else None
     )
     for segment in (
@@ -462,6 +473,7 @@ def _reduce_edited(state: BaseModel, message: Message) -> BaseModel:
         message.data.edit,
         author=str(message.data.claim_id),
         maintenance_run=message.data.maintenance_run,
+        maintenance_inference=message.data.maintenance_inference,
         now=message.meta.at,
         links=message.data.sources,
     )
@@ -580,5 +592,4 @@ __all__ = [
     "context_instructions",
     "context_view",
     "instructions_entry",
-    "maintenance_run_of",
 ]

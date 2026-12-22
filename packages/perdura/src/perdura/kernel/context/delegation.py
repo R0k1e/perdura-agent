@@ -37,7 +37,7 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.communication.policy import validate_registered_context_resources
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.change import CONTEXT_CHANGED
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
@@ -71,6 +71,7 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SchemaVersion,
     WorkItemId,
@@ -277,8 +278,19 @@ class WorkIdleReminded(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    after_run_id: RunId
+    after_run_id: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    after_inference_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     open_work_item_ids: tuple[WorkItemId, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_execution(self) -> WorkIdleReminded:
+        if (self.after_run_id is None) == (self.after_inference_id is None):
+            raise ValueError("Idle reminder requires one execution identity")
+        return self
 
 
 class RemindIdleWork(BaseModel):
@@ -506,11 +518,29 @@ def _decide_idle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     context = _state(state)
     reminder = command.reminder
+    if context.code_runs.admissions:
+        admission = context.code_runs.admissions[-1]
+        valid = (
+            (
+                reminder.after_inference_id == admission.origin.operation_id
+                if reminder.after_inference_id is not None
+                else reminder.after_run_id is not None
+                and admission.origin.run_id == reminder.after_run_id
+            )
+            and admission.lifecycle is not None
+            and admission.lifecycle.phase is not InferencePhase.QUEUED
+        )
+    else:
+        valid = bool(
+            reminder.after_inference_id is None
+            and reminder.after_run_id is not None
+            and context.runs
+            and context.runs[-1].invocation.run_id == reminder.after_run_id
+        )
     if (
         reminder.context_id != context.record.context_id
         or context.record.lifecycle is not ContextLifecycle.OPEN
-        or not context.runs
-        or context.runs[-1].invocation.run_id != reminder.after_run_id
+        or not valid
     ):
         raise ContextCommandRefused("The idle reminder belongs to another moment")
     open_items = {

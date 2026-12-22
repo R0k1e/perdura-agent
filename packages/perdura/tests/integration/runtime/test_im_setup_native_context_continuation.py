@@ -28,6 +28,7 @@ from helpers.http_app import (
 )
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
 )
@@ -37,6 +38,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -153,8 +155,9 @@ setup_report = {
 }
 import json
 from pathlib import Path
-(Path(me.agentdir) / f"step-report-{me.step}.json").write_text(json.dumps(setup_report), encoding="utf-8")
-await suspend()""",
+(Path(me.agentdir) / "step-report-latest.json").write_text(json.dumps(setup_report), encoding="utf-8")
+"""
+    + return_expression(),
 )
 
 _BEGIN_SETUP_THEN_REBIND_PYTHON_RESIDENCY = execute_python_turn(
@@ -191,7 +194,8 @@ _REFRESH_SETUP = execute_python_turn(
 )
 refresh_challenge = await refresh_handle
 refresh_settlement = refresh_handle.settle()
-await suspend()""",
+"""
+    + return_expression(),
 )
 
 _REFUSE_INSTANCE_SETUP = execute_python_turn(
@@ -212,7 +216,7 @@ else:
 
 _HOLD_FOREIGN_CONTEXT = execute_python_turn(
     "Keep a separate Context open for the cross-Context authority check.",
-    "await suspend()",
+    return_expression(),
 )
 
 
@@ -324,13 +328,11 @@ def _source_step_has_ended(snapshot: ContextState, lifecycle: OperationRecord) -
     source = snapshot.operations.get(OperationId(source_id))
     if source is None or source.request.name != SyscallName("im.setup.begin"):
         return False
-    if not isinstance(source.origin, StepOperationOrigin):
+    if not isinstance(source.origin, CodeRunOperationOrigin):
         return False
     return any(
-        step.step_id == source.origin.step_id
-        and step.run_id == source.run_id
-        and step.terminal is not None
-        for step in snapshot.steps
+        item.claim.claim_id == source.origin.claim_message_id
+        for item in snapshot.code_runs.settled
     )
 
 
@@ -365,14 +367,16 @@ async def _create_native_setup_context(
 
 async def _wait_for_initial_execution(
     state: HostServerState, created: ContextCreated
-) -> RunId:
-    snapshot = await wait_for_context_state(
+) -> RunId | None:
+    """Wait for the first inference; a native inference records no Run."""
+
+    await wait_for_context_state(
         state,
         context_id=created.context_id,
-        predicate=lambda current: bool(current.runs),
-        what="the initial execution admitted for Context creation",
+        predicate=lambda current: bool(current.code_runs.admissions),
+        what="the initial inference admitted for Context creation",
     )
-    return snapshot.runs[0].invocation.run_id
+    return None
 
 
 async def _wait_for_setup_source_step_end(state, started):
@@ -381,11 +385,11 @@ async def _wait_for_setup_source_step_end(state, started):
         state,
         context_id=started.context_id,
         predicate=lambda observed: (
-            observed.run(run_id).phase in SETTLED_RUN_PHASES
+            observed.code_runs.active_inference() is None
             and (lifecycle := _lifecycle_operation_or_none(observed)) is not None
             and _source_step_has_ended(observed, lifecycle)
         ),
-        what="the setup source Step to end while its Run waits",
+        what="the setup source code to end while its lifecycle waits",
         run_id=run_id,
     )
 
@@ -444,7 +448,7 @@ async def _start_pending_native_setup(
     except TimeoutError as error:
         snapshot = state.services.runtime.resident_state(ContextId(started.context_id))
         raise AssertionError(
-            "native setup did not reach its waiting source-Step state within "
+            "native setup did not reach its waiting source-code state within "
             f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
             f"{describe_context_progress(snapshot)}"
         ) from error
@@ -505,9 +509,7 @@ def _leave_native_setup_pending_in_host_process(
                         task="Set up my Weixin account across a Host crash.",
                         idempotency_key="run:crash-native-context-im-setup",
                     )
-                    initial_execution_id = await _wait_for_initial_execution(
-                        state, started
-                    )
+                    await _wait_for_initial_execution(state, started)
                     await asyncio.wait_for(
                         signals.waiting_for_confirmation.wait(),
                         timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
@@ -518,7 +520,7 @@ def _leave_native_setup_pending_in_host_process(
                     assert _source_step_has_ended(snapshot, lifecycle)
                     hold_host_at_cut(
                         connection,
-                        f"{started.context_id}\n{initial_execution_id!s}\n".encode(),
+                        f"{started.context_id}\n".encode(),
                     )
         finally:
             monkeypatch.undo()
@@ -838,7 +840,7 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
     store_root = tmp_path / "settings-and-residency-native-context-im-setup"
     store_root.mkdir(parents=True)
     instance_config_path(store_root).write_text(
-        "runtime:\n  step_execution:\n    max_system_recovery_restarts: 0\n",
+        "runtime:\n  execution:\n    max_system_recovery_restarts: 0\n",
         encoding="utf-8",
     )
     async with scripted_inference(
@@ -2012,7 +2014,7 @@ async def test_provider_expiry_settles_native_context_setup_as_timed_out(
 
 
 @pytest.mark.anyio
-async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
+async def test_restart_ends_a_pending_native_context_setup_with_its_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "restarted-native-context-im-setup"
@@ -2020,13 +2022,13 @@ async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
         evidence = await kill_host_at_cut(
             _leave_native_setup_pending_in_host_process, store_root, "pending-setup"
         )
-        context_id_text, run_id_text = evidence.decode().splitlines()
+        (context_id_text,) = evidence.decode().splitlines()
 
         restarted_app = create_test_http_app(store_root)
         async with restarted_app.router.lifespan_context(restarted_app):
             restarted_state = host_server_state(restarted_app)
             restarted_transport = httpx.ASGITransport(app=restarted_app)
-            run_id = RunId(run_id_text)
+            run_id = None
             async with httpx.AsyncClient(
                 transport=restarted_transport,
                 base_url="http://perdura.test",
@@ -2062,7 +2064,11 @@ async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
                 ) from error
 
             lifecycle = _lifecycle_operation(recovered)
-            assert lifecycle.outcome is OperationOutcome.OUTCOME_UNKNOWN
+            # The account was never saved, so the next start ends the setup
+            # with the restart as its cause, to be set up again.
+            assert lifecycle.outcome is OperationOutcome.FAILED, lifecycle.error
+            assert lifecycle.error is not None
+            assert str(lifecycle.error.code) == "im_setup_host_restarted"
             assert lifecycle.phase is OperationPhase.SETTLED
             async with httpx.AsyncClient(
                 transport=restarted_transport,

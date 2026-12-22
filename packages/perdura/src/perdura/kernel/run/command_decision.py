@@ -11,7 +11,7 @@ from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
@@ -38,8 +38,6 @@ from perdura.kernel.run.commands import (
     RunCommand,
     RunContinue,
     RunFail,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.decision_support import PreparedRunDecision, RunDecisionServices
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
@@ -50,11 +48,9 @@ from perdura.kernel.run.lifecycle_decisions import (
     decide_cancel_run,
     decide_fail_run,
     decide_pause_run,
-    decide_start_run,
 )
 from perdura.kernel.run.step_decisions import (
     decide_record_step_exit,
-    decide_start_step,
     step_exit_messages,
 )
 from pydantic import BaseModel
@@ -173,8 +169,6 @@ _COMMAND_HANDLERS: dict[type[RunCommand], RunCommandHandler] = {
         RecoverInterruptedStep, _recover_interrupted_step
     ),
     PauseRun: _for_command(PauseRun, decide_pause_run),
-    StartRun: _for_command(StartRun, decide_start_run),
-    StartStep: _for_command(StartStep, decide_start_step),
     RecordStepExit: _for_command(RecordStepExit, decide_record_step_exit),
 }
 
@@ -184,7 +178,7 @@ def decide_run_command(
     state: BaseModel,
     resolved: BaseModel | None = None,
     *,
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     pending_lane: PendingLaneClassifier,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[Message, ...]:

@@ -35,7 +35,6 @@ async def test_a_reconnected_conversation_goes_on_beside_a_refused_stream(
     store_root = tmp_path / "instance"
     with QueuedInferenceServer(("Noted.", "Noted.")) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with open_served_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
             channel = operator_channel_id(ContextId(context_id))

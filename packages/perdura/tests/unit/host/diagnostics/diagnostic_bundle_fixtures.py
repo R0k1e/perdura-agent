@@ -6,11 +6,17 @@ from pathlib import Path
 
 import anyio
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
     responsible_descriptor,
+)
+from helpers.historical_step_commands import (
+    START_RUN,
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
 )
 from helpers.instance_state import build_empty_instance_state
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -34,7 +40,7 @@ from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import plan_initial_context_state
@@ -62,8 +68,6 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.context_provisioning_definitions import (
@@ -97,8 +101,7 @@ from perdura.kernel.resource.models import (
     ResourceScope,
     ResourceStoreLocator,
 )
-from perdura.kernel.run.commands import FailRun, StartRun
-from perdura.kernel.run.definitions import START_RUN
+from perdura.kernel.run.commands import FailRun
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -204,7 +207,7 @@ async def _seed(
     definitions, installer = compose_effective_message_definition_registry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         commands.register(definition)
     for definition in resource_command_definitions(

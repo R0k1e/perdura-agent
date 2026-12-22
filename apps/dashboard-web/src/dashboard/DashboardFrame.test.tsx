@@ -41,7 +41,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:overview"
           pluginName="job_calculator"
           contentRevision={1}
@@ -71,7 +71,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:overview"
           pluginName="job_calculator"
           contentRevision={1}
@@ -110,7 +110,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:remote"
           pluginName="example"
           contentRevision={7}
@@ -140,7 +140,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:overview"
           pluginName="job_calculator"
           contentRevision={1}
@@ -208,7 +208,7 @@ describe("DashboardFrame", () => {
     expect(postedMessages[1]?.payload).toEqual({
       type: "perdura.context.value",
       bridge_version: "perdura.dashboard.bridge.v1",
-      context: { context_id: "context-1", run_id: "run-1", ui_id: "job:job-1:overview", plugin_name: "job_calculator" },
+      context: { context_id: "context-1", inference_id: "run-1", ui_id: "job:job-1:overview", plugin_name: "job_calculator" },
     });
 
     await act(async () => {
@@ -226,7 +226,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:open-ui"
           pluginName="job_calculator"
           contentRevision={1}
@@ -343,7 +343,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:open-ui"
           pluginName="job_calculator"
           contentRevision={1}
@@ -429,7 +429,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:overview"
           pluginName="job_calculator"
           contentRevision={1}
@@ -450,7 +450,7 @@ describe("DashboardFrame", () => {
       root.render(
         <DashboardFrame
           api={apiClientMock}
-          target={{ connectionId: "backend-a", contextId: "context-1", runId: "run-1" }}
+          target={{ connectionId: "backend-a", contextId: "context-1", inferenceId: "run-1" }}
           dashboardId="job:job-1:overview"
           pluginName="job_calculator"
           contentRevision={2}
@@ -475,7 +475,7 @@ describe("DashboardFrame", () => {
 
   it("replaces the frame window when another owner uses the same application id and revision", async () => {
     const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
-    const render = (contextId: string) => <DashboardFrame api={apiClientMock} target={{ connectionId: "backend-a", contextId, runId: null }} dashboardId="reports" pluginName="reports" contentRevision={1} src={`/bridge/${contextId}/reports.html`} title="Report" bridge={null} unavailable={null} />;
+    const render = (contextId: string) => <DashboardFrame api={apiClientMock} target={{ connectionId: "backend-a", contextId, inferenceId: null }} dashboardId="reports" pluginName="reports" contentRevision={1} src={`/bridge/${contextId}/reports.html`} title="Report" bridge={null} unavailable={null} />;
     try {
       await act(async () => root.render(render("first-owner")));
       const first = container.querySelector("iframe");

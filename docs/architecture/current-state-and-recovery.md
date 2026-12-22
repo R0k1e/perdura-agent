@@ -19,10 +19,17 @@ it is never reduced to reconstruct startup state.
 The native format has one Instance store and one store per Context. Logical
 ancestry lives in the Instance Context directory and Context metadata; it does
 not select nested storage roots. Stores outside the declared format and revision chain are refused without
-modification. The current SQLite revision is 3 and the admission baseline is 1, the first release format;
+modification. The current SQLite revision is declared by `format_identity.py`
+and the admission baseline is 1, the first release format;
 [Event log and storage](event-log-and-storage.md) owns the adjacent steps.
 A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
+
+The owning Context's Work terminal index belongs to this admitted storage
+revision. Native waits read an exact terminal from the indexed projection through
+their observed owner snapshot. It commits with the terminal Message and never
+requires assembling past terminal observations at Context open. An interrupted
+CodeRun's recorded wait cannot acquire a new position during restart.
 
 Instance recovery assembles `InstanceState` from bounded current-state records.
 `ContextSupervisor` opens a declared Context lazily and:
@@ -92,13 +99,24 @@ owner's life, which only explicit queries cause.
 Schedules, subscriptions, Work, declarations, lineage and configuration are
 current partitions and are read without history.
 
-The configurations of ended Runs stay stored when a Context opens, so the cost
-of opening does not grow with their number. Only those of unfinished Runs are
-read. An ended Run holds an `UnreadRunConfiguration`, which has the digest of
+An Inference owns one keyed current record under its admitted Inference
+identity. Its admission freezes its input, model, configuration reference and
+request authority before dispatch. Its lifecycle stays queued during the
+model and code tool loop, including when the Host stops and restarts. A
+committed end or explicit failure, cancellation or pause advances that record
+with the exact terminal Message and occurrence time. The Inference claims its
+canonical input at admission, after routing and existing CodeRun awaits and
+subscriptions have had their opportunity to claim it. Earlier Run records
+remain historical records and do not schedule an admitted native Inference.
+
+The configurations of ended Inferences and Runs stay stored when a Context
+opens. Only the configurations of unfinished Inferences and historical Runs
+still requiring recovery are read. An ended Run holds an `UnreadRunConfiguration`, which has the digest of
 the stored body and refuses any other read. Loading history follows the same
 rule.
 
-A query that needs one asks `ContextRuntimeQueries.run_configuration`, which
+A native query asks `ContextRuntimeQueries.inference_execution` for the exact
+admitted configuration. A historical query asks `ContextRuntimeQueries.run_configuration`, which
 also resolves its Builtins, or `run_with_configuration` for it as admitted; the
 Context's owner then reads that one record and its parts and keeps them. A
 Command decision is pure and cannot read the store, so one that needs the
@@ -412,12 +430,17 @@ The head is state under the Context root; its predecessor is cache, in its
 Context's Instance cache entry. The runtime acquires the cache lease within
 its shared-lock wait budget, recreating a removed area beneath the Instance
 cache when needed. Recovery tries the head and then its predecessor and never
-scans unreferenced directories.
+scans unreferenced directories; when neither can be read, the process starts
+with an empty namespace.
 A process is created on first need and restores the head. Values that could
 not be committed (an open connection, a live session) are recorded as missing
-and listed at restore. The first inference after a process replacement sees
-the restore in the variable observation, and the interrupted settlements
-state their boundary and any uncertain effect. An ordinary exception is not
+and listed at restore: the first CodeRun on the restored process carries, in
+its result's context notes, the names not restored, every Handle not
+reconciled, a newest commit that could not be read, or the empty namespace
+that replaced an unreadable one. The notes never say the process restarted.
+The first inference after a process replacement sees the restore in the
+variable observation, and the interrupted settlements state their boundary
+and any uncertain effect. An ordinary exception is not
 described as a rolled-back namespace.
 The Context's Python value repository is one content-addressed store and
 keeps exactly the values `retained_python_value_refs` of current state names.
@@ -535,8 +558,8 @@ There is no Home dispatch partition or relay. See
   atomically commits history and current-state deltas and loads current state.
 - [`perdura.infra.runtime.actor_state_recovery`](../../packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py)
   validates and assembles current state.
-- [`perdura.infra.runtime.execution.python_runtime_factory`](../../packages/perdura/src/perdura/infra/runtime/execution/python_runtime_factory.py)
-  restores referenced generations and the exact environment.
+- [`perdura.bootstrap.context_code_residency`](../../packages/perdura/src/perdura/bootstrap/context_code_residency.py)
+  restores referenced generations and the Context environment.
 - [`perdura.infra.runtime.sandbox.namespace_generation_store`](../../packages/perdura/src/perdura/infra/runtime/sandbox/namespace_generation_store.py)
   owns immutable lane storage and orphan removal.
 - [`perdura.kernel.syscall.outcome_lookup`](../../packages/perdura/src/perdura/kernel/syscall/outcome_lookup.py)

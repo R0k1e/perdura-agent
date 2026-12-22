@@ -12,7 +12,7 @@ import { t } from "@/infra/i18n/t";
 import { Locale, getLocale, setLocale } from "@/infra/i18n/locale";
 import { planItemStatus, runStatus, codeRunStatus } from "./pageStatus";
 
-const run: DashboardInferenceSummaryViewOutput = { context_id: "work", run_id: "run", name: "Import pages", phase: "succeeded", admitted_at: 100, started_at: 100, settled_at: 160, wait_reason: null, failure: null };
+const run: DashboardInferenceSummaryViewOutput = { context_id: "work", inference_id: "run", name: "Import pages", phase: "succeeded", admitted_at: 100, started_at: 100, settled_at: 160, wait_reason: null, failure: null };
 async function reasonOf(status: PageHeadStatus): Promise<string | null> {
   const container = document.createElement("div");
   const root = createRoot(container);

@@ -9,7 +9,11 @@ from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_limit import RunLimit
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.plugin.media_delivery import (
+    MEDIA_HISTORY_KEY,
+    MediaDeliveryReport,
+    MediaHistory,
+)
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.provider import (
     ModelCompletion,
@@ -18,7 +22,6 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
 from perdura.app.code_run_submission import (
-    CODE_TOOL_NAME,
     CodeSubmissionReader,
     CodeSubmissionReceipt,
     CodeSubmissionWriter,
@@ -32,6 +35,7 @@ from perdura.app.code_run_submission import (
     require_finished_answer,
     submit_model_code,
 )
+from perdura.app.code_tool_contract import CODE_TOOL_NAME, code_tool_request_kwargs
 from perdura.app.code_tool_loop import (
     CodeRunStateAccess,
     answer_messages,
@@ -42,12 +46,16 @@ from perdura.app.code_tool_loop import (
     settled_code_run_shown,
 )
 from perdura.app.inference_prompt_record import record_inference_prompt
+from perdura.infra.runtime.execution.output_limit_code import (
+    output_limit_excerpt,
+    salvage_output_limit_code,
+)
 from perdura.infra.runtime.execution.step_decision_provider import (
     snapshot_request_kwargs,
     to_llm_message,
 )
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -57,71 +65,23 @@ from perdura.kernel.execution.agent_provider_message import (
     replayed_call_text,
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
+from perdura.kernel.execution.media_history import (
+    fold_media_reports,
+    request_media_showings,
+)
 from perdura.kernel.execution.profile_config import RetryConfig
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
 )
 from returns.result import Failure, Result, Success
 
 CODE_TOOL_MAX_TURNS = 64
 _REFUSED_FOR_SIZE = "the model provider refused the request for its size"
-
-
-def _code_tool() -> dict[str, object]:
-    """The code tool: run Python like a shell command, inside a wait window."""
-
-    return {
-        "type": "function",
-        "name": CODE_TOOL_NAME,
-        "description": (
-            "Run Python in this Agent's resident interpreter. CodeRuns run "
-            "concurrently and share one global namespace; top-level await "
-            "works and the last expression is the result. The call waits up "
-            "to `wait` seconds (default 30) for the result; a CodeRun still "
-            "running then continues in the background, uninterrupted, and "
-            "its result arrives later as a new input."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "string",
-                    "description": "The complete executable Python body.",
-                },
-                "title": {
-                    "type": "string",
-                    "description": "A short name for this CodeRun.",
-                },
-                "wait": {
-                    "type": "number",
-                    "description": "Seconds to wait for the result inline (0-600).",
-                },
-                "background": {
-                    "type": "boolean",
-                    "description": "Return at once and run in the background.",
-                },
-                "notify": {
-                    "type": "string",
-                    "enum": ["always", "on_failure", "never"],
-                    "description": "When a background result becomes a new input.",
-                },
-                "progress_reminder": {
-                    "type": "number",
-                    "description": (
-                        "Seconds until the first still-running reminder; each "
-                        "next one doubles. 0 turns reminders off."
-                    ),
-                },
-            },
-            "required": ["code"],
-            "additionalProperties": False,
-        },
-    }
 
 
 def _sent_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
@@ -180,6 +140,10 @@ class RegistryCodeInference:
     # the inference.
     state_access: CodeRunStateAccess | None = None
     max_turns: int = CODE_TOOL_MAX_TURNS
+    skill_update: (
+        Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
+        | None
+    ) = None
 
     async def complete(
         self,
@@ -196,6 +160,9 @@ class RegistryCodeInference:
         budget_chars: int | None = None,
         progress_limit: int = 5,
         continues: bool = False,
+        skill_pins: tuple[ExecutionSkillPin, ...] = (),
+        progress_limited: bool = False,
+        progress_reminder: float | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         looping = self.state_access is not None
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
@@ -205,9 +172,12 @@ class RegistryCodeInference:
         sent_chars = _sent_chars(snapshot.provider_messages)
         if budget_chars is not None and sent_chars > budget_chars:
             budget_chars = None
-        code_tool = _code_tool()
+        code_options = code_tool_request_kwargs()
+        # What each earlier request of this inference carried and what its
+        # committed completion reported about that media, oldest first.
+        sent_media: list[tuple[dict[str, int], MediaDeliveryReport | None]] = []
         service = None
-        tools_open = True
+        tools_open = not progress_limited
         turn = 0
         while True:
             turn_key = turn if looping else None
@@ -222,13 +192,16 @@ class RegistryCodeInference:
             if recorded is None:
                 if turn and inference_origin is not None and self.state_access:
                     current = await self.state_access.current(self.context_id)
+                    admission = current.code_runs.inference_admission(
+                        inference_origin.operation_id
+                    )
                     if (
-                        current.run(inference_origin.run_id).phase
-                        is not RunPhase.QUEUED
+                        admission is None
+                        or admission.lifecycle is None
+                        or admission.lifecycle.phase is not InferencePhase.QUEUED
                     ):
-                        # Cancelled or paused while a CodeRun ran: the result
-                        # reaches the model as an Inbox input instead.
-                        raise InferenceRunEnded(inference_origin.run_id)
+                        # A cancelled or paused Inference cannot read another code result inline.
+                        raise InferenceRunEnded(inference_origin.operation_id)
                 if (
                     turn
                     and full_origin is not None
@@ -240,6 +213,7 @@ class RegistryCodeInference:
                         conversation_anchor,
                         "the inference's results no longer fit",
                         admission_deadline(),
+                        progress_limited=not tools_open,
                     )
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
@@ -254,7 +228,7 @@ class RegistryCodeInference:
                         maintenance=maintenance,
                         model_id=model_id,
                         messages=messages,
-                        tools=[code_tool] if offered else (),
+                        tools=code_options["tools"] if offered else (),
                         secret_values=self.secret_values(),
                         requested_at=requested_at,
                         deadline=admission_deadline(),
@@ -265,16 +239,19 @@ class RegistryCodeInference:
                         deadline=deadline(),
                         stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
                         model_name=model_id,
-                        request_kwargs=snapshot_request_kwargs(
-                            snapshot,
-                            context_id=self.context_id,
-                            model_id=model_id,
-                            tool_options={"tools": [code_tool]} if offered else {},
+                        request_kwargs=_with_media_history(
+                            snapshot_request_kwargs(
+                                snapshot,
+                                context_id=self.context_id,
+                                model_id=model_id,
+                                tool_options={**code_options} if offered else {},
+                            ),
+                            fold_media_reports(sent_media, model=model_id),
                         ),
                         context_id=self.context_id,
-                        run_id=None
+                        inference_id=None
                         if inference_origin is None
-                        else inference_origin.run_id,
+                        else inference_origin.operation_id,
                     )
                 except ProviderRequestStopped as stopped:
                     if looping and inference_origin is not None:
@@ -305,6 +282,7 @@ class RegistryCodeInference:
                             requested_at=requested_at,
                             admission_deadline=admission_deadline(),
                             turn=turn_key,
+                            progress_reminder=progress_reminder,
                         )
                         recorded = RecordedInference(completion, receipt)
                     except ModelAnswerRejected as rejected:
@@ -344,6 +322,7 @@ class RegistryCodeInference:
                                 conversation_anchor,
                                 _REFUSED_FOR_SIZE,
                                 admission_deadline(),
+                                progress_limited=not tools_open,
                             )
                         return Failure(outcome)
                     recorded = await read_model_inference(
@@ -354,6 +333,13 @@ class RegistryCodeInference:
                     )
                     if recorded is None:
                         raise ValueError("A model request was not recorded")
+            if recorded.completion is not None:
+                sent_media.append(
+                    (
+                        request_media_showings(messages),
+                        recorded.completion.media_delivery,
+                    )
+                )
             if recorded.request is not None:
                 request = recorded.request
                 if request.failure is not None:
@@ -365,13 +351,14 @@ class RegistryCodeInference:
                             conversation_anchor,
                             _REFUSED_FOR_SIZE,
                             admission_deadline(),
+                            progress_limited=not tools_open,
                         )
                 elif recorded.completion is not None:
                     if not offered:
                         raise _answer_after_close(limited=not tools_open)
                     tools_open = not request.progress_limited
                     told = answer_messages(
-                        recorded.completion,
+                        _rejected_answer(recorded.completion),
                         render_rejected_answer(
                             request.problem or "", closed=not tools_open
                         ),
@@ -408,6 +395,12 @@ class RegistryCodeInference:
                     self.state_access, self.context_id, settlement
                 )
             )
+            skill_update = ""
+            if settlement is not None and settlement.inference_skill_pins is not None:
+                pins = settlement.inference_skill_pins
+                if pins != skill_pins and self.skill_update is not None:
+                    skill_update = self.skill_update(skill_pins, pins)
+                skill_pins = pins
             told = answer_messages(
                 completion,
                 render_code_tool_result(
@@ -416,6 +409,7 @@ class RegistryCodeInference:
                     collisions,
                     calls_not_run(completion),
                     shown,
+                    skill_update,
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)
@@ -437,13 +431,13 @@ class RegistryCodeInference:
         requested_at: OccurredAt,
         admission_deadline: LocalDeadline,
         turn: int | None,
+        progress_reminder: float | None,
     ) -> CodeSubmissionReceipt | None:
         """Commit the answer's code, or the end of an inference that calls none."""
 
         calls = bool(completion.tool_calls) or completion.malformed_call is not None
-        if offered:
-            require_finished_answer(completion)
-        elif calls:
+        require_finished_answer(completion)
+        if not offered and calls:
             raise ModelAnswerRejected("The code tool is closed, so nothing ran.")
         if calls:
             return await submit_model_code(
@@ -459,6 +453,7 @@ class RegistryCodeInference:
                 occurred_at=self.clock(),
                 admission_deadline=admission_deadline,
                 turn=turn,
+                progress_reminder=progress_reminder,
             )
         await record_inference_end(
             self.writer,
@@ -517,6 +512,8 @@ class RegistryCodeInference:
         conversation_anchor: MessageId | None,
         reason: str,
         admission_deadline: LocalDeadline,
+        *,
+        progress_limited: bool,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         await end_full_inference(
             self.writer,
@@ -524,10 +521,41 @@ class RegistryCodeInference:
             inference_origin=origin,
             conversation_anchor=conversation_anchor,
             reason=reason,
+            progress_limited=progress_limited,
             occurred_at=self.clock(),
             admission_deadline=admission_deadline,
         )
         return Success(CodeInferenceCompletion(completion=None, receipt=None))
+
+
+def _with_media_history(
+    request_kwargs: dict[str, object], settled: MediaHistory | None
+) -> dict[str, object]:
+    """Name what this inference's earlier requests settled about their media.
+
+    A snapshot of a native inference retains no turns, so its own fold is
+    the one the adapter reads.
+    """
+
+    if settled is not None:
+        request_kwargs[MEDIA_HISTORY_KEY] = settled
+    return request_kwargs
+
+
+def _rejected_answer(completion: ModelCompletion) -> ModelCompletion:
+    """Replay bounded evidence of a cut answer, with no incomplete tool call."""
+
+    if completion.finish_reason != "length":
+        return completion
+    excerpt = salvage_output_limit_code(completion, tool_name=CODE_TOOL_NAME)
+    return completion.model_copy(
+        update={
+            "content": excerpt or output_limit_excerpt(completion.content),
+            "tool_calls": (),
+            "malformed_call": None,
+            "additional_calls": (),
+        }
+    )
 
 
 def _ran_full(code: ProviderErrorCode, *, continues: bool, answered: bool) -> bool:
@@ -541,13 +569,13 @@ def _ran_full(code: ProviderErrorCode, *, continues: bool, answered: bool) -> bo
 
 
 def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
-    """The failure of an inference that still calls the code tool once closed."""
+    """The failure of an inference that still cannot end once the tool closed."""
 
     summary = (
-        "No progress in consecutive CodeRuns and answers, and the model went on "
-        "calling the code tool after it was closed"
+        "No progress in consecutive CodeRuns and answers, and the model returned "
+        "an invalid or unfinished answer after the code tool was closed"
         if limited
-        else "The model went on calling the code tool after its last turn"
+        else "The model returned an invalid or unfinished answer after its last turn"
     )
     return InferenceRequestFailed(
         summary,
@@ -560,11 +588,11 @@ def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
 
 
 class InferenceRunEnded(Exception):
-    """The Run an inference answers ended before its next turn."""
+    """The admitted Inference ended before its next turn."""
 
-    def __init__(self, run_id: RunId) -> None:
-        super().__init__(f"The Run ended before the inference's next turn: {run_id}")
-        self.run_id = run_id
+    def __init__(self, inference_id: OperationId) -> None:
+        super().__init__(f"The Inference ended before its next turn: {inference_id}")
+        self.inference_id = inference_id
 
 
 __all__ = [

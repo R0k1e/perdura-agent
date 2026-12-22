@@ -36,12 +36,11 @@ from perdura.primitive.identities import (
     ContextId,
     InstanceId,
     OperationId,
-    ResourceId,
     RunId,
     StepId,
     normalized_model_id,
 )
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 if TYPE_CHECKING:
     from perdura.abi.execution.agent_signal import AgentSignal
@@ -80,6 +79,14 @@ class ExecutionSettings(BaseModel):
 
     default_model_id: str | None = None
     user_timezone: str | None = None
+    # The default limit, in seconds, of one external operation this Agent's
+    # code calls, when the call states no `timeout=` of its own. It replaces
+    # the default a tool declares and never bounds a call that carries no wall
+    # clock. `operation_limit_seconds` reads it and raises it to its floor.
+    operation_timeout: float | None = Field(default=None, gt=0)
+    # The first interval, in seconds, of the reminder that this Agent's
+    # CodeRun still runs, when its `code` call states none; 0 turns it off.
+    progress_reminder: float | None = Field(default=None, ge=0)
     # Readable by execution code, and deliberately without a member on
     # ExecutionContextSettingsPatch. The pair is the instance setting unless a
     # run flag overrides it. An Agent cannot write it.
@@ -144,6 +151,8 @@ class ExecutionSettingField(StrEnum):
 
     DEFAULT_MODEL_ID = "default_model_id"
     USER_TIMEZONE = "user_timezone"
+    OPERATION_TIMEOUT = "operation_timeout"
+    PROGRESS_REMINDER = "progress_reminder"
 
 
 class ExecutionContextSettingsPatch(BaseModel):
@@ -160,6 +169,8 @@ class ExecutionContextSettingsPatch(BaseModel):
 
     default_model_id: str | None = None
     user_timezone: str | None = None
+    operation_timeout: float | None = Field(default=None, gt=0)
+    progress_reminder: float | None = Field(default=None, ge=0)
     reset_fields: tuple[ExecutionSettingField, ...] = ()
 
     @field_validator("default_model_id")
@@ -479,15 +490,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     @property
     def private_root(self) -> Path: ...
 
-    def filesystem_target(
-        self,
-        path: str,
-        *,
-        required_access: FileAccess = FileAccess.READ_ONLY,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-        follow_final_symlink: bool = True,
-    ) -> AbstractAsyncContextManager[tuple[FilesystemTargetPort, VerifiedRoute]]: ...
-
     @property
     def runtime_root(self) -> Path: ...
 
@@ -548,12 +550,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
         self,
     ) -> tuple[TaskSessionControlledEgressRoute, ...]: ...
 
-    @property
-    def input_resource_ids(self) -> tuple[ResourceId, ...]: ...
-
-    @property
-    def readonly_resource_roots(self) -> tuple[Path, ...]: ...
-
     async def submit_outbound_email(
         self, intent: EmailOutboundIntent
     ) -> EmailOutboundQueuedReceipt: ...
@@ -600,14 +596,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def pending_signals(self) -> Set[AgentSignal]: ...
 
 
-def originating_run(ctx: StepKernelCtx) -> RunId:
-    """The Run of a call whose provider keeps its work with that Run."""
-
-    if ctx.run_id is None:
-        raise PermissionError("This operation requires an originating Run")
-    return ctx.run_id
-
-
 __all__ = [
     "ExecutionContextSettingsPatch",
     "ExecutionSettingField",
@@ -619,5 +607,4 @@ __all__ = [
     "FilesystemSourcePort",
     "FilesystemTargetPort",
     "StepKernelCtx",
-    "originating_run",
 ]

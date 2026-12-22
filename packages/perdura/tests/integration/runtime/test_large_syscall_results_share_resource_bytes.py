@@ -3,12 +3,12 @@
 from pathlib import Path
 
 import pytest
+from helpers.active_code_run import active_code_run
 from helpers.actor_deadline import actor_test_deadline
-from helpers.native_active_run import native_active_run
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -43,8 +43,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
-    StepId,
 )
 from perdura.primitive.json import canonical_json
 
@@ -54,8 +52,7 @@ pytestmark = pytest.mark.contract_family("runtime.storage")
 async def _settle(
     opened,
     context_id: ContextId,
-    run_id: RunId,
-    step_id: StepId,
+    claim_id: MessageId,
     *,
     name: SyscallName,
     value: JsonValue,
@@ -70,8 +67,8 @@ async def _settle(
             data=RecordSyscallRequest(
                 operation_id=operation_id,
                 context_id=context_id,
-                run_id=run_id,
-                origin=StepOperationOrigin(step_id=step_id),
+                run_id=None,
+                origin=CodeRunOperationOrigin(claim_message_id=claim_id),
                 request=SyscallRequest(
                     name=name, result_authority=MessageAuthority.RUNTIME, arguments={}
                 ),
@@ -118,7 +115,7 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
         "result": {"value": fetched, "committed_message_ids": ["web-observation"]},
     }
     values = (fetched, wrapped, wrapped)
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
+    async with active_code_run(tmp_path) as (opened, context_id, claim):
         definitions = opened.contexts.artifacts_for(context_id).message_definitions
         recorded = []
         for ordinal, value in enumerate(values):
@@ -126,8 +123,7 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
                 await _settle(
                     opened,
                     context_id,
-                    run_id,
-                    step_id,
+                    claim.claim_id,
                     name=SyscallName(
                         "web.request" if ordinal == 0 else "operation.result.read"
                     ),

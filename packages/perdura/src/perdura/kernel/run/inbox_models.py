@@ -309,6 +309,19 @@ class RunInboxState(BaseModel):
             ),
         )
 
+    def with_message_deliveries_consumed(self, message_id: MessageId) -> RunInboxState:
+        """This inbox with every pending delivery of one Message consumed."""
+
+        return self.with_deliveries_replaced(
+            {
+                position: delivery.model_copy(
+                    update={"phase": RunInboxDeliveryPhase.CONSUMED}
+                )
+                for position, delivery in self.message_positions(message_id)
+                if delivery.phase is RunInboxDeliveryPhase.PENDING
+            }
+        )
+
     def with_deliveries_added(
         self,
         additions: tuple[RunInboxDelivery, ...],
@@ -540,41 +553,6 @@ class RunInboxState(BaseModel):
 
     def has_consumed(self, message_id: MessageId) -> bool:
         return message_id in _index_of(self).consumed_of_message
-
-    def framed_messages(
-        self,
-        *,
-        run_id: RunId,
-        step_id: StepId,
-        message_ids: tuple[MessageId, ...],
-        definitions: EffectiveMessageDefinitionRegistry,
-    ) -> tuple[FramedMessage, ...]:
-        frames: list[FramedMessage] = []
-        for message_id in message_ids:
-            delivery = self.delivery(run_id, message_id)
-            if delivery.phase not in {
-                RunInboxDeliveryPhase.RESERVED,
-                RunInboxDeliveryPhase.CONSUMED,
-            }:
-                raise ValueError(
-                    "RunInboxState.framed_messages: Step input must be reserved "
-                    "or consumed; "
-                    f"run_id={run_id!r} step_id={step_id!r} "
-                    f"message_id={message_id!r} phase={delivery.phase.value!r}"
-                )
-            if (
-                delivery.phase is RunInboxDeliveryPhase.RESERVED
-                and delivery.reserved_by_step_id != step_id
-            ):
-                raise ValueError(
-                    "RunInboxState.framed_messages: reservation belongs to another "
-                    "Step; "
-                    f"run_id={run_id!r} step_id={step_id!r} "
-                    f"message_id={message_id!r} "
-                    f"reserved_by={delivery.reserved_by_step_id!r}"
-                )
-            frames.append(self.frame(message_id).framed_message(definitions))
-        return tuple(frames)
 
     def _frames_at(self, positions: Positions) -> tuple[RunInboxFrame, ...]:
         frames = self.frames

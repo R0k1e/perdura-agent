@@ -21,6 +21,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     written_report_turn,
 )
+from helpers.result_gist import result_gist
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     read_written_json_object,
@@ -230,7 +231,7 @@ async def test_a_shell_result_is_delivered_once_as_its_readiness(
 
         # Readiness delivers the result gist; an explicit read retains the complete value.
         long_ready = _readiness(woken_rows, report["long_operation_id"])
-        assert long_ready["result"] == ShellInvocationHandle.result_gist(counterpart)
+        assert long_ready["result"] == result_gist(ShellInvocationHandle, counterpart)
         assert long_ready["call"] == "ShellSessionHandle.spawn"
         assert long_ready["step"] == _START_STEP
 

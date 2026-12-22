@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from helpers.result_gist import result_gist
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.handle import BaseHandle
@@ -166,5 +167,5 @@ def test_a_result_handle_whose_get_is_a_digest_supplies_that_digest() -> None:
 
     assert builtin_handle(_Digested) is _Digested
     large = "x" * 500
-    assert _Digested.result_gist(large) == {"chars": 500}
-    assert _Digested.result_gist("abcd") == "abcd", "a small result is its own gist"
+    assert result_gist(_Digested, large) == {"chars": 500}
+    assert result_gist(_Digested, "abcd") == "abcd", "a small result is its own gist"

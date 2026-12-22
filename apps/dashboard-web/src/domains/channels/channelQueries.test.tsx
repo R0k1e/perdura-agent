@@ -11,7 +11,7 @@ import { queryIsContextOwned } from "@/infra/query/keys";
 import { flattenChannelMessagePages } from "@/infra/channelMessagePagination";
 
 function message(number: number, position: number) {
-  return { channel: "channel", message_id: String(number), observation_position: position, created_at: number, data: { kind: "text", text: String(number) }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "user", sender_name: "User", sender_is_user: true, sender_identity: { endpoint_id: "user", endpoint_kind: "user", display_name: "User", avatar_label: "U", is_user: true } } };
+  return { channel: "channel", message_id: String(number), observation_position: position, created_at: number, data: { kind: "text", text: String(number) }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "user", sender_name: "User", sender_is_user: true, sender_identity: { endpoint_id: "user", endpoint_kind: "user", display_name: "User", avatar_label: "U", is_user: true } } };
 }
 
 describe("Context Channel HTTP boundary", () => {

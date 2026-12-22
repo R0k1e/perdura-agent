@@ -10,7 +10,12 @@ from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.context.code_run_state import CodeGoalRevision, CodeRunState
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunState,
+    InferenceAdmission,
+    InferencePhase,
+)
 from perdura.kernel.context.context_sections import ContextSections, assemble_sections
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
@@ -34,7 +39,9 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DELIVERY,
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
+    CONTEXT_GROUNDED_WRITE_VERSION,
     CONTEXT_HISTORY_BLOB,
+    CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_INFERENCE_NOTE,
     CONTEXT_INFERENCE_TURN,
     CONTEXT_MAINTAINED_HISTORY,
@@ -42,6 +49,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_NAMESPACE_HEAD,
     CONTEXT_NAMESPACE_VIEW,
     CONTEXT_OPERATION,
+    CONTEXT_PENDING_EVENT_FIRING,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
@@ -78,6 +86,7 @@ from perdura.kernel.context.current_state_records import (
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
+from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -98,6 +107,7 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
@@ -220,7 +230,9 @@ def _configuration_part_segment(state: ContextState) -> PartitionSegment:
 
 
 def _run_configurations(
-    materialization: ActorCurrentStateMaterialization, runs: tuple[StoredRun, ...]
+    materialization: ActorCurrentStateMaterialization,
+    runs: tuple[StoredRun, ...],
+    admissions: tuple[InferenceAdmission, ...],
 ) -> tuple[StoredConfigurations, dict[str, ResolvedContext]]:
     """The configurations as stored, and what each Run holds of its own.
 
@@ -233,6 +245,12 @@ def _run_configurations(
         CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
     )
     sizes = {run.configuration_ref.sha256: run.configuration_ref.size for run in runs}
+    sizes.update(
+        {
+            admission.configuration_ref.sha256: admission.configuration_ref.size
+            for admission in admissions
+        }
+    )
     stored: dict[str, ResolvedContext] = {}
     for key in materialization.record_keys(CONTEXT_RUN_CONFIGURATION.partition):
         (digest,) = parse_actor_state_record_key(key)
@@ -240,14 +258,33 @@ def _run_configurations(
             digest, sizes.get(digest)
         )
     held = dict(stored)
+    native_aliases = {
+        admission.origin.run_id
+        for admission in admissions
+        if admission.lifecycle is not None and admission.origin.run_id is not None
+    }
     for run in runs:
         digest = run.configuration_ref.sha256
-        if digest not in read and run.phase not in SETTLED_RUN_PHASES:
+        if (
+            digest not in read
+            and run.phase not in SETTLED_RUN_PHASES
+            and run.invocation.run_id not in native_aliases
+        ):
             raise ValueError(
                 "Persisted Run configurations must match their Run references"
             )
         if digest not in held:
             held[digest] = UnreadRunConfiguration.named(digest, sizes[digest])
+    for admission in admissions:
+        digest = admission.configuration_ref.sha256
+        if (
+            admission.lifecycle is not None
+            and admission.lifecycle.phase is InferencePhase.QUEUED
+            and digest not in read
+        ):
+            raise ValueError(
+                "Active Inference configurations must match their admission references"
+            )
     return (
         StoredConfigurations(
             records=tuple(stored.values()),
@@ -416,6 +453,14 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_GROUNDED_WRITE_VERSION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_GROUNDED_WRITE_VERSION.segment(
+                        state.grounded_write_versions
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_CURRENT_OPERATION.partition,
                 read_segments=lambda state: (
                     CONTEXT_CURRENT_OPERATION.segment(
@@ -495,6 +540,12 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 partition=CONTEXT_INFERENCE_TURN.partition,
                 read_segments=lambda state: (
                     CONTEXT_INFERENCE_TURN.segment(state.code_runs.turns),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_INFERENCE_ADMISSION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_INFERENCE_ADMISSION.segment(state.code_runs.admissions),
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
@@ -612,6 +663,12 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PENDING_EVENT_FIRING.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PENDING_EVENT_FIRING.segment(state.pending_event_firings),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_EVENT_SUBSCRIPTION.partition,
                 read_segments=lambda state: (
                     CONTEXT_EVENT_SUBSCRIPTION.segment(state.events.subscriptions),
@@ -687,6 +744,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_CODE_RUN_RECORD.partition,
         CONTEXT_INFERENCE_NOTE.partition,
         CONTEXT_INFERENCE_TURN.partition,
+        CONTEXT_INFERENCE_ADMISSION.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
         CONTEXT_DELEGATION.partition,
@@ -781,9 +839,12 @@ def read_context_metadata(
     if root is None or root.scope is not MessageScope.CONTEXT:
         raise ValueError("Current-state root does not describe a Context")
     metadata = CONTEXT_METADATA.singleton(materialization)
-    # A Context whose refusals never ended records no such time.
+    # A Context with no ended refusal or native control target records no
+    # such evidence. Older stores also predate the separate Inference target,
+    # and omit the cancel revision; no CodeRun running in a previous Host
+    # survives restart, so new claims start at the current control revision.
     absent = set(ContextMetadata.model_fields) - metadata.model_fields_set
-    if absent - {"refusals_ended_at"}:
+    if absent - {"refusals_ended_at", "control_inference_id", "last_cancel_revision"}:
         raise ValueError("Persisted Context metadata must have the exact current shape")
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")
@@ -842,6 +903,7 @@ class _CurrentFields(TypedDict):
     maintained_history: MaintainedContextHistory | None
     context_sections: ContextSections
     events: EventState
+    pending_event_firings: tuple[PendingEventFiring, ...]
     inbox: RunInboxState
     results: ResultStore
     work: WorkState
@@ -852,6 +914,7 @@ class _CurrentFields(TypedDict):
     definition_pins: tuple[ContextDefinitionPin, ...]
     references: tuple[ReferenceRecord, ...]
     resources: ResourceState
+    grounded_write_versions: tuple[GroundedWriteVersion, ...]
 
 
 def _current_fields(
@@ -890,8 +953,9 @@ def _current_fields(
     ):
         raise ValueError("Persisted permission rule belongs to another Context")
     stored_runs = CONTEXT_RUN.payloads(materialization)
+    admissions = CONTEXT_INFERENCE_ADMISSION.payloads(materialization)
     stored_configurations, configurations = _run_configurations(
-        materialization, stored_runs
+        materialization, stored_runs, admissions
     )
     claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
     return {
@@ -955,7 +1019,9 @@ def _current_fields(
                     key=lambda turn: turn.seq,
                 )
             ),
+            admissions=admissions,
         ),
+        "pending_event_firings": CONTEXT_PENDING_EVENT_FIRING.payloads(materialization),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
         ),
@@ -988,6 +1054,9 @@ def _current_fields(
         ),
         "definition_pins": CONTEXT_DEFINITION_PIN.payloads(materialization),
         "references": CONTEXT_REFERENCE.payloads(materialization),
+        "grounded_write_versions": CONTEXT_GROUNDED_WRITE_VERSION.payloads(
+            materialization
+        ),
         "resources": ResourceState(
             scope=ResourceScope.CONTEXT,
             records=CONTEXT_RESOURCE.payloads(materialization),

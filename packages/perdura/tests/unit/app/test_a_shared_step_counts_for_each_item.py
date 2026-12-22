@@ -13,7 +13,7 @@ from perdura.app.context_receipt_period import ReceiptMeasures
 from perdura.app.receipt_buckets import BUCKET_SECONDS, ReceiptBuckets
 from perdura.app.receipt_code_run_facts import ReceiptCharge, ReceiptCodeRunFact
 from perdura.kernel.execution.usage import ModelPrices
-from perdura.primitive.identities import RunId, WorkItemId
+from perdura.primitive.identities import InferenceAddress, WorkItemId
 
 FIRST = WorkItemId("work-first")
 SECOND = WorkItemId("work-second")
@@ -34,7 +34,7 @@ def _step(
     return ReceiptCodeRunFact(
         code_run_id=f"step-{seq}",
         number=seq,
-        run_id=RunId("run-1"),
+        inference_id=InferenceAddress("run-1"),
         work_item_ids=scope,
         started_at=ORIGIN + start,
         terminal_at=ORIGIN + end,

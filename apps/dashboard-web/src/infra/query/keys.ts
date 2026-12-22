@@ -3,8 +3,8 @@ function contextScopeKey(connectionId: string, contextId: string) {
 }
 
 export const queryKeys = {
-  contextPlugins: (connectionId: string, contextId: string, runId: string | null) => [...contextScopeKey(connectionId, contextId), "plugins", runId] as const,
-  contextPluginConfiguration: (connectionId: string, contextId: string, runId: string | null, name: string) => [...contextScopeKey(connectionId, contextId), "plugin-configuration", runId, name] as const,
+  contextPlugins: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "plugins", inferenceId] as const,
+  contextPluginConfiguration: (connectionId: string, contextId: string, inferenceId: string | null, name: string) => [...contextScopeKey(connectionId, contextId), "plugin-configuration", inferenceId, name] as const,
   recordedMessageHistory: (connectionId: string, contextId: string | null) => ["observability", connectionId, "message-history", contextId] as const,
   contextsForConnection: (connectionId: string) => ["contexts", connectionId] as const,
   contextDirectory: (connectionId: string) => ["contexts", connectionId, "directory"] as const,
@@ -29,22 +29,22 @@ export const queryKeys = {
   contextSummary: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "summary"] as const,
   contextProgress: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "progress"] as const,
   contextFiles: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "files"] as const,
-  contextFileRoots: (connectionId: string, contextId: string, runId: string | null) => [...contextScopeKey(connectionId, contextId), "files", "roots", runId] as const,
-  contextFileTree: (connectionId: string, contextId: string, runId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "tree", runId, root, path] as const,
-  contextFileContent: (connectionId: string, contextId: string, runId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "content", runId, root, path] as const,
+  contextFileRoots: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "files", "roots", inferenceId] as const,
+  contextFileTree: (connectionId: string, contextId: string, inferenceId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "tree", inferenceId, root, path] as const,
+  contextFileContent: (connectionId: string, contextId: string, inferenceId: string | null, root: string, path: string) => [...contextScopeKey(connectionId, contextId), "files", "content", inferenceId, root, path] as const,
   contextResults: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "results"] as const,
   workspaceResults: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "workspace-results"] as const,
   contextResource: (connectionId: string, contextId: string, resourceId: string) => [...contextScopeKey(connectionId, contextId), "resource", resourceId] as const,
   contextResourceText: (connectionId: string, contextId: string, resourceId: string) => [...contextScopeKey(connectionId, contextId), "resource", resourceId, "text"] as const,
   contextResult: (connectionId: string, contextId: string, submissionId: string) => [...contextScopeKey(connectionId, contextId), "result", submissionId] as const,
   contextHistory: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "history"] as const,
-  contextApplications: (connectionId: string, contextId: string, runId: string | null) => [...contextScopeKey(connectionId, contextId), "applications", runId] as const,
+  contextApplications: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "applications", inferenceId] as const,
   contextConversation: (connectionId: string, contextId: string, channelId: string | null) => [...contextScopeKey(connectionId, contextId), "conversation", channelId] as const,
-  contextRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "runs"] as const,
-  contextRun: (connectionId: string, contextId: string, runId: string) => [...contextScopeKey(connectionId, contextId), "run", runId] as const,
+  contextInferences: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "inferences"] as const,
+  contextInference: (connectionId: string, contextId: string, inferenceId: string) => [...contextScopeKey(connectionId, contextId), "inference", inferenceId] as const,
   contextCodeRuns: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "code-runs"] as const,
   contextCodeRun: (connectionId: string, contextId: string, codeRunId: string) => [...contextScopeKey(connectionId, contextId), "code-run", codeRunId] as const,
-  contextInferenceRequests: (connectionId: string, contextId: string, runId: string) => [...contextScopeKey(connectionId, contextId), "inference-requests", runId] as const,
+  contextInferenceRequests: (connectionId: string, contextId: string, inferenceId: string) => [...contextScopeKey(connectionId, contextId), "inference-requests", inferenceId] as const,
   contextNamespace: (connectionId: string, contextId: string) => [...contextScopeKey(connectionId, contextId), "namespace"] as const,
   jobsRoot: ["jobs"] as const,
   tasksRoot: ["tasks"] as const,
@@ -64,8 +64,8 @@ export const queryKeys = {
     connectionId: string,
     scope: string,
     contextId: string | null,
-    runId: string | null,
-  ) => ["settings", "scoped", connectionId, scope, contextId, runId] as const,
+    inferenceId: string | null,
+  ) => ["settings", "scoped", connectionId, scope, contextId, inferenceId] as const,
   productUpdateSummary: (connectionId: string, runtimeMode: string) =>
     ["product-update", "summary", connectionId, runtimeMode] as const,
   pluginsRoot: ["plugins"] as const,
@@ -276,10 +276,10 @@ export const queryKeys = {
     jobId: string | null,
     taskId: string | null,
   ) => ["observability", connectionId, "attention", jobId, taskId] as const,
-  observabilityUsage: (connectionId: string, contextId: string | null, runId: string | null) =>
-    ["observability", connectionId, "usage", contextId, runId] as const,
-  observabilityTraces: (connectionId: string, contextId: string | null, runId: string | null) =>
-    ["observability", connectionId, "traces", contextId, runId] as const,
+  observabilityUsage: (connectionId: string, contextId: string | null, inferenceId: string | null) =>
+    ["observability", connectionId, "usage", contextId, inferenceId] as const,
+  observabilityTraces: (connectionId: string, contextId: string | null, inferenceId: string | null) =>
+    ["observability", connectionId, "traces", contextId, inferenceId] as const,
   observabilityTraceDetail: (connectionId: string, traceId: string) =>
     ["observability", connectionId, "traces", traceId] as const,
   observabilityContext: (connectionId: string, jobId: string) =>

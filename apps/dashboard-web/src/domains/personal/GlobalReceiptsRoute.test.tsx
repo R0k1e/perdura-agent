@@ -69,7 +69,7 @@ it("includes open and unfinished Work without deliverables and opens the exact r
   const view = await render();
   expect(view.names()).toEqual(["Waiting on approval", "Timer check", "Run the export", "Closed attempt"]);
   await act(async () => view.container.querySelector<HTMLButtonElement>(".receipt-directory-row")?.click());
-  expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "child", runId: null }, "progress", { kind: "receipt", workItemId: "Waiting on approval" });
+  expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "child", inferenceId: null }, "progress", { kind: "receipt", workItemId: "Waiting on approval" });
   const waiting = [...view.container.querySelectorAll<HTMLButtonElement>("[aria-pressed]")].find(button => button.textContent?.startsWith(t("personal.receiptDirectory.states.waitingOnYou")));
   await act(async () => waiting?.click());
   expect(view.names()).toEqual(["Waiting on approval"]);
@@ -127,7 +127,7 @@ it("lists a request Personal answered itself, which the period figures count, an
   const conversation = [...view.container.querySelectorAll<HTMLButtonElement>(".receipt-directory-row")].find(row => row.textContent?.includes(t("personal.receiptDirectory.conversation")));
   expect(conversation?.closest("li")?.querySelector(".receipt-directory-number")?.textContent).toContain("4");
   await act(async () => conversation?.click());
-  expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "personal", runId: null }, "conversation");
+  expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "personal", inferenceId: null }, "conversation");
   await view.done();
 });
 

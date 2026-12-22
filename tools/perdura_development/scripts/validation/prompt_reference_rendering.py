@@ -1,49 +1,35 @@
-"""Render prompt reference fixtures using the production projection and bootstrap."""
+"""Render prompt reference fixtures using the production builders.
 
+Each case renders the native inference prompt of one role and phase, and
+the names a CodeRun of that role reaches: the modules its sandbox namespace
+binds and the `me` it binds.
+"""
+
+import inspect
 import re
 import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_type_hints
 
 from helpers.builtin_plugins import builtin_plugin_package_snapshot, builtin_registry
-from perdura.abi.context import ContextRevision
 from perdura.abi.execution.current_context import set_sandbox_ctx
-from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.notice.agent_context import (
-    AgentContext,
     AgentDataPlane,
     AgentDataPlaneContext,
     AgentDataPlaneFilesystem,
     AgentDataPlaneSkill,
-    AgentPromptWindowPolicy,
     TimezonePolicy,
 )
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-    AgentVisibleMessageProjection,
-)
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.plugin.events import (
-    FireOrdinal,
-    SubscriptionId,
-    TimerEventValue,
-)
-from perdura.abi.temporal import AgentVisibleTimestamp, render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.info_doc import InfoDoc
+from perdura.app.plugin_host.code_run_tool_surface import (
+    code_run_capabilities,
+    code_run_tool_docs,
+)
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
 from perdura.infra.runtime.sandbox.bootstrap import (
@@ -51,44 +37,26 @@ from perdura.infra.runtime.sandbox.bootstrap import (
     build_system_namespace,
 )
 from perdura.infra.runtime.sandbox.bootstrap_commands import build_tools
+from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.communication.context_opening import context_endpoint_id
-from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.events.visibility import EventFiredNoticePresentation
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceExecution,
+)
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.agent_projection import (
-    load_agent_definition,
-    project_agent_definition,
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.inference_prompt import (
+    InferenceFacts,
+    render_inference_prompt,
 )
-from perdura.kernel.execution.agent_prompt import (
-    render_agent_prompt,
-    render_agent_provider_messages,
-)
-from perdura.kernel.execution.agent_prompt_segments import AgentGenerationTurn
-from perdura.kernel.execution.capability_listing import (
-    BoundSkill,
-    RunBoundCapabilityListing,
-)
-from perdura.kernel.execution.namespace_state import StepRuntimePreparation
-from perdura.kernel.execution.opening_brief import (
-    RUN_OPENING_BRIEF,
-    RunOpeningBriefPresentation,
-    assemble_run_opening_brief,
-    run_opening_brief_guide,
-)
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.execution.runtime_context import (
-    StepContextBinding,
-    StepDashboardBinding,
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
     StepParentBinding,
 )
-from perdura.kernel.execution.step_prompt_record import (
-    recorded_definition_segment,
-    recorded_state_segment,
-)
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.plugins.tool.docs import ToolDocProvider
 from perdura.primitive.identities import (
     ChannelId,
@@ -96,11 +64,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
-    RuntimeComponentId,
-    ScheduleId,
-    StepId,
-    StepSeq,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -141,10 +104,14 @@ ROOT_GOAL = "Reference check workspace"
 CHILD_GOAL = "Reference check child"
 
 
-def reference_probe() -> None:
-    pass
-
-
+# The catalog order the Host gives a CodeRun.
+MODULE_ORDER = ("workspace", "agents", "comms")
+# What the Host states a call is checked against, in its line form.
+PERMISSIONS = (
+    "# write: me.workspace allowed; me.agentdir allowed; me.userdir allowed",
+    "# read: files on this computer allowed",
+    "# network: allowed",
+)
 LAYERS: tuple[tuple[Role, AgentRole, str], ...] = (
     ("Personal", AgentRole.PERSONAL, "Personal"),
     ("root", AgentRole.WORKSPACE, ROOT_GOAL),
@@ -187,16 +154,44 @@ def collect_manuals(
     return docs, modules
 
 
+def code_run_me_paths() -> frozenset[str]:
+    """The names a native CodeRun reaches from `me`, read from its classes.
+
+    A CodeRun binds `me` to `CodeRunMe`; its properties are resolved over
+    syscalls, so the reference index walks their declared return types.
+    """
+
+    paths: set[str] = set()
+    owners: deque[tuple[str, type, int]] = deque(((("me", CodeRunMe, 0)),))
+    while owners:
+        prefix, owner, depth = owners.popleft()
+        # Instance attributes are declared as class annotations.
+        for name in (*dir(owner), *inspect.get_annotations(owner)):
+            if name.startswith("_"):
+                continue
+            path = f"{prefix}.{name}"
+            paths.add(path)
+            member = inspect.getattr_static(owner, name, None)
+            if depth < 5 and isinstance(member, property) and member.fget is not None:
+                returned = get_type_hints(member.fget).get("return")
+                if isinstance(returned, type) and returned.__module__.startswith(
+                    "perdura."
+                ):
+                    owners.append((path, returned, depth + 1))
+    return frozenset(paths)
+
+
 def collect_paths(
-    namespace: TaskExecutionNamespace, modules: tuple[str, ...]
+    namespace: TaskExecutionNamespace, modules: tuple[str, ...], me: CodeRunMe
 ) -> tuple[str, ...]:
-    roots = [("me", namespace["me"], 0)]
-    roots.extend(
+    """The names a CodeRun reaches from `me` and the modules it binds."""
+
+    objects = deque((("me", me, 0),))
+    objects.extend(
         (name, namespace[name], 0)
         for name in modules
         if "." not in name and namespace.resolve_public_name(name) is not None
     )
-    objects = deque(roots)
     paths: set[str] = set()
     while objects:
         prefix, value, depth = objects.popleft()
@@ -224,67 +219,6 @@ def collect_paths(
     return tuple(sorted(paths))
 
 
-def runtime_meta(
-    message_id: MessageId, name: MessageName, at: OccurredAt
-) -> MessageMeta:
-    return MessageMeta(
-        id=message_id,
-        name=name,
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            component_id=RuntimeComponentId("actor:context:run"),
-            content_authority=MessageAuthority.RUNTIME,
-        ),
-        at=at,
-    )
-
-
-def visible_runtime_message(
-    message: Message,
-    projection: AgentVisibleMessageProjection,
-    guide: tuple[str, ...] = (),
-) -> AgentVisibleMessage:
-    return AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=message.meta.id,
-            name=message.meta.name,
-            source=message.meta.source,
-            authority=MessageAuthority.RUNTIME,
-            at=AgentVisibleTimestamp(
-                render_iso_timestamp(float(message.meta.at), timezone_name=None)
-            ),
-        ),
-        data=projection.data,
-        guide=guide,
-    )
-
-
-def opening_messages(
-    run_id: RunId, skill: BoundSkill, view: AgentViewContext
-) -> tuple[AgentVisibleMessage, ...]:
-    facts = RunOpeningFacts(capabilities=RunBoundCapabilityListing(skills=(skill,)))
-    messages = []
-    for index, brief in enumerate(
-        assemble_run_opening_brief(run_id=run_id, facts=facts)
-    ):
-        message = Message(
-            meta=runtime_meta(
-                MessageId(f"reference-opening-{index}"),
-                RUN_OPENING_BRIEF,
-                OccurredAt(1),
-            ),
-            data=brief,
-        )
-        messages.append(
-            visible_runtime_message(
-                message,
-                RunOpeningBriefPresentation()(message, view),
-                run_opening_brief_guide(message, view),
-            )
-        )
-    return tuple(messages)
-
-
 def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
     cases: list[RenderCase] = []
     skill_package = next(
@@ -303,62 +237,28 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
         if skill.name == "plugin-authoring"
     )
     skill_body = contents.member(skill.entrypoint).decode("utf-8")
-    opening_skill = BoundSkill(name=skill.name, description=skill.description)
+    me_paths = code_run_me_paths()
     manual_cache: dict[str, tuple[dict[str, InfoDoc], tuple[str, ...]]] = {}
     inventory_seconds = render_seconds = 0.0
-    loaded = load_agent_definition(step_compute_seconds=60)
     for level in LEVELS:
         registry = builtin_registry()
         lineage: list[ContextRecord] = []
         for role, layer, goal in LAYERS:
             context_id = ContextId(f"reference-{role}")
             parent = lineage[-1].context_id if lineage else None
-            lineage.append(
-                ContextRecord(
-                    context_id=context_id,
-                    parent_context_id=parent,
-                    layer=layer,
-                    instructions=goal,
-                )
+            opened = MessageId(f"reference-{role}-opened")
+            record = ContextRecord(
+                context_id=context_id,
+                parent_context_id=parent,
+                layer=layer,
+                instructions=goal,
+                creation_message_id=opened,
             )
+            lineage.append(record)
             configuration = resolve_context(ContextLineage(nodes=tuple(lineage)))
-            snapshot = registry.build_context_tool_docs_snapshot(configuration)
+            # The native prompt and `man` describe what a CodeRun can call.
+            snapshot = code_run_tool_docs(registry, configuration)
             links = link_map_for_tools(snapshot.tool_specs)
-            definition = project_agent_definition(
-                base_instructions=loaded.base_instructions,
-                capability_instruction=loaded.capability_instruction,
-                tool_docs_snapshot=snapshot,
-                module_order=loaded.module_order,
-                taught_passages=loaded.taught_passages,
-            )
-            context = AgentContext(
-                definition=definition,
-                data_plane=AgentDataPlane(
-                    context=AgentDataPlaneContext(
-                        context_id=context_id, instructions=goal
-                    ),
-                    skills=(),
-                    filesystem=AgentDataPlaneFilesystem(
-                        workdir=str(root), shared=str(root), user_root=str(root)
-                    ),
-                    timezone_policy=TimezonePolicy(),
-                ),
-                visible_messages=(),
-            )
-            run_id = RunId(f"reference-{role}")
-            endpoint_id = context_endpoint_id(context_id)
-            run = RunRecord(
-                invocation=RunInvocation(
-                    context_id=context_id,
-                    run_id=run_id,
-                    operation_id=OperationId("reference-admission"),
-                ),
-                responsible_endpoint_id=endpoint_id,
-                driver=LlmDriverSpec(description=goal),
-                configuration=configuration,
-                permission_goal_epoch=0,
-                system_recovery_ceiling=0,
-            )
             process = SandboxProcessContext(
                 patch={
                     "tool_docs_snapshot": snapshot,
@@ -375,7 +275,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                     },
                 },
                 context_id=context_id,
-                run_id=run_id,
+                run_id=None,
                 runtime_identity="prompt-reference-render",
                 workdir=str(root),
             )
@@ -399,125 +299,69 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
             if identity not in manual_cache:
                 manual_cache[identity] = collect_manuals(ToolDocProvider(snapshot))
             docs, module_names = manual_cache[identity]
+            me = CodeRunMe(
+                CodeRunContextBinding(
+                    context_id=context_id,
+                    instructions=goal,
+                    workspace=root,
+                    agentdir=root,
+                    userdir=root,
+                    dashboard_channel_id=ChannelId(f"reference-{role}-dashboard"),
+                    parent=None
+                    if parent is None
+                    else StepParentBinding(
+                        channel_id=ChannelId(f"reference-{role}-parent"),
+                        owner_context_id=context_id,
+                    ),
+                )
+            )
+            paths = tuple(
+                sorted({*collect_paths(namespace, module_names, me), *me_paths})
+            )
             inventory_seconds += time.monotonic() - inventory_started
-            view = AgentViewContext(viewer_role=layer, tool_docs_snapshot=snapshot)
-            opening = opening_messages(run_id, opening_skill, view)
-            wake = Message(
-                meta=runtime_meta(
-                    MessageId("reference-wake"), EVENT_FIRED, OccurredAt(2)
+            state = ContextState(record=record)
+            admission = InferenceAdmission(
+                context_id=context_id,
+                origin=ContextInferenceOrigin(
+                    operation_id=OperationId(f"reference-{role}"),
+                    input_message_id=opened,
                 ),
-                data=EventFired(
-                    subscription_id=SubscriptionId("reference-timer"),
-                    source=TimerEventValue(
-                        schedule_id=ScheduleId("event:reference-timer:1"),
-                        fired_at=OccurredAt(2),
-                        fire_ordinal=FireOrdinal(1),
-                    ),
-                    last_firing=True,
-                ),
+                admission_message_id=MessageId(f"reference-{role}-admission"),
+                admitted_at=OccurredAt(1),
+                request_message_id=MessageId(f"reference-{role}-request"),
+                configuration_ref=RunConfigurationRef(sha256="0" * 64, size=1),
+                request_flags=RequestFlags(),
+                permission_goal_epoch=0,
+                goal_revision=0,
+                responsible_endpoint_id=context_endpoint_id(context_id),
             )
-            wake_message = visible_runtime_message(
-                wake, EventFiredNoticePresentation()(wake, view)
-            )
-            prior_turns: tuple[AgentGenerationTurn, ...] = ()
+            execution = InferenceExecution(admission, configuration)
             for index, phase in enumerate(PHASES):
-                step = StepSeq(index)
-                started_at = OccurredAt(2 if phase == "woken" else 1)
-                if phase == "woken":
-                    run_id = RunId(f"reference-{role}-wake")
-                    run = run.model_copy(
-                        update={
-                            "invocation": RunInvocation(
-                                context_id=context_id,
-                                run_id=run_id,
-                                operation_id=OperationId("reference-wake-admission"),
-                                wake_message_id=wake.meta.id,
-                            ),
-                        }
-                    )
-                    process.run_id = run_id
-                messages = (
-                    opening
-                    if phase == "first"
-                    else (wake_message,)
-                    if phase == "woken"
-                    else ()
-                )
-                namespace.prepare_step_runtime(
-                    StepRuntimePreparation(
-                        context_id=context_id,
-                        run_id=run_id,
-                        step_id=StepId(f"reference-{index}"),
-                        endpoint_id=endpoint_id,
-                        step=step,
-                        workdir=root,
-                        shared=root,
-                        user_root=root,
-                        started_at=started_at,
-                        context=StepContextBinding(
-                            revision=ContextRevision(context_id=context_id, revision=0),
-                            instructions=goal,
-                            opened_message_id=MessageId("reference-goal"),
-                        ),
-                        mailbox=messages,
-                        dashboard=StepDashboardBinding(
-                            session_id="reference-dashboard",
-                            channel_id="reference-dashboard",
-                            context_id=context_id,
-                            owner_context_id=context_id,
-                            status="ready",
-                            display_name="Reference dashboard",
-                        ),
-                        parent=None
-                        if parent is None
-                        else StepParentBinding(
-                            channel_id=ChannelId("reference-parent"),
-                            owner_context_id=context_id,
-                        ),
-                    )
-                )
-                inventory_started = time.monotonic()
-                paths = collect_paths(namespace, module_names)
-                inventory_seconds += time.monotonic() - inventory_started
                 render_started = time.monotonic()
-                if index:
-                    namespace["reference_probe"] = reference_probe
-                    namespace["fixture_value"] = 1
-                    namespace["fixture_context"] = namespace["me"].context
-                step_context = AgentContext(
-                    definition=context.definition,
-                    data_plane=context.data_plane.model_copy(
-                        update={"skills": (active_skill,) if index else ()}
+                # A Skill activated by the first phase's code is active after it.
+                facts = InferenceFacts(
+                    capabilities=code_run_capabilities(
+                        snapshot, module_order=MODULE_ORDER
                     ),
-                    visible_messages=messages,
+                    plane=AgentDataPlane(
+                        context=AgentDataPlaneContext(
+                            context_id=context_id, instructions=goal
+                        ),
+                        skills=(active_skill,) if index else (),
+                        filesystem=AgentDataPlaneFilesystem(
+                            workdir=str(root), shared=str(root), user_root=str(root)
+                        ),
+                        timezone_policy=TimezonePolicy(),
+                    ),
+                    permissions=PERMISSIONS,
                 )
-                prompt = render_agent_prompt(
-                    context=step_context,
-                    run=run,
-                    step_index=step,
-                    prior_turns=prior_turns,
-                    window_policy=AgentPromptWindowPolicy.for_recorded_window(
-                        RetainedTurnWindow.unbounded(),
-                        replay_retained_calls=True,
-                    ),
-                    namespace=namespace.observe_data_plane(
-                        step_id=StepId(f"reference-{index}"),
-                        value_limit=1000,
-                        hard_limit_bytes=1_000_000,
-                        top_n=20,
-                    ),
-                    run_started_at=started_at,
-                )
-                prior_turns += (
-                    AgentGenerationTurn(
-                        step_id=StepId(f"reference-{index}"),
-                        step_index=step,
-                        mailbox_content=prompt.current_mailbox_content,
-                        completion=None,
-                        definition=recorded_definition_segment(prompt),
-                        state=recorded_state_segment(prompt),
-                    ),
-                )
+                prompt = render_inference_prompt(
+                    state,
+                    execution,
+                    admission.origin,
+                    now=OccurredAt(2) if phase == "woken" else None,
+                    facts=facts,
+                ).snapshot
                 cases.append(
                     RenderCase(
                         CaseKey(level, role, phase),
@@ -532,7 +376,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                         ),
                         tuple(
                             str(message.content)
-                            for message in render_agent_provider_messages(prompt)
+                            for message in prompt.provider_messages
                             if message.role in {"system", "user"}
                         ),
                     )

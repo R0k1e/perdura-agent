@@ -11,14 +11,17 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.execution_path import native_execution
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import ContextId
@@ -33,7 +36,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 _GOAL = "Record the WorkItems and finish them."
-_RETURN = execute_python_turn("Returning.", "return 'done'")
+_RETURN = execute_python_turn("Returning.", return_expression("'done'"))
 
 
 def _printed(payload: object, key: str) -> str:
@@ -70,16 +73,28 @@ async def _run_scripted_task(
             report = completed.unwrap()
             assert report.status is RunOutcomeStatus.RETURNED, report
             assert report.output == "done"
-            assert inference.request_count == len(turns)
+            assert inference.request_count == len(turns) + int(native_execution())
             snapshot = host_server_state(host.app).services.runtime.resident_state(
                 ContextId(context_id)
             )
-            assert len(snapshot.steps) == len(turns)
-            assert all(
-                step.terminal is not None
-                and step.terminal.kind is StepTerminalKind.COMPLETED
-                for step in snapshot.steps
-            ), tuple(step.terminal for step in snapshot.steps)
+            if native_execution():
+                assert len(snapshot.code_runs.records) == len(turns)
+                settlements = [
+                    snapshot.code_runs.settlement(code.code_run_id)
+                    for code in snapshot.code_runs.records
+                ]
+                assert all(
+                    settlement is not None
+                    and settlement.outcome is CodeRunOutcome.SUCCEEDED
+                    for settlement in settlements
+                ), settlements
+            else:
+                assert len(snapshot.steps) == len(turns)
+                assert all(
+                    step.terminal is not None
+                    and step.terminal.kind is StepTerminalKind.COMPLETED
+                    for step in snapshot.steps
+                ), tuple(step.terminal for step in snapshot.steps)
             if expected_contents is not None:
                 observed = await context_read_observation(
                     snapshot, host_server_state(host.app).services.runtime

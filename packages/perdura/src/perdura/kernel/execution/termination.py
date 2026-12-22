@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from perdura.abi.execution.agent_signal import AgentSignal
-from perdura.primitive.identities import OperationId, RunId, StepSeq
-from pydantic import BaseModel, ConfigDict
+from perdura.primitive.identities import ContextId, OperationId
+from pydantic import BaseModel, ConfigDict, Field
 
 CORE_DUMP_SYSCALL_HISTORY = 20
 """How many of the most recent syscalls a dump retains."""
@@ -31,19 +31,26 @@ class CoreDump(BaseModel):
 
     Every field is captured by the dying process itself, so ``locals_snapshot``
     and ``traceback`` are the state at the raise or signal site rather than an
-    approximation reconstructed afterwards.
+    approximation reconstructed afterwards. It names the CodeRun whose code
+    was on the stack when the process died, and that CodeRun's Context.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: RunId
+    context_id: ContextId
+    code_run_id: str = Field(min_length=1)
     exit_signal: AgentSignal
-    step_seq: StepSeq
     reason: str
     traceback: str | None
     locals_snapshot: dict[str, str]
     last_syscalls: tuple[RecordedSyscall, ...]
     timestamp: float
+
+
+def core_dumps_root(runtime_root: Path) -> Path:
+    """Return the directory that holds every residency's dump directory."""
+
+    return runtime_root / "core-dumps"
 
 
 def core_dump_path(runtime_root: Path, runtime_identity: str) -> Path:
@@ -56,8 +63,7 @@ def core_dump_path(runtime_root: Path, runtime_identity: str) -> Path:
     ):
         raise ValueError("Sandbox runtime identity must be one path segment")
     return (
-        runtime_root
-        / "core-dumps"
+        core_dumps_root(runtime_root)
         / runtime_identity
         / f"{runtime_identity}.core-dump.json"
     )
@@ -68,4 +74,5 @@ __all__ = [
     "CoreDump",
     "RecordedSyscall",
     "core_dump_path",
+    "core_dumps_root",
 ]

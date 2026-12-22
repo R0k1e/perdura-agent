@@ -15,7 +15,7 @@ async function observe(check: () => void) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const target = { connectionId: "remote", contextId: "owner", runId: null };
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
 
 it("retries an uncertain pause with the same revision and intent, then resumes the Context", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,7 +90,7 @@ it("leaves exact execution records read-only", async () => {
   const fetch = vi.fn(); vi.stubGlobal("fetch", createDashboardTestFetch(fetch));
   const client = new QueryClient(); const container = document.createElement("div"); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextControls api={createApiClient("https://remote.example")} target={{ ...target, runId: "recorded" }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextControls api={createApiClient("https://remote.example")} target={{ ...target, inferenceId: "recorded" }} /></QueryClientProvider>));
     expect(container.childElementCount).toBe(0);
     expect(fetch).toHaveBeenCalledTimes(0);
   } finally { await act(async () => root.unmount()); client.clear(); }

@@ -136,7 +136,6 @@ from perdura.bootstrap.context_background_services import (
 )
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_composition import (
-    compose_context_continuation,
     compose_context_execution_supervisor,
     compose_context_python_runtime,
 )
@@ -182,7 +181,7 @@ from perdura.infra.config.paths import (
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.config.store import ConfigStore
 from perdura.infra.config.task_egress_proxy import resolve_task_egress_proxy
-from perdura.infra.diagnostics.bundle import write_run_diagnostic_bundle
+from perdura.infra.diagnostics.bundle import write_inference_diagnostic_bundle
 from perdura.infra.diagnostics.native_diagnostics_adapter import (
     LocalObservabilityReadAdapter,
 )
@@ -273,8 +272,8 @@ from perdura.infra.runtime.execution.context_shell_executor import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
@@ -370,7 +369,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
 
@@ -530,8 +529,8 @@ class DefaultApplicationServicesFactory:
         package_mcp_oauth_port: PackageMcpOAuthServerPort | None = None,
         plugin_package_roots: PluginPackageRootStore | None = None,
         app_shell_invocation: RunAppShellInvocation | None = None,
-        task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-            no_run_session_network_routes
+        task_session_network_route_resolver: SessionNetworkRouteResolver = (
+            no_session_network_routes
         ),
     ) -> None:
         self._dashboard_port = (
@@ -620,7 +619,7 @@ async def _open_application_services(
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     plugin_package_roots: PluginPackageRootStore | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
 ) -> AsyncIterator[ApplicationServices]:
     async with _open_composed_application(
         dashboard_port=dashboard_port,
@@ -650,7 +649,7 @@ async def _open_composed_application(
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     plugin_package_roots: PluginPackageRootStore | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
 ) -> AsyncIterator[OpenedHttpApplication]:
     if shutdown_deadline <= 0:
         raise ValueError(
@@ -758,7 +757,7 @@ async def _open_validated_application_services(
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     plugin_package_roots: PluginPackageRootStore | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
 ) -> AsyncIterator[OpenedHttpApplication]:
     builtin_sources = await to_thread.run_sync(shipped_builtin_plugin_packages)
     effective_shutdown_clock = (
@@ -892,7 +891,7 @@ async def _open_validated_application_services_with_process_broker(
     backend_server_state: BackendServerState,
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None,
     app_shell_invocation: RunAppShellInvocation | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
     builtin_plugin_packages: tuple[PluginPackage, ...],
     package_roots: PluginPackageRootStore,
     process_scratch: ProcessScratch,
@@ -1052,7 +1051,7 @@ async def _open_validated_application_services_with_process_broker(
                 instance_publication_loader=instance_publication_loader,
                 observer=CombinedLogAdvanceObserver(LogAdvanceObservation(), activity),
                 mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
-                runtime_operation_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                runtime_operation_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
                 sandbox=bootstrap.runtime.security.sandbox,
                 approval=bootstrap.runtime.security.approval,
                 network=bootstrap.runtime.security.network,
@@ -1446,7 +1445,7 @@ async def _open_context_services(
         )
         context_deadline = partial(
             create_local_deadline,
-            bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+            bootstrap.runtime.execution.runtime_operation_timeout_seconds,
         )
         (
             context_access,
@@ -1498,6 +1497,7 @@ async def _open_context_services(
                 # The invalidation the person's settings writes call.
                 backend_changed=context_channels.invalidate_backend,
                 inference_diagnostic=runtime_diagnostic_sink.latest_inference_record,
+                native_inference_diagnostic=runtime_diagnostic_sink.latest_native_inference_record,
             )
         )
         runtime_diagnostic_sink.listen(
@@ -1533,7 +1533,7 @@ async def _open_context_services(
                 home=Path.home(),
                 instance_private_root=security.instance_private_root,
                 timeout_seconds=(
-                    bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
+                    bootstrap.runtime.execution.runtime_operation_timeout_seconds
                 ),
             )
             logger.debug(
@@ -1570,7 +1570,7 @@ async def _open_context_services(
                 memory_runtimes=memory_runtimes,
                 lifecycle=ContextLifecycleUseCases(
                     context_access,
-                    wait_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                    wait_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
                 ),
                 exports=context_exports,
                 execution_authorities=execution_authorities,
@@ -1604,7 +1604,7 @@ async def _open_instance_runtime_capabilities(
     zmq_hub: ZMQHub,
     spare_processes: SpareSandboxProcesses,
     upstream_proxy: TaskEgressUpstreamProxy | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
     completion_capture: BindableLocalTraceCapture,
     security: SecurityConfig,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
@@ -1641,6 +1641,7 @@ async def _open_instance_runtime_capabilities(
         security=security,
         task_environment_registry=task_environment_registry,
         context_configurations=lambda: context.configurations,
+        native_code_runtime=True,
         restart_host=partial(
             (
                 ShutdownClock() if shutdown_clock is None else shutdown_clock
@@ -1683,7 +1684,7 @@ async def _open_instance_runtime_capabilities(
             configurations=context.configurations,
             deadline_factory=partial(
                 create_local_deadline,
-                bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                bootstrap.runtime.execution.runtime_operation_timeout_seconds,
             ),
         )
         email_configuration, email = compose_email_services(
@@ -1760,10 +1761,8 @@ async def _open_instance_runtime_capabilities(
                 )
                 (
                     python_runtime,
-                    projection,
                     execution_clock,
                     execution_deadline,
-                    inference_config,
                 ) = compose_context_python_runtime(
                     approval_grants=approval_grants,
                     bootstrap=bootstrap,
@@ -1796,12 +1795,6 @@ async def _open_instance_runtime_capabilities(
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     completion_capture=completion_capture,
                 )
-                retained_front, continuation_planner = compose_context_continuation(
-                    context_actors=context.actors,
-                    inference_config=inference_config,
-                    bootstrap=bootstrap,
-                )
-
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
                     deliveries=delivery,
@@ -1813,9 +1806,6 @@ async def _open_instance_runtime_capabilities(
                     context_actors=context.actors,
                     context_configurations=context.configurations,
                     python_runtime=python_runtime,
-                    projection=projection,
-                    continuation_planner=continuation_planner,
-                    retained_front=retained_front,
                     execution_authorities=context.execution_authorities,
                     context_admission=context.admission,
                     execution_deadline=execution_deadline,
@@ -1863,6 +1853,7 @@ async def _open_instance_runtime_capabilities(
                 context_observers = compose_context_observers(
                     context_actors=context.actors,
                     execution_authorities=context.execution_authorities,
+                    context_configurations=context.configurations,
                     plugin_library_runtime=context.runtime,
                     schedule=schedule,
                     delivery=delivery,
@@ -1989,9 +1980,9 @@ class _ContextPluginPortRuntime:
         return self.instance.state
 
     async def plugin_configuration(
-        self, context_id: ContextId, run_id: RunId | None
+        self, context_id: ContextId, inference_id: InferenceAddress | None
     ) -> ResolvedContext:
-        return await self.configurations.plugin_configuration(context_id, run_id)
+        return await self.configurations.plugin_configuration(context_id, inference_id)
 
     async def require_context_access(self, context_id: ContextId) -> None:
         await self.configurations.require_context_access(context_id)
@@ -2088,11 +2079,15 @@ async def _build_application_services(
     )
     await context_creation.reconcile()
 
-    async def write_run_archive(
-        context_id: ContextId, run_id: RunId, output: Path
+    async def write_inference_archive(
+        context_id: ContextId, inference_id: InferenceAddress, output: Path
     ) -> None:
         await to_thread.run_sync(
-            write_run_diagnostic_bundle, config.instance_dir, context_id, run_id, output
+            write_inference_diagnostic_bundle,
+            config.instance_dir,
+            context_id,
+            inference_id,
+            output,
         )
 
     services = ApplicationServices(
@@ -2123,7 +2118,8 @@ async def _build_application_services(
             )
         ),
         diagnostics=DiagnosticsQueries(
-            observability_query_provider, write_run_archive=write_run_archive
+            observability_query_provider,
+            write_inference_archive=write_inference_archive,
         ),
         contexts=capabilities.contexts,
         context_settings=capabilities.context_settings,

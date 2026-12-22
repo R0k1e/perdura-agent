@@ -35,7 +35,12 @@ def test_channel_capability_requires_its_actual_context_and_retains_reply_anchor
 def test_channel_shape_projects_addressable_messages():
     shapes = {shape.name: shape for shape in channel_message_shape_docs()}
     projected_fields = {field.name for field in shapes["ChannelMessageDict"].fields}
-    execution_evidence_fields = {"run_id", "run_inbox_deliveries"}
+    execution_evidence_fields = {
+        "run_id",
+        "run_inbox_deliveries",
+        "inference_id",
+        "inference_inbox_deliveries",
+    }
     assert projected_fields == set(AgentChannelMessageView.model_fields)
     assert projected_fields & execution_evidence_fields == set()
 

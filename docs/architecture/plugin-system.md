@@ -286,6 +286,9 @@ timeouts, and package roots. Owner configuration can bind only opaque
 credentials. The Host supports `stdio`, `streamable-http`, and `sse`; it
 creates `PLUGIN_DATA` for each Context and injects `PLUGIN_ROOT` and `PLUGIN_DATA`
 only at launch. No owner configuration can override package launch facts.
+Native code resolves those launch facts from its Context's exact effective
+package configuration. An inherited package retains the declaring Context's
+authority and uses the invoking Context's data root, just as a Step does.
 
 A Codex foreign package's `.app.json` is the other package-owned dynamic tool
 input. Admission validates each app key and opaque `asdk_app_...` identity,
@@ -590,9 +593,9 @@ does not answer effective UI or configuration.
 
 `project_context_applications` requires the loaded registration to match the
 resolved declaring Context, exact version and digest. It creates an explicit
-`PluginPortBinding` for the requested Context and optional execution; assets
+`PluginPortBinding` for the requested Context and optional `inference_id`; assets
 and an inherited binding alone do not grant a Bridge call. Application
-descriptors carry their Context, optional execution, package identity, asset source,
+descriptors carry their Context, optional Inference address, package identity, asset source,
 and exact Bridge token and ports.
 
 The Host answers `http://plugin-ui.perdura.invalid/<name>/<version>` inside
@@ -611,7 +614,7 @@ PATCH /ui-api/v1/contexts/{context_id}/plugins/{name}/binding
 ```
 
 A read resolves the actual effective binding to its exact Catalog version and
-digest. Optional `run_id` reads the admitted execution's frozen configuration and is
+digest. Optional `inference_id` reads the admitted execution's frozen configuration and is
 read-only. A live PATCH carries `expected_revision` and writes a local Context
 declaration. Instance versioned Catalog/provider configuration remains a separate
 operator surface; a Context route does not guess a latest version or substitute
@@ -926,7 +929,7 @@ Admission validates before catalog mutation. Activation resolves one exact
 version and its dependency order. Removal checks the exact package digest
 against current Instance bindings, effective bindings resolved for every live
 Context, and nonterminal execution configurations. A refusal names the owning
-Contexts and each `context_id/run_id`; it tells the caller to disable or close
+Contexts and each `context_id/inference_id`; it tells the caller to disable or close
 the listed Contexts, wait for listed executions to settle, unbind the Instance when
 listed, and retry. It does not release a binding or cancel an execution on the caller's
 behalf. Closing a Context requests cancellation through the existing lifecycle,

@@ -69,8 +69,10 @@ up commits `communication.delivery_abandoned`. Both name the message by the
 one also lists in `refused_recipients` each recipient the server refused while
 accepting the rest, with the server's reply, which is always empty for an IM
 delivery's single recipient. A coroutine awaiting the sent message's Handle
-claims the outcome; otherwise it is an Inbox input of the sending Context. A
-Dashboard delivery is the Host's own ledger and reaches no Agent; an
+claims the outcome; otherwise it is an Inbox input of the sending Context.
+An ordinary CodeRun send returns a queued receipt. Its provider later commits
+the outcome as the sender's own Inbox input, whose visible body also enters
+the context tail. A Dashboard delivery is the Host's own ledger and reaches no Agent; an
 interaction request is answered by its response and an IM activation greeting
 by its activation Handle, so neither reaches the Agent as a second outcome. A
 message to another Context has no provider delivery: it is in that Context
@@ -239,9 +241,9 @@ has a bound of its own. A producer that authors its own row measures it with
 `mailbox_gist_characters` and spends its budget against the same limit.
 
 Which entries a full section keeps is one declared property of the entry, not
-a rule inferred from guide presence. `mailbox_row_protection`
+a rule inferred from guide presence. `context_entry_protection`
 (`kernel/execution/agent_prompt_mailbox_protection.py`) is a pure function of
-an entry, and it protects exactly the items that must stay visible: the
+an entry's kind, and it protects exactly the items that must stay visible: the
 instructions, the open WorkItems the Agent owns, running code, unanswered
 cards and questions, and pending `NeedsDecision` settlements. Protected
 entries are admitted first and evicted last, and an Agent edit that removes

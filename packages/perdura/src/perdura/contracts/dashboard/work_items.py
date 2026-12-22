@@ -14,8 +14,8 @@ from perdura.contracts.dashboard.contexts import (
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    InferenceAddress,
     MessageId,
-    RunId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict
@@ -45,7 +45,7 @@ class DashboardWorkItemRefView(_WorkView):
 
 class DashboardContextWorkItemDetailView(DashboardContextWorkItemView):
     origin: str
-    created_by_run_id: RunId | None
+    created_by_inference_id: InferenceAddress | None
     created_from: DashboardCodeRunRef | None
     cancellation_outcome: str | None
     evidence: tuple[DashboardWorkItemRefView, ...]

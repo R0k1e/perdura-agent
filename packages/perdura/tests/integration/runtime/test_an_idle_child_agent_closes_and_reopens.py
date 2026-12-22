@@ -21,6 +21,7 @@ from helpers.queued_inference import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
@@ -52,7 +53,8 @@ def _child_of(host: LaneHost, parent_id: str) -> str:
 
 
 def _settled(state: ContextState) -> bool:
-    return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+    facts = inference_read_facts(state)
+    return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
 def _returned(tasks: int):
@@ -84,7 +86,6 @@ def _closed_after(tasks: int):
 async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with DelegatedWorkInference("Ready.", tasks=_TASKS) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:

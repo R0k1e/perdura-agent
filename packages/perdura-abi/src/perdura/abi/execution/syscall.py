@@ -462,8 +462,12 @@ class OperationCancelled(OperationFailure):
     """The operation was cancelled before it produced a value."""
 
 
-class OperationTimedOut(OperationFailure):
-    """The operation exceeded its deadline before producing a value."""
+class OperationTimedOut(OperationFailure, TimeoutError):
+    """The operation reached its limit before it started, so nothing ran.
+
+    It is the standard ``TimeoutError`` too, so code that catches a timeout
+    catches it. One stopped while it ran is ``OperationOutcomeUnknown``.
+    """
 
 
 class OperationOutcomeUnknown(OperationFailure):
@@ -991,7 +995,7 @@ def _referred_operation_key(operation: OperationRecord) -> str | None:
     """
 
     arguments = operation.request.arguments
-    if operation.run_id is None or not isinstance(arguments, dict):
+    if not isinstance(arguments, dict):
         return None
     referred = arguments.get("operation_id")
     if not isinstance(referred, str):

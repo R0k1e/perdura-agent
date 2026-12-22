@@ -9,6 +9,7 @@ import anyio
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
@@ -16,6 +17,7 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId
 
+from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
 from helpers.runtime_budgets import (
     EXECUTING_STEP_WAIT_MULTIPLIER,
     RUNTIME_OBSERVATION_BUDGET_SECONDS,
@@ -30,8 +32,8 @@ def describe_context_progress(snapshot: ContextState) -> str:
     """
 
     runs = ", ".join(
-        f"{run.invocation.run_id}={run.phase.value}(error={run.error})"
-        for run in snapshot.runs
+        f"{fact.inference_id}={fact.phase.value}(error={fact.error})"
+        for fact in inference_read_facts(snapshot)
     )
     steps = ", ".join(
         f"{step.step_id}@{step.run_id}(terminal={step.terminal is not None})"
@@ -164,32 +166,54 @@ async def wait_for_run_phase(
     state: HostServerState, *, context_id: str, run_id: str, phase: RunPhase
 ) -> None:
     run = RunId(run_id)
+
+    def observed_phase(snapshot: ContextState) -> RunPhase | None:
+        return next(
+            (
+                fact.phase
+                for fact in inference_read_facts(snapshot)
+                if fact.inference_id == run
+            ),
+            None,
+        )
+
     snapshot = await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.run(run).phase is phase
-        or snapshot.run(run).phase in SETTLED_RUN_PHASES,
-        what=f"Run {run_id} phase {phase.value}",
+        predicate=lambda current: observed_phase(current) is phase
+        or observed_phase(current) in SETTLED_RUN_PHASES,
+        what=f"Inference {run_id} phase {phase.value}",
         run_id=run,
     )
-    if snapshot.run(run).phase is not phase:
+    if observed_phase(snapshot) is not phase:
         raise AssertionError(
-            f"Run settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
+            f"Inference settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
         )
 
 
-# A Context a test keeps using parks instead of returning: Perdura reclaims a
-# returned workspace that nothing still uses.
-PARK_PROGRAM = "await suspend()"
+# A Context a test keeps using parks: its code ends, and the scripted model
+# answers that CodeRun's settlement with a reply that calls no tool, so the
+# inference ends and the Context stays open with nothing running.
+PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
+
+
+def parked(snapshot: ContextState) -> bool:
+    """Whether an inference ended and nothing runs or waits to run since."""
+
+    return (
+        any(item.lifecycle is not None for item in snapshot.code_runs.admissions)
+        and snapshot.code_runs.active_inference() is None
+        and not snapshot.code_runs.pending
+        and not snapshot.code_runs.running
+    )
 
 
 async def wait_for_parked(state: HostServerState, *, context_id: str) -> ContextState:
-    """Wait until the Context's latest execution parked, keeping it open."""
+    """Wait until the Context's latest inference ended, keeping it open."""
 
     return await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase is RunPhase.WAITING,
+        predicate=parked,
         what="the Context to park",
     )

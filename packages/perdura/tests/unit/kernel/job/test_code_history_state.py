@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_definitions import context_commands, context_message_registry
+from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
     RUN_ID,
@@ -11,15 +12,19 @@ from helpers.declared_waker_fixtures import (
     project_context_batch,
     state_with_active_step,
 )
+from helpers.historical_step_commands import StartStep
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.notice.retained_turn_window import (
+    RetainedTurnWindow,
+    RetainedTurnWindowMode,
+)
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history import (
     CodeHistoryEntry,
@@ -35,13 +40,10 @@ from perdura.kernel.execution.code_history_compaction import (
 )
 from perdura.kernel.execution.code_history_state import (
     advance_code_history_window,
-    code_history_compactable_source,
     render_code_history,
 )
 from perdura.kernel.execution.compactable_prefix import (
-    build_compaction_request,
     compaction_budget_crossed,
-    plan_compactable_prefix,
 )
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
@@ -59,7 +61,7 @@ from perdura.kernel.execution.observation_render import (
     trunc_repr,
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, StartStep
+from perdura.kernel.run.commands import RecordStepExit, RunContinue
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -188,8 +190,8 @@ _STEP_27_CODE = (
 
 # These Steps are identical filler for the code-history window; the
 # no-progress limit is not what this module is about.
-_EXECUTION_CONFIG = StepExecutionConfig(
-    runtime_operation_timeout_seconds=30, max_steps_without_progress=1_000
+_EXECUTION_CONFIG = ExecutionConfig(
+    runtime_operation_timeout_seconds=30, max_code_runs_without_progress=1_000
 )
 
 
@@ -426,7 +428,9 @@ def test_a_stale_compression_source_records_exit_and_keeps_history() -> None:
 
 def test_reduce_job_code_history_records_the_task_s_latest_window() -> None:
     state = _ended_context(9)
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=3)
+    window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=3
+    )
     opened = _start_next(state, window=window)
     assert opened.conversation.latest_window == window
     active = opened.active_step(RUN_ID)
@@ -435,7 +439,9 @@ def test_reduce_job_code_history_records_the_task_s_latest_window() -> None:
 
 def test_the_latest_window_advances_with_each_further_step_started() -> None:
     state = _ended_context(9)
-    first_window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
+    first_window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=0
+    )
     state = _start_next(state, window=first_window)
     assert state.conversation.latest_window == first_window
     for index in range(9, 31):
@@ -443,13 +449,15 @@ def test_the_latest_window_advances_with_each_further_step_started() -> None:
         state = _start_next(
             state,
             window=(
-                RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=21)
+                RetainedTurnWindow(
+                    mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=21
+                )
                 if index == 30
                 else first_window
             ),
         )
-    assert state.conversation.latest_window == RetainedTurnWindow.jumping(
-        bound=10, ceiling=30, floor=21
+    assert state.conversation.latest_window == RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=21
     )
 
 
@@ -593,12 +601,6 @@ def test_render_reads_only_persisted_state_and_omits_empty_history() -> None:
     assert rendered.count("# Step 0  failed") == 1
 
 
-def _compaction_request(state: CodeHistoryState, *, keep_steps: int):
-    source = code_history_compactable_source(state)
-    plan = plan_compactable_prefix(source, keep_steps=keep_steps)
-    return None if plan is None else build_compaction_request(source, plan=plan)
-
-
 def _five_evicted_steps() -> CodeHistoryState:
     return advance_code_history_window(
         CodeHistoryState(),
@@ -606,28 +608,6 @@ def _five_evicted_steps() -> CodeHistoryState:
         retained_turn_window=RetainedTurnWindow.bounded(0),
         steps=tuple(_step(index) for index in range(5)),
     )
-
-
-def test_compaction_request_and_result_replace_exact_prefix_and_keep_tail() -> None:
-    state = _five_evicted_steps()
-
-    request = _compaction_request(state, keep_steps=2)
-
-    assert request is not None
-    assert request.plan.source_step_range.end_step_index == StepSeq(2)
-    assert tuple(
-        int(entry.step_index) for entry in state.raw_tail[-request.plan.keep_steps :]
-    ) == (3, 4)
-    compacted = apply_code_history_compaction(
-        state,
-        result=CodeHistoryCompactionResult(
-            source_step_range=request.plan.source_step_range,
-            range_anchored_intent_index="Steps 0-2 initialize the workflow.",
-        ),
-        keep_steps=request.plan.keep_steps,
-    )
-    assert compacted.compacted_until_step_index == StepSeq(2)
-    assert tuple(int(entry.step_index) for entry in compacted.raw_tail) == (3, 4)
 
 
 @pytest.mark.parametrize(
@@ -656,17 +636,6 @@ def test_each_budget_figure_crosses_on_its_own_threshold_of_the_window(
         )
         is crossed
     )
-
-
-def test_a_code_history_no_longer_than_its_raw_tail_has_an_empty_prefix() -> None:
-    state = advance_code_history_window(
-        CodeHistoryState(),
-        current_step_index=StepSeq(2),
-        retained_turn_window=RetainedTurnWindow.bounded(0),
-        steps=tuple(_step(index) for index in range(2)),
-    )
-
-    assert _compaction_request(state, keep_steps=2) is None
 
 
 def test_context_compaction_step_never_enters_normal_code_history() -> None:

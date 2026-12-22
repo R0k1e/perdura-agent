@@ -125,7 +125,7 @@ def undelivered_shown(
     origin = InferenceContextFull.model_validate(frame.payload).inference_origin
     answered = [
         turn
-        for turn in state.code_runs.turns_of(origin.run_id)
+        for turn in state.code_runs.turns_for_inference(origin.operation_id)
         if turn.inference_id == origin.operation_id and turn.finish_reason != "error"
     ]
     if not answered:

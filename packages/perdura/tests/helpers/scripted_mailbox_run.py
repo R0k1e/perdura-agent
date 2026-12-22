@@ -32,9 +32,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
-from perdura.primitive.identities import (
-    RunId as RuntimeRunId,
-)
 from perdura.sdk import (
     ChannelId,
     Client,
@@ -213,22 +210,21 @@ def snapshot_of(state: HostServerState, started: MailboxContext) -> ContextState
     return state.services.runtime.resident_state(RuntimeContextId(started.context_id))
 
 
-def assert_default_mailbox_profile_admitted(
-    snapshot: ContextState, run_id: RuntimeRunId
-) -> None:
-    """The admitted Run froze the profile committed by its parent Context."""
+def assert_default_mailbox_profile_admitted(snapshot: ContextState) -> None:
+    """The latest admitted Inference froze the profile its Context committed."""
 
-    run = snapshot.run(run_id)
+    admission = snapshot.code_runs.admissions[-1]
+    configuration = snapshot.inference_configuration(admission.configuration_ref.sha256)
     profiles = tuple(
         profile
-        for scope in run.configuration.configuration_scopes
+        for scope in configuration.configuration_scopes
         for configuration in scope.configurations
         if str(configuration.name) == "email"
         for profile in configuration.config.values.get("profiles", [])
         if isinstance(profile, dict)
     )
     assert any(profile.get("name") == "default" for profile in profiles), (
-        "email profile 'default' was not present in the admitted Run configuration"
+        "email profile 'default' was not present in the admitted configuration"
     )
 
 

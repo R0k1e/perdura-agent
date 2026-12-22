@@ -9,19 +9,7 @@ from threading import Barrier
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.python_value import (
-    HandleIdentityField,
-    HandleResultRef,
     PythonValueRef,
-)
-from perdura.infra.persistence.context.layout import (
-    context_shared_root,
-    context_store_root,
-    folded_stdout_path,
-)
-from perdura.infra.runtime.execution.python_result import admit_python_result
-from perdura.infra.runtime.execution.step_text_output import (
-    build_step_text_output,
-    folded_stdout_agent_place,
 )
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -39,17 +27,12 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
     PythonValueUnavailable,
 )
-from perdura.plugins.builtin.shell.driver import ShellInvocationHandle
 from perdura.primitive.identities import (
-    ContextId,
     OccurredAt,
     OperationId,
-    RunId,
     StepId,
 )
 from perdura.primitive.text import (
-    OBSERVATION_TEXT_CHAR_LIMIT,
-    RecoveryKind,
     read_omission,
 )
 from pydantic import BaseModel, ConfigDict
@@ -270,51 +253,6 @@ def test_a_read_names_missing_and_corrupt_retained_graphs(
         materialize_python_value(repository.read(missing))
 
 
-def test_python_result_admission_stores_only_a_resource_handle_identity(
-    tmp_path: Path,
-) -> None:
-    repository = FilesystemPythonValueRepository(tmp_path)
-    handle = ShellInvocationHandle(
-        operation_id=OperationId("handle:shell:job-1:inv-1"),
-        invocation_id="inv-1",
-        command=("echo", "ok"),
-        session_id="session-1",
-    )
-
-    reference = admit_python_result(
-        HandleResultRef(
-            handle_type=type(handle).__name__,
-            identity=tuple(
-                HandleIdentityField(name=name, value=value)
-                for name, value in handle.identity_data().items()
-            ),
-        ),
-        repository=repository,
-        producer=_producer(),
-        slot=PythonValueSlot.CONTEXT_RETURN_VALUE,
-        created_at=OccurredAt(1_753_776_000.0),
-        owner_context_id=ContextId("returned-context"),
-        owner_run_id=RunId("returned-run"),
-    )
-
-    assert reference == HandleResultRef(
-        handle_type="ShellInvocationHandle",
-        identity=(
-            HandleIdentityField(
-                name="operation_id",
-                value="handle:shell:job-1:inv-1",
-            ),
-            HandleIdentityField(name="invocation_id", value="inv-1"),
-            HandleIdentityField(name="session_id", value="session-1"),
-            HandleIdentityField(name="execution_kind", value="persistent_session"),
-            HandleIdentityField(name="execution_boundary", value="task_sandbox"),
-        ),
-        owner_context_id=ContextId("returned-context"),
-        owner_run_id=RunId("returned-run"),
-    )
-    assert not context_python_values_root(tmp_path).exists()
-
-
 def _omission_of(display: str):
     for line in display.splitlines():
         parsed = read_omission(line)
@@ -388,97 +326,6 @@ def test_reading_a_text_body_as_a_value_graph_is_refused_by_encoding(
     assert "utf8_text" in str(captured.value)
 
 
-def test_a_step_output_over_the_display_bound_publishes_its_whole_body(
-    tmp_path: Path,
-) -> None:
-    """LARGE-VALUE-001/002 (a-large-durable-value-is-stored-once).
-
-    The property that keeps a Step's record from following its output's size,
-    stated where the rendering happens. Two sources three orders of magnitude
-    apart produce displays differing only by the decimal digits of the omitted
-    count the marker spells, and each one's whole output is still readable from
-    the store.
-    """
-
-    repository = FilesystemPythonValueRepository(tmp_path)
-    private_root = context_shared_root(tmp_path, ContextId("context"))
-    limit = OBSERVATION_TEXT_CHAR_LIMIT
-    smaller_source = "x" * (limit * 2)
-    larger_source = "y" * (limit * 2000)
-
-    smaller = build_step_text_output(
-        smaller_source,
-        producer=_step_producer(),
-        repository=repository,
-        created_at=OccurredAt(1_753_776_000.0),
-        private_root=private_root,
-        step_index=0,
-    )
-    larger = build_step_text_output(
-        larger_source,
-        producer=PythonValueProducer(
-            kind=PythonValueProducerKind.STEP,
-            producer_id=PythonValueProducerId("step-larger"),
-        ),
-        repository=repository,
-        created_at=OccurredAt(1_753_776_000.0),
-        private_root=private_root,
-        step_index=1,
-    )
-
-    display_growth = len(larger.display) - len(smaller.display)
-    assert display_growth == len(str(len(larger_source) - limit)) - len(
-        str(len(smaller_source) - limit)
-    )
-    assert smaller.body_ref is not None
-    assert larger.body_ref is not None
-    assert repository.read_text(smaller.body_ref) == smaller_source
-    assert repository.read_text(larger.body_ref) == larger_source
-    assert (
-        folded_stdout_path(private_root, 0).read_text(encoding="utf-8")
-        == smaller_source
-    )
-    assert (
-        folded_stdout_path(private_root, 1).read_text(encoding="utf-8") == larger_source
-    )
-    smaller_omission = _omission_of(smaller.display)
-    larger_omission = _omission_of(larger.display)
-    assert smaller_omission.recovery is RecoveryKind.PLACE
-    assert larger_omission.recovery is RecoveryKind.PLACE
-    assert smaller_omission.target == folded_stdout_agent_place(0)
-    assert larger_omission.target == folded_stdout_agent_place(1)
-
-
-def test_a_step_output_within_the_display_bound_publishes_nothing(
-    tmp_path: Path,
-) -> None:
-    """A body exists exactly when the display omitted something.
-
-    Stated as the relation the model's own validator enforces, so a short Step
-    pays for no store object and a reader can tell from the record alone
-    whether there is more to fetch.
-    """
-
-    repository = FilesystemPythonValueRepository(tmp_path)
-    private_root = context_shared_root(tmp_path, ContextId("context"))
-    source = "the whole output\n"
-
-    output = build_step_text_output(
-        source,
-        producer=_step_producer(),
-        repository=repository,
-        created_at=OccurredAt(1_753_776_000.0),
-        private_root=private_root,
-        step_index=0,
-    )
-
-    assert output.display == source
-    assert output.total_characters == len(source)
-    assert output.omitted_characters == 0
-    assert output.body_ref is None
-    assert not folded_stdout_path(private_root, 0).exists()
-
-
 def test_a_content_hash_long_text_body_is_idempotent_for_matching_bytes(
     tmp_path: Path,
 ) -> None:
@@ -515,37 +362,6 @@ def test_a_content_hash_long_text_body_is_idempotent_for_matching_bytes(
     assert python_value_dir(tmp_path, first).is_relative_to(
         context_python_values_root(tmp_path)
     )
-
-
-def test_folded_stdout_remains_private_to_its_exact_context(tmp_path: Path) -> None:
-    owners = (
-        (ContextId("context"), RunId("run")),
-        (ContextId("other-context"), RunId("run")),
-    )
-    contents = (
-        "first" * OBSERVATION_TEXT_CHAR_LIMIT,
-        "second" * OBSERVATION_TEXT_CHAR_LIMIT,
-    )
-    paths = []
-    for (context_id, run_id), content in zip(owners, contents, strict=True):
-        private_root = context_shared_root(tmp_path, context_id)
-        output = build_step_text_output(
-            content,
-            producer=PythonValueProducer(
-                kind=PythonValueProducerKind.STEP,
-                producer_id=PythonValueProducerId(str(run_id)),
-            ),
-            repository=FilesystemPythonValueRepository(
-                context_store_root(tmp_path, context_id)
-            ),
-            created_at=OccurredAt(1),
-            private_root=private_root,
-            step_index=0,
-        )
-        assert output.body_ref is not None
-        paths.append(folded_stdout_path(private_root, 0))
-    assert paths[0] != paths[1]
-    assert tuple(path.read_text(encoding="utf-8") for path in paths) == contents
 
 
 def test_frozen_current_value_is_read_without_rewriting(tmp_path: Path) -> None:

@@ -22,10 +22,10 @@ const identity = (item: ActivityItem) => JSON.stringify([item.context_id, item.m
 const ended = (item: ActivityItem): item is CodeRunOutcome => item.kind === "code_run_outcome" && (item.terminal.status === "failed" || item.terminal.status === "cancelled");
 
 /** The Run a job's execution finally stopped on: the newest one when it failed for good or was cancelled. */
-export function stoppedRunId(runs: readonly Pick<DashboardInferenceSummaryViewOutput, "run_id" | "phase" | "admitted_at">[], attentionRunId: string | null | undefined): string | null {
+export function stoppedRunId(runs: readonly Pick<DashboardInferenceSummaryViewOutput, "inference_id" | "phase" | "admitted_at">[], attentionRunId: string | null | undefined): string | null {
   const newest = [...runs].sort((left, right) => right.admitted_at - left.admitted_at)[0];
   if (attentionRunId != null) return attentionRunId;
-  return newest?.phase === "cancelled" ? newest.run_id : null;
+  return newest?.phase === "cancelled" ? newest.inference_id : null;
 }
 
 /**
@@ -37,18 +37,18 @@ export function finalStops(items: readonly ActivityItem[], stoppedRunOf: (contex
   const newest = new Map<string, number>();
   for (const item of items) {
     if (item.kind !== "code_run_outcome" && item.kind !== "inference_returned" && item.kind !== "code_run") continue;
-    const key = JSON.stringify([item.context_id, item.run_id]);
+    const key = JSON.stringify([item.context_id, item.inference_id]);
     newest.set(key, Math.max(newest.get(key) ?? 0, item.source_seq));
   }
-  return new Set(items.filter(item => ended(item) && item.run_id !== null && stoppedRunOf(item.context_id) === item.run_id && newest.get(JSON.stringify([item.context_id, item.run_id])) === item.source_seq));
+  return new Set(items.filter(item => ended(item) && item.inference_id !== null && stoppedRunOf(item.context_id) === item.inference_id && newest.get(JSON.stringify([item.context_id, item.inference_id])) === item.source_seq));
 }
 
 /** The Run a listed workspace finally stopped on, by the backend rule that shows it as needing attention. */
-export function stoppedRunOfDirectory(directory: readonly Pick<DashboardContextDirectoryItemViewOutput, "context_id" | "latest_run" | "failed_run_count">[], contextId: string): string | null {
+export function stoppedRunOfDirectory(directory: readonly Pick<DashboardContextDirectoryItemViewOutput, "context_id" | "latest_inference" | "failed_inference_count">[], contextId: string): string | null {
   const run = directory.find(item => item.context_id === contextId);
-  const latest = run?.latest_run;
+  const latest = run?.latest_inference;
   if (latest == null) return null;
-  return latest.phase === "cancelled" || (latest.phase === "failed" && (run?.failed_run_count ?? 0) > 0) ? latest.run_id : null;
+  return latest.phase === "cancelled" || (latest.phase === "failed" && (run?.failed_inference_count ?? 0) > 0) ? latest.inference_id : null;
 }
 
 /**
@@ -73,7 +73,7 @@ export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (context
     if (item.kind === "inference_returned" || (item.kind === "code_run_outcome" && !stops.has(item))) continue;
     if (item.kind === "code_run") {
       if (stoppedCodeRuns.has(item.code_run_id)) continue;
-      const wake = item.run_wake_message_id ?? null;
+      const wake = item.inference_wake_message_id ?? null;
       const count = codeRunCounts[item.message_id] ?? 1;
       pending = pending === null ? { first: item, count, wake } : {
         first: pending.first, count: pending.count + count, wake: pending.wake === wake ? wake : null,

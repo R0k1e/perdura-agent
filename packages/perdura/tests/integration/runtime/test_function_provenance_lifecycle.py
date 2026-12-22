@@ -16,24 +16,14 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from helpers.long_context_history import long_context
-from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
-from helpers.run_canonical_code import CanonicalStateReader
-from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExecution
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.handle_recovery import (
-    context_state_durable_control_authorities,
-)
-from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     NamespaceGenerationAvailability,
@@ -46,12 +36,12 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
     encode_generation,
+    encode_namespace_restore,
 )
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
-    OccurredAt,
     RunId,
     StepId,
     StepSeq,
@@ -213,56 +203,14 @@ class _ReplacementSandboxPort:
         self._channel.reply_of("restore_current_task_namespace_ok")
 
 
-class _UnusedInputResolver:
-    async def resolve(self, execution, snapshot, deadline):
-        raise AssertionError("restore must not resolve a Step input")
-
-    async def prepare(self, execution: object) -> None:
-        del execution
-
-    async def resolve_recorded_if_present(self, execution):
-        raise AssertionError("restore must not resolve a Step input")
-
-
-class _UnusedPreparationResolver:
-    async def resolve(self, execution):
-        raise AssertionError("restore must not prepare a Step runtime")
-
-
-async def _unused_syscall_handler(request):
-    raise AssertionError("restore must not issue a syscall")
-
-
-async def _restore_into(
-    replacement: _ReplacementSandboxPort,
-    payload: bytes,
-    state: ContextState,
-) -> LiveAgentStepExecution:
-    reader = CanonicalStateReader(state)
-    runtime = LiveAgentStepExecution(
-        approval_grants=HostApprovalGrants(),
-        run=state.run(_RUN_ID),
-        handle_classes=HandleClassRegistry(),
-        input_resolver=_UnusedInputResolver(),
-        sandbox=replacement,
-        syscall_handler=_unused_syscall_handler,
-        step_runtime_preparation=_UnusedPreparationResolver(),
-        context_state=reader,
-        handle_authorities=context_state_durable_control_authorities(
-            reader, _CONTEXT_ID, messages=reader
-        ),
-        resource_authority_index=NO_RESOURCE_AUTHORITIES,
-        clock=lambda: OccurredAt(1.0),
-        decision_operation_timeout_seconds=60.0,
-        compute_operation_timeout_seconds=60.0,
+async def _restore_into(replacement: _ReplacementSandboxPort, payload: bytes) -> None:
+    # Native residency decodes the stored generation, reconciles handles, and
+    # sends the resulting restore payload to the sandbox. This fixture has none.
+    generation = decode_generation(payload)
+    assert not generation.handle_bindings
+    await replacement.restore_namespace(
+        encode_namespace_restore(generation, handles=())
     )
-    await runtime.restore_namespace(
-        payload,
-        _ANCHOR_MESSAGE_ID,
-        expected_step_terminal_message_id=_ANCHOR_MESSAGE_ID,
-        environment_replaced=False,
-    )
-    return runtime
 
 
 def _function(generation: NamespaceGenerationPayload, public_path: str):
@@ -365,8 +313,7 @@ async def test_restart_restore_carries_forward_function_provenance(
         tmp_path / "runtime-b", step_id=StepId("step-1"), step_index=StepSeq(1)
     )
     replacement = _ReplacementSandboxPort(context_b, channel_b, namespace_b)
-    state = long_context(runs=1, steps_per_run=2, messages_per_run=0).state
-    await _restore_into(replacement, stored, state)
+    await _restore_into(replacement, stored)
 
     # The live function object itself survived the restore.
     assert namespace_b["greet"]("world") == "hi world"
@@ -394,8 +341,7 @@ async def test_a_body_rewritten_after_a_restore_advances_last_modified(
         tmp_path / "runtime-b", step_id=StepId("step-1"), step_index=StepSeq(1)
     )
     replacement = _ReplacementSandboxPort(context_b, channel_b, namespace_b)
-    state = long_context(runs=1, steps_per_run=2, messages_per_run=0).state
-    await _restore_into(replacement, stored, state)
+    await _restore_into(replacement, stored)
 
     # The Step after the restart rewrites the body under the same signature.
     namespace_b["greet"] = lambda name: f"hi {name.upper()}"
@@ -441,8 +387,7 @@ async def test_a_lost_value_graph_makes_a_redefined_function_newly_created(
         tmp_path / "runtime-b", step_id=StepId("step-1"), step_index=StepSeq(1)
     )
     replacement = _ReplacementSandboxPort(context_b, channel_b, namespace_b)
-    state = long_context(runs=1, steps_per_run=2, messages_per_run=0).state
-    await _restore_into(replacement, degraded, state)
+    await _restore_into(replacement, degraded)
 
     lost_function_name = "greet"
     assert lost_function_name not in namespace_b

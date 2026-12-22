@@ -26,7 +26,7 @@ from perdura.app.receipt_code_run_facts import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import ModelPriceLookup, price_recorded_usage
-from perdura.primitive.identities import RunId, WorkItemId
+from perdura.primitive.identities import InferenceAddress, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
 # Civil midnights can fall anywhere in a UTC bucket. All calculations keep
@@ -296,8 +296,9 @@ class ReceiptScopeBucket(BaseModel):
     charges: tuple[ReceiptCharge, ...] = ()
     first: CodeRunRef | None = None
     last: CodeRunRef | None = None
-    # Distinct Runs with CodeRuns in this scope provide naming attribution.
-    runs: tuple[RunId, ...] = ()
+    # Distinct execution addresses with CodeRuns in this scope. The retained
+    # bucket field name matches existing serialized receipt caches.
+    runs: tuple[InferenceAddress, ...] = ()
 
 
 class ReceiptBucket(BaseModel):
@@ -410,7 +411,7 @@ class _ScopeChanges:
     unowned_active: list[Span] = field(default_factory=list)
     charges: list[ReceiptCharge] = field(default_factory=list)
     refs: list[CodeRunRef] = field(default_factory=list)
-    runs: set[RunId] = field(default_factory=set)
+    runs: set[InferenceAddress] = field(default_factory=set)
 
     def apply(self, previous: ReceiptScopeBucket) -> ReceiptScopeBucket:
         charges = previous.charges
@@ -486,7 +487,7 @@ class ReceiptBuckets:
     work_bounds: Mapping[WorkItemId, tuple[CodeRunRef, CodeRunRef]] = field(
         default_factory=dict
     )
-    run_scopes: Mapping[RunId, Scope] = field(default_factory=dict)
+    run_scopes: Mapping[InferenceAddress, Scope] = field(default_factory=dict)
     latest_at: float = 0.0
     latest_terminal_at: float = 0.0
     latest_shell_at: float | None = None
@@ -625,8 +626,8 @@ class ReceiptBuckets:
             else:
                 settled.terminal.append(terminal)
                 settled.refs.append((fact.number, fact.code_run_id))
-            if fact.run_id is not None:
-                settled.runs.add(fact.run_id)
+            if fact.inference_id is not None:
+                settled.runs.add(fact.inference_id)
             for charge in fact.charges:
                 changes[bucket_start(charge.terminal_at)].scopes[scope].charges.append(
                     charge

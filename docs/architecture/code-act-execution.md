@@ -9,6 +9,9 @@ or provider-specific transport.
 
 ## Public contracts and authoritative state
 
+The Host always dispatches Inferences and CodeRuns, including Maintenance.
+Earlier Step and Run records remain readable as retained execution evidence.
+
 A CodeRun is one Python program submitted to the Agent's resident process,
 from submission to settlement. Its `origin` is `inference`, `subscription` or
 `maintenance`; the protocol is the same for every origin.
@@ -1415,6 +1418,9 @@ its concrete imports.
 - [`perdura.infra.runtime.sandbox.process`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process.py)
   owns the Sandbox subprocess. Named startup stages share its one boot deadline
   and preserve acquisition, handshake and cleanup order.
+- [`perdura.infra.runtime.sandbox.process_contract`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process_contract.py)
+  owns the Host-side subprocess outcome values and process capability protocol
+  consumed by the transport, launcher and Step adapter.
 - [`perdura.infra.runtime.sandbox.patches`](../../packages/perdura/src/perdura/infra/runtime/sandbox/patches.py)
   builds the file-operation interceptors and installs them in one ordered scope.
 - [`perdura.infra.runtime.sandbox.zmq_hub`](../../packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py)

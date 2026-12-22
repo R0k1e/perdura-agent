@@ -76,7 +76,7 @@ export function PersonalSearchRoute() {
     }
     search(next);
   };
-  const owner = (hit: Hit) => ({ connectionId: connectionId ?? "", contextId: hit.context_id, runId: null });
+  const owner = (hit: Hit) => ({ connectionId: connectionId ?? "", contextId: hit.context_id, inferenceId: null });
   const home = t("personal.navigation.home");
   // The groups remount per answered query so each opens collapsed again.
   const groups = (data: SearchView, needle: string) => <div className="personal-search-results" key={needle}>

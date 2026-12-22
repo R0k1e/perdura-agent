@@ -12,8 +12,8 @@ import {
   dashboardContextUiApiV1ContextsContextIdGet,
   dashboardContextResultsUiApiV1ContextsContextIdResultsGet,
   dashboardContextResultUiApiV1ContextsContextIdResultsResultIdGet,
-  dashboardContextRunsUiApiV1ContextsContextIdInferencesGet,
-  dashboardContextRunUiApiV1ContextsContextIdInferencesRunIdGet,
+  dashboardContextInferencesUiApiV1ContextsContextIdInferencesGet,
+  dashboardContextInferenceUiApiV1ContextsContextIdInferencesInferenceIdGet,
   dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet,
   dashboardAttentionUiApiV1AttentionGet,
   dashboardContextProgressUiApiV1ContextsContextIdProgressGet,
@@ -90,8 +90,8 @@ export function usePersonalDelegationsQuery(api: ApiClient | null, connectionId:
 
 export function contextApplicationsQueryOptions(api: ApiClient | null, target: ContextTarget | null) {
   return queryOptions({
-    queryKey: queryKeys.contextApplications(target?.connectionId ?? "none", target?.contextId ?? "none", target?.runId ?? null),
-    queryFn: ({ signal }) => dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet(target?.contextId ?? "", target?.runId === null || target === null ? undefined : { run_id: target.runId }, { signal }, requireApiClient(api, "contextApplications").fetch),
+    queryKey: queryKeys.contextApplications(target?.connectionId ?? "none", target?.contextId ?? "none", target?.inferenceId ?? null),
+    queryFn: ({ signal }) => dashboardContextApplicationsUiApiV1ContextsContextIdApplicationsGet(target?.contextId ?? "", target?.inferenceId === null || target === null ? undefined : { inference_id: target.inferenceId }, { signal }, requireApiClient(api, "contextApplications").fetch),
     enabled: api !== null && target !== null,
   });
 }
@@ -156,8 +156,8 @@ export function useSubmissionPrimaryText(api: ApiClient | null, connectionId: st
 
 export function contextRunsQueryOptions(api: ApiClient | null, target: ContextTarget | null) {
   return queryOptions({
-    queryKey: queryKeys.contextRuns(target?.connectionId ?? "none", target?.contextId ?? "none"),
-    queryFn: ({ signal }) => dashboardContextRunsUiApiV1ContextsContextIdInferencesGet(target?.contextId ?? "", { signal }, requireApiClient(api, "contextRuns").fetch),
+    queryKey: queryKeys.contextInferences(target?.connectionId ?? "none", target?.contextId ?? "none"),
+    queryFn: ({ signal }) => dashboardContextInferencesUiApiV1ContextsContextIdInferencesGet(target?.contextId ?? "", { signal }, requireApiClient(api, "contextRuns").fetch),
     enabled: api !== null && target !== null,
   });
 }
@@ -166,9 +166,9 @@ export function useContextRunsQuery(api: ApiClient | null, target: ContextTarget
 
 export function useContextRunQuery(api: ApiClient | null, target: ContextTarget | null) {
   return useQuery({
-    queryKey: queryKeys.contextRun(target?.connectionId ?? "none", target?.contextId ?? "none", target?.runId ?? "none"),
-    queryFn: ({ signal }) => dashboardContextRunUiApiV1ContextsContextIdInferencesRunIdGet(target?.contextId ?? "", target?.runId ?? "", { signal }, requireApiClient(api, "contextRun").fetch),
-    enabled: api !== null && target !== null && target.runId !== null,
+    queryKey: queryKeys.contextInference(target?.connectionId ?? "none", target?.contextId ?? "none", target?.inferenceId ?? "none"),
+    queryFn: ({ signal }) => dashboardContextInferenceUiApiV1ContextsContextIdInferencesInferenceIdGet(target?.contextId ?? "", target?.inferenceId ?? "", { signal }, requireApiClient(api, "contextRun").fetch),
+    enabled: api !== null && target !== null && target.inferenceId !== null,
   });
 }
 
@@ -180,7 +180,7 @@ export function useContextStateQuery(api: ApiClient | null, target: ContextTarge
       if (state.context_id !== target.contextId) throw new Error("Context state returned another owner");
       return state;
     },
-    enabled: api !== null && target.runId === null,
+    enabled: api !== null && target.inferenceId === null,
   });
 }
 

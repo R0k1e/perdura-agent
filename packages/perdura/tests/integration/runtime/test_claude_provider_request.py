@@ -712,7 +712,7 @@ async def test_output_limit_keeps_truncated_call_for_length_policy(
     )
     assert decision.finish_reason == "length"
     assert completion.tool_calls == ()
-    assert salvage_output_limit_code(completion) == (
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == (
         'kept = 1\nbody = """\nfirst line\nsecond'
     )
 
@@ -1523,7 +1523,7 @@ async def test_configured_reply_cap_is_lowered_to_a_smaller_model_maximum(
         update={
             "runtime": base.runtime.model_copy(
                 update={
-                    "step_execution": base.runtime.step_execution.model_copy(
+                    "execution": base.runtime.execution.model_copy(
                         update={"max_output_tokens": 5_000}
                     )
                 }

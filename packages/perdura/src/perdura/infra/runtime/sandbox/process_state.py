@@ -135,6 +135,9 @@ class SubmissionScope:
 
     # The CodeRun this scope runs, when it runs one; opaque to this module.
     code_run: object | None = None
+    # That CodeRun's id, which a core dump written while it runs names.
+    code_run_id: str | None = None
+    namespace_reads: set[str] = field(default_factory=set)
     # Refuses the paths this CodeRun may not reach though its process may.
     file_limit: FileCheck | None = None
     # What the CodeRun awaits right now, for its stop point.
@@ -380,6 +383,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     _process_scope: SubmissionScope = field(default_factory=lambda: SubmissionScope())
 
     current_step_id = _Scoped[StepId | None]()
+    code_run_id = _Scoped[str | None]()
     current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
     step_verdict = _Scoped[RecordedStepVerdict | None]()
@@ -566,6 +570,12 @@ class SandboxProcessContext(SandboxSubprocessResources):
     ) -> None:
         """Replace the current Step's pre-write path/content authority."""
         self._grounded_write_grants = {}
+        self.extend_grounded_write_grants(grants)
+
+    def extend_grounded_write_grants(
+        self, grants: tuple[GroundedWriteGrant, ...]
+    ) -> None:
+        """Seed committed byte versions while retaining this process's live ones."""
         for grant in grants:
             self._grounded_write_grants.setdefault(grant.path, set()).add(grant.sha256)
         self._grounded_write_authority_configured = True

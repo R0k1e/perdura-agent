@@ -43,10 +43,16 @@ from perdura.app.code_run_views import code_run_error, stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
+from perdura.kernel.context.code_run_state import (
+    inference_public_id,
+)
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.display_name import run_displays
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.run.display_name import inference_displays, run_displays
+from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 
 _UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
 
@@ -65,8 +71,8 @@ class _Occurrence:
     kind: AttentionKind
     severity: RuntimeDiagnosticSeverity
     context_id: ContextId | None
-    run_id: RunId | None
-    run_name: str | None
+    inference_id: InferenceAddress | None
+    inference_name: str | None
     subject: str
     summary: str
     occurred_at: float | None
@@ -94,7 +100,7 @@ async def build_attention_view(
     host_runtime_id: str | None,
     context_opened_at: ContextOpenedAt = _never_opened,
     context_id: ContextId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
 ) -> tuple[AttentionGroupView, ...]:
     """Collect what needs handling across every Context, newest occurrence first.
 
@@ -104,7 +110,7 @@ async def build_attention_view(
     if limit < 1:
         raise ValueError(
             "build_attention_view: limit must be >= 1; "
-            f"actual={limit!r} context_id={context_id!r} run_id={run_id!r}"
+            f"actual={limit!r} context_id={context_id!r} inference_id={inference_id!r}"
         )
     diagnostics = tuple(
         record
@@ -144,6 +150,8 @@ async def build_attention_view(
                 )
             observed_context_ids.add(selected_context_id)
             continue
+        if inference_id is not None and context_id == selected_context_id:
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
         observed_context_ids.add(selected_context_id)
         occurrences.extend(
             await to_thread.run_sync(
@@ -151,13 +159,13 @@ async def build_attention_view(
             )
         )
 
-    if context_id is None and run_id is None:
+    if context_id is None and inference_id is None:
         occurrences.extend(_unclaimed_diagnostics(diagnostics, observed_context_ids))
 
     selected = (
         occurrences
-        if run_id is None
-        else [item for item in occurrences if item.run_id == run_id]
+        if inference_id is None
+        else [item for item in occurrences if item.inference_id == inference_id]
     )
     groups = _collapse(selected)
     groups.sort(
@@ -188,6 +196,10 @@ def _context_occurrences(
     run_names = {
         str(run.invocation.run_id): display.name for run, display in run_displays(state)
     }
+    run_names.update(
+        (str(inference_public_id(admission.origin)), display.name)
+        for admission, display in inference_displays(state)
+    )
     facts = code_run_facts(state)
     occurrences = [
         *_code_run_occurrences(state, facts, run_names=run_names),
@@ -198,7 +210,13 @@ def _context_occurrences(
             diagnostics,
             context_id=context_id,
             run_names=run_names,
-            run_phases={run.invocation.run_id: run.phase for run in state.runs},
+            run_phases={
+                run.inference_id: run.phase for run in inference_read_facts(state)
+            },
+            native_executions={
+                admission.origin.operation_id: inference_public_id(admission.origin)
+                for admission, _ in inference_displays(state)
+            },
             numbers={str(fact.code_run_id): fact.number for fact in facts},
         )
     )
@@ -220,18 +238,21 @@ def _superseded(
     owns is superseded by one admitted after it; one without an Inference by
     one that completed after it.
     """
-    position = {run.invocation.run_id: index for index, run in enumerate(state.runs)}
+    runs = inference_read_facts(state)
+    position = {run.inference_id: index for index, run in enumerate(runs)}
     latest = {
-        fact.run_id: fact for fact in facts if fact.run_id is not None and fact.settled
+        fact.inference_id: fact
+        for fact in facts
+        if fact.inference_id is not None and fact.settled
     }
     succeeded: list[tuple[int, float | None]] = []
-    for index, run in enumerate(state.runs):
+    for index, run in enumerate(runs):
         if run.phase is RunPhase.SUCCEEDED:
             succeeded.append(
                 (index, None if run.settled_at is None else float(run.settled_at))
             )
             continue
-        fact = latest.get(run.invocation.run_id)
+        fact = latest.get(run.inference_id)
         if (
             run.phase not in _UNRECOVERED_PHASES
             and fact is not None
@@ -242,8 +263,8 @@ def _superseded(
     last_completed = max((at for _, at in succeeded if at is not None), default=None)
 
     def superseded(occurrence: _Occurrence) -> bool:
-        if occurrence.run_id is not None:
-            own = position.get(occurrence.run_id)
+        if occurrence.inference_id is not None:
+            own = position.get(occurrence.inference_id)
             return own is not None and own < last_success
         return (
             last_completed is not None
@@ -267,7 +288,7 @@ def _collapse(occurrences: list[_Occurrence]) -> list[AttentionGroupView]:
     for occurrence in occurrences:
         key = (
             "" if occurrence.context_id is None else str(occurrence.context_id),
-            "" if occurrence.run_id is None else str(occurrence.run_id),
+            "" if occurrence.inference_id is None else str(occurrence.inference_id),
             occurrence.kind,
             occurrence.subject,
         )
@@ -283,8 +304,8 @@ def _group(members: list[_Occurrence]) -> AttentionGroupView:
         kind=newest.kind,
         severity=_worst_severity(members),
         context_id=newest.context_id,
-        run_id=newest.run_id,
-        run_name=newest.run_name,
+        inference_id=newest.inference_id,
+        inference_name=newest.inference_name,
         subject=newest.subject,
         summary=newest.summary,
         occurrence_count=len(members),
@@ -317,8 +338,8 @@ def _unavailable_occurrence(
         kind=AttentionKind.CONTEXT_UNAVAILABLE,
         severity=RuntimeDiagnosticSeverity.ERROR,
         context_id=context_id,
-        run_id=None,
-        run_name=None,
+        inference_id=None,
+        inference_name=None,
         subject=cause.value,
         summary=(
             f"Context {error.context_id} cannot open: {cause.value}"
@@ -356,20 +377,21 @@ def _outstanding_failures(
     that submitted it.
     """
 
+    runs = {run.inference_id: run for run in inference_read_facts(state)}
     recovered: set[str] = set()
     outstanding: list[CodeRunFact] = []
     for fact in reversed(facts):
-        source = str(fact.run_id or fact.subscription_id)
+        source = str(fact.inference_id or fact.subscription_id)
         if fact.status is DashboardCodeRunStatus.SUCCEEDED:
             recovered.add(source)
         elif fact.failed and source not in recovered:
-            run = None if fact.run_id is None else state.run(fact.run_id)
+            run = None if fact.inference_id is None else runs.get(fact.inference_id)
             if run is None or not _succeeded_after(run, fact):
                 outstanding.append(fact)
     return tuple(reversed(outstanding))
 
 
-def _succeeded_after(run: RunRecord, fact: CodeRunFact) -> bool:
+def _succeeded_after(run: InferenceReadFacts, fact: CodeRunFact) -> bool:
     # An Inference may end while its CodeRuns still run; it recovered only the
     # failures it could have read.
     return run.phase is RunPhase.SUCCEEDED and (
@@ -392,8 +414,8 @@ def _code_run_occurrences(
             kind=AttentionKind.OPERATION_FAILURE,
             severity=RuntimeDiagnosticSeverity.ERROR,
             context_id=fact.context_id,
-            run_id=fact.run_id,
-            run_name=run_names.get(str(fact.run_id)),
+            inference_id=fact.inference_id,
+            inference_name=run_names.get(str(fact.inference_id)),
             subject="",
             summary="",
             occurred_at=fact.settled_at,
@@ -437,21 +459,23 @@ def _inference_occurrences(
 ) -> list[_Occurrence]:
     """Inferences that failed, where no recorded Step already states it."""
 
-    stated = {fact.run_id for fact in facts if fact.step is not None and fact.failed}
+    stated = {
+        fact.inference_id for fact in facts if fact.step is not None and fact.failed
+    }
     found: list[_Occurrence] = []
-    for run in state.runs:
-        run_id = run.invocation.run_id
+    for run in inference_read_facts(state):
+        inference_id = run.inference_id
         error = run.error
-        if run.phase is not RunPhase.FAILED or error is None or run_id in stated:
+        if run.phase is not RunPhase.FAILED or error is None or inference_id in stated:
             continue
         failure = error.model_failure
         found.append(
             _Occurrence(
                 kind=AttentionKind.INFERENCE_ERROR,
                 severity=RuntimeDiagnosticSeverity.ERROR,
-                context_id=run.invocation.context_id,
-                run_id=run_id,
-                run_name=run_names.get(str(run_id)),
+                context_id=state.record.context_id,
+                inference_id=inference_id,
+                inference_name=run_names.get(str(inference_id)),
                 subject=error.developer.summary,
                 summary=error.developer.summary,
                 occurred_at=run.settled_at,
@@ -466,13 +490,16 @@ def _inference_occurrences(
 
 
 def _diagnostic_outstanding(
-    record: RuntimeDiagnosticRecord, *, run_phases: dict[RunId, RunPhase]
+    record: RuntimeDiagnosticRecord,
+    *,
+    inference_id: InferenceAddress | None,
+    run_phases: dict[InferenceAddress, RunPhase],
 ) -> bool:
     if record.severity is not RuntimeDiagnosticSeverity.ERROR:
         return True
-    if record.run_id is None:
+    if inference_id is None:
         return True
-    return run_phases.get(record.run_id) is not RunPhase.SUCCEEDED
+    return run_phases.get(inference_id) is not RunPhase.SUCCEEDED
 
 
 def _diagnostic_occurrences(
@@ -480,7 +507,8 @@ def _diagnostic_occurrences(
     *,
     context_id: ContextId,
     run_names: dict[str, str],
-    run_phases: dict[RunId, RunPhase],
+    run_phases: dict[InferenceAddress, RunPhase],
+    native_executions: dict[OperationId, InferenceAddress],
     numbers: dict[str, int],
 ) -> list[_Occurrence]:
     return [
@@ -488,8 +516,8 @@ def _diagnostic_occurrences(
             kind=AttentionKind.DIAGNOSTIC,
             severity=record.severity,
             context_id=context_id,
-            run_id=record.run_id,
-            run_name=run_names.get(str(record.run_id)),
+            inference_id=inference_id,
+            inference_name=run_names.get(str(inference_id)),
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
@@ -500,7 +528,14 @@ def _diagnostic_occurrences(
         )
         for record in diagnostics
         if record.context_id == context_id
-        and _diagnostic_outstanding(record, run_phases=run_phases)
+        for inference_id in (
+            (None if record.run_id is None else InferenceAddress(str(record.run_id)))
+            if record.run_id is not None or record.operation_id is None
+            else native_executions.get(record.operation_id),
+        )
+        if _diagnostic_outstanding(
+            record, inference_id=inference_id, run_phases=run_phases
+        )
     ]
 
 
@@ -513,8 +548,10 @@ def _unclaimed_diagnostics(
             kind=AttentionKind.DIAGNOSTIC,
             severity=record.severity,
             context_id=record.context_id,
-            run_id=record.run_id,
-            run_name=None,
+            inference_id=None
+            if record.run_id is None
+            else InferenceAddress(str(record.run_id)),
+            inference_name=None,
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,

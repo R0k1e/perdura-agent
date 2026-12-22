@@ -16,6 +16,7 @@ from perdura.abi.execution.context_operations import (
 )
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     SandboxSyscallRequest,
     SyscallName,
 )
@@ -41,7 +42,6 @@ from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
 from perdura.kernel.context.security_commands import ChangeContextResourceGrants
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.context.tools import AgentCreateTool
 from perdura.primitive.identities import (
@@ -53,6 +53,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
+    StepId,
     StepSeq,
 )
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
@@ -82,7 +83,7 @@ async def test_descendant_operations_use_the_exact_authorized_context(tmp_path):
             "paused": False,
         }
         assert target.record.control_revision == 1
-        assert source_after.run(scenario.run_id) == source_before.run(scenario.run_id)
+        assert source_after.code_runs == source_before.code_runs
 
 
 async def test_agent_controls_commit_in_actor_order_without_an_observed_revision(
@@ -134,22 +135,22 @@ class _InputProcess(SandboxProcessContext):
 
 
 class _InputSandbox(SandboxCtxBus):
+    """The calls of the scenario's claimed CodeRun; its wire token is the claim."""
+
     def __init__(self, scenario, *, context_id=None, run_id=None):
         self.scenario = scenario
         bound_context_id = scenario.context_id if context_id is None else context_id
-        bound_run_id = scenario.run_id if run_id is None else run_id
+        self.token = StepId(str(scenario.claim.claim_id))
         process = _InputProcess(
             patch={},
             workdir=str(scenario.root),
             context_id=bound_context_id,
-            run_id=bound_run_id,
-            runtime_identity=derive_run_runtime_identity(
-                bound_context_id, bound_run_id, 1
-            ),
+            run_id=run_id,
+            runtime_identity=f"code:{bound_context_id}:{scenario.claim.claim_id}",
         )
         process.reports = []
         process.begin_step_identity(
-            step_id=scenario.step_id,
+            step_id=self.token,
             step_index=StepSeq(0),
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
         )
@@ -160,8 +161,11 @@ class _InputSandbox(SandboxCtxBus):
         operation_id = OperationId(f"tool:{self.scenario.counter + 1}")
         raw = SandboxSyscallRequest(
             operation_id=operation_id,
-            step_id=self.scenario.step_id,
-            deadline_at=OccurredAt(30),
+            step_id=self.token,
+            code_run_origin=CodeRunOperationOrigin(
+                claim_message_id=self.scenario.claim.claim_id
+            ),
+            deadline_at=None,
             name=SyscallName(op),
             arguments=args or {},
         )
@@ -170,7 +174,6 @@ class _InputSandbox(SandboxCtxBus):
         caller = await self.scenario.record(
             op, normalized.arguments, operation_id=operation_id
         )
-        assert self.run_id is not None
         bound = caller.model_copy(
             update={"context_id": self.context_id, "run_id": self.run_id}
         )
@@ -194,7 +197,7 @@ async def test_creation_refuses_a_foreign_runtime_owner(tmp_path, owner):
         sandbox = _InputSandbox(
             scenario,
             context_id=child.context_id if owner == "context" else None,
-            run_id=scenario.run_id if owner == "context" else RunId("foreign"),
+            run_id=None if owner == "context" else RunId("foreign"),
         )
         tool = AgentCreateTool()
         tool.setup(sandbox)

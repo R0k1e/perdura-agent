@@ -16,6 +16,9 @@ from contextvars import ContextVar
 
 import anyio
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.syscall_budget import (
+    outside_the_syscall_ceiling_for_a_person,
+)
 
 EffectBarrier = Callable[[], Awaitable[None]]
 
@@ -128,17 +131,18 @@ def bind_effect_deadline_scope(scope: anyio.CancelScope) -> Iterator[None]:
 
 @contextmanager
 def pause_effect_deadline() -> Iterator[None]:
-    """Stop the effect budget while the caller waits for a person."""
+    """Stop the effect budget and the call's limit while it waits for a person."""
 
-    clock = _clock.get()
-    if clock is None:
-        yield
-        return
-    clock.pause()
-    try:
-        yield
-    finally:
-        clock.resume()
+    with outside_the_syscall_ceiling_for_a_person():
+        clock = _clock.get()
+        if clock is None:
+            yield
+            return
+        clock.pause()
+        try:
+            yield
+        finally:
+            clock.resume()
 
 
 _step_stop_remaining: ContextVar[Callable[[], float] | None] = ContextVar(

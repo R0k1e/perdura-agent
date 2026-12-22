@@ -28,7 +28,6 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 async def test_an_inference_code_run_reads_its_context_as_me(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -81,7 +80,6 @@ async def test_an_inference_code_run_reads_its_context_as_me(
 async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         url = origin.url("/gated?count=2&size=65536")
         async with scripted_inference(
@@ -162,7 +160,6 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
 async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_the_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         url = origin.url("/gated?count=2&size=65536")
         async with scripted_inference(

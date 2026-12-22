@@ -52,13 +52,15 @@ from perdura.infra.runtime.sandbox.code_task_scope import (
     TaskOptions,
     bind_submitted_handles,
 )
-from perdura.infra.runtime.sandbox.exec_flow import (
+from perdura.infra.runtime.sandbox.deadline_stop import (
     LineTrackingInjector,
-    ToolMaps,
     make_track_line,
-    sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
+from perdura.infra.runtime.sandbox.function_provenance import (
+    ToolMaps,
+    sync_fn_registrations,
+)
 from perdura.infra.runtime.sandbox.patches import code_run_file_check
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
@@ -82,8 +84,10 @@ from perdura.kernel.execution.observation_render import (
     build_value_excerpt,
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
+from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import StepId, StepSeq
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+from perdura.primitive.text import omission_line, whole_at
 
 STACK_DUMP_SIGNAL = signal.SIGUSR2
 _MONITOR_INTERVAL_SECONDS = 1.0
@@ -97,23 +101,77 @@ def code_run_filename(token: str) -> str:
     return f"{CODE_RUN_FILENAME_PREFIX}{token}>"
 
 
-class _TailBuffer(io.TextIOBase):
-    """Keep the last characters written to one output stream."""
+# Captured at import, before the sandbox mediates `open`: the whole-output file
+# is runtime bookkeeping the Host names, not a write of the CodeRun's code.
+_REAL_OPEN = builtins.open
+# Room the omission line takes at the head of a folded output tail.
+_OMISSION_RESERVE_CHARS = 200
 
-    def __init__(self, limit: int) -> None:
+
+class _TailBuffer(io.TextIOBase):
+    """Keep the last characters written to one output stream.
+
+    With a spool, an output longer than the tail is also written whole to that
+    file, and the tail opens with the omission line naming where it is.
+    """
+
+    def __init__(
+        self,
+        limit: int,
+        *,
+        spool_path: Path | None = None,
+        spool_place: str = "",
+    ) -> None:
         self._limit = limit
         self._text = ""
+        self._omitted = 0
+        self._spool_path = spool_path
+        self._spool_place = spool_place
+        self._file: IO[str] | None = None
 
     def writable(self) -> bool:
         return True
 
     def write(self, text: str) -> int:
-        self._text = (self._text + text)[-self._limit :]
+        combined = self._text + text
+        if self._spool_path is not None and len(combined) > self._limit:
+            if self._file is None and self._omitted == 0:
+                make_directories(self._spool_path.parent)
+                self._file = _REAL_OPEN(self._spool_path, "w", encoding="utf-8")
+                self._file.write(self._text)
+            if self._file is not None:
+                self._file.write(text)
+        self._omitted += max(0, len(combined) - self._limit)
+        self._text = combined[-self._limit :]
         return len(text)
 
     @property
     def text(self) -> str:
-        return self._text
+        if self._file is None:
+            return self._text
+        self._file.flush()
+        kept = self._text[-(self._limit - _OMISSION_RESERVE_CHARS) :]
+        omitted = self._omitted + len(self._text) - len(kept)
+        return f"{omission_line(omitted, whole_at(self._spool_place))}\n{kept}"
+
+    def release(self) -> None:
+        """Close the whole-output file once the CodeRun reported its output."""
+
+        if self._file is not None:
+            self._file.close()
+
+
+def _stdout_buffer(context: CodeRunContextBinding) -> _TailBuffer:
+    """The stdout of one CodeRun, folded whole to its file under me.agentdir."""
+
+    if context.code_run_id is None:
+        return _TailBuffer(OUTPUT_TAIL_CHARS)
+    relative = f"stdout/{context.code_run_id}.txt"
+    return _TailBuffer(
+        OUTPUT_TAIL_CHARS,
+        spool_path=context.agentdir / relative,
+        spool_place=f"me.agentdir / '{relative}'",
+    )
 
 
 @dataclass
@@ -343,6 +401,7 @@ def start_code_run(
         raise RuntimeError(f"CodeRun is already running: {token!r}")
     args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
     host.install(ns, loop, context)
+    ctx.extend_grounded_write_grants(context.grounded_write_grants)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(
@@ -351,10 +410,12 @@ def start_code_run(
         source_lines=code.splitlines(keepends=True),
         args=args,
         connect_mcp=context.connect_mcp,
+        stdout=_stdout_buffer(context),
     )
     linecache.cache[filename] = (len(code), None, run.source_lines, filename)
     scope = SubmissionScope()
     scope.code_run = run
+    scope.code_run_id = context.code_run_id
     scope.current_step_id = StepId(token)
     if (file_limit := msg.get("file_limit")) is not None:
         scope.file_limit = code_run_file_check(ctx.patch, file_limit)
@@ -552,9 +613,11 @@ async def _run(
                 await _await_scope(run)
                 report["exit"] = "cancelled"
                 report["detail"] = "The CodeRun was cancelled"
-        except (KeyboardInterrupt, SystemExit):
+        except KeyboardInterrupt:
             raise
         except BaseException as error:
+            # SystemExit raised by Agent code fails its own CodeRun; the
+            # process and its namespace stay for the next one.
             await _settle_failure(run, error, report)
         else:
             report["exit"] = "succeeded"
@@ -572,6 +635,8 @@ async def _run(
                     except Exception as error:
                         logger.debug("CodeRun value is not durable: {}", error)
     finally:
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        report["namespace_reads"] = sorted(scope.namespace_reads) if scope else []
         ctx.in_agent_exec = False
         host.runs.pop(run.token, None)
         _SCOPES.pop(run.token, None)
@@ -582,6 +647,7 @@ async def _run(
         if callable(drain):
             drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
+        report["file_reads"] = ctx.resolved_step_file_reads()
         reads = ctx.take_source_reads()
         report["source_reads"] = (
             None if reads is None else reads.model_dump(mode="json")
@@ -596,6 +662,7 @@ async def _run(
             logger.opt(exception=error).warning("me.context edit was unreadable")
             report["context_edit"] = {"invalid": True}
     report["stdout_tail"] = run.stdout.text
+    run.stdout.release()
     report["stderr_tail"] = run.stderr.text
     ctx.last_settled_code_run = StepId(run.token)
     write_msg(ctx, report)

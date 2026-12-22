@@ -40,17 +40,17 @@ export function rankRuns(
 ): readonly InferenceObservabilitySummaryViewOutput[] {
   const attentionByRun = new Map<string, number>();
   for (const group of attention) {
-    if (!needsHandling(group) || group.run_id === null || group.run_id === undefined) {
+    if (!needsHandling(group) || group.inference_id === null || group.inference_id === undefined) {
       continue;
     }
     attentionByRun.set(
-      group.run_id,
-      (attentionByRun.get(group.run_id) ?? 0) + group.occurrence_count,
+      group.inference_id,
+      (attentionByRun.get(group.inference_id) ?? 0) + group.occurrence_count,
     );
   }
   return [...runs].sort((left, right) => {
-    const leftAttention = attentionByRun.get(left.run_id) ?? 0;
-    const rightAttention = attentionByRun.get(right.run_id) ?? 0;
+    const leftAttention = attentionByRun.get(left.inference_id) ?? 0;
+    const rightAttention = attentionByRun.get(right.inference_id) ?? 0;
     if (leftAttention !== rightAttention) {
       return rightAttention - leftAttention;
     }
@@ -71,15 +71,15 @@ export function ContextDetailPanel({
 }: {
   contextId: string;
   runLabels: readonly DashboardInferenceSummaryViewOutput[];
-  onSelectRun: (runId: string) => void;
+  onSelectRun: (inferenceId: string) => void;
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
   const contextQuery = useContextObservabilityQuery(contextId);
-  const attentionQuery = useAttentionQuery({ contextId, runId: null });
+  const attentionQuery = useAttentionQuery({ contextId, inferenceId: null });
   const labels = new Map(
-    runLabels.map((run) => [run.run_id, interactionTitle(run.name) || run.run_id]),
+    runLabels.map((run) => [run.inference_id, interactionTitle(run.name) || run.inference_id]),
   );
 
   return (
@@ -187,7 +187,7 @@ function RunComparison({
   context: ContextObservabilityViewOutput;
   labels: ReadonlyMap<string, string>;
   attention: DashboardAttentionListResponseOutput;
-  onSelectRun: (runId: string) => void;
+  onSelectRun: (inferenceId: string) => void;
 }) {
   const ranked = rankRuns(context.inferences, attention);
   if (ranked.length === 0) {
@@ -199,12 +199,12 @@ function RunComparison({
   }
   const attentionByRun = new Map<string, number>();
   for (const group of attention) {
-    if (group.run_id === null || group.run_id === undefined) {
+    if (group.inference_id === null || group.inference_id === undefined) {
       continue;
     }
     attentionByRun.set(
-      group.run_id,
-      (attentionByRun.get(group.run_id) ?? 0) + 1,
+      group.inference_id,
+      (attentionByRun.get(group.inference_id) ?? 0) + 1,
     );
   }
   return (
@@ -225,15 +225,15 @@ function RunComparison({
         </thead>
         <tbody>
           {ranked.map((run) => {
-            const openGroups = attentionByRun.get(run.run_id) ?? 0;
-            const select = () => onSelectRun(run.run_id);
+            const openGroups = attentionByRun.get(run.inference_id) ?? 0;
+            const select = () => onSelectRun(run.inference_id);
             return (
               <tr
                 aria-label={t("observability.contextDetail.openRun", {
-                  run: labels.get(run.run_id) ?? run.run_id,
+                  run: labels.get(run.inference_id) ?? run.inference_id,
                 })}
                 className="observability-run-row"
-                key={run.run_id}
+                key={run.inference_id}
                 onClick={select}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" && event.key !== " ") {
@@ -246,7 +246,7 @@ function RunComparison({
                 tabIndex={0}
               >
                 <td className="name">
-                  {labels.get(run.run_id) ?? run.run_id}
+                  {labels.get(run.inference_id) ?? run.inference_id}
                   {openGroups > 0 ? (
                     <span className="chip is-blocked attention-count">
                       {t("observability.attention.occurrenceCount", {

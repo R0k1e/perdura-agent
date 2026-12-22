@@ -41,6 +41,7 @@ from perdura.kernel.communication.attention_queries import (
     delivered_messages_for_reader,
     pending_owned_interaction,
 )
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.execution_input import (
     WakeReadinessEvidence,
     holds_input_to_judge,
@@ -48,11 +49,16 @@ from perdura.kernel.context.execution_input import (
     pending_context_wake_deliveries,
     prove_read_readiness,
 )
+from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
-from perdura.kernel.context.run_attention import run_needing_attention
+from perdura.kernel.context.run_attention import (
+    inference_needing_attention,
+    latest_inference,
+    run_needing_attention,
+)
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -117,7 +123,18 @@ _SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONE
 def _reclaimable(state: ContextState) -> bool:
     # A failed execution is kept for the person to see and retry; only an
     # Agent's own return settles a workspace Perdura may reclaim.
-    latest = state.runs[-1] if state.runs else None
+    runs = historical_runs(state)
+    latest = runs[-1] if runs else None
+    native = latest_inference(state)
+    if native is not None and (
+        latest is None
+        or latest.admitted_at is None
+        or native.admitted_at >= latest.admitted_at
+    ):
+        return (
+            native.lifecycle is not None
+            and native.lifecycle.phase is InferencePhase.SUCCEEDED
+        )
     return latest is not None and latest.phase is RunPhase.SUCCEEDED
 
 
@@ -132,8 +149,9 @@ def _quiet(
     # than a new message, is each checked below.
     if (
         state.record.paused
+        or state.code_runs.active_inference() is not None
         or state.code_runs.pending
-        or any(run.phase not in _SETTLED_EXECUTIONS for run in state.runs)
+        or any(run.phase not in _SETTLED_EXECUTIONS for run in historical_runs(state))
     ):
         return False
     # The end of a task it delegated still has to reach it.
@@ -175,6 +193,14 @@ def _quiet(
         for run in state.runs
         if run.invocation.communication_origin is not None
     }
+    triggered.update(
+        item.origin.input_message_id for item in state.code_runs.admissions
+    )
+    triggered.update(
+        item.communication_origin.message_id
+        for item in state.code_runs.admissions
+        if item.communication_origin is not None
+    )
     consumed = {
         item.message_id
         for item in state.inbox.deliveries
@@ -303,7 +329,11 @@ class WorkspaceReclaim:
                 return False
             # An empty-instructions container holds a worker run from outside; it is
             # settled once every Agent in it is.
-            container = not record.instructions and not workspace.runs
+            container = (
+                not record.instructions
+                and not workspace.runs
+                and not workspace.code_runs.admissions
+            )
             if not container and not _reclaimable(workspace):
                 return False
             if await self._awaited_by_parent(workspace):
@@ -362,12 +392,16 @@ class WorkspaceReclaim:
             # On the Step runtime a child Agent works from its creation; one
             # whose first execution has not been admitted yet is still to run.
             if self._layer is AgentRole.WORKSPACE and not all(
-                member.runs for member in members[1:]
+                member.runs or member.code_runs.admissions for member in members[1:]
             ):
                 return False
             # Failed work stays for the person to see and retry, a descendant
             # that failed for a system reason included.
-            if any(run_needing_attention(member) is not None for member in members):
+            if any(
+                run_needing_attention(member) is not None
+                or inference_needing_attention(member) is not None
+                for member in members
+            ):
                 return False
             if container and (
                 len(members) == 1

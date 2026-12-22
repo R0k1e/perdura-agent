@@ -1608,6 +1608,15 @@ class MCPDriver(ResourceDriver):
         return owned_secret_requirements(requirements, context_id=ctx.context_id)
 
     @staticmethod
+    def _credential_requirements(
+        intent: PreparedMCPConnection,
+    ) -> tuple[PermissionRequirement, ...]:
+        return (
+            *intent.secret_requirements,
+            *(() if intent.endpoint is None else intent.endpoint.requirements),
+        )
+
+    @staticmethod
     def _connection_requirements(
         intent: PreparedMCPConnection,
     ) -> tuple[PermissionRequirement, ...]:
@@ -1615,8 +1624,7 @@ class MCPDriver(ResourceDriver):
             PermissionRequirement(
                 object=intent.target, level=PermissionLevel.READ_WRITE
             ),
-            *intent.secret_requirements,
-            *(() if intent.endpoint is None else intent.endpoint.requirements),
+            *MCPDriver._credential_requirements(intent),
         )
 
     @staticmethod
@@ -1866,12 +1874,7 @@ class MCPDriver(ResourceDriver):
             raise PermissionError("Held MCP session has no frozen acquisition proof")
         return (
             PermissionRequirement(object=intent.target, level=level),
-            *acquisition.secret_requirements,
-            *(
-                ()
-                if acquisition.endpoint is None
-                else acquisition.endpoint.requirements
-            ),
+            *MCPDriver._credential_requirements(acquisition),
         )
 
     async def _prepare_session(
@@ -2170,7 +2173,10 @@ class MCPDriver(ResourceDriver):
         requested_session_id = intent.session_id
         connect_id = intent.target.name
         resolved_transport = self._resolve_frozen_server(
-            intent, await self._materialize_bindings(intent.secret_requirements, ctx)
+            intent,
+            await self._materialize_bindings(
+                self._credential_requirements(intent), ctx
+            ),
         )
         materialized = materialize_mcp_runtime_server(resolved_transport.configuration)
         if isinstance(materialized, MCPRuntimeServerConfig):

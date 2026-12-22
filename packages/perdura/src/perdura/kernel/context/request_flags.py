@@ -31,6 +31,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunSettlement,
     CodeRunStillRunning,
+    InferenceAdmission,
     InferenceContextFull,
 )
 from perdura.kernel.context.delegation import (
@@ -64,9 +65,9 @@ from perdura.kernel.execution.step_report_body import STEP_REPORT, StepReport
 from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
 from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.runtime_projection import (
+    admitted_request_flags,
     narrowest_flags,
     requesting_run,
-    run_flags,
     subscription_flags,
 )
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
@@ -83,7 +84,8 @@ _OWN = RequestFlags()
 
 # What states the flags of one input: flags of its own, or the Run it goes on
 # from. The narrowest of several counts; none means the input names no source.
-_Sources = tuple[RequestFlags | RunId, ...]
+_Source = RequestFlags | InferenceAdmission | RunId
+_Sources = tuple[_Source, ...]
 
 
 def carried_flags(
@@ -97,7 +99,7 @@ def carried_flags(
 
     return narrowest_flags(
         (
-            item if isinstance(item, RequestFlags) else _run_flags(state, item)
+            _source_flags(state, item)
             for item in _sources(state, input_message_id, recovery_of)
         ),
         instance=instance,
@@ -116,9 +118,13 @@ def configurations_read_for_flags(
     """
 
     return tuple(
-        item
-        for item in _sources(state, input_message_id, recovery_of)
-        if not isinstance(item, RequestFlags) and state.run(item).request_flags is None
+        dict.fromkeys(
+            item
+            for item in _sources(state, input_message_id, recovery_of)
+            if not isinstance(item, (RequestFlags, InferenceAdmission))
+            and state.code_runs.admission_for_legacy_run(item) is None
+            and state.run(item).request_flags is None
+        )
     )
 
 
@@ -131,8 +137,8 @@ def posted_flags(
         record = state.code_runs.record(CodeRunId(posted.code_run_id))
         if record is not None and record.limit is not None:
             return record.limit.flags
-    author = posting_request(state, posted)
-    return None if author is None else _run_flags(state, author)
+    source = next(iter(_author_sources(state, posted.message_id)), None)
+    return None if source is None else _source_flags(state, source)
 
 
 def posting_request(
@@ -147,10 +153,12 @@ def _sources(
     state: ContextState, input_message_id: MessageId | None, recovery_of: RunId | None
 ) -> _Sources:
     if recovery_of is not None:
-        return (recovery_of,)
-    if (not state.runs and state.record.layer is not AgentRole.CHILD) or (
-        input_message_id is not None and state.is_opening_input(input_message_id)
-    ):
+        return _known(state, recovery_of) or (recovery_of,)
+    if (
+        not state.runs
+        and not state.code_runs.admissions
+        and state.record.layer is not AgentRole.CHILD
+    ) or (input_message_id is not None and state.is_opening_input(input_message_id)):
         return (_opening_flags(state),)
     if input_message_id is None:
         return (_OWN,)
@@ -163,27 +171,35 @@ def _unnamed_sources(state: ContextState) -> _Sources:
     Its work may be any that has not ended, or the latest.
     """
 
-    return (
+    active = state.code_runs.active_inference()
+    sources: _Sources = (
         _OWN,
-        *dict.fromkeys(
-            run_id
-            for run_id in (
-                *(run.invocation.run_id for run in state.runs[-1:]),
-                *(run.invocation.run_id for run in state.open_runs()),
-                *(
-                    source
-                    for claim in state.code_runs.running
-                    for source in _code(state, claim.code_run_id)
-                ),
-                *(
-                    source
-                    for operation in state.operations.operations
-                    if operation.phase is not OperationPhase.SETTLED
-                    for source in _call(state, operation)
-                ),
-            )
+        *(run.invocation.run_id for run in state.runs[-1:]),
+        *(run.invocation.run_id for run in state.open_runs()),
+        *state.code_runs.admissions[-1:],
+        *(() if active is None else (active,)),
+        *(
+            source
+            for claim in state.code_runs.running
+            for source in _code(state, claim.code_run_id)
+        ),
+        *(
+            source
+            for operation in state.operations.operations
+            if operation.phase is not OperationPhase.SETTLED
+            for source in _call(state, operation)
         ),
     )
+
+    unique: dict[object, _Source] = {}
+    for source in sources:
+        key = (
+            (InferenceAdmission, source.origin.operation_id)
+            if isinstance(source, InferenceAdmission)
+            else source
+        )
+        unique.setdefault(key, source)
+    return tuple(unique.values())
 
 
 def _opening_flags(state: ContextState) -> RequestFlags:
@@ -199,15 +215,68 @@ def _opening_flags(state: ContextState) -> RequestFlags:
     return RequestFlags(sandbox=settings.sandbox, approval=settings.approval)
 
 
+def _run_epoch(state: ContextState, run_id: RunId) -> int:
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    return (
+        state.run(run_id).permission_goal_epoch
+        if admission is None
+        else admission.permission_goal_epoch
+    )
+
+
 def _run_flags(state: ContextState, run_id: RunId) -> RequestFlags:
-    run = state.run(run_id)
-    if run.permission_goal_epoch != state.record.permission_goal_epoch:
+    if _run_epoch(state, run_id) != state.record.permission_goal_epoch:
         return _OWN
-    return run_flags(run)
+    return admitted_request_flags(state, run_id)
 
 
-def _known(state: ContextState, run_id: RunId | None) -> tuple[RunId, ...]:
-    return () if run_id is None or state.run_position(run_id) is None else (run_id,)
+def _source_flags(state: ContextState, source: _Source) -> RequestFlags:
+    if isinstance(source, RequestFlags):
+        return source
+    if isinstance(source, InferenceAdmission):
+        return (
+            source.request_flags
+            if source.permission_goal_epoch == state.record.permission_goal_epoch
+            else _OWN
+        )
+    return _run_flags(state, source)
+
+
+def _known(state: ContextState, run_id: RunId | None) -> _Sources:
+    if run_id is None:
+        return ()
+    admission = state.code_runs.admission_for_legacy_run(run_id)
+    if admission is not None:
+        return (admission,)
+    return () if state.run_position(run_id) is None else (run_id,)
+
+
+def _inference_source(
+    state: ContextState, inference_id: OperationId
+) -> tuple[InferenceAdmission, ...]:
+    admission = state.code_runs.inference_admission(inference_id)
+    if admission is None:
+        raise ValueError("The input's originating Inference is absent")
+    return (admission,)
+
+
+def _inference_full_source(state: ContextState, frame: RunInboxFrame) -> _Sources:
+    origin = InferenceContextFull.model_validate(frame.payload).inference_origin
+    if (
+        origin.run_id is not None
+        and state.code_runs.inference_admission(origin.operation_id) is None
+    ):
+        return _known(state, origin.run_id)
+    return _inference_source(state, origin.operation_id)
+
+
+def _idle_source(state: ContextState, frame: RunInboxFrame) -> _Sources:
+    reminder = WorkIdleReminded.model_validate(frame.payload)
+    return (
+        _known(state, reminder.after_run_id)
+        if reminder.after_inference_id is None
+        else _inference_source(state, reminder.after_inference_id)
+    )
 
 
 def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
@@ -219,7 +288,20 @@ def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
     if posted is not None:
         return _message(state, posted)
     if input_id == state.record.control_message_id:
+        if state.record.control_inference_id is not None:
+            return _inference_source(state, state.record.control_inference_id)
         return _known(state, state.record.control_execution_id)
+    ended_inference = next(
+        (
+            admission
+            for admission in reversed(state.code_runs.admissions)
+            if admission.lifecycle is not None
+            and admission.lifecycle.terminal_message_id == input_id
+        ),
+        None,
+    )
+    if ended_inference is not None:
+        return (ended_inference,)
     ended = next(
         (run for run in reversed(state.runs) if run.transition_message_id == input_id),
         None,
@@ -234,10 +316,10 @@ def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
 
 
 def _message(state: ContextState, posted: PostedCommunicationMessage) -> _Sources:
-    asked = None if posted.reply_to is None else _author(state, posted.reply_to)
+    asked = () if posted.reply_to is None else _author_sources(state, posted.reply_to)
     if isinstance(posted.content, InteractionResponseContent):
         # An answer to a card goes on with the work that asked.
-        return _known(state, asked)
+        return asked
     sender = state.communication.endpoint(posted.sender_endpoint_id).endpoint.descriptor
     if not isinstance(sender, ContextEndpointDescriptor):
         return (posted.request_flags or _OWN,)
@@ -252,7 +334,7 @@ def _message(state: ContextState, posted: PostedCommunicationMessage) -> _Source
         return (_OWN, stated or _OWN)
     # Another Agent goes on with the work that asked it, within the flags of
     # the work it sent this from.
-    request = _known(state, asked)
+    request = asked
     if stated is None:
         return request
     if stated.stated:
@@ -264,13 +346,20 @@ def _code(state: ContextState, code_run_id: CodeRunId | None) -> _Sources:
     record = None if code_run_id is None else state.code_runs.record(code_run_id)
     if record is None:
         return ()
+    admission = state.code_runs.admitted_inference_for_code_run(record.code_run_id)
+    if admission is not None:
+        return (admission,)
     if record.run_id is None and record.subscription_id is not None:
         return _subscription(state, record.subscription_id)
     return _known(state, record.run_id)
 
 
 def _runs(sources: _Sources) -> tuple[RunId, ...]:
-    return tuple(item for item in sources if not isinstance(item, RequestFlags))
+    return tuple(
+        item
+        for item in sources
+        if not isinstance(item, (RequestFlags, InferenceAdmission))
+    )
 
 
 def _call(state: ContextState, operation: OperationRecord | None) -> _Sources:
@@ -311,40 +400,56 @@ def _work(state: ContextState, work_item_id: WorkItemId) -> _Sources:
 
 
 def _author(state: ContextState, message_id: MessageId) -> RunId | None:
-    """The Run whose work posted one message, here or into an Agent below."""
+    """The historical request identity, when the author has one."""
+
+    return next(iter(_runs(_author_sources(state, message_id))), None)
+
+
+def _author_sources(state: ContextState, message_id: MessageId) -> _Sources:
+    """The request authority of one of this Agent's messages."""
 
     posted = message_by_id(state.communication, message_id)
     if posted is not None:
         if posted.sender_endpoint_id != context_endpoint_id(state.record.context_id):
-            return None
+            return ()
         if posted.code_run_id is not None:
-            return next(iter(_runs(_code(state, CodeRunId(posted.code_run_id)))), None)
+            return _code(state, CodeRunId(posted.code_run_id))
         if isinstance(posted.content, InteractionRequestContent):
-            return posted.content.run_id
-        return None if posted.origin is None else posted.origin.run_id
+            return _known(state, posted.content.run_id)
+        return _known(state, None if posted.origin is None else posted.origin.run_id)
     delegation = next(
         (item for item in state.delegations if item.request_message_id == message_id),
         None,
     )
     if delegation is not None:
-        return next(iter(_runs(_code(state, delegation.code_run_id))), None)
+        return _code(state, delegation.code_run_id)
     # The receiver alone keeps a message sent to an Agent below; the call that
     # sent it names it in its result.
     return next(
         (
-            source
+            sources
             for operation in reversed(state.operations.operations)
             if operation.result is not None
             and isinstance(value := operation.result.value, dict)
             and value.get("message_id") == str(message_id)
-            for source in _runs(_call(state, operation))
+            and (sources := _call(state, operation))
         ),
-        None,
+        (),
     )
 
 
-def _posted_here(state: ContextState, message_id: MessageId) -> tuple[RunId, ...]:
-    return _known(state, _author(state, message_id))
+def _posted_here(state: ContextState, message_id: MessageId) -> _Sources:
+    sources = _author_sources(state, message_id)
+    posted = message_by_id(state.communication, message_id)
+    if posted is not None and posted.code_run_id is not None:
+        record = state.code_runs.record(CodeRunId(posted.code_run_id))
+        if record is not None and record.limit is not None:
+            author = next(iter(_runs(sources)), None)
+            if author is None:
+                return (*(sources or (_OWN,)), record.limit.flags)
+            if _run_epoch(state, author) == state.record.permission_goal_epoch:
+                return (*sources, record.limit.flags)
+    return sources
 
 
 def _handle(state: ContextState, frame: RunInboxFrame) -> _Sources:
@@ -379,13 +484,8 @@ INPUT_FLAGS: Mapping[
     CODE_RUN_STILL_RUNNING: lambda state, frame: _code(
         state, CodeRunStillRunning.model_validate(frame.payload).code_run_id
     ),
-    INFERENCE_CONTEXT_FULL: lambda state, frame: _known(
-        state,
-        InferenceContextFull.model_validate(frame.payload).inference_origin.run_id,
-    ),
-    WORK_IDLE_REMINDED: lambda state, frame: _known(
-        state, WorkIdleReminded.model_validate(frame.payload).after_run_id
-    ),
+    INFERENCE_CONTEXT_FULL: _inference_full_source,
+    WORK_IDLE_REMINDED: _idle_source,
     WORK_CANCEL_REQUESTED: lambda state, frame: _work(
         state, WorkCancelRequested.model_validate(frame.payload).work_item_id
     ),

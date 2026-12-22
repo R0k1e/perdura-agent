@@ -109,9 +109,11 @@ from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     ResourceId,
     RunId,
     RuntimeComponentId,
@@ -171,11 +173,11 @@ class ExactFacts:
         return None
 
     def request_handling(
-        self, message_id: MessageId, run_id: RunId
+        self, message_id: MessageId, run_id: InferenceAddress
     ) -> InteractionRequestLifecycleState | None:
         return None
 
-    def run_wake_message_id(self, run_id: RunId) -> MessageId | None:
+    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
         return None
 
     def code_run(self, code_run_id: str) -> CodeRunFact | None:
@@ -186,12 +188,14 @@ class ExactFacts:
     ) -> CodeRunFact | None:
         return None
 
-    async def returned_run(
-        self, run_id: RunId, position: LogPosition
+    async def returned_inference(
+        self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
         raise AssertionError("No Inference returns in these facts")
 
-    def waits_for_code(self, run_id: RunId, recorded_at: OccurredAt) -> bool:
+    def waits_for_code(
+        self, inference_id: OperationId, recorded_at: OccurredAt
+    ) -> bool:
         return False
 
     def event_source(
@@ -451,7 +455,7 @@ def _recorded_step(
         context_id=CONTEXT,
         code_run_id=DashboardCodeRunId("step"),
         number=0,
-        run_id=RunId("run"),
+        inference_id=InferenceAddress("run"),
         origin=DashboardCodeRunOrigin.INFERENCE,
         title=None,
         status=DashboardCodeRunStatus.CANCELLED
@@ -480,7 +484,11 @@ async def test_a_started_code_run_is_activity_without_claiming_completed_work() 
         facts=ExactFacts(code_runs=(code_run,)),
     )
     assert isinstance(item, DashboardWorkActivityCodeRun)
-    assert (item.run_id, item.code_run_id, item.number) == (RunId("run"), "step", 0)
+    assert (item.inference_id, item.code_run_id, item.number) == (
+        RunId("run"),
+        "step",
+        0,
+    )
     assert item.terminal is None
     assert item.title is None
     assert item.work_item_ids == ()
@@ -589,7 +597,7 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
 
 class _AnsweredFacts(ExactFacts):
     def request_handling(
-        self, message_id: MessageId, run_id: RunId
+        self, message_id: MessageId, run_id: InferenceAddress
     ) -> InteractionRequestLifecycleState:
         assert (message_id, run_id) == (MessageId("request"), RunId("run"))
         return InteractionRequestLifecycleState.ANSWERED

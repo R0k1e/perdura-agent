@@ -8,7 +8,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
-import yaml
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
@@ -24,19 +23,11 @@ from helpers.queued_inference import (
     execute_python_turn,
     write_scripted_models,
 )
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
-from perdura.abi.execution.syscall import (
-    AUTHORIZATION_WAIT_DEFERRED,
-    OperationOutcome,
-    OperationPhase,
-)
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
     WORKSPACE_FOLDER_RESOURCE,
     RuntimeResourcePermissionObject,
 )
-from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
@@ -224,8 +215,8 @@ async def test_an_approved_folder_becomes_the_workspace_and_its_model_runs_it(
                 "Opening the workspace on the person's folder.",
                 _open_on_folder(str(folder)),
             ),
-            execute_python_turn("Done.", "return"),
-            execute_python_turn("Done.", "return"),
+            execute_python_turn("Done.", "None  # perdura-test: report returned"),
+            execute_python_turn("Done.", "None  # perdura-test: report returned"),
         ),
         _GOAL: (
             execute_python_turn(
@@ -237,7 +228,7 @@ async def test_an_approved_folder_becomes_the_workspace_and_its_model_runs_it(
                 "'notes': (me.workspace / 'notes.txt').read_text()}\n"
                 + _WRITE_OUTCOMES,
             ),
-            execute_python_turn("Done.", "return"),
+            execute_python_turn("Done.", "None  # perdura-test: report returned"),
         ),
     }
     with _ByAgentServer(scripts) as server:
@@ -294,7 +285,7 @@ async def test_a_refused_folder_an_unknown_model_and_a_denied_card_open_nothing(
                 "Trying to open the workspace three ways.",
                 _open_attempts(str(store_root), str(folder)),
             ),
-            execute_python_turn("Done.", "return"),
+            execute_python_turn("Done.", "None  # perdura-test: report returned"),
         ),
         _GOAL: (),
     }
@@ -334,133 +325,3 @@ async def test_a_refused_folder_an_unknown_model_and_a_denied_card_open_nothing(
             assert _workspaces(host, personal_id) == []
             assert not (folder / ".perdura").exists()
             assert server.models[_GOAL] == []
-
-
-# The syscall reserve before this Step deadline ends an approval wait well
-# before a person answers in this test.
-_COMPUTE_DEADLINE_SECONDS = 9.0
-
-
-def _shorten_steps(store_root: Path) -> None:
-    path = instance_config_path(store_root)
-    document = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
-    assert isinstance(document, dict)
-    runtime = document.setdefault("runtime", {})
-    runtime["step_execution"] = {
-        "runtime_operation_timeout_seconds": _COMPUTE_DEADLINE_SECONDS,
-        "compute_stop_grace_seconds": 5.0,
-        "decision_phase_timeout_seconds": 60.0,
-    }
-    path.write_text(yaml.safe_dump(document, sort_keys=True), encoding="utf-8")
-
-
-def _tool_results(payloads: Sequence[object]) -> list[str]:
-    return [
-        json.dumps(message.get("content"))
-        for payload in payloads
-        if isinstance(payload, dict)
-        for message in payload.get("messages", ())
-        if isinstance(message, dict) and message.get("role") == "tool"
-    ]
-
-
-def _folder_openings(state: ContextState):
-    return [
-        operation
-        for operation in state.operations.operations
-        if operation.request.name == "workspace.open"
-    ]
-
-
-@pytest.mark.anyio
-async def test_a_folder_card_answered_after_its_step_ended_opens_the_workspace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store_root = tmp_path / "instance"
-    folder = tmp_path / "project"
-    folder.mkdir()
-    resolved = str(folder.resolve())
-    opening = _open_on_folder(str(folder))
-    scripts: dict[str, Sequence[ScriptedTurn]] = {
-        _PERSONAL: (
-            execute_python_turn("Opening the workspace on the folder.", opening),
-            execute_python_turn("Opening it now that it is approved.", opening),
-            execute_python_turn("Done.", "return"),
-            execute_python_turn("Done.", "return"),
-        ),
-        # Every Step of this instance has the shortened limit, so the
-        # workspace only finishes; its folder is read from what was recorded.
-        _GOAL: (execute_python_turn("Done.", "return"),),
-    }
-    with _ByAgentServer(scripts) as server:
-        await _start(store_root, server, monkeypatch)
-        _shorten_steps(store_root)
-        async with open_lane_host(store_root) as host:
-            state = host_server_state(host.app)
-            personal_id = await personal_context_id(host)
-            await post_directed_message(host, personal_id, "Work in my project.")
-            asleep = await wait_for_context_state(
-                state,
-                context_id=personal_id,
-                predicate=lambda current: bool(current.runs)
-                and current.runs[-1].phase is RunPhase.WAITING
-                and _asking(current),
-                what="Personal's Step ending while the folder card is pending",
-            )
-            # The wait ended with the Step; the call did not start and the card
-            # is still the person's to answer.
-            wait_reason = asleep.runs[-1].wait_reason
-            assert wait_reason is not None
-            assert wait_reason.kind is RunWaitReasonKind.APPROVAL_PENDING
-            [ended] = _folder_openings(asleep)
-            assert ended.phase is OperationPhase.SETTLED
-            assert ended.outcome is OperationOutcome.CANCELLED
-            assert ended.error is not None
-            assert ended.error.code == AUTHORIZATION_WAIT_DEFERRED
-            assert _workspaces(host, personal_id) == []
-
-            card = await _answer(host, personal_id, asleep, "approve")
-            assert _folder_objects(card) == [resolved]
-            [workspace_id] = await _wait_for_workspaces(host, personal_id)
-            workspace = await wait_for_context_state(
-                state,
-                context_id=workspace_id,
-                predicate=lambda current: run_outcome(current).status
-                is not RunOutcomeStatus.PENDING,
-                what="the folder workspace finishing its Run",
-            )
-            assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING
-            [opened] = [
-                entry.intent
-                for entry in state.services.runtime.state.contexts.entries
-                if str(entry.intent.context_id) == workspace_id
-            ]
-            assert opened.workspace_folder == resolved
-            final = await wait_for_context_state(
-                state,
-                context_id=personal_id,
-                predicate=lambda current: len(_folder_openings(current)) == 2,
-                what="Personal's second opening",
-            )
-            codes = [
-                operation.error.code
-                for operation in _folder_openings(final)
-                if operation.error is not None
-            ]
-            assert codes == [AUTHORIZATION_WAIT_DEFERRED]
-            assert _workspaces(host, personal_id) == [workspace_id]
-            # Personal read the pending call and the answer; no result it read
-            # said the card was cancelled.
-            results = _tool_results(server.payloads[_PERSONAL])
-            assert results
-            assert not any("cancel" in result.lower() for result in results)
-
-
-async def _wait_for_workspaces(host: LaneHost, personal_id: str) -> list[str]:
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=personal_id,
-        predicate=lambda _state: bool(_workspaces(host, personal_id)),
-        what="the approved folder workspace being opened",
-    )
-    return _workspaces(host, personal_id)

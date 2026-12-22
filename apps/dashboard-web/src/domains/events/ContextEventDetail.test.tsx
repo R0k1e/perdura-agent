@@ -14,7 +14,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([null, "actual-fire", "source-rejected"])("opens exact event evidence and links to its scoped timeline (%s)", async (activityId) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const target = { connectionId: "remote", contextId: "owner", runId: null };
+  const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
   const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", registered_at: 100, status: "exhausted", source_runtime: "unavailable", fire_count: 1, last_fired_at: 1786000000, next_fire_at: null, action: null, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 60, max_fires: 2 } };
   const activity = [
     { activity_id: "actual-fire", event_id: "timer", kind: "fired", occurred_at: 1786000000, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: 1786000000 }, execution: { kind: "wake", owner_context_id: "owner" }, outcome: null },
@@ -67,7 +67,7 @@ it("keeps one long action, exact seconds, and a failed source on an exhausted ru
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; app.append(background, container); document.body.append(app); const root = createRoot(background);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", runId: null }} eventId="timer" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="timer" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector("p.personal-event-action")?.textContent).toBe(action), untilObserved); });
     const body = container.querySelector("p.personal-event-action");
     expect(container.querySelector("pre")).toBeNull();
@@ -104,7 +104,7 @@ it("shows a selected code failure and an active source that is not ready", async
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; container.style.width = "280px"; app.append(background, container); document.body.append(app); const root = createRoot(background);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", runId: null }} eventId="timer" activityId="failed-1" onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="timer" activityId="failed-1" onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".ev-fire-text")?.textContent).toBe(t("events.fireTimeline.codeFailed", { error })), untilObserved); });
     const body = container.querySelector("p.personal-event-action");
     expect(body?.classList.contains("personal-event-program")).toBe(true);
@@ -134,7 +134,7 @@ it("lists a paused function's recent runs with how each ended and the first line
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; app.append(background, container); document.body.append(app); const root = createRoot(background);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", runId: null }} eventId="check" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="check" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll(".event-recent-run")).toHaveLength(3), untilObserved); });
     const runs = [...container.querySelectorAll<HTMLElement>(".event-recent-run")];
     expect(runs.map((run) => run.dataset.outcome)).toEqual(["failed", "failed", "succeeded"]);

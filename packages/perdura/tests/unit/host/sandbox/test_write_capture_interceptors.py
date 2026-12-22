@@ -187,6 +187,21 @@ def test_register_grounded_write_grant_allows_same_task_overwrite(
     assert path.read_text(encoding="utf-8") == "after"
 
 
+def test_new_code_binding_preserves_a_resident_read_grant(
+    tmp_path: Path, agent_ctx: SandboxProcessContext
+) -> None:
+    path = tmp_path / "observed.txt"
+    path.write_bytes(b"live")
+    agent_ctx.extend_grounded_write_grants(())
+    agent_ctx.in_agent_exec = True
+    assert path.read_bytes() == b"live"
+
+    # A concurrent CodeRun's binding can precede the commit of that read.
+    agent_ctx.extend_grounded_write_grants(())
+    path.write_bytes(b"edited")
+    assert path.read_bytes() == b"edited"
+
+
 def test_sandboxed_open_read_mode_ledgers_nothing(
     tmp_path: Path, agent_ctx: SandboxProcessContext
 ) -> None:

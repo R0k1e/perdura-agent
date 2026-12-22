@@ -93,7 +93,6 @@ def _left_of_the_stop(clock: ShutdownClock) -> float:
 async def test_running_code_is_interrupted_by_the_stop(
     turn: ScriptedTurn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store = tmp_path / "instance"
     clock = ShutdownClock()
     async with scripted_inference(store, monkeypatch, (turn,)):
@@ -116,7 +115,6 @@ async def test_running_code_is_interrupted_by_the_stop(
 async def test_an_unfinished_environment_build_is_left_to_the_next_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     monkeypatch.delenv("PERDURA_TASK_ENVIRONMENT_CACHE_DIR", raising=False)
     store = tmp_path / "instance"
     real = shutil.which("uv")

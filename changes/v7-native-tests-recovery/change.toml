@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-recovery"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Continue M2 with recovery, persistent namespace, Host startup, and execution-health test migrations."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "590ec9427047cb10304317c90497369fbfca0c14" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Recovery and execution-health integration tests observe real native Inference and CodeRun completions with the applicable persistent state and lifecycle invariants."
+acceptance = ["The undecided old executor still passes its original tests.", "Native observations retain the intended restart, persistent namespace, Host current-state, failure and execution health evidence under existing v7 contracts.", "Where a native scenario depends on another v7 member, the exact prerequisite remains visible and the original assertion is preserved."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the recovery and execution-health integration test cohort to the existing native contracts."]
+requires_confirmation = ["Changing product behavior or a decision listed in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate coherent recovery and execution-health test scenarios, validate the original execution path, and verify native behavior on the common tool-enabled base."

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_deliveries import ContextAgentDeliveries
 from perdura.app.context_agent_lifecycle import ContextAgentLifecycle
@@ -26,7 +27,6 @@ from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_reference_delivery import ContextReferenceDelivery
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.app.personal_instance_administration import (
     InstanceAdministrationRuntime,
     PersonalInstanceAdministration,
@@ -45,22 +45,17 @@ from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_reference_inputs import ContextReferenceInputs
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.context_run_filesystem import ContextRunFilesystem
-from perdura.infra.runtime.context_submission_files import (
-    ContextSubmissionFileAccess,
-    NativePublicationFileSource,
-)
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.email_certificate_authority import EmailCertificateAuthority
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.primitive.identities import OccurredAt
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import OccurredAt, RunId
 
 
 class WorkspaceDeletionSlot:
@@ -95,14 +90,10 @@ class ContextExecutionAuthorities:
     exports: ContextExportReads
     operations: ContextHostOperations
     creation: ContextAgentCreation
-    submission_files: ContextSubmissionFileAccess
-    filesystem_views: NativeFilesystemViews
     file_sources: FileWatchAuthority
     email_certificates: EmailCertificateAuthority
     filesystems: CurrentRunFilesystem
-    filesystem: ContextRunFilesystem
     references: ContextReferenceDelivery
-    step_admission: ContextStepAdmission
     workspace_deletion: WorkspaceDeletionSlot
 
 
@@ -141,7 +132,6 @@ def compose_context_execution_authorities(
         coordinator=coordinator,
         directories=contexts.directories,
     )
-    filesystem_views = NativeFilesystemViews()
     file_sources = FileWatchAuthority(
         contexts,
         configurations,
@@ -149,21 +139,8 @@ def compose_context_execution_authorities(
         filesystems,
         contexts.directories,
         instance,
-        filesystem_views,
         profile,
         approval_grants,
-    )
-    files = ContextSubmissionFileAccess(
-        access=access,
-        coordinator=coordinator,
-        source=NativePublicationFileSource(
-            access,
-            coordinator,
-            configurations,
-            filesystems,
-            filesystem_views,
-            clock,
-        ),
     )
     agent_lifecycle = ContextAgentLifecycle(
         access=access,
@@ -184,6 +161,21 @@ def compose_context_execution_authorities(
             str(model.model_id) for model in instance().settings.models
         ),
     )
+
+    async def execution_secrets(
+        state: ContextState, run_id: RunId | None
+    ) -> SecretResolverPort:
+        configuration = (
+            await configurations.read_configuration(state)
+            if run_id is None
+            else state.run(run_id).configuration
+        )
+        return ConfiguredContextSecretResolvers(
+            configuration,
+            secret_backend,
+            SameRunSecretWrites(contexts.resident_state, secret_backend),
+        )(context_id=state.record.context_id, run_id=run_id)
+
     operations = ContextHostOperations(
         instance=PersonalInstanceAdministration(
             runtime=instance_runtime,
@@ -200,15 +192,10 @@ def compose_context_execution_authorities(
             senders=agent_lifecycle.sender,
             deletion=workspace_deletion,
         ),
-        execution_secrets=lambda state, run_id: ConfiguredContextSecretResolvers(
-            state.run(run_id).configuration,
-            secret_backend,
-            SameRunSecretWrites(contexts.resident_state, secret_backend),
-        )(context_id=state.record.context_id, run_id=run_id),
+        execution_secrets=execution_secrets,
         messages=ContextAgentMessages(
             access=access,
             coordinator=coordinator,
-            files=files,
             resources=resources,
             clock=clock,
             senders=agent_lifecycle.sender,
@@ -270,8 +257,6 @@ def compose_context_execution_authorities(
         exports=exports,
         operations=operations,
         creation=creation,
-        submission_files=files,
-        filesystem_views=filesystem_views,
         file_sources=file_sources,
         email_certificates=EmailCertificateAuthority(
             contexts,
@@ -282,15 +267,6 @@ def compose_context_execution_authorities(
             profile,
         ),
         filesystems=filesystems,
-        filesystem=ContextRunFilesystem(memory, filesystems, coordinator),
         references=references,
-        step_admission=ContextStepAdmission(
-            contexts=contexts,
-            commands=commands,
-            coordinator=coordinator,
-            configurations=configurations,
-            references=references,
-            deadline=deadline,
-        ),
         workspace_deletion=workspace_deletion,
     )

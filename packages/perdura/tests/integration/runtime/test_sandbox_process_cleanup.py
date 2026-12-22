@@ -11,7 +11,6 @@ import asyncio
 import json
 import os
 import signal
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,7 +26,6 @@ from helpers.sandbox_process_launch import (
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
 from perdura.abi.execution.current_context import set_sandbox_ctx
-from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
@@ -40,17 +38,11 @@ from perdura.abi.execution.sandbox import (
 )
 from perdura.abi.execution.syscall import (
     OperationOutcomeUnknown,
-    SandboxSyscallReply,
-    SandboxSyscallRequest,
 )
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.infra.persistence.context.layout import sandbox_boot_path
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxContinueOutcome,
-    SandboxStepOutcome,
-)
 from perdura.infra.runtime.sandbox.blob_store import SharedBlobStore
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.held_filesystem_view import HeldDirectoryAnchor
@@ -74,12 +66,10 @@ from perdura.infra.runtime.sandbox.task_namespace_entry import NamespaceCredenti
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
-from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.plugins.builtin.shell.driver import ShellInvocationHandle
 from perdura.primitive.identities import (
     ContextId,
-    OccurredAt,
     RunId,
     StepId,
     StepSeq,
@@ -553,57 +543,6 @@ async def test_sandbox_has_its_own_process_group_apart_from_the_broker(
             await sandbox.aclose()
 
 
-async def test_sandbox_survives_a_signal_aimed_at_the_brokers_process_group(
-    tmp_path: Path,
-) -> None:
-    """A group-wide signal at the broker must not take the sandbox down with it.
-
-    This reproduces the incident mechanism directly: something outside
-    Perdura signals the broker's process group (the only cleanup available
-    once the broker itself is killed outright, see
-    ``ProcessBroker._kill_broker_process_group``), and before the sandbox had
-    its own session, that connected sandbox died too with no recorded reason.
-    The sandbox must not just still exist afterward -- it must still be able
-    to run a Step.
-    """
-
-    def _complete_step(msg: LifecycleMessage) -> LifecycleMessage | None:
-        if msg.get("type") != "exec":
-            return None
-        return {
-            "type": "exec_result",
-            "seq": msg["seq"],
-            "execution_sequence": msg["seq"],
-            "exit": "normal",
-            "tool_calls": [],
-        }
-
-    async with ProcessBroker.running() as broker:
-        registry = ProcessRegistry(broker)
-        hub = _TestHub(responder=_complete_step)
-        sandbox = await _sandbox(tmp_path / "workdir", hub, registry)
-        try:
-            with _termination_log("subprocess exited unexpectedly") as watch:
-                await sandbox.start()
-                assert sandbox.pid is not None
-
-                os.killpg(os.getpgid(broker.pid), signal.SIGTERM)
-
-                outcome = await sandbox.exec_step(
-                    step_id=StepId("step-after-broker-group-signal"),
-                    step_index=StepSeq(1),
-                    canonical_code="value = 1\n",
-                    first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-                    deadline_at=OccurredAt(time.time() + 30.0),
-                    kill_at=OccurredAt(time.time() + 30.0),
-                )
-
-            assert isinstance(outcome, SandboxContinueOutcome)
-            assert watch.matching("ERROR", "subprocess exited unexpectedly") == []
-        finally:
-            await sandbox.aclose()
-
-
 async def test_host_requested_termination_is_not_reported_as_a_crash(
     tmp_path: Path,
     process_registry: ProcessRegistry,
@@ -625,169 +564,6 @@ async def test_host_requested_termination_is_not_reported_as_a_crash(
 
         assert watch.matching("INFO", "exited after expected termination")
         assert watch.matching("ERROR", "subprocess exited unexpectedly") == []
-    finally:
-        await sandbox.aclose()
-
-
-async def test_non_sigterm_termination_is_reported_exactly_once(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-) -> None:
-    hub = _TestHub()
-    registry = process_registry
-    sandbox = await _sandbox(tmp_path / "workdir", hub, registry)
-    step_task: asyncio.Task[SandboxStepOutcome] | None = None
-
-    try:
-        with _termination_log("subprocess exited unexpectedly") as watch:
-            await sandbox.start()
-            child_pid = sandbox.pid
-            assert child_pid is not None
-            step_task = asyncio.create_task(
-                sandbox.exec_step(
-                    step_id=StepId("step-crashing"),
-                    step_index=StepSeq(1),
-                    canonical_code="value = 1\n",
-                    first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-                    deadline_at=OccurredAt(time.time() + 30.0),
-                    kill_at=OccurredAt(time.time() + 30.0),
-                )
-            )
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await hub.wait_for_type("exec")
-
-            os.kill(child_pid, signal.SIGABRT)
-
-            with pytest.raises(SandboxCrashError):
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await step_task
-
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await watch.matched.wait()
-
-        assert len(watch.matching("ERROR", "subprocess exited unexpectedly")) == 1
-    finally:
-        if step_task is not None and not step_task.done():
-            step_task.cancel()
-            await asyncio.gather(step_task, return_exceptions=True)
-        await sandbox.aclose()
-
-
-class _HeldSyscall:
-    def __init__(self) -> None:
-        self.started = asyncio.Event()
-        self.cancelled = asyncio.Event()
-
-    async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-        del request
-        self.started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            self.cancelled.set()
-        raise AssertionError("the held syscall must be cancelled")
-
-    async def record_resolved_writes(
-        self,
-        *,
-        step_id: StepId,
-        deadline_at: OccurredAt,
-        writes: tuple[CapturedFileWrite, ...],
-    ) -> None:
-        raise AssertionError("the held syscall sends no resolved writes")
-
-
-async def test_broker_loss_settles_execution_control_and_owned_syscalls(
-    tmp_path: Path,
-) -> None:
-    async with ProcessBroker.running() as broker:
-        registry = ProcessRegistry(broker)
-        hub = _TestHub()
-        sandbox = await _sandbox(tmp_path / "workdir", hub, registry)
-        handler = _HeldSyscall()
-        sandbox.set_syscall_handler(handler)
-        pending: list[asyncio.Task[object]] = []
-        try:
-            await sandbox.start()
-            execution = asyncio.create_task(
-                sandbox.exec_step(
-                    step_id=StepId("step-broker-lost"),
-                    step_index=StepSeq(1),
-                    canonical_code="value = 1\n",
-                    first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-                    deadline_at=OccurredAt(time.time() + 60.0),
-                    kill_at=OccurredAt(time.time() + 60.0),
-                )
-            )
-            pending.append(execution)
-            exec_message = await hub.wait_for_type("exec")
-            control = asyncio.create_task(
-                sandbox.observe_data_plane_namespace(value_limit=10)
-            )
-            pending.append(control)
-            await hub.wait_for_type("observe_data_plane_namespace")
-            hub.handlers[_RUNTIME_IDENTITY](
-                {
-                    "type": "syscall_request",
-                    "execution_sequence": exec_message["seq"],
-                    "operation_id": "operation-broker-lost",
-                    "step_id": "step-broker-lost",
-                    "deadline_at": time.time() + 60.0,
-                    "name": "test.held",
-                    "arguments": {},
-                }
-            )
-            await handler.started.wait()
-            os.kill(broker.pid, signal.SIGKILL)
-            async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                for task in pending:
-                    with pytest.raises(SandboxCrashError) as error:
-                        await task
-                    assert error.value.returncode is None
-                await handler.cancelled.wait()
-            assert sandbox.lifecycle_state is SandboxProcessState.FAILED
-        finally:
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-            await sandbox.aclose()
-
-
-async def test_successful_execution_reports_no_termination_failure(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-) -> None:
-    def _complete_step(msg: LifecycleMessage) -> LifecycleMessage | None:
-        if msg.get("type") != "exec":
-            return None
-        return {
-            "type": "exec_result",
-            "seq": msg["seq"],
-            "execution_sequence": msg["seq"],
-            "exit": "normal",
-            "tool_calls": [],
-        }
-
-    hub = _TestHub(responder=_complete_step)
-    registry = process_registry
-    sandbox = await _sandbox(tmp_path / "workdir", hub, registry)
-
-    try:
-        with _termination_log("never-matched-marker") as watch:
-            await sandbox.start()
-            outcome = await sandbox.exec_step(
-                step_id=StepId("step-successful"),
-                step_index=StepSeq(1),
-                canonical_code="value = 1\n",
-                first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-                deadline_at=OccurredAt(time.time() + 30.0),
-                kill_at=OccurredAt(time.time() + 30.0),
-            )
-
-        assert isinstance(outcome, SandboxContinueOutcome)
-        assert sandbox.lifecycle_state is SandboxProcessState.CONNECTED
-        assert watch.matching("ERROR", "subprocess exited unexpectedly") == []
-        assert watch.matching("ERROR", "crash_all_pending") == []
     finally:
         await sandbox.aclose()
 

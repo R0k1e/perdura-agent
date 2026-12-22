@@ -8,6 +8,7 @@ tests observe the wiring decision rather than process-global state.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -27,7 +28,7 @@ from perdura.infra.telemetry.otel import (
 )
 from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 CAPTURE_OFF = OTelConfig(exporter_type=OTelExporterType.NONE)
 
@@ -99,7 +100,7 @@ async def test_captured_span_tree_is_readable_with_identity(tmp_path: Path) -> N
     assert len(summaries) == 1
     assert summaries[0].root_name == "step"
     assert summaries[0].context_id == "context-a"
-    assert summaries[0].run_id == "run-a"
+    assert summaries[0].inference_id == "run-a"
     assert summaries[0].span_count == 3
 
     spans = await store.get_trace_spans(summaries[0].trace_id)
@@ -113,6 +114,46 @@ async def test_captured_span_tree_is_readable_with_identity(tmp_path: Path) -> N
     assert all(span.parent_span_id == root.span_id for span in spans[1:])
     assert all(span.context_id == "context-a" for span in spans)
     assert all(span.duration_ns >= 0 for span in spans)
+
+
+@pytest.mark.asyncio
+async def test_native_inference_address_is_written_and_old_span_address_is_read(
+    tmp_path: Path,
+) -> None:
+    span_path = tmp_path / "spans.jsonl"
+    provider = build_tracer_provider(CAPTURE_OFF, _capture(span_path))
+    assert provider is not None
+    tracer = provider.get_tracer("native-inference-address")
+    with tracer.start_as_current_span(
+        "inference",
+        attributes={
+            "perdura.context_id": "context-a",
+            "perdura.inference_id": "inference-a",
+        },
+    ):
+        pass
+    provider.shutdown()
+    canonical = json.loads(span_path.read_text())
+    assert canonical["inference_id"] == "inference-a"
+    assert "run_id" not in canonical
+    reader = SpanFileReader(span_path)
+    (summary,) = await reader.list_recent_traces(
+        context_id=ContextId("context-a"), inference_id=InferenceAddress("inference-a")
+    )
+    assert summary.inference_id == InferenceAddress("inference-a")
+
+    # A retained span stored under the original field name resolves the same
+    # recorded address, without changing its original file.
+    historical = {**canonical, "run_id": canonical["inference_id"]}
+    del historical["inference_id"]
+    historical_path = tmp_path / "historical-spans.jsonl"
+    historical_text = json.dumps(historical) + "\n"
+    historical_path.write_text(historical_text)
+    (restored,) = await SpanFileReader(historical_path).list_recent_traces(
+        context_id=ContextId("context-a"), inference_id=InferenceAddress("inference-a")
+    )
+    assert restored == summary
+    assert historical_path.read_text() == historical_text
 
 
 @pytest.mark.asyncio
@@ -422,8 +463,8 @@ async def test_context_spans_follow_effective_context_across_trace_roots(
     }
     by_name = {span.name: span for span in owned}
     assert by_name["inherited-child"].context_id == ContextId("selected")
-    assert by_name["inherited-child"].run_id == RunId("selected-run")
-    assert by_name["no-run-root"].run_id is None
+    assert by_name["inherited-child"].inference_id == InferenceAddress("selected-run")
+    assert by_name["no-run-root"].inference_id is None
     outside = await reader.list_context_spans(
         context_ids=(ContextId("outside"),), limit=10
     )
@@ -434,7 +475,7 @@ async def test_context_spans_follow_effective_context_across_trace_roots(
     assert {span.name for span in newest} == {"no-run-root"}
     rooted = await reader.list_recent_traces(limit=10, context_id=ContextId("selected"))
     assert {summary.root_name for summary in rooted} == {"selected-root", "no-run-root"}
-    run_spans = await reader.list_run_spans(
-        context_id=ContextId("selected"), run_id=RunId("selected-run")
+    run_spans = await reader.list_inference_spans(
+        context_id=ContextId("selected"), inference_id=InferenceAddress("selected-run")
     )
     assert {span.name for span in run_spans} >= {"selected-root", "inherited-child"}

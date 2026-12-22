@@ -3,8 +3,7 @@
 Every case drives the public HTTP and SDK boundary of a temporary Instance with
 scripted inference. A first Run settles, a later invocation of the same
 Context admits the next one, and what the later Run was sent is read back from
-the scripted provider's captured requests and the Dashboard's recorded Step
-context.
+the scripted provider's captured requests and the Dashboard's recorded prompt.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ from helpers.conversation_runs import (
     permitted_workspace_context,
     personal_context_id,
     post_directed_message,
-    recorded_sections,
     run_steps,
 )
 from helpers.host_context_observation import wait_for_context_state
@@ -27,17 +25,19 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     SCRIPTED_PROVIDER_API_KEY,
+    ExecutePythonTurn,
     QueuedInferenceServer,
     ScriptedModel,
-    execute_python_turn,
+    code_tool_turn,
     scripted_inference,
     write_scripted_models,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import owned_context_permissions
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, RunId
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
@@ -52,12 +52,36 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 _OTHER_MODEL_ID = "other-model"
 
 
-def _reply_and_return(text: str) -> object:
-    return execute_python_turn(
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Insert only fixture message text into a fixed Message lookup and reply program.",
+)
+def _reply(incoming: str, text: str) -> ExecutePythonTurn:
+    return code_tool_turn(
         f"Answering: {text}",
-        'request = [item for item in me.mailbox[me.step] if item.meta["authority"] == "user"][-1]\n'
-        f"await request.reply({text!r})\nreturn",
+        f"""page = await me.dashboard.messages(limit=20)
+request = next(row for row in page["messages"]
+               if row["data"].get("text") == {incoming!r})
+await me.get(request["message_id"]).reply({text!r})""",
     )
+
+
+def _recorded_text(prompt: RecordedStepPrompt) -> str:
+    return "\n".join(
+        message.content
+        for message in prompt.full_context
+        if isinstance(message.content, str)
+    )
+
+
+def _standing_instructions(prompt: RecordedStepPrompt) -> str:
+    lines = _recorded_text(prompt).splitlines()
+    (instructions,) = [
+        lines[index + 1]
+        for index, line in enumerate(lines[:-1])
+        if line.startswith("[") and line.endswith(" instructions]")
+    ]
+    return instructions
 
 
 def _messages(payload: object) -> list[object]:
@@ -70,7 +94,7 @@ def _messages(payload: object) -> list[object]:
 async def _runs(host: LaneHost, context_id: str) -> dict[str, dict[str, object]]:
     page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
-    return {str(item["run_id"]): item for item in page.json()["items"]}
+    return {str(item["inference_id"]): item for item in page.json()["items"]}
 
 
 async def _context(host: LaneHost, context_id: str) -> dict[str, object]:
@@ -101,8 +125,14 @@ async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
 async def test_a_model_change_continues_the_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "model-change"
-    turns = (_reply_and_return("first"), _reply_and_return("second"))
+    turns = (
+        _reply("Remember this", "first"),
+        "Remembered.",
+        _reply("And now this", "second"),
+        "Answered.",
+    )
     with QueuedInferenceServer(turns) as inference:
         monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
         await write_scripted_models(
@@ -131,35 +161,47 @@ async def test_a_model_change_continues_the_conversation(
             second_run = await converse(host, context_id, "And now this")
             boundary = await first_step_full_context(host, context_id, second_run)
 
-    first_payload, second_payload = inference.received_payloads
+    assert len(inference.received_payloads) == 4
+    first_payload, second_payload = inference.received_payloads[::2]
     assert isinstance(second_payload, dict)
     assert second_payload["model"] == _OTHER_MODEL_ID
     first_request = _messages(first_payload)
     second_request = _messages(second_payload)
-    assert second_request[: len(first_request)] == first_request
-    first_session, second_session = inference.received_session_ids
+    assert second_request[0] == first_request[0]
+    assert "Remember this" in str(second_request)
+    assert "from you" in str(second_request)
+    assert "first" in str(second_request)
+    assert len(inference.received_session_ids) == 4
+    first_session, second_session = inference.received_session_ids[::2]
     assert first_session is not None and second_session is not None
     assert first_session != second_session
-    (model_change,) = recorded_sections(boundary, "model_change")
-    previous, current = model_change.body.removeprefix("# model: ").split(" → ")
-    assert (previous, current) == (SCRIPTED_MODEL_ID, _OTHER_MODEL_ID)
+    assert f"# model: {SCRIPTED_MODEL_ID} → {_OTHER_MODEL_ID}" in _recorded_text(
+        boundary
+    )
 
 
 @pytest.mark.anyio
 async def test_runs_of_one_model_share_one_prompt_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "one-session"
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_reply_and_return("first"), _reply_and_return("second")),
+        (
+            _reply("One", "first"),
+            "First answered.",
+            _reply("Two", "second"),
+            "Second answered.",
+        ),
     ) as inference:
         async with open_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
             await converse(host, context_id, "One")
             await converse(host, context_id, "Two")
-    first_session, second_session = inference.received_session_ids
+    assert len(inference.received_session_ids) == 4
+    first_session, second_session = inference.received_session_ids[::2]
     assert first_session is not None
     assert first_session == second_session
 
@@ -168,8 +210,11 @@ async def test_runs_of_one_model_share_one_prompt_session(
 async def test_a_message_keeps_the_context_goal_and_its_own_trigger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "message-goal"
-    async with scripted_inference(root, monkeypatch, (_reply_and_return("hello"),)):
+    async with scripted_inference(
+        root, monkeypatch, (_reply("Hello there", "hello"), "Greeting sent.")
+    ):
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             before = await _context(host, context_id)
@@ -177,11 +222,7 @@ async def test_a_message_keeps_the_context_goal_and_its_own_trigger(
             after = await _context(host, context_id)
             boundary = await first_step_full_context(host, context_id, execution_id)
     assert after["instructions"] == before["instructions"]
-    assert boundary.mailbox_items is not None
-    assert any(
-        item.message.data.get("content") == {"kind": "text", "text": "Hello there"}
-        for item in boundary.mailbox_items
-    )
+    assert "Hello there" in _recorded_text(boundary)
 
 
 _WAKES = 3
@@ -191,6 +232,7 @@ _WAKES = 3
 async def test_a_context_title_on_either_plane_is_never_overwritten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "rename"
     async with scripted_inference(
         root, monkeypatch, ("Ready.", "The beans are planned.")
@@ -220,25 +262,27 @@ _LONG_TEXT = "HEAD" + ("y" * OBSERVATION_TEXT_CHAR_LIMIT) + "TAIL"
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Only the fixed long observation text is inserted as a Python literal into a print statement; subsequent Steps read that output.",
+    reason="Only the fixed long observation text is inserted as a Python literal into a print statement; subsequent CodeRuns read that output.",
 )
 @pytest.mark.anyio
 async def test_a_later_run_reads_what_an_earlier_run_printed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "printed"
-    print_long = execute_python_turn("Printing a long line.", f"print({_LONG_TEXT!r})")
-    finish = execute_python_turn(
-        "Answering after the print.",
-        'await me.mailbox[0][0].reply("printed")\nreturn',
-    )
-    read_back = execute_python_turn(
-        "Reading the earlier Step's folded output.",
-        'report = {"length": len((me.agentdir / "stdout" / "0.txt").read_text())}\n'
-        'request = [item for item in me.mailbox[me.step] if item.meta["authority"] == "user"][-1]\nawait request.reply(str(report["length"]))\nreturn',
+    print_long = code_tool_turn("Printing a long line.", f"print({_LONG_TEXT!r})")
+    finish = _reply("Print the long line", "printed")
+    read_back = code_tool_turn(
+        "Reading the earlier CodeRun's folded output.",
+        """(output,) = list((me.agentdir / "stdout").glob("*.txt"))
+length = len(output.read_text())
+page = await me.dashboard.messages(limit=20)
+request = next(row for row in page["messages"]
+               if row["data"].get("text") == "How long was it?")
+await me.get(request["message_id"]).reply(str(length))""",
     )
     async with scripted_inference(
-        store_root, monkeypatch, (print_long, finish, read_back)
+        store_root, monkeypatch, (print_long, finish, "Printed.", read_back, "Read.")
     ):
         async with open_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
@@ -256,6 +300,9 @@ async def test_a_later_run_reads_what_an_earlier_run_printed(
         item["data"] for item in from_channel.json()["messages"]
     ]
     assert all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+    assert all(
+        code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_runs.settled
+    )
     context_root = context_store_root(store_root, ContextId(context_id))
     assert not (context_root / "runs").exists()
 
@@ -264,11 +311,17 @@ async def test_a_later_run_reads_what_an_earlier_run_printed(
 async def test_the_boundary_step_carries_its_message_beside_the_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "boundary"
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_reply_and_return("first"), _reply_and_return("second")),
+        (
+            _reply("First", "first"),
+            "First answered.",
+            _reply("Second", "second"),
+            "Second answered.",
+        ),
     ):
         async with open_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
@@ -294,24 +347,20 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
             )
             steps = await run_steps(host, context_id, second_run)
 
-    assert second_boundary.mailbox_items is not None
-    assert any(
-        str(item.message.meta.message_id) == message_id
-        and item.message.data.get("content") == {"kind": "text", "text": "Second"}
-        for item in second_boundary.mailbox_items
+    assert all(
+        code.outcome is CodeRunOutcome.SUCCEEDED for code in state.code_runs.settled
     )
+    assert message_id in _recorded_text(second_boundary)
+    assert "Second" in _recorded_text(second_boundary)
     run = state.run(RunId(second_run))
     origin = run.invocation.communication_origin
     assert origin is not None and str(origin.message_id) == message_id
-    assert origin.message_id in state.step(run.step_ids[0]).inbox_message_ids
-    assert recorded_sections(second_boundary, AgentDataPlaneSectionKind.CONTEXT)
-    assert (
-        recorded_sections(second_boundary, AgentDataPlaneSectionKind.NAMESPACE_RECOVERY)
-        == ()
+    assert any(
+        note.input_message_id == origin.message_id for note in state.code_runs.notes
     )
-    assert recorded_sections(
-        first_boundary, AgentDataPlaneSectionKind.CONTEXT
-    ) == recorded_sections(second_boundary, AgentDataPlaneSectionKind.CONTEXT)
+    assert _standing_instructions(first_boundary) == _standing_instructions(
+        second_boundary
+    )
     assert steps[0].run_id == second_run
 
 
@@ -319,16 +368,17 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
 async def test_an_event_input_continues_its_context_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "event-conversation"
-    subscribe = execute_python_turn(
+    subscribe = code_tool_turn(
         "Scheduling a follow-up input.",
-        "await events.subscribe(source=events.source.timer.after(0.2))\nawait suspend()",
+        "await events.subscribe(source=events.source.timer.after(0.2))",
     )
-    follow_up = execute_python_turn(
-        "Following up.", 'await me.dashboard.send("followed up")\nreturn'
+    follow_up = code_tool_turn(
+        "Following up.", 'await me.dashboard.send("followed up")'
     )
     async with scripted_inference(
-        root, monkeypatch, (subscribe, follow_up)
+        root, monkeypatch, (subscribe, "Scheduled.", follow_up, "Followed up.")
     ) as inference:
         async with open_lane_host(root) as host:
             context_id = await permitted_workspace_context(host)
@@ -357,9 +407,15 @@ async def test_an_event_input_continues_its_context_conversation(
                 if item.subscription.origin.value == "agent"
             ]
             (event,) = agent_events
+            assert all(
+                code.outcome is CodeRunOutcome.SUCCEEDED
+                for code in state.code_runs.settled
+            )
             assert event.fire_count == 1
             assert state.runs[1].invocation.wake_message_id is not None
     first_request, event_request = (
-        _messages(payload) for payload in inference.received_payloads
+        _messages(payload) for payload in inference.received_payloads[::2]
     )
-    assert event_request[: len(first_request)] == first_request
+    assert event_request[0] == first_request[0]
+    assert "Schedule a follow-up" in str(event_request)
+    assert "event.fired" in str(event_request)

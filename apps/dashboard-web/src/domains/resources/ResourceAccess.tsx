@@ -23,13 +23,13 @@ export type ResourceAccessSelection = Readonly<{ kind: "context" } | { kind: "me
 export function ResourceAccess({ target, resource }: { target: ContextTarget; resource: ResourceAccessSelection }) {
   const { api } = useConnectionApi(target.connectionId);
   const client = useQueryClient();
-  const liveSource = target.runId === null && (resource.kind !== "export" || resource.export.context_id === target.contextId);
+  const liveSource = target.inferenceId === null && (resource.kind !== "export" || resource.export.context_id === target.contextId);
   const directory = useQuery({ ...contextDirectoryQueryOptions(api, target.connectionId), enabled: api !== null && liveSource });
   const key = [...queryKeys.contextScope(target.connectionId, target.contextId), "resource-grants"];
   const pending = useRef<{ fingerprint: string; intent: MutationIntent<ContextResourceGrantsPatchRequest> } | null>(null);
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => dashboardContextResourceGrants(target.contextId, { signal }, requireApiClient(api, "Context resource grants").fetch), enabled: api !== null && liveSource });
   const mutation = useMutation({ mutationFn: async ({ document, grants }: { document: DashboardContextResourceGrantsViewOutput; grants: ContextResourceGrantOutput[] }) => {
-    if (target.runId !== null || document.read_only || document.context_id !== target.contextId) throw new Error("Resource grants require their live source Context");
+    if (target.inferenceId !== null || document.read_only || document.context_id !== target.contextId) throw new Error("Resource grants require their live source Context");
     const request = { expected_revision: document.revision, resource_grants: grants };
     const fingerprint = JSON.stringify([target, request]);
     const intent = pending.current?.fingerprint === fingerprint ? pending.current.intent : createMutationIntent(request);

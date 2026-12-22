@@ -6,6 +6,7 @@ import stat
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from perdura.abi.execution.filesystem_identity import (
@@ -24,12 +25,12 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
     receive_bootstrap_view,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    CallFilesystemView,
     FilesystemBindIntent,
     HeldDirectoryAnchor,
     HeldFileAnchor,
     HeldFilesystemView,
-    NativeExecutionContextBuilder,
-    NativeFilesystemViews,
+    NativeFilesystemViewUnavailable,
     pin_constructor_private_tmp,
     walk_anchored,
 )
@@ -71,18 +72,21 @@ async def acquired_native_filesystem_view(
     instance_id: InstanceId,
     context_id: ContextId,
     run_id: RunId,
-    views: NativeFilesystemViews,
     bootstrap_site: Path | None = None,
     before_ack: Callable[[], None] | None = None,
     after_ack: Callable[[ManagedProcess], Awaitable[None]] | None = None,
-    execution_context_builder: NativeExecutionContextBuilder | None = None,
     profile: SandboxProfile | None = None,
     private_tmp: bool = False,
     task_tmp_directory: str | None = None,
     home_registry: ProcessHomeRegistry | None = None,
     credential: NamespaceCredential = NamespaceCredential.ORDINARY,
+    code_runs: bool = False,
 ) -> AsyncIterator[HeldFilesystemView]:
-    """Retain authenticated observation, exact backing objects and their owner."""
+    """Retain authenticated observation and exact backing objects.
+
+    With ``code_runs`` the source is sealed for native CodeRuns before ACK, as
+    a resident process seals it on a Linux namespace view.
+    """
     receiver, sender = bootstrap_view_channel()
     receiver.settimeout(10.0)
     try:
@@ -242,20 +246,15 @@ async def acquired_native_filesystem_view(
                         profile=profile,
                     )
                     release.push_async_callback(view.aclose)
-                    view.seal_source_owner(
-                        context_id=context_id, run_id=run_id, namespace_owner=home_lease
-                    )
+                    if code_runs:
+                        view.seal_code_run_sources(
+                            context_id=context_id, namespace_owner=home_lease
+                        )
                     if before_ack is not None:
                         before_ack()
                     acknowledge_bootstrap_view(receiver, observation)
                     if after_ack is not None:
                         await after_ack(process)
-                    views.publish(
-                        instance_id, context_id, run_id, view, execution_context_builder
-                    )
-                    release.callback(
-                        views.withdraw, instance_id, context_id, run_id, view
-                    )
                     yield view
             finally:
                 await process.terminate(grace_s=0.1)
@@ -264,3 +263,19 @@ async def acquired_native_filesystem_view(
     finally:
         receiver.close()
         sender.close()
+
+
+@dataclass(frozen=True)
+class HeldViewLookup:
+    """What a call finds: the one view its execution holds, or none."""
+
+    view: CallFilesystemView | None = None
+
+    def lookup(
+        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
+    ) -> CallFilesystemView:
+        if self.view is None:
+            raise NativeFilesystemViewUnavailable(
+                "Execution has no acquired native filesystem view"
+            )
+        return self.view

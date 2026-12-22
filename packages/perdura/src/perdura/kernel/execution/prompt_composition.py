@@ -12,11 +12,8 @@ ratio ``perdura.kernel.execution.usage`` folds from recorded usage, then normali
 the blocks sum exactly to the Step's one measured ``input_tokens`` total
 (TOKEN-ATTRIBUTION-001);
 it is always labelled as an estimate distinct from that measured total, never
-presented as a second measurement. This module also gains a reader inside
-``perdura.kernel`` itself: ``rendered_prompt_characters`` is the one function that
-sizes the exact text a Provider was charged for, read both by the ratio in
-``kernel.execution.usage`` and by the Code History compaction trigger's estimated-
-input projection in ``kernel.run.continuation_planner``.
+presented as a second measurement. ``rendered_prompt_characters`` sizes the exact
+text a Provider was charged for, including historical prompt records.
 """
 
 from __future__ import annotations
@@ -251,11 +248,8 @@ def provider_messages_text(snapshot: AgentPromptSnapshot | None) -> str:
 def rendered_prompt_characters(snapshot: AgentPromptSnapshot | None) -> int:
     """The exact character count of the text one prompt sent to the Provider.
 
-    This is the one figure both the characters-per-token ratio
-    (``kernel.execution.usage.characters_per_token_ratio``, TOKEN-RATIO-001) and the
-    Code History compaction trigger's estimated-input projection
-    (``kernel.run.continuation_planner``, TOKEN-BUDGET-001) read:
-    the same text the provider counted tokens against.
+    The characters-per-token ratio reads the same text the provider counted
+    tokens against.
     """
 
     return len(provider_messages_text(snapshot))

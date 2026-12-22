@@ -1,7 +1,7 @@
 """A workspace whose conversation is one external Feishu chat.
 
-A Step activates the chat, because activation is a Step tool. The workspace is
-reopened afterwards by whichever Host the test starts on the same store.
+The workspace's code activates the chat and ends. The workspace stays open,
+and whichever Host the test starts on the same store opens it again.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import anyio
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -19,6 +18,8 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.im_session_attachment import im_session_channel_id
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ChannelId, ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -31,6 +32,7 @@ from helpers.queued_inference import (
     ExecutePythonTurn,
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
@@ -52,10 +54,10 @@ class AttachedChat:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The synthetic chat identifier is quoted into a fixed conversation activation program; no process or installer is generated.",
+    reason="The synthetic chat identifier is quoted into a fixed conversation activation program ending with a literal result; no process or installer is generated.",
 )
 def chat_activation_turns(chat_id: str) -> tuple[ExecutePythonTurn, ...]:
-    """The scripted turns that attach the chat and finish the workspace's goal."""
+    """The scripted code that attaches the chat; its value ends the inference."""
 
     return (
         execute_python_turn(
@@ -63,13 +65,7 @@ def chat_activation_turns(chat_id: str) -> tuple[ExecutePythonTurn, ...]:
             "profiles = await comms.list_configured()\n"
             'profile = next(p for p in profiles if p.platform == "feishu" and p.name == "main")\n'
             f'activation = profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
-            'binding_work = await work.create("Bind IM", refs=[me.context], done_when="The confirmation has a terminal provider outcome.")\n'
-            "await binding_work.start()\n"
-            "await suspend()",
-        ),
-        execute_python_turn(
-            "Read the acknowledged binding and finish its Work.",
-            "await activation\nawait binding_work.complete()\nreturn {}",
+            "await activation\n" + return_expression(),
         ),
     )
 
@@ -105,7 +101,7 @@ async def set_rules(
 async def attach_chat(
     host: LaneHost, inference: QueuedInferenceServer, transport: ScriptedFeishuTransport
 ) -> AttachedChat:
-    """Configure the account, attach its chat and let the workspace finish."""
+    """Configure the account, attach its chat and let the workspace's code end."""
 
     inference.hold_first_response()
     catalog = await host.http.get("/ui-api/v1/plugins/catalog")
@@ -177,12 +173,20 @@ async def attach_chat(
         key="allow-the-chat",
     )
     inference.release_first_response()
-    await wait_for_context_state(
+    attached = await wait_for_context_state(
         host_server_state(host.app),
         context_id=workspace,
-        predicate=lambda current: (current.record.lifecycle is ContextLifecycle.CLOSED),
+        # A workspace stays open after its goal; the code that bound the chat
+        # has ended and so has the inference that ran it.
+        predicate=lambda current: (
+            bool(current.code_runs.settled)
+            and not current.code_runs.pending
+            and all(run.phase in SETTLED_RUN_PHASES for run in current.runs)
+        ),
         what="the workspace to finish with the chat attached",
     )
+    (bound,) = attached.code_runs.settled
+    assert bound.outcome is CodeRunOutcome.SUCCEEDED, bound.traceback
     return AttachedChat(
         context_id=workspace,
         channel_id=im_session_channel_id(

@@ -310,8 +310,9 @@ async def _open_settings_command_capabilities(
         settings_runtime=runtime,
         plugin_configs=setup_plugin_configs,
         change_setup_phase_command=new_change_setup_phase_command,
+        native_code_runtime=True,
         runtime_operation_timeout_seconds=(
-            bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
+            bootstrap.runtime.execution.runtime_operation_timeout_seconds
         ),
     )
     plugin_runtime_lifecycle = PinnedPluginRuntimeLifecycle(
@@ -538,7 +539,7 @@ async def open_settings_command(
                 ),
                 observer=LogAdvanceObservation(),
                 mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
-                runtime_operation_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+                runtime_operation_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
                 sandbox=bootstrap.runtime.security.sandbox,
                 approval=bootstrap.runtime.security.approval,
                 network=bootstrap.runtime.security.network,

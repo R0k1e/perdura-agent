@@ -19,7 +19,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 it.each([1, 257])("reconciles %i real pending-request reads and an alert once per connection and honors canonical preferences", async (count) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const requests: string[] = [];
-  const attention = { failed_runs: [], observed_at: 1, pending_requests: Array.from({ length: count }, (_, index) => ({ context_id: "opaque-context", channel_id: "explicit-channel", message_id: `decision-${index}`, title: "Approve publication", description: "Publish package", asked_at: index + 1 })), alerts: [{ context_id: "opaque-context", channel_id: "explicit-channel", message_id: "alert", excerpt: "Training loss diverged", occurred_at: 1 }], sources: [], submissions: [] };
+  const attention = { failed_inferences: [], observed_at: 1, pending_requests: Array.from({ length: count }, (_, index) => ({ context_id: "opaque-context", channel_id: "explicit-channel", message_id: `decision-${index}`, title: "Approve publication", description: "Publish package", asked_at: index + 1 })), alerts: [{ context_id: "opaque-context", channel_id: "explicit-channel", message_id: "alert", excerpt: "Training loss diverged", occurred_at: 1 }], sources: [], submissions: [] };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input); requests.push(url);
     if (url.endsWith("/attention")) return Response.json(attention);

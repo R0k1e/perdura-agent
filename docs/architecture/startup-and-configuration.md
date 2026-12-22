@@ -382,11 +382,19 @@ model ID.
 `perdura.app.config.derive.project_model_settings_view` is the single redacted
 projection from canonical Instance settings. Settings, Dashboard scoped
 settings, setup, and CLI provider listing all reuse it.
-The Host's `runtime.step_execution.maintenance_idle_seconds` configuration
+The Host's `runtime.execution.maintenance_idle_seconds` configuration
 defaults to 1800 seconds. It measures from the latest committed inference or
 CodeRun settlement to the idle Maintenance trigger using the Host wall clock.
 Idle Maintenance is a maintenance-mode inference and preserves the reported
 status of the Context's WorkItems.
+
+The static configuration reader recognizes the former `runtime.step_execution`
+block and `max_steps_without_progress` field as their canonical `runtime.execution`
+and `max_code_runs_without_progress` names. It normalizes each source before
+merging the base and instance overlay, so the overlay keeps its precedence under
+either spelling. A source that states both spellings is refused. Configuration
+files remain unchanged, and the resolved configuration contains the canonical
+names.
 
 
 ## Composition and implementation entrypoints

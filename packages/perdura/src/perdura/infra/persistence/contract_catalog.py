@@ -337,6 +337,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/definitions.py",
     "packages/perdura/src/perdura/kernel/context/events/messages.py",
     "packages/perdura/src/perdura/kernel/context/events/models.py",
+    "packages/perdura/src/perdura/kernel/context/events/pending_firings.py",
     "packages/perdura/src/perdura/kernel/context/events/source_failure.py",
     "packages/perdura/src/perdura/kernel/context/export_commands.py",
     "packages/perdura/src/perdura/kernel/context/lifecycle_commands.py",
@@ -354,6 +355,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/state.py",
     "packages/perdura/src/perdura/kernel/context/work/models.py",
     "packages/perdura/src/perdura/kernel/context/work/records.py",
+    "packages/perdura/src/perdura/kernel/context/work/terminal.py",
     "packages/perdura/src/perdura/kernel/delivery/messages.py",
     "packages/perdura/src/perdura/kernel/delivery/models.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_cache.py",
@@ -428,15 +430,9 @@ _PYTHON_VALUE_WRITER_PATTERNS = (
     # Host-owned Context preparation uses this repository's UTF-8 text encoding
     # under CONTEXT_CREATION_INPUT; the manifest and admission stay unchanged.
     "packages/perdura/src/perdura/infra/runtime/context_external_creation.py",
-    # A Step's text output above the inline display is stored as a body in the
-    # same repository, through the same write, under its own slot. It carries
-    # that store's class rather than declaring a second durable meaning for
-    # the same bytes: what differs is which slot names them, not how they are
-    # written or read back.
-    "packages/perdura/src/perdura/infra/runtime/execution/step_text_output.py",
     # A long string leaf in a syscall or tool result is stored as a body in
-    # the same repository, through the same write, under LONG_TEXT. Same
-    # class as step text: what differs is which slot names the bytes.
+    # the same repository, through the same write, under LONG_TEXT: what
+    # differs from other bodies is which slot names the bytes.
     "packages/perdura/src/perdura/infra/runtime/execution/long_text_spill.py",
 )
 _PYTHON_VALUE_CONTRACT_PATTERNS = (
@@ -519,6 +515,10 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             fixture_patterns=(
                 "packages/perdura/tests/fixtures/persisted/message_log_generation_1/**",
                 "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
+                "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1/**",
+                "packages/perdura/tests/fixtures/persisted/native_inference_pre_authority_1/**",
+                "packages/perdura/tests/fixtures/persisted/context_step_history_1/**",
+                "packages/perdura/tests/fixtures/persisted/step_era_work_1/**",
             ),
             fixture_versions=(1,),
             schemas=(
@@ -535,11 +535,19 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             compatibility_test_patterns=(
                 "packages/perdura/tests/integration/api/test_dashboard_observability_analysis.py",
                 "packages/perdura/tests/integration/runtime/"
+                "test_a_retained_native_inference_recovers_its_authority.py",
+                "packages/perdura/tests/integration/runtime/"
                 "test_current_store_admission.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_store_writer_restarts.py",
                 "packages/perdura/tests/integration/runtime/"
+                "test_a_delegated_result_reaches_its_request_once.py",
+                "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_timer_transaction_restarts.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_context_receipt_recovery.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_old_work_reaches_a_native_inference.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_large_syscall_results_share_resource_bytes.py",
                 "packages/perdura/tests/integration/runtime/"
@@ -550,6 +558,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_step_observation_storage.py",
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
+                "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",
+                "packages/perdura/tests/unit/infra/persistence/test_settled_input_upgrade.py",
             ),
         ),
         PersistedContractOwner(
@@ -899,10 +909,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # The Context shell creates empty launch roots before any Run exists.
                 "packages/perdura/src/perdura/infra/runtime/execution/subscription_shell_launch.py",
                 "packages/perdura/src/perdura/infra/resource/**",
-                "packages/perdura/src/perdura/infra/runtime/execution/"
-                "production_factories.py",
-                "packages/perdura/src/perdura/infra/runtime/execution/"
-                "python_runtime_factory.py",
             ),
         ),
         PersistedWriteClassification(

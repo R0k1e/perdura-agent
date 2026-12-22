@@ -112,6 +112,20 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         agent_writable=True,
     ),
     SettingsField(
+        "operation_timeout",
+        "float",
+        "Seconds one external operation may run when its call states no timeout=.",
+        (OwnerScopeKind.CONTEXT,),
+        agent_writable=True,
+    ),
+    SettingsField(
+        "progress_reminder",
+        "float",
+        "Seconds before the first reminder that a CodeRun still runs, when its code call states none; 0 turns it off.",
+        (OwnerScopeKind.CONTEXT,),
+        agent_writable=True,
+    ),
+    SettingsField(
         "sandbox",
         "SandboxMode",
         "The filesystem boundary of a run: read-only, workspace-write, or full-access.",

@@ -57,7 +57,7 @@ export function buildVerdict(input: {
       selection: null,
     })),
     ...errorGroups.map((group) => ({
-      id: `attention:${group.context_id ?? ""}:${group.run_id ?? ""}:${group.kind}:${group.subject}`,
+      id: `attention:${group.context_id ?? ""}:${group.inference_id ?? ""}:${group.kind}:${group.subject}`,
       label: groupTitle(group),
       severity: "error" as const,
       selection: selectionFor(group),

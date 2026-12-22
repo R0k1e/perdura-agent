@@ -127,6 +127,7 @@ from perdura.kernel.resource.models import ResourceRecord, ResourceScope, Resour
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
+    OperationId,
     PluginName,
     RunId,
 )
@@ -248,13 +249,11 @@ async def compose_context_owners(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, config.instance_dir),
         ),
-        execution_config=bootstrap.runtime.step_execution,
+        execution_config=bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
-        skill_is_effective=lambda run, plugin, name: any(
+        skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
-            for item in plugins.effective_skills(
-                runtime, configuration=run.configuration
-            )
+            for item in plugins.effective_skills(runtime, configuration=configuration)
         ),
     )
     contexts = ContextSupervisor(
@@ -265,7 +264,7 @@ async def compose_context_owners(
         artifacts=context_artifacts,
         clock=lambda: OccurredAt(time()),
         mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
-        command_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+        command_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
         shutdown_timeout_seconds=shutdown_deadline,
         stop_clock=shutdown_clock,
     )
@@ -275,7 +274,7 @@ async def compose_context_owners(
         coordinator=context_admission,
         defaults=lambda: instance_execution_settings_with_origin(
             runtime.state.settings,
-            code_program_timeout_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
+            code_program_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
             sandbox=runtime.configured_sandbox,
             approval=runtime.configured_approval,
             network=runtime.configured_network,
@@ -285,6 +284,7 @@ async def compose_context_owners(
         security=runtime.host_security,
         security_stamp=lambda: runtime.state.settings,
         read_run=contexts.read_run,
+        read_inference_configuration=contexts.read_inference_configuration,
         settled_run=lambda run: settled_run_configuration(
             run, registry=registry, catalog=runtime.state.plugins
         ),
@@ -429,7 +429,7 @@ def compose_context_file_services(
             resources=ContextResourceServices(
                 config.instance_dir, contexts, context_deadline
             ),
-            execution_config=bootstrap.runtime.step_execution,
+            execution_config=bootstrap.runtime.execution,
             contexts=contexts,
             commands=context_commands,
             configurations=context_configurations,
@@ -503,6 +503,9 @@ def compose_context_execution_services(
     approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
     inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
+    native_inference_diagnostic: Callable[
+        [ContextId, OperationId], RuntimeDiagnosticRecord | None
+    ],
 ) -> tuple[
     ContextProvisioningService,
     ContextUseCases,
@@ -548,7 +551,9 @@ def compose_context_execution_services(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
             inference_diagnostic=inference_diagnostic,
+            native_inference_diagnostic=native_inference_diagnostic,
             read_run=contexts.read_run,
+            read_inference_configuration=contexts.read_inference_configuration,
         ),
         runtime=context_access,
         provisioning=provisioner,

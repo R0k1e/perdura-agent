@@ -14,9 +14,9 @@ the one that connects.
 
 Scenarios of an email connect as an asynchronous Handle:
 - ASYNC-001, ASYNC-002 and LIFETIME-001:
-  ``test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_greet``
+  ``test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet``
 - WWS terminal-batch settlement with a same-Run Handle wake:
-  ``test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_greet``
+  ``test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet``
 - SHARE-001:
   ``test_two_handles_for_one_name_make_one_connection_attempt``
 - CANCEL-001:
@@ -57,6 +57,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
     execute_python_turn,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -80,6 +81,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.network import DEFAULT_NETWORK_STREAM_POLICY
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -90,12 +92,12 @@ from perdura.api.http.deps import HostServerState
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.infra.persistence.context.layout import context_shared_root
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
@@ -173,13 +175,19 @@ submitted_types = [type(await item.handle()).__name__ for item in [{", ".join(na
 
 _WAKE_MARKER = "connect-collector-wake.marker"
 _CONNECT_WITH_SECONDARY_HANDLE_WAKE = execute_python_turn(
-    "Waiting on mailbox setup and a separate Run-owned Handle wake.",
+    "Starting the connection and a separate Shell Handle.",
     f"""from pathlib import Path
 
+scenario_work = await work.create(
+    goal="Connect the configured mailbox.",
+    refs=[],
+    done_when=["the mailbox connection is read"],
+)
+await scenario_work.start()
 connecting_0 = comms.email.connect(name="default")
 wake_work = await work.create(
     goal="Observe an independent Handle wake while the mailbox connects",
-    refs=[me.mailbox[0][0]],
+    refs=[],
     done_when=["the independent Handle result is read"],
 )
 await wake_work.start()
@@ -195,7 +203,8 @@ wake_handle = wake_session.spawn(
     ],
     timeout=None,
 )
-await suspend()""",
+"""
+    + return_expression(),
 )
 
 
@@ -255,10 +264,7 @@ await scenario_work.complete()
 )
 
 
-_RETURN_AGAIN = execute_python_turn(
-    "Returning again after a notice that arrived before the return settled.",
-    "return",
-)
+_RETURN_AGAIN = "The mailbox is configured."
 
 
 class _HoldingInference(QueuedInferenceServer):
@@ -293,18 +299,18 @@ class _HoldingInference(QueuedInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
-        """End the configuring Run if a notice wakes it again before it ends.
+        """Answer a notice that wakes the Agent before the connect is asked for.
 
-        That Run's one scripted turn configures the mailbox and returns. A
-        completion notice committed before the return settles the goal wakes
-        the Run for one more turn, and whether it does depends on how the two
-        commits interleave. That turn is answered with a return here, by what
-        it is, so it never takes a turn the connect Run's script counts on.
+        The configuring inference's one scripted turn configures the mailbox
+        and writes its report. A notice committed around that end can wake the
+        Agent for one more inference, depending on how the commits interleave.
+        It is answered with a text reply here, by what it is, so it never
+        takes a turn the connect inference's script counts on.
         """
 
-        del request
-        if self.configuring_run_ended.is_set():
-            return None
+        answered = super()._answer_outside_the_script(request)
+        if answered is not None or self.configuring_run_ended.is_set():
+            return answered
         with self._lock:
             self._configuring_run_requests += 1
             first = self._configuring_run_requests == 1
@@ -408,23 +414,93 @@ async def _wait_for_configuring_run_to_end(
     client: Client,
     inference: _HoldingInference,
 ):
-    """Join the Run that configures the mailbox, then hand the script to the next.
+    """Join the inference that configures the mailbox, then hand the script on.
 
-    The result is the Run's completion. The Context must also hold no live
-    Run before the connect Run's turns are counted: a turn this Run still
-    takes after the completion would otherwise be the connect Run's.
+    The result is the Context's completion. The Context must also hold no
+    live inference before the connect inference's turns are counted: a turn
+    this inference still takes would otherwise be the connect inference's.
     """
 
     completed = await wait_for_context_completion(client, ContextId(started.context_id))
     await wait_for_context_state(
         state,
         context_id=started.context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-        what="the configuring Run to end",
+        predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+        and snapshot.code_runs.active_inference() is None,
+        what="the configuring inference to end",
     )
     inference.configuring_run_ended.set()
     return completed
+
+
+_OPEN_SCENARIO_WORK = """scenario_work = await work.create(
+    goal="Connect the configured mailbox.",
+    refs=[],
+    done_when=["the mailbox connection is read"],
+)
+await scenario_work.start()
+"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Joins this module's fixed connect and collect programs into one native turn; no process or installer is generated.",
+)
+def _connect_and_collect_program(
+    *, handles: int, list_folders: bool
+) -> ExecutePythonTurn:
+    """One turn that opens its Work, connects and reads the mailbox."""
+
+    connect = _connect_program(handles=handles, wait=False)
+    collect = _collect_program(handles=handles, list_folders=list_folders)
+    return execute_python_turn(
+        collect.summary, _OPEN_SCENARIO_WORK + connect.code + collect.code
+    )
+
+
+async def _ask_to_connect(
+    state: HostServerState, started: MailboxContext, client: Client
+) -> int:
+    """Ask the Agent to connect; the number of CodeRuns settled before."""
+
+    settled = len(snapshot_of(state, started).code_runs.settled)
+    sent = await client.channels.send_message(
+        ContextId(started.context_id),
+        ChannelId(started.channel_id),
+        MessageRequest(message="Connect the configured mailbox."),
+        idempotency_key=IdempotencyKey("connect-mailbox"),
+    )
+    assert isinstance(sent, Success), sent
+    return settled
+
+
+async def _wait_for_connect_code(
+    state: HostServerState, started: MailboxContext, settled: int
+) -> ContextState:
+    """Wait until this many CodeRuns have settled and no inference is live."""
+
+    snapshot = await wait_for_context_state(
+        state,
+        context_id=started.context_id,
+        predicate=lambda current: len(current.code_runs.settled) >= settled
+        and current.code_runs.active_inference() is None,
+        what=f"{settled} CodeRuns to settle with no live inference",
+    )
+    for item in snapshot.code_runs.settled:
+        assert item.outcome is CodeRunOutcome.SUCCEEDED, item.traceback
+    return snapshot
+
+
+def _submitting_code_has_ended(
+    snapshot: ContextState, operation: OperationRecord
+) -> bool:
+    origin = operation.origin
+    assert isinstance(origin, CodeRunOperationOrigin)
+    return any(
+        item.claim.claim_id == origin.claim_message_id
+        and item.outcome is CodeRunOutcome.SUCCEEDED
+        for item in snapshot.code_runs.settled
+    )
 
 
 async def _close_mailbox_context(client: Client, started: MailboxContext) -> None:
@@ -468,17 +544,17 @@ def _registered_connection_names(state: HostServerState) -> list[str]:
 
 
 @pytest.mark.anyio
-async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_greet(
+async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A separate Run-owned Handle wake admits a Step before connect settles.
+    """Code that submits a connect ends before the connection is made.
 
     Neither server sends a greeting until the test says so, so a connect that
-    made its connection inside the submitting Step could not have let that Step
-    end. A bounded Shell Handle then wakes a collecting Step while connect is
-    still executing. The test holds that provider turn until the email
-    Operation's terminal batch settles the WorkItem wait.
+    made its connection inside the submitting CodeRun could not have let that
+    CodeRun end. A separate Shell Handle ends and a message starts a collecting
+    inference while connect is still executing. The test holds that
+    inference's model turn until the email Operation settles.
     """
 
     with (
@@ -489,12 +565,10 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _CONNECT_WITH_SECONDARY_HANDLE_WAKE,
-                    _COLLECT_AFTER_SECONDARY_HANDLE_WAKE,
-                ),
+                _CONNECT_WITH_SECONDARY_HANDLE_WAKE,
+                _COLLECT_AFTER_SECONDARY_HANDLE_WAKE,
             ),
-            hold_turn=GROUNDED_WORK_PRELUDE_STEPS + 3,
+            hold_turn=3,
             hold_until=release_held_turn.wait,
         )
         async with a_started_run(
@@ -510,28 +584,24 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
                 state, started, _client, inference
             )
             assert isinstance(outer_run, Success), outer_run
-            connect_run_id = await _connect_run_id(state, started, _client)
-            await wait_for_run_phase(
-                state,
-                context_id=started.context_id,
-                run_id=connect_run_id,
-                phase=RunPhase.WAITING,
+            settled = await _ask_to_connect(state, started, _client)
+            admitted_snapshot = await _wait_for_connect_code(
+                state, started, settled + 1
             )
-            admitted_snapshot = snapshot_of(state, started)
-            assert_default_mailbox_profile_admitted(admitted_snapshot, connect_run_id)
+            assert_default_mailbox_profile_admitted(admitted_snapshot)
             await smtp.until(
                 lambda: smtp.accepted_connections >= 1,
                 what="the attempt reached the SMTP server",
             )
             # Both the email Operation and the independent shell wake are
-            # pending while the Run parks on two distinct WorkItem waits. The
-            # adapter opens SMTP before IMAP, so the SMTP greeting must be
-            # released before an IMAP connection can be accepted.
+            # pending after the submitting code ended. The adapter opens SMTP
+            # before IMAP, so the SMTP greeting must be released before an
+            # IMAP connection can be accepted.
             in_flight = snapshot_of(state, started)
             (operation,) = _connect_operations(in_flight)
             assert operation.phase is OperationPhase.EXECUTING
             assert operation.result is None
-            assert _submitting_step_is_completed(in_flight, operation)
+            assert _submitting_code_has_ended(in_flight, operation)
             assert _registered_connection_names(state) == []
             (wake_operation,) = _shell_invocation_operations(in_flight)
             assert wake_operation.phase is OperationPhase.EXECUTING
@@ -545,36 +615,58 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
             )
             try:
                 wake_marker.write_text("wake", encoding="utf-8")
+                await wait_for_context_state(
+                    state,
+                    context_id=started.context_id,
+                    predicate=lambda snapshot: snapshot.operations.require(
+                        wake_operation.operation_id
+                    ).outcome
+                    is not None,
+                    what="the independent shell Handle to end",
+                )
+                # A Handle's end does not wake the Agent; the person asks it to
+                # collect while connect is still running.
+                collect = await _client.channels.send_message(
+                    ContextId(started.context_id),
+                    ChannelId(started.channel_id),
+                    MessageRequest(message="Collect the mailbox."),
+                    idempotency_key=IdempotencyKey("collect-mailbox"),
+                )
+                assert isinstance(collect, Success), collect
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while not inference.held_turn_started.is_set():
                         await anyio.sleep(0.01)
 
-                # Shell readiness admitted the collecting Step before email
-                # connect settled. Its model turn stays held until the email
-                # terminal batch has settled the wait the collector completes.
+                # The collecting inference started before email connect
+                # settled. Its model turn stays held until the email Operation
+                # has settled.
                 woken = snapshot_of(state, started)
                 (still_connecting,) = _connect_operations(woken)
                 assert still_connecting.phase is OperationPhase.EXECUTING
                 (woken_shell_operation,) = _shell_invocation_operations(woken)
                 assert woken_shell_operation.operation_id == wake_operation.operation_id
                 assert woken_shell_operation.outcome is OperationOutcome.SUCCEEDED
-                woken_steps = woken.steps[1:]
-                assert len(woken_steps) == GROUNDED_WORK_PRELUDE_STEPS + 2
-                assert woken_steps[-1].terminal is None
+                assert len(woken.code_runs.settled) == settled + 1
+                assert woken.code_runs.active_inference() is not None
 
                 smtp.release_greeting()
                 imap.release_greeting()
-                await _wait_for_connect_operation_terminal(
+                await wait_for_context_state(
                     state,
-                    RuntimeContextId(str(started.context_id)),
-                    connect_run_id,
-                    operation.operation_id,
+                    context_id=started.context_id,
+                    predicate=lambda snapshot: snapshot.operations.require(
+                        operation.operation_id
+                    ).outcome
+                    is not None,
+                    what="the email connect Operation to settle",
                 )
-                assert woken_steps[-1].terminal is None
+                assert len(snapshot_of(state, started).code_runs.settled) == (
+                    settled + 1
+                )
             finally:
                 release_held_turn.set()
 
-            await _wait_for_connect_run(state, started.context_id, connect_run_id)
+            await _wait_for_connect_code(state, started, settled + 2)
             assert _registered_connection_names(state) == ["default"]
             assert smtp.open_connections >= 1
             assert imap.open_connections >= 1
@@ -608,16 +700,12 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
         "wake_stdout": "wake",
         "folders": list(FOLDERS),
     }
-    (settled,) = _connect_operations(child_snapshot)
-    assert settled.outcome is OperationOutcome.SUCCEEDED
-    assert settled.result is not None
-    # Steps: the two grounded prelude Steps, the submitting Step, and the
-    # collector admitted by shell readiness while connect was still running.
-    assert len(child_snapshot.steps[1:]) == (GROUNDED_WORK_PRELUDE_STEPS + 2)
-    assert all(
-        step.terminal is not None and step.terminal.kind is StepTerminalKind.COMPLETED
-        for step in child_snapshot.steps[1:]
-    )
+    (settled_connect,) = _connect_operations(child_snapshot)
+    assert settled_connect.outcome is OperationOutcome.SUCCEEDED
+    assert settled_connect.result is not None
+    # CodeRuns: the configuring one, the submitting one, and the collector that
+    # started while connect was still running.
+    assert len(child_snapshot.code_runs.settled) == settled + 2
 
 
 # ── SHARE-001 ───────────────────────────────────────────────────────────────
@@ -1159,10 +1247,7 @@ async def test_restart_keeps_open_context_email_and_releases_closed_context_befo
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=1, wait=False),
-                    _collect_program(handles=1, list_folders=True),
-                ),
+                _connect_and_collect_program(handles=1, list_folders=True),
             )
         )
         async with a_started_run(
@@ -1178,8 +1263,8 @@ async def test_restart_keeps_open_context_email_and_releases_closed_context_befo
                 state, started, client, inference
             )
             assert isinstance(completed, Success), completed
-            execution_id = await _connect_run_id(state, started, client)
-            await _wait_for_connect_run(state, started.context_id, execution_id)
+            settled = await _ask_to_connect(state, started, client)
+            await _wait_for_connect_code(state, started, settled + 1)
             (connection,) = EmailConnectionUseCases(
                 state.services.runtime
             ).connections()
@@ -1261,10 +1346,7 @@ async def test_archive_after_stop_is_requested_still_drops_the_email_lease(
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=1, wait=False),
-                    _collect_program(handles=1, list_folders=True),
-                ),
+                _connect_and_collect_program(handles=1, list_folders=True),
             )
         )
         async with a_started_run(
@@ -1280,8 +1362,8 @@ async def test_archive_after_stop_is_requested_still_drops_the_email_lease(
                 state, started, client, inference
             )
             assert isinstance(completed, Success), completed
-            execution_id = await _connect_run_id(state, started, client)
-            await _wait_for_connect_run(state, started.context_id, execution_id)
+            settled = await _ask_to_connect(state, started, client)
+            await _wait_for_connect_code(state, started, settled + 1)
             (connection,) = EmailConnectionUseCases(
                 state.services.runtime
             ).connections()
@@ -1367,10 +1449,7 @@ async def test_a_failed_archive_release_retries_before_the_context_closes(
         inference = _HoldingInference(
             (
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
-                *grounded_programs(
-                    _connect_program(handles=1, wait=False),
-                    _collect_program(handles=1, list_folders=True),
-                ),
+                _connect_and_collect_program(handles=1, list_folders=True),
             )
         )
         async with a_started_run(
@@ -1386,8 +1465,8 @@ async def test_a_failed_archive_release_retries_before_the_context_closes(
                 state, started, client, inference
             )
             assert isinstance(completed, Success), completed
-            execution_id = await _connect_run_id(state, started, client)
-            await _wait_for_connect_run(state, started.context_id, execution_id)
+            settled = await _ask_to_connect(state, started, client)
+            await _wait_for_connect_code(state, started, settled + 1)
             assert (
                 len(EmailConnectionUseCases(state.services.runtime).connections()) == 1
             )

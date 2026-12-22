@@ -10,14 +10,13 @@ on_syscall callback (supplied by _Runner._run_step).
 
 import asyncio
 import contextvars
-import hashlib
 import math
 import selectors
 import socket
 import sys
 import time
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
@@ -32,7 +31,6 @@ import anyio
 from anyio import to_thread
 from loguru import logger
 from opentelemetry.trace import StatusCode
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
     FilesystemNamespace,
@@ -68,7 +66,6 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
     SandboxSubmissionKind,
-    SubmissionToken,
 )
 from perdura.abi.execution.syscall import (
     OperationResult,
@@ -108,20 +105,14 @@ from perdura.infra.persistence.context.layout import (
     sandbox_boot_path,
     sandbox_patch_config_path,
     sandbox_profile_path,
-    step_output_root,
 )
 from perdura.infra.process.managed_process import (
     ManagedProcess,
     ProcessRegistry,
 )
-from perdura.infra.process.process_liveness import process_identity_still_alive
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
-)
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxFailedOutcome,
-    SandboxStepOutcome,
 )
 from perdura.infra.runtime.sandbox.blob_store import (
     BlobPurpose,
@@ -130,6 +121,7 @@ from perdura.infra.runtime.sandbox.blob_store import (
 )
 from perdura.infra.runtime.sandbox.bootstrap_view import (
     BootstrapViewObservation,
+    LinuxNamespaceView,
     acknowledge_bootstrap_view,
     bootstrap_view_channel,
     receive_bootstrap_view,
@@ -155,8 +147,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HeldDirectoryAnchor,
     HeldFileAnchor,
     HeldFilesystemView,
-    NativeExecutionContextBuilder,
-    NativeFilesystemViews,
     pin_constructor_private_tmp,
     walk_anchored,
 )
@@ -169,9 +159,11 @@ from perdura.infra.runtime.sandbox.network_egress import (
 )
 from perdura.infra.runtime.sandbox.network_egress_transport import UnixEgressServer
 from perdura.infra.runtime.sandbox.patches import (
-    CPU_CEILING_TERMINATION_RETURNCODES,
     SandboxComputeCeilings,
     resolve_compute_ceilings,
+)
+from perdura.infra.runtime.sandbox.process_contract import (
+    SandboxStepOutcome,
 )
 from perdura.infra.runtime.sandbox.process_env import (
     build_patch_config,
@@ -205,16 +197,12 @@ from perdura.infra.runtime.sandbox.spare_sandbox import (
     seatbelt_confines,
 )
 from perdura.infra.runtime.sandbox.task_namespace_entry import NamespaceCredential
-from perdura.infra.runtime.sandbox.task_namespace_launch import (
-    prepare_ordinary_peer_ipc,
-)
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.infra.telemetry.otel import get_tracer, inject_trace_context
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.code_run_state import CodeRunStopPoint
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunStopPoint
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
-from perdura.kernel.execution.models import StepError
 from perdura.kernel.execution.namespace_generation import (
     HandleStateAssignment,
     HeldNamespaceBuffer,
@@ -237,21 +225,16 @@ from perdura.kernel.execution.python_value import (
     ReturnedHandleTransfer,
 )
 from perdura.kernel.execution.sandbox_errors import (
-    SandboxComputeCeilingExceeded,
     SandboxCrashError,
-    SandboxExecDeadlineExceeded,
     TaskEnvironmentUnavailable,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     ContextId,
-    OccurredAt,
     OperationId,
     RunId,
     StepId,
-    StepSeq,
 )
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from returns.result import Failure, Result, Success
@@ -335,116 +318,12 @@ _ADDRESS_SPACE_CEILING_KEY = _ceiling_key("rlimit_as_mb")
 _CPU_CEILING_KEY = _ceiling_key("rlimit_cpu_seconds")
 
 
-def _names_memory_error(summary: str) -> bool:
-    headline = f"{MemoryError.__name__}:"
-    return any(line.startswith(headline) for line in summary.splitlines())
-
-
-def _cpu_ceiling_crash_reason(
-    *,
-    returncode: int | None,
-    ceilings: SandboxComputeCeilings,
-    task_id: str,
-    submission_token: SubmissionToken,
-    step_timeout: float,
-) -> str | None:
-    """Name the CPU ceiling when the OS terminated the sandbox process on it."""
-    if ceilings.rlimit_cpu_seconds == 0:
-        return None
-    if returncode is None:
-        return None
-    if returncode not in CPU_CEILING_TERMINATION_RETURNCODES:
-        return None
-    return (
-        "SandboxProcess.exec_step: the sandbox process exhausted its configured "
-        f"CPU ceiling; ceiling={_CPU_CEILING_KEY} "
-        f"configured_value={ceilings.rlimit_cpu_seconds} unit=seconds "
-        f"observed=SIGXCPU returncode={returncode} "
-        f"step_timeout_seconds={step_timeout} "
-        f"task_id={task_id!r} submission_token={str(submission_token)!r}"
-    )
-
-
 def _release_response_future[T](future: asyncio.Future[T]) -> None:
     """Finish the dispatch caller's ownership without replacing its outcome."""
     if not future.done():
         future.cancel()
     if not future.cancelled():
         future.exception()
-
-
-def _attribute_address_space_ceiling(
-    outcome: SandboxStepOutcome,
-    *,
-    ceilings: SandboxComputeCeilings,
-    task_id: str,
-    submission_token: SubmissionToken,
-) -> SandboxStepOutcome:
-    """Name the address-space ceiling on a Step whose allocation exceeded it."""
-    if ceilings.rlimit_as_mb == 0:
-        return outcome
-    if not isinstance(outcome, SandboxFailedOutcome):
-        return outcome
-    if not _names_memory_error(outcome.step_error.developer.summary):
-        return outcome
-    attribution = (
-        "SandboxProcess.exec_step: the Step allocation exceeded the configured "
-        f"address-space ceiling; ceiling={_ADDRESS_SPACE_CEILING_KEY} "
-        f"configured_value={ceilings.rlimit_as_mb} unit=MiB "
-        f"task_id={task_id!r} submission_token={str(submission_token)!r}"
-    )
-    ceiling = f"The Step exceeded its memory ceiling of {ceilings.rlimit_as_mb} MiB."
-
-    def attributed(error: StepError | RunFailure) -> dict[str, object]:
-        return {
-            "developer": DeveloperDiagnostic(
-                summary=f"{error.developer.summary}\n{attribution}"
-            ),
-            "agent_sentence": f"{error.agent_sentence}\n{ceiling}",
-        }
-
-    return outcome.model_copy(
-        update={
-            "step_error": outcome.step_error.model_copy(
-                update=attributed(outcome.step_error)
-            ),
-            "run_error": outcome.run_error.model_copy(
-                update=attributed(outcome.run_error)
-            ),
-        }
-    )
-
-
-def _log_exec_result(
-    submission_token: SubmissionToken, outcome: SandboxStepOutcome
-) -> None:
-    """State one exec result; a failed one with the cause the Agent is shown."""
-
-    if not isinstance(outcome, SandboxFailedOutcome):
-        logger.debug(
-            "[sandbox.exec_block] submission_token={} result={}",
-            submission_token,
-            type(outcome).__name__,
-        )
-        return
-    error = outcome.step_error
-    logger.bind(
-        sandbox_failure={
-            "category": error.category.value,
-            "location": error.location,
-            "summary": error.developer.summary,
-            "agent_sentence": error.agent_sentence,
-        }
-    ).debug(
-        "[sandbox.exec_block] submission_token={} result={} category={} "
-        "location={} summary={!r} agent_sentence={!r}",
-        submission_token,
-        type(outcome).__name__,
-        error.category.value,
-        error.location,
-        error.developer.summary,
-        error.agent_sentence,
-    )
 
 
 # How long the subprocess gets to die and be reaped once it has been signalled.
@@ -941,11 +820,9 @@ class SandboxLaunchConfig:
     task_session_controlled_routes: tuple[TaskSessionControlledEgressRoute, ...] = ()
     process_home_registry: ProcessHomeRegistry | None = None
     filesystem_sources: FilesystemSourceRegistry | None = None
-    filesystem_views: NativeFilesystemViews | None = None
     filesystem_ownership: tuple[PermissionRequirement, ...] = ()
     filesystem_bindings: tuple[PlannedFilesystemBinding, ...] = ()
     runtime_ipc_profile: Callable[[Path], CompiledRunSandboxProfile] | None = None
-    execution_context_builder: NativeExecutionContextBuilder | None = None
     task_egress_upstream_proxy: TaskEgressUpstreamProxy | None = None
     # Pre-booted interpreters a Seatbelt launch may bind instead of starting one.
     spare_processes: SpareSandboxProcesses | None = None
@@ -1033,10 +910,11 @@ class SandboxProcess:
         )
         await sandbox.start()
         ...
-        result = await sandbox.exec_step(
-            step_id=step_id,
-            step_index=step_index,
+        result = await sandbox.run_code(
+            submission=submission,
             canonical_code=code,
+            code_preparation=preparation,
+            context=context,
         )
         ...
         await sandbox.aclose()
@@ -1063,7 +941,6 @@ class SandboxProcess:
         self._process_home_registry = launch.process_home_registry
         self._process_home_lease: ProcessHomeLease | None = None
         self._filesystem_sources = launch.filesystem_sources
-        self._filesystem_views = launch.filesystem_views
         self._filesystem_ownership = launch.filesystem_ownership
         self._runtime_ipc_profile = launch.runtime_ipc_profile
         self._filesystem_planned_bindings = launch.filesystem_bindings
@@ -1071,7 +948,6 @@ class SandboxProcess:
         self._native_filesystem_bindings: tuple[NativeFilesystemBinding, ...] = ()
         self._filesystem_denial_masks: tuple[NativeFilesystemDenialMask, ...] = ()
         self._filesystem_launch_lease: NativeFilesystemLaunchLease | None = None
-        self._execution_context_builder = launch.execution_context_builder
         self._filesystem_view: HeldFilesystemView | None = None
         self._bootstrap_view: BootstrapViewObservation | None = None
         self._filesystem_anchors: list[HeldDirectoryAnchor | HeldFileAnchor] = []
@@ -1949,12 +1825,6 @@ class SandboxProcess:
         if self._filesystem_launch_lease is not None:
             self._filesystem_launch_lease.require_current()
             return
-        if (
-            self._filesystem_views is not None
-            and self._run_id is not None
-            and self._execution_context_builder is None
-        ):
-            raise RuntimeError("Native view requires its bound execution context")
         process_home_lease = await self._acquire_process_home()
         sources = self._filesystem_sources
         profile = self._sandbox_profile
@@ -2262,34 +2132,19 @@ class SandboxProcess:
                 )
             )
             try:
-                if self._run_id is not None:
+                if isinstance(observation.platform_view, LinuxNamespaceView):
+                    # A native CodeRun reads its directories through this
+                    # namespace; the source is sealed before ACK and held
+                    # for each CodeRun from its start to its end.
                     await to_thread.run_sync(
                         partial(
-                            view.seal_source_owner,
+                            view.seal_code_run_sources,
                             owner_loop=asyncio.get_running_loop(),
                             context_id=self._context_id,
-                            run_id=self._run_id,
                             namespace_owner=process_home_lease,
                         )
                     )
                 acknowledge_bootstrap_view(receiver, observation)
-                if self._filesystem_views is not None and self._run_id is not None:
-                    try:
-                        self._filesystem_views.publish(
-                            sources.instance_id,
-                            self._context_id,
-                            self._run_id,
-                            view,
-                            self._execution_context_builder,
-                        )
-                    except PermissionError:
-                        if process_identity_still_alive(observation.spawn):
-                            raise
-                        # The spawn ended after its acknowledged export. Its
-                        # view is never published; the handshake's exit watcher
-                        # reports the boot exit like any exit before CONNECTED.
-                        await view.aclose()
-                        return self._bootstrap
             except BaseException:
                 await view.aclose()
                 raise
@@ -2673,21 +2528,8 @@ class SandboxProcess:
             returncode = await self._close_subprocess()
             if self._bootstrap is None or not self._bootstrap.is_alive:
                 if self._filesystem_view is not None:
-                    if (
-                        self._filesystem_views is not None
-                        and self._filesystem_sources is not None
-                        and self._run_id is not None
-                    ):
-                        self._filesystem_views.withdraw(
-                            self._filesystem_sources.instance_id,
-                            self._context_id,
-                            self._run_id,
-                            self._filesystem_view,
-                        )
                     await self._filesystem_view.aclose()
                     self._filesystem_view = None
-                    if self._filesystem_views is not None:
-                        await self._filesystem_views.settle_sources(self._context_id)
                 if self._bootstrap_view is not None:
                     closing_view = self._bootstrap_view
                     disposal = asyncio.get_running_loop().run_in_executor(
@@ -2871,194 +2713,6 @@ class SandboxProcess:
 
     # ── exec_step / exec_block ─────────────────────────────────────────────────
 
-    async def exec_step(
-        self,
-        *,
-        step_id: StepId,
-        step_index: StepSeq,
-        canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
-    ) -> SandboxStepOutcome:
-        """Run one Agent-authored Step body, and hold it to a Step's own rules.
-
-        A thin wrapper over `exec_block` and deliberately not a rename of it:
-        a Step is not a block with a label, it is the one submission the
-        return-block condition governs, and a caller has to ask for that by calling this
-        operation rather than by setting a flag on the primitive.
-        """
-        return await self.exec_block(
-            submission=SandboxSubmission(
-                kind=SandboxSubmissionKind.AGENT_STEP,
-                token=SubmissionToken(str(step_id)),
-                ordinal=int(step_index),
-            ),
-            canonical_code=canonical_code,
-            first_operation_ordinal=first_operation_ordinal,
-            deadline_at=deadline_at,
-            kill_at=kill_at,
-        )
-
-    async def exec_block(
-        self,
-        *,
-        submission: SandboxSubmission,
-        canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
-        code_preparation: CodeRuntimePreparation | None = None,
-    ) -> SandboxStepOutcome:
-        """Run one canonical block: dispatch its syscalls, bound it, report it.
-
-        `deadline_at` is when the sandbox stops the block's code by raising
-        into it. `kill_at` is when this process stops waiting for the block's
-        result and kills the subprocess: the bound for code that could not be
-        stopped.
-
-        The primitive under every sandbox execution. It carries a submission
-        identity and no Step vocabulary, and it applies no structural condition
-        to the block it runs -- a check script and a Code Resource program
-        reach the sandbox through here and are not Step bodies.
-        """
-        managed_code = submission.kind is SandboxSubmissionKind.CODE_RESOURCE
-        if managed_code != (code_preparation is not None):
-            raise ValueError("Managed Code submissions require their own inputs")
-        logger.debug(
-            f"[sandbox.exec_block] kind={submission.kind.value} "
-            f"submission_token={submission.token} ordinal={submission.ordinal} "
-            f"code_len={len(canonical_code)}"
-        )
-        async with self._exec_lock:
-            spool_dir = step_output_root(self._runtime_artifacts_root)
-            make_directories(spool_dir)
-            spool_name = hashlib.sha256(
-                str(submission.token).encode("utf-8")
-            ).hexdigest()
-            spool_path = spool_dir / f"{spool_name}.txt"
-            spool_path.write_text("", encoding="utf-8")
-            prepare_ordinary_peer_ipc(spool_path)
-            # The spool is private runtime transport, not Agent workspace data.
-            # The child resolves this relative path against its runtime-artifact
-            # root carried by the bootstrap patch.
-            relative_spool = spool_path.relative_to(self._runtime_artifacts_root)
-            loop = asyncio.get_running_loop()
-            pending_exec: asyncio.Future[SandboxStepOutcome] = loop.create_future()
-            self._pending_exec = pending_exec
-            self._exec_submission = submission
-            try:
-                # The block's result is awaited until the kill bound: a block
-                # stopped at its deadline reports after it.
-                self._exec_deadline_at = float(kill_at)
-                self._execution_sequence_tasks.clear()
-
-                # W3C traceparent for the host span dispatching this step, so sandbox
-                # syscalls emitted while executing it can be re-parented under the same
-                # trace on the way back (process_ipc.handle_syscall). It is retained
-                # because the exec_result arrives on the hub reader task, which does not
-                # inherit this step's span context (process_ipc.deserialize_result).
-                self._exec_trace_context = inject_trace_context()
-                # Retained for the same reason as the traceparent above: the
-                # exec_result arrives on the hub reader task, which holds neither
-                # this Step's span context nor the code it dispatched. REJECTION-
-                # CONTRACT-004's reference set is derived from that code where the
-                # failure is turned into a StepError (process_ipc.deserialize_result).
-                self._exec_canonical_code = canonical_code
-                remaining = max(0.0, float(kill_at) - time.time())
-                with anyio.fail_after(remaining):
-                    if code_preparation is not None:
-                        await self._prepare_code_runtime(code_preparation)
-                    await self._send(
-                        {
-                            "type": "exec",
-                            # The submission's own identity. `submission_kind`
-                            # is what the sandbox reads to know whether the
-                            # block it is about to parse is a Step body; the
-                            # host knew by virtue of which operation was
-                            # called, and this is what stops that knowledge
-                            # being dropped at the process boundary.
-                            "submission_token": str(submission.token),
-                            "submission_kind": submission.kind.value,
-                            "seq": submission.ordinal,
-                            "code": canonical_code,
-                            "first_operation_ordinal": first_operation_ordinal,
-                            "deadline_at": float(deadline_at),
-                            "kill_at": float(kill_at),
-                            "task_id": self._runtime_identity,
-                            "trace_context": self._exec_trace_context,
-                            "text_output_spool": str(relative_spool),
-                        },
-                        deadline=LocalDeadline(anyio.current_time() + remaining),
-                    )
-                    logger.debug(
-                        f"[sandbox.exec_block] submission_token={submission.token} sent, awaiting result..."
-                    )
-                    result = await pending_exec
-                    if (
-                        managed_code
-                        and result.captured_file_writes
-                        and self._on_syscall is not None
-                    ):
-                        # Legacy Step exit records its own trailing captures.
-                        # A CodeRun has only its committed claim and outcome.
-                        await self._on_syscall.record_resolved_writes(
-                            step_id=StepId(str(submission.token)),
-                            deadline_at=kill_at,
-                            writes=result.captured_file_writes,
-                        )
-            except TimeoutError as error:
-                self.kill_process(reason="exec_step_deadline_expired")
-                raise SandboxExecDeadlineExceeded(
-                    "SandboxProcess.exec_block: the block's code did not end "
-                    "before its kill bound; "
-                    f"task_id={self._runtime_identity!r} "
-                    f"submission_token={submission.token!r} "
-                    f"deadline_at={deadline_at!r} kill_at={kill_at!r}",
-                    text_output=spool_path.read_text(encoding="utf-8"),
-                ) from error
-            except SandboxCrashError as error:
-                cpu_ceiling_reason = _cpu_ceiling_crash_reason(
-                    returncode=error.returncode,
-                    ceilings=self._compute_ceilings,
-                    task_id=self._runtime_identity,
-                    submission_token=submission.token,
-                    step_timeout=self._config.step_timeout,
-                )
-                crash = (
-                    SandboxCrashError
-                    if cpu_ceiling_reason is None
-                    else SandboxComputeCeilingExceeded
-                )
-                raise crash(
-                    cpu_ceiling_reason
-                    if cpu_ceiling_reason is not None
-                    else str(error),
-                    returncode=error.returncode,
-                    signal=error.signal,
-                    text_output=spool_path.read_text(encoding="utf-8"),
-                ) from error
-            except asyncio.CancelledError:
-                logger.warning(
-                    f"[sandbox.exec_block] submission_token={submission.token} cancelled — killing subprocess task_id={self._runtime_identity}"
-                )
-                self.kill_process(reason="exec_step_cancelled")
-                raise
-            finally:
-                if self._pending_exec is pending_exec:
-                    self._pending_exec = None
-                self._exec_submission = None
-                _release_response_future(pending_exec)
-                spool_path.unlink(missing_ok=True)
-            attributed_result = _attribute_address_space_ceiling(
-                result,
-                ceilings=self._compute_ceilings,
-                task_id=self._runtime_identity,
-                submission_token=submission.token,
-            )
-            _log_exec_result(submission.token, attributed_result)
-            return attributed_result
-
     async def run_code(
         self,
         *,
@@ -3146,6 +2800,21 @@ class SandboxProcess:
 
     def _control_send_deadline(self) -> LocalDeadline:
         return LocalDeadline(anyio.current_time() + _CODE_RUN_SEND_SECONDS)
+
+    @contextmanager
+    def code_run_source(self, code_run_id: CodeRunId) -> Iterator[None]:
+        """Hold this process's constructor source for one CodeRun, start to end.
+
+        Only a Linux namespace view has one; elsewhere a retained directory
+        reads its Host pathname and nothing is held.
+        """
+        view = self._filesystem_view
+        sources = None if view is None else view.code_run_sources
+        if sources is None:
+            yield
+            return
+        with sources.held_for(code_run_id):
+            yield
 
     def code_run_positions(self) -> dict[str, CodeRunStopPoint]:
         """Where each running CodeRun was at the monitor's last record."""
@@ -3548,31 +3217,6 @@ class SandboxProcess:
             message=msg,
             ok_type="apply_handle_states_ok",
         )
-
-    async def _prepare_code_runtime(
-        self,
-        preparation: CodeRuntimePreparation,
-    ) -> None:
-        """Install one Code Resource's args while its submission owns the sandbox."""
-
-        payload = dump_namespace({"preparation": preparation})
-        preparation_shm_uid = self._namespace_ipc_store.put(payload)
-        try:
-            msg = await self._send_and_wait(
-                "prepare_code_runtime",
-                {
-                    "type": "prepare_code_runtime",
-                    "preparation_shm_uid": preparation_shm_uid,
-                },
-            )
-            _unwrap_control_response(
-                task_id=self._runtime_identity,
-                operation="prepare_code_runtime",
-                message=msg,
-                ok_type="prepare_code_runtime_ok",
-            )
-        finally:
-            self._namespace_ipc_store.delete(preparation_shm_uid)
 
     def track_sandbox_blob(
         self,

@@ -18,9 +18,6 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.execution.opening_brief import (
-    run_opening_brief_messages,
-)
 from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
 )
@@ -30,7 +27,6 @@ from perdura.kernel.run.commands import (
     PauseRun,
     RunContinue,
     RunFail,
-    StartRun,
 )
 from perdura.kernel.run.decision_support import (
     PreparedRunDecision,
@@ -41,10 +37,8 @@ from perdura.kernel.run.messages import (
     RUN_CANCEL_REQUESTED,
     RUN_FAILED,
     RUN_PAUSE_REQUESTED,
-    RUN_STARTED,
     STEP_EXIT_RECORDED,
     RunChanged,
-    RunStarted,
     StepExitRecorded,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -74,19 +68,6 @@ def decide_pause_run(
     name = RUN_PAUSE_REQUESTED
     payload = RunChanged(run=updated)
     return prepare_run_message(data, context, name, payload)
-
-
-def decide_start_run(
-    data: StartRun, context: ContextState, services: RunDecisionServices
-) -> PreparedRunDecision:
-    del services
-    return prepare_run_message(
-        data,
-        context,
-        RUN_STARTED,
-        RunStarted(run_id=data.run_id),
-        trailing_messages=run_opening_brief_messages(data, context),
-    )
 
 
 def decide_cancel_run(

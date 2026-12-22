@@ -2,12 +2,35 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 
 if TYPE_CHECKING:
-    from perdura.abi.plugin.provider import ILLMService
+    from perdura.abi.execution.deadline import LocalDeadline
+    from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
+    from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+    from returns.result import Result
+
+
+class ModelInferenceService(Protocol):
+    """The Host service includes its native Inference identity for diagnostics."""
+
+    async def complete(
+        self,
+        messages: Sequence[LLMMessage],
+        *,
+        deadline: LocalDeadline,
+        stream_idle_timeout_seconds: float,
+        model_name: str,
+        temperature: float = 0.0,
+        request_kwargs: dict[str, object] | None = None,
+        context_id: ContextId | None = None,
+        run_id: RunId | None = None,
+        step_id: StepId | None = None,
+        inference_id: OperationId | None = None,
+    ) -> Result[ModelCompletion, ProviderError]: ...
 
 
 class LLMRegistryPort(Protocol):
@@ -23,7 +46,7 @@ class LLMRegistryPort(Protocol):
         model_name: str | None,
         *,
         chain: ContributionOwnerChain,
-    ) -> ILLMService: ...
+    ) -> ModelInferenceService: ...
 
     def invalidate(self) -> None: ...
 
@@ -32,7 +55,7 @@ class LLMRegistryPort(Protocol):
         model_name: str | None,
         *,
         chain: ContributionOwnerChain,
-    ) -> ILLMService: ...
+    ) -> ModelInferenceService: ...
 
 
-__all__ = ["LLMRegistryPort"]
+__all__ = ["LLMRegistryPort", "ModelInferenceService"]

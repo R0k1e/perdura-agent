@@ -12,16 +12,13 @@ from time import time
 import anyio
 import pytest
 from helpers.computing_step import release_computing_step
-from helpers.context_completion import (
-    RunOutcomeStatus,
-    run_outcome,
-    wait_for_context_completion,
-)
+from helpers.context_completion import wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionId
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityEventFired,
@@ -40,6 +37,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotifications,
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId as RuntimeContextId
@@ -53,7 +51,7 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-_SCHEDULE_AND_REFUSE = execute_python_turn(
+_SCHEDULE_AND_REFUSE = code_tool_turn(
     "Registering future timers, then refusing an impossible cron.",
     """subscription = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
@@ -129,10 +127,10 @@ report["cancelled_again_subscriptions"] = cancelled_again["active_subscriptions"
 import json
 from pathlib import Path
 (Path(me.agentdir) / "schedule-report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True""",
 )
 
-_NEAR_TERM_TIMER = execute_python_turn(
+_NEAR_TERM_TIMER = code_tool_turn(
     "Register a near-term timer and end current work.",
     """import time
 await events.subscribe(
@@ -143,18 +141,14 @@ await events.subscribe(
 await events.subscribe(
     source=events.source.timer.at(time.time() + 3600),
     name="later fire",
-)
-await suspend()""",
+)""",
 )
 
 # The fire delivers its message to the Context, and this turn ends the work it
 # starts.
-_RETURN_AFTER_RACE_FIRE = execute_python_turn(
-    "The near-term timer woke the Context.",
-    """return True""",
-)
+_RETURN_AFTER_RACE_FIRE = "The near-term timer woke the Context."
 
-_TIMER_FAMILY = execute_python_turn(
+_TIMER_FAMILY = code_tool_turn(
     "Registering Context timers that outlive current work.",
     """import time
 
@@ -174,61 +168,59 @@ outliving = await events.subscribe(
     source=events.source.timer.every(3.0, max_fires=10),
     name="fire after the registering execution settles",
 )
-return True""",
+True""",
 )
 
-_NAMED_MINUTE_CRON = execute_python_turn(
+_NAMED_MINUTE_CRON = code_tool_turn(
     "Waiting for the exact instant named by a UTC cron expression.",
     """subscription = await events.subscribe(
     source=events.source.timer.cron(
         "* * * * *", timezone_name="UTC", max_fires=1
     ),
     name="named minute cron",
-)
-await suspend()""",
-)
-
-_RETURN_AFTER_CRON = execute_python_turn(
-    "The named-minute cron woke the Context.",
-    """return True""",
+)""",
 )
 
-_NO_FILE_EVENT = execute_python_turn(
+_RETURN_AFTER_CRON = "The named-minute cron woke the Context."
+
+_NO_FILE_EVENT = code_tool_turn(
     "Ending current work without a file Event source.",
-    """return True""",
+    "True",
 )
 
-_WATCH_AND_RETURN = execute_python_turn(
+_WATCH_AND_RETURN = code_tool_turn(
     "Register a Context-owned file subscription and end current work.",
     """subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
     name="the inbox changed",
 )
-return True""",
+True""",
 )
 
-_WATCH_AND_COMPUTE = execute_python_turn(
+_WATCH_AND_COMPUTE = code_tool_turn(
     "Register a file subscription and compute until the watcher is observed.",
-    """from pathlib import Path
+    """import asyncio
+from pathlib import Path
 subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
     name="the inbox changed",
 )
 released = Path(me.agentdir) / "step_released.marker"
 while not released.exists():
-    pass
-await suspend()""",
+    await asyncio.sleep(0.01)""",
 )
 
-_ACKNOWLEDGE_SOURCE = execute_python_turn(
-    "Noted the state of file events.",
-    "await suspend()",
-)
+_ACKNOWLEDGE_SOURCE = "Noted the state of file events."
 
 pytestmark = [
     pytest.mark.contract_family("runtime.events"),
     pytest.mark.no_dashboard_release_input,
 ]
+
+
+@pytest.fixture(autouse=True)
+def _native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
 
 
 async def _create_context(host: LaneHost, instructions: str) -> ContextId:
@@ -344,12 +336,43 @@ async def _activity(client: Client, context_id: ContextId, event_id: str) -> lis
     return list(result.unwrap().root)
 
 
+def _inferences(state: ContextState) -> list[InferenceAdmission]:
+    """The Context's admitted inferences, oldest first."""
+
+    return sorted(
+        (item for item in state.code_runs.admissions if item.lifecycle is not None),
+        key=lambda item: float(item.admitted_at),
+    )
+
+
+def _succeeded(admission: InferenceAdmission) -> bool:
+    return (
+        admission.lifecycle is not None
+        and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+    )
+
+
+def _last_fire_was_answered(state: ContextState, name: str) -> bool:
+    return any(
+        event.subscription.name == name
+        and event.last_fired_message_id is not None
+        and any(
+            admission.origin.input_message_id == event.last_fired_message_id
+            and _succeeded(admission)
+            for admission in _inferences(state)
+        )
+        for event in state.events.subscriptions
+    )
+
+
 @pytest.mark.anyio
 async def test_the_public_schedule_is_read_from_the_exact_context_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "public-event-schedule"
-    async with scripted_inference(store_root, monkeypatch, (_SCHEDULE_AND_REFUSE,)):
+    async with scripted_inference(
+        store_root, monkeypatch, (_SCHEDULE_AND_REFUSE, "The schedule is registered.")
+    ):
         async with open_lane_host(store_root) as host:
             context_id = await _create_context(host, "register future Context timers")
             await _finish_current_work(host, context_id)
@@ -387,6 +410,7 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             assert report["state_has_subscriptions"] is False
             expected_ids = {row.event_id for row in by_text.values()}
             runtime_ids = set(report["runtime_ids"])
+            assert runtime_ids == set()
             assert set(report["listed_ids"]) == expected_ids | runtime_ids
             for key in ("completed_subscriptions", "cancelled_subscriptions"):
                 rows = report[key]
@@ -528,7 +552,9 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
     monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
     monkeypatch.setattr(ContextHostRuntime, "command_time", command_time)
     async with scripted_inference(
-        root, monkeypatch, (_NAMED_MINUTE_CRON, _RETURN_AFTER_CRON)
+        root,
+        monkeypatch,
+        (_NAMED_MINUTE_CRON, "Waiting for the cron.", _RETURN_AFTER_CRON),
     ) as inference:
         async with open_lane_host(root) as host:
             context_id = await _create_context(
@@ -550,12 +576,10 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
                 await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context_id.root,
-                    predicate=lambda state: any(
-                        event.fire_count >= 1
-                        and event.subscription.name == "named minute cron"
-                        for event in state.events.subscriptions
+                    predicate=lambda state: _last_fire_was_answered(
+                        state, "named minute cron"
                     ),
-                    what="the named-minute cron to fire",
+                    what="the named-minute cron to fire and its inference to settle",
                 )
                 await _finish_current_work(host, context_id)
             event = (await _events(host.sdk, context_id))["named minute cron"]
@@ -566,7 +590,7 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
             assert fired.root.outcome is None
             assert fired.root.occurred_at % 60.0 <= 10.0
             assert event.status.value == "exhausted"
-    assert inference.request_count == 2
+    assert inference.request_count == 3
 
 
 @pytest.mark.anyio
@@ -574,26 +598,43 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "pause-after-timer-fire"
+    now = OccurredAt(time())
+    changed = anyio.Event()
+
+    async def wait_until(_clock: SystemScheduleClock, due_at: OccurredAt) -> None:
+        while due_at > now:
+            await changed.wait()
+
+    monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
+    monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _runtime: now)
     async with scripted_inference(
-        root, monkeypatch, (_NEAR_TERM_TIMER, _RETURN_AFTER_RACE_FIRE)
+        root,
+        monkeypatch,
+        (_NEAR_TERM_TIMER, "Waiting for the timer.", _RETURN_AFTER_RACE_FIRE),
     ) as inference:
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "pause after a timer fire advances work"
             )
-            # The timer may fire before or after the subscribing execution
-            # suspends; its waiting Run remains eligible at either boundary.
+            # Keep the real scheduler at the known instant until the initial
+            # inference settles and the pause's control revision is observed.
             first = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[0].phase.value == "waiting",
-                what="the Run that registered the timer to suspend",
+                and snapshot.runs[0].phase is RunPhase.SUCCEEDED,
+                what="the inference that registered the timer to end",
             )
             assert first.runs[0].error is None
             state = await host.http.get(f"/api/v1/contexts/{context_id.root}/state")
             assert state.status_code == 200, state.text
             observed = state.json()["control_revision"]
+            target = (await _events(host.sdk, context_id))["race fire"]
+            assert target.fire_count == 0 and target.next_fire_at is not None
+            now = OccurredAt(target.next_fire_at)
+            previous = changed
+            changed = anyio.Event()
+            previous.set()
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
@@ -603,14 +644,14 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
                 ),
                 what="the timer to fire after the pause observation",
             )
-            # The fire admits a new execution that returns before the pause;
-            # the subscribing execution remains permanently suspended.
+            # The fire admits a new inference before the pause.
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda snapshot: inference.request_count == 2
+                predicate=lambda snapshot: inference.request_count == 3
                 and tuple(run.phase.value for run in snapshot.runs)
-                == ("waiting", "succeeded"),
+                == ("succeeded", "succeeded")
+                and _last_fire_was_answered(snapshot, "race fire"),
                 what="the turn the timer fire delivered to settle",
             )
             assert any(
@@ -639,7 +680,9 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "public-event-timers"
-    async with scripted_inference(root, monkeypatch, (_TIMER_FAMILY,)):
+    async with scripted_inference(
+        root, monkeypatch, (_TIMER_FAMILY, "The timers are registered.")
+    ):
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "record Context timer fires")
             await _finish_current_work(host, context_id)
@@ -740,10 +783,11 @@ def _bounded_fires(state: ContextState) -> int:
 
 
 def _each_firing_parked(state: ContextState) -> bool:
-    """The registering Step and one Step per firing so far have all settled."""
+    """The registering inference and one inference per firing have settled."""
 
-    return len(state.steps) > _bounded_fires(state) and all(
-        step.terminal is not None for step in state.steps
+    inferences = _inferences(state)
+    return len(inferences) == 1 + _bounded_fires(state) and all(
+        _succeeded(admission) for admission in inferences
     )
 
 
@@ -774,17 +818,18 @@ async def test_a_partial_timer_bound_survives_host_restart(
         now = OccurredAt(event.next_fire_at)
         changed.set()
 
-    register = execute_python_turn(
-        "Register a three-fire timer and park.",
+    register = code_tool_turn(
+        "Register a three-fire timer.",
         """await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=3),
     name="bounded restart",
-)
-await suspend()""",
+)""",
     )
-    park = execute_python_turn("Wait for the next bounded firing.", "await suspend()")
-    finish = execute_python_turn("All three firings arrived.", "return True")
-    async with scripted_inference(root, monkeypatch, (register, park, park, finish)):
+    park = "Waiting for the next bounded firing."
+    finish = "All three firings arrived."
+    async with scripted_inference(
+        root, monkeypatch, (register, park, park, park, finish)
+    ):
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "resume a partially consumed timer"
@@ -794,7 +839,7 @@ await suspend()""",
                 context_id=context_id.root,
                 predicate=lambda state: bool(state.events.subscriptions)
                 and _each_firing_parked(state),
-                what="the registering Step to park with its timer",
+                what="the registering inference to settle with its timer",
             )
             await fire_next(host, context_id)
             await wait_for_context_state(
@@ -802,7 +847,7 @@ await suspend()""",
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 1
                 and _each_firing_parked(state),
-                what="the first firing and its parked Step",
+                what="the first firing and its inference to settle",
             )
             before = (await _events(host.sdk, context_id))["bounded restart"]
             assert before.fire_count == 1
@@ -816,24 +861,30 @@ await suspend()""",
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 2
                 and _each_firing_parked(state),
-                what="the second firing and its parked Step",
+                what="the second firing and its inference to settle",
             )
             await fire_next(reopened, context_id)
             finished = await wait_for_context_state(
                 host_server_state(reopened.app),
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 3
-                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+                and _each_firing_parked(state),
                 what="the remaining two firings and the Run the last one starts",
             )
             await _finish_current_work(reopened, context_id)
-            assert len(finished.steps) == 4
+            assert len(_inferences(finished)) == 4
+            assert len(finished.code_runs.settled) == 1
             after = (await _events(reopened.sdk, context_id))["bounded restart"]
             assert after.event_id == before.event_id
             assert after.fire_count == 3
             assert after.status.value == "exhausted"
             assert after.next_fire_at is None
-            assert len(await _activity(reopened.sdk, context_id, after.event_id)) == 3
+            activity = await _activity(reopened.sdk, context_id, after.event_id)
+            assert len(activity) == 3
+            assert {
+                admission.origin.input_message_id
+                for admission in _inferences(finished)[1:]
+            } == {item.root.activity_id for item in activity}
 
 
 @pytest.mark.anyio
@@ -841,7 +892,7 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "public-event-file-fire"
-    async with scripted_inference(root, monkeypatch, (_WATCH_AND_RETURN,)):
+    async with scripted_inference(root, monkeypatch, (_WATCH_AND_RETURN, "Watching.")):
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "watch the Context workspace")
             await _finish_current_work(host, context_id)
@@ -876,20 +927,24 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
 async def test_a_context_with_no_file_subscription_asks_for_no_watcher(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    attempted = []
+
     class UnexpectedNotifications:
         def __init__(self, _roots: object) -> None:
+            attempted.append(_roots)
             raise AssertionError("no file Event source asked for an OS watcher")
 
     monkeypatch.setattr(
         event_source_binding, "NativeNotifications", UnexpectedNotifications
     )
     root = tmp_path / "public-event-no-file-subscription"
-    async with scripted_inference(root, monkeypatch, (_NO_FILE_EVENT,)):
+    async with scripted_inference(root, monkeypatch, (_NO_FILE_EVENT, "Finished.")):
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "finish without a file Event subscription"
             )
             await _finish_current_work(host, context_id)
+    assert attempted == []
 
 
 @pytest.mark.anyio
@@ -924,7 +979,7 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
     async with scripted_inference(
         root,
         monkeypatch,
-        (_WATCH_AND_COMPUTE, _ACKNOWLEDGE_SOURCE, _ACKNOWLEDGE_SOURCE),
+        (_WATCH_AND_COMPUTE, "Watching.", _ACKNOWLEDGE_SOURCE, _ACKNOWLEDGE_SOURCE),
     ):
         async with open_lane_host(root) as host:
             context_id = await _create_context(
@@ -935,25 +990,29 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 # Stated while the execution that subscribed is still running.
                 while not _committed_source_facts(root, context_id.root):
                     await anyio.sleep(0.05)
+            running = host_server_state(host.app).services.runtime.resident_state(
+                RuntimeContextId(context_id.root)
+            )
+            assert running.code_runs.running
             release_computing_step(
                 context_shared_root(root, RuntimeContextId(context_id.root))
             )
-            await _wait_for_suspended_work(host, context_id)
+            await _wait_for_idle_work(host, context_id, minimum_runs=1)
             event = (await _events(host.sdk, context_id))["the inbox changed"]
             assert event.status.value == "active"
             assert _committed_source_facts(root, context_id.root) == (
                 "event.source_unavailable",
             )
             assert await _dashboard_source_runtime(host, context_id) == "unavailable"
-            # The subscribing execution suspended with its Run still waiting;
-            # the unread source fact admits the next execution.
+            # The subscribing inference ends; the unread source fact admits
+            # the next inference.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 2:
                     await anyio.sleep(0.05)
             assert _admitted_wakes(root, context_id.root)[-1] == _source_fact_id(
                 root, context_id.root, "event.source_unavailable"
             )
-            await _wait_for_suspended_work(host, context_id)
+            await _wait_for_idle_work(host, context_id, minimum_runs=2)
 
             quota_freed = True
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -964,27 +1023,30 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 "event.source_restored",
             )
             assert await _dashboard_source_runtime(host, context_id) == "ready"
-            # The restored fact reached a suspended Context with a waiting
-            # Run and therefore admitted an execution of its own.
+            # The restored fact reaches the now idle Context and admits an
+            # inference of its own.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 3:
                     await anyio.sleep(0.05)
             assert _admitted_wakes(root, context_id.root)[-1] == _source_fact_id(
                 root, context_id.root, "event.source_restored"
             )
-            await _wait_for_suspended_work(host, context_id)
+            await _wait_for_idle_work(host, context_id, minimum_runs=3)
+            assert len(_admitted_wakes(root, context_id.root)) == 3
 
 
-async def _wait_for_suspended_work(host: LaneHost, context_id: ContextId) -> None:
-    suspended = await wait_for_context_state(
+async def _wait_for_idle_work(
+    host: LaneHost, context_id: ContextId, *, minimum_runs: int
+) -> None:
+    idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id.root,
-        predicate=lambda state: bool(state.runs)
-        and state.runs[-1].phase.value in {"waiting", "failed"},
-        what="the waiting Run to suspend after observing its source state",
+        predicate=lambda state: len(state.runs) >= minimum_runs
+        and state.runs[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
+        what="the inference to settle after observing its source state",
     )
-    assert suspended.runs[-1].phase.value == "waiting", suspended
-    assert suspended.runs[-1].error is None
+    assert idle.runs[-1].phase is RunPhase.SUCCEEDED, idle
+    assert idle.runs[-1].error is None
 
 
 async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> str:
