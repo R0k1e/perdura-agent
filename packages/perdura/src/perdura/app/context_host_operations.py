@@ -90,6 +90,7 @@ from perdura.app.personal_instance_administration import (
     PersonalInstanceAdministration,
 )
 from perdura.app.reclaimed_workspace_reopening import ReclaimedWorkspaceSender
+from perdura.app.work_result_files import AgentSubmissionFiles
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
@@ -821,6 +822,7 @@ class ContextHostOperations:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         return await self._messages.send_channel(
             caller,
@@ -828,4 +830,5 @@ class ContextHostOperations:
             expected_owner=expected_owner,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
+            publications=publications,
         )

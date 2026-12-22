@@ -93,6 +93,7 @@ class ContextChannelSender(Protocol):
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None: ...
 
 
@@ -333,6 +334,7 @@ class ContextAgentMessages:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         if self._coordinator.held_by_current_task():
             return await self._send_channel_held(
@@ -341,6 +343,7 @@ class ContextAgentMessages:
                 expected_owner=expected_owner,
                 delivery_targets=delivery_targets,
                 expected_members=expected_members,
+                publications=publications,
             )
         async with self._coordinator.hold():
             return await self._send_channel_held(
@@ -349,6 +352,7 @@ class ContextAgentMessages:
                 expected_owner=expected_owner,
                 delivery_targets=delivery_targets,
                 expected_members=expected_members,
+                publications=publications,
             )
 
     async def _send_channel_held(
@@ -359,6 +363,7 @@ class ContextAgentMessages:
         expected_owner: ContextId,
         delivery_targets: tuple[DirectDeliveryTarget, ...],
         expected_members: tuple[EndpointId, ...],
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
         self._coordinator.require_held()
         source = await self._access.validate_channel_send(caller, intent)
@@ -388,6 +393,7 @@ class ContextAgentMessages:
             else None,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
+            publications=publications,
         )
 
     async def _send_held(
@@ -403,7 +409,13 @@ class ContextAgentMessages:
         delivery_targets: tuple[DirectDeliveryTarget, ...] = (),
         expected_members: tuple[EndpointId, ...] | None = None,
         expected_sender: EndpointId | None = None,
+        publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject:
+        """Post one message into another Context.
+
+        ``publications`` reads the files a call of code attaches, from the
+        files its own process holds; a Step's call reads its Step's.
+        """
         command_id = CommandId(
             derive_intent_digest(
                 "context.send", caller.model_dump_json(), str(context_id)
@@ -473,7 +485,7 @@ class ContextAgentMessages:
                 media_type = resources.resolve_record(attachment.resource_id).media_type
                 name = attachment.name
             else:
-                item = await self._files.read_held(caller, path)
+                item = await (publications or self._files).read_held(caller, path)
                 key = item.canonical_path or path
                 if key in seen:
                     continue
