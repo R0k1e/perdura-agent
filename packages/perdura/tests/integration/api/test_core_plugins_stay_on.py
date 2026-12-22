@@ -32,6 +32,8 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -93,6 +95,15 @@ async def _binding(
         f"/ui-api/v1/contexts/{context_id}/plugins/{name}/binding",
         json=body,
         headers=headers(f"{key}-request", key),
+    )
+
+
+def _inferences_settled(state: ContextState, count: int) -> bool:
+    facts = inference_read_facts(state)
+    return (
+        len(facts) == count
+        and all(fact.phase in SETTLED_RUN_PHASES for fact in facts)
+        and state.code_runs.active_inference() is None
     )
 
 
@@ -229,9 +240,8 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and all(run.phase.value == "succeeded" for run in state.runs),
-                what="the first run succeeding",
+                predicate=lambda state: _inferences_settled(state, 1),
+                what="the first inference succeeding",
             )
             posted = await host.http.post(
                 f"/api/v1/contexts/{context_id}/channels/"
@@ -243,9 +253,8 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.runs) == 2
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
-                what="the follow-up run settling",
+                predicate=lambda state: _inferences_settled(state, 2),
+                what="the follow-up inference settling",
             )
             runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert [row["phase"] for row in runs.json()["items"]] == [
