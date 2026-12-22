@@ -13,6 +13,7 @@ failure is not progress, while different code or a file it wrote is.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -29,14 +30,16 @@ from helpers.http_app import (
     read_test_context_steps,
 )
 from helpers.queued_inference import (
+    ExecutePythonTurn,
     ScriptedTurn,
-    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
-from helpers.recorded_run import run_and_record
+from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.sandbox_killing_inference import write_runtime_overlay
+from perdura.abi.execution.file_write_capture import FILE_WRITE_OP_OPEN_WRITE
 from perdura.abi.execution.run_limit import RunLimit
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import (
@@ -431,12 +434,8 @@ async def test_a_failing_step_that_writes_a_file_each_time_is_not_ended(
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Only the fixed arithmetic and comment variants in this test's parameter table are accepted; none launches a process or installs dependencies.",
-)
-def _progress_fixture_code(code: str) -> str:
-    if code not in {
+_NATIVE_FIXED_PROGRAMS = frozenset(
+    {
         "3",
         "# same calculation\n3",
         "3 # again",
@@ -444,9 +443,31 @@ def _progress_fixture_code(code: str) -> str:
         "6 // 2",
         "9 - 6",
         "3 * 1",
-    }:
-        raise ValueError("Unknown progress fixture code")
-    return code
+        "import time\nstamp = time.time_ns()\nraise ValueError('not ready')",
+        "import time\nprint(time.time_ns())\nraise ValueError('not ready')",
+        "import time\nraise ValueError(f'not ready at {time.time_ns()}')",
+        "from pathlib import Path\npath = Path('progress.txt')\nbefore = path.read_text() if path.exists() else ''\npath.write_text('b' if before == 'a' else 'a')\nraise ValueError('not ready')",
+        "from pathlib import Path\npath = Path('progress.txt')\npath.write_text('a')\nraise ValueError('not ready')",
+        "from pathlib import Path\npath = Path('progress.txt')\npath.write_text('temporary')\npath.write_text('a')\nraise ValueError('not ready')",
+        *(turn.code for turn in _DIFFERENT_FAILURES),
+    }
+)
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only exact checked-in arithmetic, timestamp, failure and scratch-file programs are accepted; none launches a process or installs dependencies.",
+)
+def _native_fixture_turn(program: str, *, title: str):
+    if program not in _NATIVE_FIXED_PROGRAMS:
+        raise ValueError("Unknown native progress fixture program")
+    summary = {"Calculate": "Calculate.", "Check": "Try again."}[title]
+    turn = execute_python_turn(summary, program)
+    return ExecutePythonTurn(
+        summary=turn.summary,
+        code=turn.code,
+        raw_arguments=json.dumps({"code": program, "title": title}),
+    )
 
 
 @pytest.mark.anyio
@@ -482,12 +503,7 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
         store_root,
         monkeypatch,
         (
-            *(
-                code_tool_turn(
-                    "Calculate.", _progress_fixture_code(code), title="Calculate"
-                )
-                for code in programs
-            ),
+            *(_native_fixture_turn(code, title="Calculate") for code in programs),
             "Finished observing.",
         ),
         task="calculate three repeatedly",
@@ -509,3 +525,196 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
     assert [note.text for note in recorded.state.code_runs.notes] == [
         "Finished observing."
     ]
+
+
+async def _native_failed_code_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    programs: tuple[str, ...],
+    *,
+    expected_streaks: tuple[int, ...],
+) -> RecordedRun:
+    """Run failed observations until the next provider request has the verdict."""
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    store_root = tmp_path / "instance"
+    write_runtime_overlay(
+        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+    )
+    recorded = await run_and_record(
+        store_root,
+        monkeypatch,
+        (
+            *(_native_fixture_turn(program, title="Check") for program in programs),
+            "Finished checking.",
+        ),
+        task="observe what failed code changes",
+    )
+
+    assert recorded.result.error is None
+    assert recorded.inference.request_count == len(programs) + 1
+    settlements = recorded.state.code_runs.settled
+    assert len(settlements) == len(programs)
+    for settlement, streak in zip(settlements, expected_streaks, strict=True):
+        assert settlement.outcome is CodeRunOutcome.FAILED
+        assert settlement.progress is not None
+        assert settlement.progress.streak == streak
+        assert settlement.progress_limited is (streak == 3)
+    payload = recorded.inference.received_payloads[-1]
+    assert isinstance(payload, dict)
+    assert bool(payload.get("tools")) is (expected_streaks[-1] < 3)
+    return recorded
+
+
+@pytest.mark.anyio
+async def test_a_native_failed_code_run_with_changing_namespace_values_is_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        ("import time\nstamp = time.time_ns()\nraise ValueError('not ready')",) * 4,
+        expected_streaks=(0, 1, 2, 3),
+    )
+
+    commits = [
+        settlement.namespace_commit for settlement in recorded.state.code_runs.settled
+    ]
+    assert all(commit is not None for commit in commits)
+    assert (
+        len(
+            {
+                commit.generation.manifest_sha256
+                for commit in commits
+                if commit is not None
+            }
+        )
+        == 4
+    )
+    view = recorded.state.code_runs.namespace_view
+    assert view is not None
+    assert any(
+        variable.public_path == "stamp" for variable in view.observed().variables
+    )
+
+
+@pytest.mark.anyio
+async def test_a_native_failed_code_run_with_changing_output_is_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        ("import time\nprint(time.time_ns())\nraise ValueError('not ready')",) * 4,
+        expected_streaks=(0, 1, 2, 3),
+    )
+    printed = {
+        settlement.stdout_tail for settlement in recorded.state.code_runs.settled
+    }
+    assert len(printed) == 4
+    assert all(text.strip().isdigit() for text in printed)
+
+
+@pytest.mark.anyio
+async def test_a_native_failed_code_run_with_changing_exception_message_is_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        ("import time\nraise ValueError(f'not ready at {time.time_ns()}')",) * 4,
+        expected_streaks=(0, 1, 2, 3),
+    )
+    tracebacks = {
+        settlement.traceback for settlement in recorded.state.code_runs.settled
+    }
+    assert len(tracebacks) == 4
+    assert all(
+        traceback is not None and "ValueError: not ready at " in traceback
+        for traceback in tracebacks
+    )
+
+
+@pytest.mark.anyio
+async def test_a_native_inference_can_try_distinct_failed_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        tuple(turn.code for turn in _DIFFERENT_FAILURES),
+        expected_streaks=(0, 0, 0, 0, 0),
+    )
+    assert all(settlement.traceback for settlement in recorded.state.code_runs.settled)
+
+
+@pytest.mark.anyio
+async def test_a_native_failed_code_run_that_changes_a_file_each_time_makes_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_then_fail = (
+        "from pathlib import Path\n"
+        "path = Path('progress.txt')\n"
+        "before = path.read_text() if path.exists() else ''\n"
+        "path.write_text('b' if before == 'a' else 'a')\n"
+        "raise ValueError('not ready')"
+    )
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        (write_then_fail,) * 6,
+        # Repeating the same two writes is still progress: every one changes
+        # the actual file, even after its observation has been seen earlier.
+        expected_streaks=(0, 0, 0, 0, 0, 0),
+    )
+    writes = [
+        operation
+        for operation in recorded.operations()
+        if str(operation.request.name) == FILE_WRITE_OP_OPEN_WRITE
+    ]
+    assert len(writes) == 6
+    written_contents = []
+    for operation in writes:
+        assert operation.outcome is OperationOutcome.SUCCEEDED
+        assert isinstance(operation.request.arguments, dict)
+        written_contents.append(operation.request.arguments["after_text"])
+    assert written_contents == ["a", "b", "a", "b", "a", "b"]
+    assert all(
+        settlement.progress is not None and settlement.progress.state_changed
+        for settlement in recorded.state.code_runs.settled
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "writes",
+    [
+        pytest.param("path.write_text('a')", id="identical-bytes"),
+        pytest.param(
+            "path.write_text('temporary')\npath.write_text('a')",
+            id="restored-bytes",
+        ),
+    ],
+)
+async def test_a_native_failed_code_run_that_leaves_file_bytes_unchanged_is_no_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writes: str
+) -> None:
+    write_then_fail = (
+        "from pathlib import Path\n"
+        "path = Path('progress.txt')\n"
+        f"{writes}\n"
+        "raise ValueError('not ready')"
+    )
+    recorded = await _native_failed_code_run(
+        tmp_path,
+        monkeypatch,
+        (write_then_fail,) * 5,
+        # Creating the file is progress. Its first unchanged observation is
+        # new; the next three repeat it and close the inference's code tool.
+        expected_streaks=(0, 0, 1, 2, 3),
+    )
+    first, *unchanged = recorded.state.code_runs.settled
+    assert first.progress is not None and first.progress.state_changed
+    assert all(
+        settlement.progress is not None and not settlement.progress.state_changed
+        for settlement in unchanged
+    )

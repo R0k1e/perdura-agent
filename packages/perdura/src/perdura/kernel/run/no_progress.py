@@ -27,6 +27,7 @@ from perdura.abi.plugin.file_shown import FILE_SHOWN
 from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN
 from perdura.abi.tool.effect import ToolEffect
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.captured_write_messages import captured_file_changes
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepProgress,
@@ -316,10 +317,14 @@ def code_run_state_changed(
 ) -> bool:
     """A successful write Operation, or names assigned by a completed CodeRun."""
 
-    return (succeeded and namespace_written) or any(
-        operation.outcome is OperationOutcome.SUCCEEDED
-        and operation.request.tool_effect is ToolEffect.MUTATE
-        for operation in operations
+    return (
+        (succeeded and namespace_written)
+        or captured_file_changes(operations)
+        or any(
+            operation.outcome is OperationOutcome.SUCCEEDED
+            and operation.request.tool_effect is ToolEffect.MUTATE
+            for operation in operations
+        )
     )
 
 
