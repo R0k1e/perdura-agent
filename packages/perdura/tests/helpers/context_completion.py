@@ -4,11 +4,14 @@ A Context has no goal outcome. Tests that start work and need its end read
 committed state: the work stops when nothing runs or is queued and the latest
 Run settled, or waits non-interactively on an interaction or approval, or the
 Context is paused. The returned value is the public projection a Step recorded
-for its return.
+for its return. On the native path an inference returns nothing: the value is
+that of the last expression its last succeeded CodeRun evaluated, read back
+from the recorded excerpt.
 """
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum, unique
@@ -17,6 +20,7 @@ from pathlib import Path
 import anyio
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import run_finally_failed
@@ -28,6 +32,7 @@ from perdura.sdk import ContextId as RemoteContextId
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result, Success
 
+from helpers.execution_path import native_execution
 from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -55,6 +60,10 @@ class RunOutcome:
 
     @property
     def step_count(self) -> int:
+        """How many Steps, or on the native path CodeRuns, the Context ran."""
+
+        if native_execution():
+            return len(self.state.code_runs.records)
         return len(self.state.steps)
 
 
@@ -81,6 +90,8 @@ def _work_stopped(state: ContextState) -> bool:
 
 
 def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
+    if native_execution():
+        return _last_code_run_value(state, run)
     for step in reversed(state.steps):
         if step.run_id != run.invocation.run_id:
             continue
@@ -90,6 +101,38 @@ def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
         projection = terminal.output.public_projection
         return terminal.output.value_excerpt if projection is None else projection.value
     return None
+
+
+def _last_code_run_value(state: ContextState, run: RunRecord) -> JsonValue | None:
+    """The value the Run's last succeeded CodeRun ended with, when it had one.
+
+    The record keeps the value's bounded `repr`; a literal reads back as the
+    value, any other `repr` as its text.
+    """
+
+    for record in reversed(state.code_runs.records_of(run.invocation.run_id)):
+        settlement = state.code_runs.settlement(record.code_run_id)
+        if settlement is None or settlement.outcome is not CodeRunOutcome.SUCCEEDED:
+            continue
+        excerpt = settlement.value_excerpt
+        if excerpt is None:
+            return None
+        try:
+            value: object = ast.literal_eval(excerpt)
+        except (ValueError, SyntaxError):
+            return excerpt
+        return _json_value(value, excerpt)
+    return None
+
+
+def _json_value(value: object, excerpt: str) -> JsonValue:
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, list | tuple):
+        return [_json_value(item, excerpt) for item in value]
+    if isinstance(value, dict) and all(isinstance(key, str) for key in value):
+        return {str(key): _json_value(item, excerpt) for key, item in value.items()}
+    return excerpt
 
 
 def run_outcome(state: ContextState) -> RunOutcome:

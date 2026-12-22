@@ -17,23 +17,35 @@ from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import converse, personal_context_id
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.message_definition_package import (
     PinnedPluginMessageDefinitionPublicationLoader,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, RunId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
 _HOLD = execute_python_turn(
     "Keep the notes workspace at hand.",
-    "ws = (await workspace.list())[0]\nreturn",
+    "ws = (await workspace.list())[0]\n" + return_expression(),
 )
 _REACH = execute_python_turn(
     "Check on the notes workspace.",
@@ -51,7 +63,8 @@ except OperationFailed as failure:
 listed = await workspace.list()
 outcomes["listed"] = [[h.context_id, (await h.state())["reference"]] for h in listed]
 (me.agentdir / "reach.json").write_text(json.dumps(outcomes))
-return""",
+"""
+    + return_expression(),
 )
 
 
@@ -136,6 +149,10 @@ async def test_a_failed_load_states_its_failure_kind(
             assert row["unavailable_failure"] == failure
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent scripts retain a workspace Handle, address the unavailable workspace and record typed failure data in a local JSON file; they launch no process or dependency installation.",
+)
 async def test_personal_keeps_running_past_an_unavailable_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -144,7 +161,19 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
         async with open_lane_host(root) as host:
             personal = await personal_context_id(host)
             workspace = await _create_workspace(host)
-            await converse(host, personal, "Keep the notes workspace at hand.")
+            held_run = await converse(
+                host, personal, "Keep the notes workspace at hand."
+            )
+            if native_execution():
+                held = await host.read(read_test_context_state, ContextId(personal))
+                (code,) = held.code_runs.records_of(RunId(held_run))
+                settlement = held.code_runs.settlement(code.code_run_id)
+                assert (
+                    settlement is not None
+                    and settlement.outcome is CodeRunOutcome.SUCCEEDED
+                )
+                assert held.namespace_head is not None
+                assert held.namespace_head.code_run_claim_id == code.claim_id
         _fail_opening(monkeypatch, workspace, _refused_records)
         async with open_lane_host(root) as host:
             run_id = await converse(host, personal, "Are the notes current?")
@@ -156,9 +185,15 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
                 ),
                 what="the Personal Run that addressed the workspace",
             )
-            assert state.run(run_id).phase is RunPhase.SUCCEEDED, state.run(
-                run_id
-            ).error
+            actual_run = state.run(RunId(run_id))
+            assert actual_run.phase is RunPhase.SUCCEEDED, actual_run.error
+            if native_execution():
+                (code,) = state.code_runs.records_of(actual_run.invocation.run_id)
+                settlement = state.code_runs.settlement(code.code_run_id)
+                assert (
+                    settlement is not None
+                    and settlement.outcome is CodeRunOutcome.SUCCEEDED
+                )
             assert inference.unserved_turns == 0
             outcomes = json.loads(
                 (

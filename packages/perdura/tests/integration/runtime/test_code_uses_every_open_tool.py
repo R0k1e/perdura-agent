@@ -85,8 +85,8 @@ _CASES = {
         "man": "'web.request' in str(await man('web'))",
         "man of own function": "def double(x):\n    'Twice x.'\n    return 2 * x\n'Twice x.' in str(await man('double'))",
         "verify": "await verify('double', double, {'args': [2], 'expected': 4})\nTrue",
-        "absent": "'not available to code' in str(await man('browser'))",
-        "me.tools": "'web.request' in me.tools and 'browser.create' not in me.tools",
+        "absent": "'not available to code' in str(await man('suspend'))",
+        "me.tools": "'web.request' in me.tools and 'suspend' not in me.tools",
     },
     "web": {
         "web.request": "page = await web.request('GET', URL)\npage['status_code'] == 200",

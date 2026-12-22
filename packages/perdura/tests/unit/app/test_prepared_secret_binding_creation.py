@@ -393,7 +393,6 @@ async def _fixture(
             im_admission=NoIMSessions(),
             instance_state=lambda: runtime.state,
             settings=settings,
-            webhook_network=MagicMock(),
             public_base_url="",
             endpoint_limit=8,
             deliveries_per_minute=60,
