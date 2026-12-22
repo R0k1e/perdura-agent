@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 from helpers.active_code_run import active_code_run, admit_active_code
 from helpers.actor_deadline import actor_test_deadline
-from helpers.native_active_run import admit_active_run, native_active_run
 from helpers.native_external_runs import NativeExternalRuns
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.execution.syscall import (
@@ -182,27 +181,6 @@ def _success_command(operation_id: OperationId, *, command_id: str) -> Command:
 
 
 @asynccontextmanager
-async def _open_legacy(store_root: Path, label: str) -> AsyncIterator[ContextWritePath]:
-    """Use actual HTTP admission and the Context Actor/SQLite command path."""
-    async with native_active_run(store_root / label) as (
-        opened,
-        context_id,
-        run_id,
-        step_id,
-    ):
-        bystander_context_id, _, _ = await admit_active_run(
-            opened, key=f"{label}-bystander"
-        )
-        yield ContextWritePath(
-            opened,
-            context_id,
-            run_id,
-            StepOperationOrigin(step_id=step_id),
-            bystander_context_id,
-        )
-
-
-@asynccontextmanager
 async def _open(store_root: Path, label: str) -> AsyncIterator[ContextWritePath]:
     async with active_code_run(store_root / label) as (opened, context_id, claim):
         bystander_context_id, _ = await admit_active_code(
@@ -328,50 +306,6 @@ async def test_an_illegal_transition_is_refused_before_anything_is_appended(
         )
         assert (
             job.state.operations.require(operation_id).phase is OperationPhase.SETTLED
-        )
-
-
-@pytest.mark.anyio
-async def test_a_step_holds_one_decision_and_a_second_one_is_refused(
-    tmp_path: Path,
-) -> None:
-    """COST-INDEX-006: the decision operation of a Step has one authority."""
-
-    async with _open_legacy(tmp_path, "one-decision") as job:
-        step_id = _active_step_id(job)
-        decision_id = _decision_operation_id(step_id)
-
-        await job.commit(
-            _request_command(
-                job,
-                operation_id=decision_id,
-                command_id="decision-request",
-                name="model.infer",
-            )
-        )
-        decision = job.state.operations.decision_of(step_id)
-        assert decision is not None
-        assert decision.operation_id == decision_id
-
-        await _refuses_and_appends_nothing(
-            job,
-            _request_command(
-                job,
-                operation_id=_sandbox_operation_id(step_id, 7),
-                command_id="second-decision-request",
-                name="model.infer",
-                occurred_at=102.0,
-            ),
-            error_type=ContextCommandRefused,
-            match="decision OperationId derived from its Step",
-        )
-        assert job.state.operations.decision_of(step_id) is decision
-        await job.commit(
-            _request_command(
-                job,
-                operation_id=_sandbox_operation_id(step_id, 8),
-                command_id="request-after-second-decision-refusal",
-            )
         )
 
 

@@ -1,7 +1,7 @@
 """Native Inference admission through HTTP and the Context Actor."""
 
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.primitive.identities import ContextId
 
 from helpers.active_code_run import create_native_context
 from helpers.native_external_runs import NativeExternalRuns
@@ -23,12 +23,3 @@ async def admit_active_inference(
     if admission is None:
         raise AssertionError("The Context opening admitted no Inference")
     return context_id, admission
-
-
-async def admit_queued_inference(
-    opened: NativeExternalRuns, *, key: str = "active-inference-source"
-) -> tuple[ContextId, OperationId]:
-    """The admitted Inference's identity, for tests that address it only."""
-
-    context_id, admission = await admit_active_inference(opened, key=key)
-    return context_id, admission.origin.operation_id
