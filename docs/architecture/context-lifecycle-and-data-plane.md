@@ -301,8 +301,8 @@ since they were written. The model submits code that runs at once in the
 resident process, beside any other running code, reads further pages of the
 same revision, and edits `me.context.standing`, `history` and `tail`; each result
 returns within the inference, so the model reads and edits in turn. Those
-edits are staged on the revision and published together, atomically, when the
-Maintenance Run succeeds: the staged standing context and history replace the
+edits are staged on the revision and published together, atomically, when
+Maintenance succeeds: the staged standing context and history replace the
 live ones, and the tail keeps the staged form of each frozen entry still
 present, every entry Maintenance added and every entry appended after the
 freeze. A failed or interrupted Maintenance discards them all, keeps the
@@ -342,7 +342,7 @@ the Runtime requests Maintenance and names the citing entries; Maintenance
 input lists them, and the Agent rewrites them from the source rather than
 patching a copy. A WorkItem completed or cancelled is also a milestone
 request. Requests are recorded as `context.maintenance_requested` facts. The
-Agent's own request and budget pressure start Maintenance as soon as no Run is
+Agent's own request and budget pressure start Maintenance as soon as no Inference is
 queued or active, over budget or not; an over-budget render requests it once
 per published revision, and again after a Maintenance that failed. A milestone or source-change request waits for the
 Context to go idle and is listed among the reasons then.

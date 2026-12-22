@@ -120,9 +120,10 @@ directory or any other folder a Dashboard workspace refuses.
 
 A task's outcome is on its WorkItem. A Context records none of its own:
 `client.contexts.state` reads its
-scheduling `status`: `working` while a Run is queued or running, `waiting`
-while a Run waits for input or an event, `paused`, `failed` when its latest Run
-finally failed and needs attention, and `idle` otherwise. Replies, files and
+scheduling `status`: `working` while an Inference is active, `paused`, `failed`
+when its latest Inference failed and needs attention, and `idle` otherwise.
+A Context whose latest execution is a retained Run also reads `waiting` while
+that Run waits for input or an event. Replies, files and
 results arrive through its Channel and files.
 
 Missing usage counts are `null`, never zero, and time spent waiting for a person is not compute time.

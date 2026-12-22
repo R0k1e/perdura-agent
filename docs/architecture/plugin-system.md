@@ -288,7 +288,7 @@ creates `PLUGIN_DATA` for each Context and injects `PLUGIN_ROOT` and `PLUGIN_DAT
 only at launch. No owner configuration can override package launch facts.
 Native code resolves those launch facts from its Context's exact effective
 package configuration. An inherited package retains the declaring Context's
-authority and uses the invoking Context's data root, just as a Step does.
+authority and uses the invoking Context's data root.
 
 A Codex foreign package's `.app.json` is the other package-owned dynamic tool
 input. Admission validates each app key and opaque `asdk_app_...` identity,
@@ -427,8 +427,8 @@ recorded policy failure and the effect never runs, while `tool.post_use`
 observes an outcome it cannot change. A refusal from `tool.post_use` is a
 contract violation: the sandbox still receives the operation's recorded
 terminal outcome, and the CodeRun then fails naming the offending plugin and
-hook, while other code of the Agent runs on. The hook input of a Step's call
-names its Run and Step, and that of a call of native code its `code_run_id`. A syscall without a Tool name is a Kernel operation and consults no hook.
+hook, while other code of the Agent runs on. The hook input of a call of native code names its `code_run_id`; a retained
+Step call named its Run and Step. A syscall without a Tool name is a Kernel operation and consults no hook.
 A repeated matching settled operation short-circuits before any hook.
 
 Each selected hook invocation runs in its own AnyIO cancellation scope, bounded
