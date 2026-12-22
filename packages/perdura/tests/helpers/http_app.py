@@ -288,7 +288,7 @@ async def _read_test_code_runs(
     after: int | None = None
     while True:
         query = {
-            **({} if run_id is None else {"run_id": str(run_id)}),
+            **({} if run_id is None else {"inference_id": str(run_id)}),
             **({} if after is None else {"after": str(after)}),
         }
         content = await _read_test_dashboard_response(

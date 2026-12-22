@@ -50,7 +50,8 @@ from perdura.kernel.context.code_run_definitions import (
     InferenceEnded,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.commands import AdmitRun
+from perdura.kernel.context.commands import AdmitInference
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     assemble_current_context_state,
@@ -99,7 +100,6 @@ from perdura.kernel.messaging.presentation_registry import (
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -108,7 +108,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
 )
 from returns.result import Result, Success
@@ -213,10 +212,9 @@ class AgingContext:
         elapsed = await self.ask(
             f"{label}-admit",
             ADMIT_INFERENCE,
-            AdmitRun(
-                invocation=RunInvocation(
+            AdmitInference(
+                invocation=InferenceInvocation(
                     context_id=CONTEXT_ID,
-                    run_id=RunId(f"{label}-run"),
                     operation_id=inference_id,
                     wake_message_id=wake,
                 ),
@@ -226,7 +224,6 @@ class AgingContext:
                 message_id=MessageId(f"{label}-admitted"),
                 occurred_at=self.tick(),
                 source=SOURCE,
-                system_recovery_ceiling=3,
             ),
         )
         return inference_id, elapsed
@@ -235,7 +232,7 @@ class AgingContext:
         """Commit what the Inference's first model request is about to send."""
 
         admission = self.state.code_runs.inference_admission(inference_id)
-        assert admission is not None and admission.origin.run_id is not None
+        assert admission is not None
         messages = [
             {"role": "system", "content": "system"},
             {"role": "user", "content": f"user {label} " + "text " * 40},

@@ -77,7 +77,7 @@
             "references": []
           }
         },
-        "run_id": "supplier-run-1",
+        "inference_id": "supplier-run-1",
         "intent_summary": "读取 3 份报价文件",
         "terminal": {
           "message_id": "terminal-14:55",
@@ -91,7 +91,7 @@
         "detail": {
           "kind": "code_run",
           "context_id": "supplier",
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "observation": "current",
           "code_run_id": "code-run-0"
         },
@@ -116,7 +116,7 @@
             "references": []
           }
         },
-        "run_id": "supplier-run-1",
+        "inference_id": "supplier-run-1",
         "intent_summary": "核对 12 个品项与交付要求",
         "terminal": {
           "message_id": "terminal-14:57",
@@ -130,7 +130,7 @@
         "detail": {
           "kind": "code_run",
           "context_id": "supplier",
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "observation": "current",
           "code_run_id": "code-run-1"
         },
@@ -210,7 +210,7 @@
             "references": []
           }
         },
-        "run_id": "supplier-run-previous",
+        "inference_id": "supplier-run-previous",
         "terminal": {
           "message_id": "terminal-15:00",
           "source_seq": 106,
@@ -221,7 +221,7 @@
         "detail": {
           "kind": "code_run",
           "context_id": "supplier",
-          "run_id": "supplier-run-previous",
+          "inference_id": "supplier-run-previous",
           "observation": "current",
           "code_run_id": "code-run-previous"
         },
@@ -608,7 +608,7 @@
         "title": "供应商报价原始数据",
         "version": 1,
         "source_context_id": "supplier",
-        "source_run_id": "supplier-run-1",
+        "source_inference_id": "supplier-run-1",
         "work_item_id": "supplier-plan-11",
         "detail": {
           "kind": "result",
@@ -634,7 +634,7 @@
             "references": []
           }
         },
-        "run_id": "supplier-run-1",
+        "inference_id": "supplier-run-1",
         "intent_summary": "统一含税价和运费口径",
         "terminal": {
           "message_id": "terminal-15:22",
@@ -648,7 +648,7 @@
         "detail": {
           "kind": "code_run",
           "context_id": "supplier",
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "observation": "current",
           "code_run_id": "code-run-2"
         },
@@ -673,7 +673,7 @@
             "references": []
           }
         },
-        "run_id": "supplier-run-1",
+        "inference_id": "supplier-run-1",
         "intent_summary": "计算到货总成本并检查异常项",
         "terminal": {
           "message_id": "terminal-15:34",
@@ -687,7 +687,7 @@
         "detail": {
           "kind": "code_run",
           "context_id": "supplier",
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "observation": "current",
           "code_run_id": "code-run-3"
         },
@@ -772,7 +772,7 @@
         "title": "供应商报价对比与采购建议",
         "version": 2,
         "source_context_id": "supplier",
-        "source_run_id": "supplier-run-1",
+        "source_inference_id": "supplier-run-1",
         "work_item_id": "supplier-plan-10",
         "detail": {
           "kind": "result",
@@ -790,7 +790,7 @@
       "goal": "读取华成报价",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「读取华成报价」，保留可复核的来源与处理结果。"
       ],
@@ -805,7 +805,7 @@
           "context_id": "supplier",
           "code_run_id": "code-run-0",
           "number": 0,
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "origin": "inference",
           "title": null,
           "status": "succeeded",
@@ -827,7 +827,7 @@
       "goal": "读取远达报价",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「读取远达报价」，保留可复核的来源与处理结果。"
       ],
@@ -845,7 +845,7 @@
       "goal": "读取博源报价",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「读取博源报价」，保留可复核的来源与处理结果。"
       ],
@@ -863,7 +863,7 @@
       "goal": "核对采购数量",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「核对采购数量」，保留可复核的来源与处理结果。"
       ],
@@ -878,7 +878,7 @@
           "context_id": "supplier",
           "code_run_id": "code-run-1",
           "number": 1,
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "origin": "inference",
           "title": null,
           "status": "succeeded",
@@ -900,7 +900,7 @@
       "goal": "核对含税口径",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「核对含税口径」，保留可复核的来源与处理结果。"
       ],
@@ -918,7 +918,7 @@
       "goal": "统一币种",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「统一币种」，保留可复核的来源与处理结果。"
       ],
@@ -936,7 +936,7 @@
       "goal": "确认最小起订量",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「确认最小起订量」，保留可复核的来源与处理结果。"
       ],
@@ -954,7 +954,7 @@
       "goal": "提取各项运费",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「提取各项运费」，保留可复核的来源与处理结果。"
       ],
@@ -972,7 +972,7 @@
       "goal": "核对交期承诺",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「核对交期承诺」，保留可复核的来源与处理结果。"
       ],
@@ -990,7 +990,7 @@
       "goal": "整理付款条件",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「整理付款条件」，保留可复核的来源与处理结果。"
       ],
@@ -1008,7 +1008,7 @@
       "goal": "整理报价对比初稿",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "交付包含三家供应商含税价格、运费、交期和采购建议的对比初稿。"
       ],
@@ -1025,7 +1025,7 @@
           "context_id": "supplier",
           "code_run_id": "code-run-2",
           "number": 2,
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "origin": "inference",
           "title": null,
           "status": "succeeded",
@@ -1047,7 +1047,7 @@
       "goal": "校验原始报价数据",
       "phase": "completed",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「校验原始报价数据」，保留可复核的来源与处理结果。"
       ],
@@ -1067,7 +1067,7 @@
       "goal": "计算到货总成本并检查异常项",
       "phase": "active",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "按 12 个采购品项计算三家供应商的含税到货总成本，并标注异常项。"
       ],
@@ -1082,7 +1082,7 @@
           "context_id": "supplier",
           "code_run_id": "code-run-3",
           "number": 3,
-          "run_id": "supplier-run-1",
+          "inference_id": "supplier-run-1",
           "origin": "inference",
           "title": "计算到货总成本",
           "status": "succeeded",
@@ -1104,7 +1104,7 @@
       "goal": "比较华成与远达方案",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「比较华成与远达方案」，保留可复核的来源与处理结果。"
       ],
@@ -1122,7 +1122,7 @@
       "goal": "核实博源分批交付条件",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「核实博源分批交付条件」，保留可复核的来源与处理结果。"
       ],
@@ -1140,7 +1140,7 @@
       "goal": "标注超出预算的品项",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「标注超出预算的品项」，保留可复核的来源与处理结果。"
       ],
@@ -1158,7 +1158,7 @@
       "goal": "计算交期与成本差异",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「计算交期与成本差异」，保留可复核的来源与处理结果。"
       ],
@@ -1176,7 +1176,7 @@
       "goal": "汇总供应商风险",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「汇总供应商风险」，保留可复核的来源与处理结果。"
       ],
@@ -1194,7 +1194,7 @@
       "goal": "检查价格有效期",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「检查价格有效期」，保留可复核的来源与处理结果。"
       ],
@@ -1212,7 +1212,7 @@
       "goal": "补齐付款条件差异",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「补齐付款条件差异」，保留可复核的来源与处理结果。"
       ],
@@ -1230,7 +1230,7 @@
       "goal": "评估备选供应商",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「评估备选供应商」，保留可复核的来源与处理结果。"
       ],
@@ -1248,7 +1248,7 @@
       "goal": "生成成本可视化",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「生成成本可视化」，保留可复核的来源与处理结果。"
       ],
@@ -1266,7 +1266,7 @@
       "goal": "整理对比表",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「整理对比表」，保留可复核的来源与处理结果。"
       ],
@@ -1284,7 +1284,7 @@
       "goal": "撰写采购建议",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「撰写采购建议」，保留可复核的来源与处理结果。"
       ],
@@ -1302,7 +1302,7 @@
       "goal": "复核计算公式",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「复核计算公式」，保留可复核的来源与处理结果。"
       ],
@@ -1320,7 +1320,7 @@
       "goal": "核对引文与来源",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「核对引文与来源」，保留可复核的来源与处理结果。"
       ],
@@ -1338,7 +1338,7 @@
       "goal": "生成结果页面",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「生成结果页面」，保留可复核的来源与处理结果。"
       ],
@@ -1356,7 +1356,7 @@
       "goal": "导出原始数据",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「导出原始数据」，保留可复核的来源与处理结果。"
       ],
@@ -1374,7 +1374,7 @@
       "goal": "检查交付文件",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「检查交付文件」，保留可复核的来源与处理结果。"
       ],
@@ -1392,7 +1392,7 @@
       "goal": "提交最终采购建议",
       "phase": "ready",
       "origin": "agent",
-      "created_by_run_id": "supplier-run-1",
+      "created_by_inference_id": "supplier-run-1",
       "done_when": [
         "完成「提交最终采购建议」，保留可复核的来源与处理结果。"
       ],

@@ -40,7 +40,7 @@ export function WorkspaceShellStoreProvider({ children }: PropsWithChildren) {
       pendingPrompt = undefined;
       return prompt;
     };
-    setConversationRequest({ target: { ...target, runId: null }, focus, sequence: ++sequence.current, takeStarterPrompt });
+    setConversationRequest({ target: { ...target, inferenceId: null }, focus, sequence: ++sequence.current, takeStarterPrompt });
   }, []);
   const [setupOverlayOpen, setSetupOverlayOpen] = useState(false);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);

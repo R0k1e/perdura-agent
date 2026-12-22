@@ -19,7 +19,7 @@ async def test_an_inference_sums_its_own_recorded_usage_and_operations() -> None
     run_id = RunId("run-0")
     provider = ObservabilityQueryProvider(LongContextObservabilityReads(fixture))
     context = await provider.context_summary(LONG_CONTEXT_ID)
-    summary = next(item for item in context.inferences if item.run_id == run_id)
+    summary = next(item for item in context.inferences if item.inference_id == run_id)
     assert summary.usage.input_tokens == sum(1_000 + 37 * index for index in range(4))
     assert summary.usage.cached_input_tokens == sum(
         800 + 11 * index for index in range(4)
@@ -29,7 +29,7 @@ async def test_an_inference_sums_its_own_recorded_usage_and_operations() -> None
     assert summary.code_run_count == 4
     assert summary.operations.call_count == 4
     assert sum(row.call_count for row in summary.operations.by_name) == 4
-    own = await provider.run_series(LONG_CONTEXT_ID, run_id)
+    own = await provider.inference_series(LONG_CONTEXT_ID, run_id)
     assert own.summary == summary
 
 
@@ -51,7 +51,7 @@ async def test_run_without_steps_spends_zero_and_has_no_compute_measurement() ->
     )
     reads = LongContextObservabilityReads(LongContext(state=state, log={}))
     provider = ObservabilityQueryProvider(reads)
-    series = await provider.run_series(LONG_CONTEXT_ID, run.invocation.run_id)
+    series = await provider.inference_series(LONG_CONTEXT_ID, run.invocation.run_id)
     assert series.summary.usage.input_tokens == 0
     assert series.summary.usage.cached_input_tokens == 0
     assert series.summary.usage.output_tokens == 0
@@ -92,12 +92,12 @@ async def test_run_compute_sums_its_own_measured_decision_and_execution_duration
     provider = ObservabilityQueryProvider(
         LongContextObservabilityReads(LongContext(state=state, log=fixture.log))
     )
-    series = await provider.run_series(LONG_CONTEXT_ID, RunId("run-0"))
+    series = await provider.inference_series(LONG_CONTEXT_ID, RunId("run-0"))
     assert series.summary.compute_ms == 3051
     context = await provider.context_summary(LONG_CONTEXT_ID)
     assert (
         next(
-            run for run in context.inferences if run.run_id == RunId("run-0")
+            run for run in context.inferences if run.inference_id == RunId("run-0")
         ).compute_ms
         == 3051
     )
@@ -126,5 +126,5 @@ async def test_a_measured_zero_duration_remains_zero() -> None:
     )
     view = await ObservabilityQueryProvider(
         LongContextObservabilityReads(LongContext(state=state, log={}))
-    ).run_series(LONG_CONTEXT_ID, run.invocation.run_id)
+    ).inference_series(LONG_CONTEXT_ID, run.invocation.run_id)
     assert view.summary.compute_ms == 0

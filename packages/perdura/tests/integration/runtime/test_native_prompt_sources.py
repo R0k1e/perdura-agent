@@ -793,6 +793,12 @@ async def test_code_opens_the_content_a_reference_names(
                 headers=headers("attach", "attach"),
             )
             assert attached.status_code == 200, attached.text
+            reference = attached.json()
+            assert reference["origin_inference_id"] is None
+            assert "origin_run_id" not in reference
+            listed = await host.http.get(f"/ui-api/v1/contexts/{reader}/exports")
+            assert listed.status_code == 200, listed.text
+            assert reference in listed.json()["references"]
 
             inference.load((code_tool_turn("Read the list.", _READ_DELIVERED), "Read."))
             assert _value(await _run_code(host, reader, "Read it")) == ["apples 4"]

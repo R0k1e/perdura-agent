@@ -10,9 +10,9 @@ const PAGE_SIZE = 100;
 /** The CodeRuns of the target's Inference, or of its whole Context when it names none, by number. */
 export function useCodeRuns(api: ApiClient | null, target: ContextTarget, enabled = true) {
   return useInfiniteQuery({
-    queryKey: [...queryKeys.contextCodeRuns(target.connectionId, target.contextId), "pages", target.runId],
+    queryKey: [...queryKeys.contextCodeRuns(target.connectionId, target.contextId), "pages", target.inferenceId],
     initialPageParam: null as number | null,
-    queryFn: ({ signal, pageParam }) => dashboardContextCodeRuns(target.contextId, { run_id: target.runId, after: pageParam, limit: PAGE_SIZE }, { signal }, requireApiClient(api, "CodeRuns").fetch),
+    queryFn: ({ signal, pageParam }) => dashboardContextCodeRuns(target.contextId, { inference_id: target.inferenceId, after: pageParam, limit: PAGE_SIZE }, { signal }, requireApiClient(api, "CodeRuns").fetch),
     getNextPageParam: (page) => page.next_after,
     enabled: enabled && api !== null,
   });
@@ -49,22 +49,22 @@ export function useCodeRunPrompt(api: ApiClient | null, target: ContextTarget, c
 
 /** The requests the target's Inference sent to its model, newest first. */
 export function useInferenceRequests(api: ApiClient | null, target: ContextTarget, enabled: boolean) {
-  const runId = target.runId;
+  const inferenceId = target.inferenceId;
   return useInfiniteQuery({
-    queryKey: queryKeys.contextInferenceRequests(target.connectionId, target.contextId, runId ?? ""),
+    queryKey: queryKeys.contextInferenceRequests(target.connectionId, target.contextId, inferenceId ?? ""),
     initialPageParam: null as string | null,
-    queryFn: ({ signal, pageParam }) => dashboardInferenceRequests(target.contextId, runId ?? "", { before: pageParam }, { signal }, requireApiClient(api, "Inference requests").fetch),
+    queryFn: ({ signal, pageParam }) => dashboardInferenceRequests(target.contextId, inferenceId ?? "", { before: pageParam }, { signal }, requireApiClient(api, "Inference requests").fetch),
     getNextPageParam: (page) => page.next_before,
-    enabled: enabled && api !== null && runId !== null,
+    enabled: enabled && api !== null && inferenceId !== null,
   });
 }
 
 export function useInferenceRequest(api: ApiClient | null, target: ContextTarget, requestId: string, enabled: boolean) {
-  const runId = target.runId;
+  const inferenceId = target.inferenceId;
   return useQuery({
-    queryKey: [...queryKeys.contextInferenceRequests(target.connectionId, target.contextId, runId ?? ""), requestId],
-    queryFn: ({ signal }) => dashboardInferenceRequest(target.contextId, runId ?? "", requestId, { signal }, requireApiClient(api, "Inference request").fetch),
-    enabled: enabled && api !== null && runId !== null,
+    queryKey: [...queryKeys.contextInferenceRequests(target.connectionId, target.contextId, inferenceId ?? ""), requestId],
+    queryFn: ({ signal }) => dashboardInferenceRequest(target.contextId, inferenceId ?? "", requestId, { signal }, requireApiClient(api, "Inference request").fetch),
+    enabled: enabled && api !== null && inferenceId !== null,
   });
 }
 

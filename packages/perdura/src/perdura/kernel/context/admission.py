@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.kernel.communication.models import ContextEndpointDescriptor
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.request_flags import carried_flags
@@ -49,7 +50,7 @@ def resolve_run_configuration(
 
 def validate_admission(
     state: ContextState,
-    invocation: RunInvocation,
+    invocation: RunInvocation | InferenceInvocation,
     lineage: ContextLineage,
     *,
     configuration: ResolvedContext,

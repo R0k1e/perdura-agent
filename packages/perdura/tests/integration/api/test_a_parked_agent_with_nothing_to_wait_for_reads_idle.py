@@ -12,7 +12,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -64,14 +64,17 @@ async def test_a_text_only_inference_reads_idle_after_it_finishes(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(state.code_runs.admissions)
+                and state.code_runs.admissions[-1].lifecycle.phase
+                is InferencePhase.SUCCEEDED,
                 what="the text-only inference to finish",
             )
             await _settles_to(host, context_id, (False, False))
             progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
             assert progress.status_code == 200, progress.text
-            assert [run["phase"] for run in progress.json()["runs"]] == ["succeeded"]
+            assert [item["phase"] for item in progress.json()["inferences"]] == [
+                "succeeded"
+            ]
 
 
 async def test_a_finished_inference_awaiting_nothing_reads_idle(
@@ -108,16 +111,16 @@ async def test_a_finished_inference_awaiting_nothing_reads_idle(
                 if item["context_id"] == context_id
             )
             detailed = progress.json()
-            # A completed native inference reads idle on both surfaces. A
-            # legacy parked Run needs the special waits_only_for_reply flag.
-            assert [run["phase"] for run in detailed["runs"]] == ["succeeded"]
-            assert listed["latest_run"]["phase"] == "succeeded"
+            # A completed native inference reads idle on both surfaces.
+            # It needs no special waits_only_for_reply flag.
+            assert [item["phase"] for item in detailed["inferences"]] == ["succeeded"]
+            assert listed["latest_inference"]["phase"] == "succeeded"
             assert detailed["continuation_conditions"] == []
             assert detailed["pending_requests"] == []
             assert detailed["work_items"] == []
-            assert detailed["attention_run_id"] is None
+            assert detailed["attention_inference_id"] is None
             assert detailed["code_execution"] is None
             assert listed["pending_request_count"] == 0
-            assert listed["failed_run_count"] == 0
+            assert listed["failed_inference_count"] == 0
             assert listed["code_execution"] is None
             assert inference.request_count == 1

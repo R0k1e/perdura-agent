@@ -65,6 +65,9 @@ def previous_conversation_model(state: ContextState) -> str | None:
             if previous_step is None
             else _retained_step_model(state, previous_step)
         )
+    if previous_turn.run_id is None:
+        # A native Inference has no Run; every retained Step came before it.
+        return previous_turn.model_id
     if previous_step is not None:
         step_position = state.run_position(previous_step.run_id)
         turn_position = state.run_position(previous_turn.run_id)

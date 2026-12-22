@@ -204,6 +204,10 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 assert paused_admission.lifecycle is not None
                 assert paused_admission.lifecycle.phase is InferencePhase.PAUSED
                 assert paused.code_runs.active_inference() is None
+                assert (
+                    paused.record.control_inference_id == admission.origin.operation_id
+                )
+                assert paused.record.control_execution_id is None
                 assert not paused.code_runs.records
                 inference.release_first_request.set()
 
@@ -235,6 +239,10 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                     final.origin.input_message_id == admission.origin.input_message_id
                 )
                 assert final.request_message_id == settled.record.control_message_id
+                assert (
+                    settled.record.control_inference_id == admission.origin.operation_id
+                )
+                assert settled.record.control_execution_id is None
                 assert final.lifecycle is not None
                 assert final.lifecycle.phase is InferencePhase.SUCCEEDED
                 assert not settled.runs

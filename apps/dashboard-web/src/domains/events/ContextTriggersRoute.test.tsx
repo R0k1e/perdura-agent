@@ -16,7 +16,7 @@ const rule = (event_id: string, status: string, origin = "agent") => ({ owner_co
 it("lists the Agent's rules, active first, each opening its existing detail on Triggers", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   rules.items = [rule("old", "cancelled"), rule("watch", "active", "runtime"), rule("daily", "active")];
-  const target = { connectionId: "local", contextId: "owner", runId: null };
+  const target = { connectionId: "local", contextId: "owner", inferenceId: null };
   const navigate = vi.fn(); const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<ContextTriggersRoute target={target} onNavigate={navigate} />));
   const rows = [...container.querySelectorAll<HTMLElement>(".trigger-rule")];
@@ -44,7 +44,7 @@ it("uses a recorded name or the source kind, and does not quote the action or pa
     { ...rule("stopped", "cancelled"), name: "Old digest", source_runtime: "unavailable", fire_count: 1 },
   ];
   const container = document.createElement("div"); const root = createRoot(container);
-  await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", runId: null }} onNavigate={vi.fn()} />));
+  await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", inferenceId: null }} onNavigate={vi.fn()} />));
   const rows = [...container.querySelectorAll<HTMLElement>(".trigger-rule")];
   expect(rows.map(row => row.dataset.eventId)).toEqual(["named", "cron", "starting", "failed", "stopped"]);
   expect(rows[0]?.querySelector(".trigger-rule-name")?.textContent).toBe("Morning export");
@@ -77,7 +77,7 @@ it("shows the empty state when the Agent has no rules", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   rules.items = [rule("watch", "active", "runtime")];
   const container = document.createElement("div"); const root = createRoot(container);
-  await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", runId: null }} onNavigate={vi.fn()} />));
+  await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", inferenceId: null }} onNavigate={vi.fn()} />));
   expect(container.querySelectorAll(".trigger-rule")).toHaveLength(0);
   const empty = container.querySelector(".surface-empty-state");
   expect(empty?.querySelector("strong")?.textContent).toBe(t("events.triggers.emptyTitle"));
@@ -92,7 +92,7 @@ it("shows a paused function subscription with why it paused", async () => {
     { ...rule("digest", "active"), name: "Digest" },
   ];
   const container = document.createElement("div"); const root = createRoot(container);
-  await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", runId: null }} onNavigate={vi.fn()} />));
+  await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", inferenceId: null }} onNavigate={vi.fn()} />));
   const rows = [...container.querySelectorAll<HTMLElement>(".trigger-rule")];
   expect(rows.map(row => row.dataset.eventId)).toEqual(["digest", "check"]);
   const paused = rows[1]?.querySelector(".trigger-rule-facts")?.textContent ?? "";

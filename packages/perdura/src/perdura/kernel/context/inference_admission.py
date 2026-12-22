@@ -7,6 +7,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettlement,
@@ -17,6 +18,11 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.conversation import (
+    ContextConversationInput,
+    InferenceInvocation,
+)
+from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
@@ -31,7 +37,10 @@ from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMI
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.failure import RunFailure
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.maintenance_round import (
+    idle_maintenance_inference_id,
+    is_idle_maintenance,
+)
 from perdura.kernel.run.models import RunFacts, RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import explicit_run_security, run_flags
 from perdura.primitive.identities import (
@@ -62,10 +71,63 @@ class InferenceAdmitted(BaseModel):
     configuration: ResolvedContext | None = None
 
 
+def inputs_left_by_failed_inferences(
+    state: ContextState, input_id: MessageId
+) -> tuple[MessageId, ...]:
+    """The inputs failed Inferences left that the next one, answering `input_id`, takes.
+
+    An input is never lost: the next Inference takes every input an Inference
+    that failed still holds, when it arrived before the input whose work the
+    next one does. One that goes on with the work of an Inference that ran
+    full began with that work's input. An Inference its owner asked to retry
+    keeps its input for that retry.
+    """
+
+    continued = continued_inference(state, input_id)
+    work = state.inbox_id(input_id if continued is None else continued.input_message_id)
+    left: list[MessageId] = []
+    for entry in state.conversation_inputs:
+        if entry.message_id == work:
+            return tuple(left)
+        claim = entry.claimed_by
+        if (
+            _left_by_failed_inference(state, entry)
+            and claim is not None
+            and not (
+                state.record.control_action is ContextControlAction.RETRY
+                and state.record.control_inference_id == OperationId(claim.consumer_id)
+            )
+        ):
+            left.append(entry.message_id)
+    # A wake that is no conversation input came after every input held so far.
+    return tuple(left)
+
+
+def _left_by_failed_inference(
+    state: ContextState, entry: ContextConversationInput
+) -> bool:
+    """Whether an Inference that failed still holds this input.
+
+    A failed Inference another one continued handed its input on already.
+    """
+
+    claim = entry.claimed_by
+    if claim is None or claim.kind is not InputClaimKind.INFERENCE:
+        return False
+    code = state.code_runs
+    holder = code.inference_admission(OperationId(claim.consumer_id))
+    return (
+        holder is not None
+        and holder.lifecycle is not None
+        and holder.lifecycle.phase is InferencePhase.FAILED
+        and not code.is_continued(holder.origin.operation_id)
+    )
+
+
 def native_admission_fact(
     state: ContextState,
     *,
-    invocation: RunInvocation,
+    invocation: InferenceInvocation,
     configuration: ResolvedContext,
     model_id: str | None,
     endpoint_id: EndpointId,
@@ -76,19 +138,32 @@ def native_admission_fact(
     source: MessageSource,
 ) -> Message:
     """Freeze a direct native request without creating a Run execution."""
-    original = invocation
+    wake = invocation.wake_message_id
+    maintenance = (
+        wake is not None
+        and invocation.communication_origin is None
+        and invocation.operation_id
+        == idle_maintenance_inference_id(state.record.context_id, wake)
+    )
+    if invocation.maintenance != maintenance:
+        raise ContextCommandRefused(
+            "Maintenance requires its exact committed wake identity"
+        )
+    original: InferenceInvocation | RunInvocation = invocation
     if invocation.recovery_of is not None:
         original = state.original_invocation(state.run(invocation.recovery_of))
     previous = None
     if (
-        invocation.input_message_id == state.record.control_message_id
+        invocation.communication_origin is None
+        and invocation.input_message_id == state.record.control_message_id
         and state.record.control_action
         in {ContextControlAction.RESUME, ContextControlAction.RETRY}
-        and state.record.control_execution_id is not None
-    ):
-        previous = state.code_runs.admission_for_legacy_run(
-            state.record.control_execution_id
+        and (
+            state.record.control_execution_id is not None
+            or state.record.control_inference_id is not None
         )
+    ):
+        previous = controlled_inference(state)
         expected = (
             InferencePhase.PAUSED
             if state.record.control_action is ContextControlAction.RESUME
@@ -100,7 +175,12 @@ def native_admission_fact(
                     "Inference continuation requires its exact terminal predecessor"
                 )
         else:
-            retained = state.run(state.record.control_execution_id)
+            retained_id = state.record.control_execution_id
+            if retained_id is None:
+                raise ContextCommandRefused(
+                    "Inference continuation requires its retained predecessor"
+                )
+            retained = state.run(retained_id)
             if retained.phase.value != expected.value:
                 raise ContextCommandRefused(
                     "Retained execution continuation requires its exact terminal predecessor"
@@ -137,6 +217,11 @@ def native_admission_fact(
                     if (entry := state.conversation_input(answer)) is not None
                     and entry.unowned
                 ),
+                *(
+                    ()
+                    if invocation.maintenance
+                    else inputs_left_by_failed_inferences(state, input_id)
+                ),
             )
         )
     )
@@ -148,13 +233,13 @@ def native_admission_fact(
             admission=InferenceAdmission(
                 context_id=state.record.context_id,
                 origin=ContextInferenceOrigin(
-                    run_id=invocation.run_id,
                     operation_id=invocation.operation_id,
                     input_message_id=input_id,
                 ),
                 admission_message_id=message_id,
                 admitted_at=occurred_at,
-                request_message_id=invocation.input_message_id,
+                request_message_id=invocation.wake_message_id
+                or invocation.input_message_id,
                 continued_from=None
                 if previous is None
                 else previous.origin.operation_id,
@@ -168,7 +253,7 @@ def native_admission_fact(
                 permission_goal_epoch=state.record.permission_goal_epoch,
                 goal_revision=state.code_runs.goal_revision.value,
                 responsible_endpoint_id=endpoint_id,
-                maintenance=is_idle_maintenance(invocation),
+                maintenance=invocation.maintenance,
                 execution_skills=skills,
             ),
             configuration=configuration,
@@ -362,9 +447,9 @@ def project_inference_admission(
     configuration: ResolvedContext | None = None,
 ) -> ContextState:
     code = state.code_runs
-    if (
-        code.inference_admission(admission.origin.operation_id) is not None
-        or code.admission_for_legacy_run(admission.origin.run_id) is not None
+    if code.inference_admission(admission.origin.operation_id) is not None or (
+        admission.origin.run_id is not None
+        and code.admission_for_legacy_run(admission.origin.run_id) is not None
     ):
         raise ValueError("Inference admission identity is already committed")
     if configuration is not None and not isinstance(
@@ -375,7 +460,11 @@ def project_inference_admission(
                 "Inference configuration content differs from its admission"
             )
         state = state.with_inference_configuration(configuration)
-    position = state.run_position(admission.origin.run_id)
+    position = (
+        None
+        if admission.origin.run_id is None
+        else state.run_position(admission.origin.run_id)
+    )
     if position is None and admission.legacy_proof_message_id is None:
         if configuration is None or isinstance(configuration, UnreadRunConfiguration):
             raise ValueError(
@@ -415,8 +504,16 @@ def project_inference_admission(
                 )
             predecessors.add(str(continued_from))
             continued_from = prior.continued_from
+        # Inputs an Inference that failed left pass to this one.
+        handed_on = frozenset(
+            entry.message_id
+            for entry in selected
+            if entry.message_id in admission.additional_input_ids
+            and _left_by_failed_inference(state, entry)
+        )
         if any(
             entry.claimed
+            and entry.message_id not in handed_on
             and not (
                 entry.message_id == input_id
                 and entry.claimed_by is not None
@@ -440,7 +537,8 @@ def project_inference_admission(
                 update={
                     "conversation_inputs": tuple(
                         entry.model_copy(update={"claimed_by": claim})
-                        if entry.message_id in input_ids and not entry.claimed
+                        if entry.message_id in input_ids
+                        and (not entry.claimed or entry.message_id in handed_on)
                         else entry
                         for entry in state.conversation_inputs
                     )

@@ -26,7 +26,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.stored_configurations import damage_run_configuration
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -39,7 +38,8 @@ from perdura.infra.persistence.message_log.format_identity import (
 from perdura.infra.setup.runtime_checks import instance_store_check
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -62,10 +62,10 @@ def owner_faults(monkeypatch: pytest.MonkeyPatch) -> list[RuntimeDiagnosticDraft
     return faults
 
 
-async def _interrupted_run(
+async def _interrupted_inference(
     host: LaneHost, inference: QueuedInferenceServer, context_id: str
-) -> RunRecord:
-    """A Run whose inference has no answer when the Host stops."""
+) -> InferenceAdmission:
+    """An Inference whose model request has no answer when the Host stops."""
 
     inference.hold_first_response()
     await post_directed_message(host, context_id, "Work on this")
@@ -75,13 +75,26 @@ async def _interrupted_run(
     state = await host_server_state(host.app).services.runtime.contexts.current(
         ContextId(context_id)
     )
-    run = state.runs[-1]
-    assert run.phase not in SETTLED_RUN_PHASES
-    return run
+    admission = state.code_runs.active_inference()
+    assert admission is not None
+    return admission
 
 
-def _metadata(root: Path, run: RunRecord) -> None:
-    store = context_store_path(root, run.invocation.context_id)
+def _configuration(root: Path, admission: InferenceAdmission) -> None:
+    """Leave the admitted configuration unreadable. No Host may be running."""
+
+    store = context_store_path(root, admission.context_id)
+    with closing(sqlite3.connect(store)) as connection, connection:
+        damaged = connection.execute(
+            "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
+            "'context.run_configuration' AND record_key = ?",
+            (str(actor_state_record_key(admission.configuration_ref.sha256)),),
+        )
+        assert damaged.rowcount == 1
+
+
+def _metadata(root: Path, admission: InferenceAdmission) -> None:
+    store = context_store_path(root, admission.context_id)
     with closing(sqlite3.connect(store)) as connection, connection:
         damaged = connection.execute(
             "UPDATE actor_state_record SET payload_json = '{}' "
@@ -90,14 +103,14 @@ def _metadata(root: Path, run: RunRecord) -> None:
         assert damaged.rowcount == 1
 
 
-def _bytes(root: Path, run: RunRecord) -> None:
-    context_store_path(root, run.invocation.context_id).write_bytes(b"not a store" * 99)
+def _bytes(root: Path, admission: InferenceAdmission) -> None:
+    context_store_path(root, admission.context_id).write_bytes(b"not a store" * 99)
 
 
-def _pages(root: Path, run: RunRecord) -> None:
+def _pages(root: Path, admission: InferenceAdmission) -> None:
     """A store whose first page reads and whose later pages do not."""
 
-    store = context_store_path(root, run.invocation.context_id)
+    store = context_store_path(root, admission.context_id)
     with closing(sqlite3.connect(store)) as connection:
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         (size,) = connection.execute("PRAGMA page_size").fetchone()
@@ -105,12 +118,12 @@ def _pages(root: Path, run: RunRecord) -> None:
     store.write_bytes(content[:size] + b"\xff" * (len(content) - size))
 
 
-def _empty(root: Path, run: RunRecord) -> None:
-    context_store_path(root, run.invocation.context_id).write_bytes(b"")
+def _empty(root: Path, admission: InferenceAdmission) -> None:
+    context_store_path(root, admission.context_id).write_bytes(b"")
 
 
-def _absent(root: Path, run: RunRecord) -> None:
-    context_store_path(root, run.invocation.context_id).unlink()
+def _absent(root: Path, admission: InferenceAdmission) -> None:
+    context_store_path(root, admission.context_id).unlink()
 
 
 async def _row(host: LaneHost, context_id: str) -> dict[str, object]:
@@ -125,7 +138,7 @@ async def _row(host: LaneHost, context_id: str) -> dict[str, object]:
 _DAMAGES = pytest.mark.parametrize(
     ("damage", "failure"),
     [
-        (damage_run_configuration, "records_invalid"),
+        (_configuration, "records_invalid"),
         (_metadata, "records_invalid"),
         (_bytes, "store_failed"),
         (_pages, "store_failed"),
@@ -154,7 +167,7 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     owner_faults: list[RuntimeDiagnosticDraft],
-    damage: Callable[[Path, RunRecord], None],
+    damage: Callable[[Path, InferenceAdmission], None],
     failure: str,
 ) -> None:
     root = tmp_path / "instance"
@@ -162,9 +175,9 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
         async with open_lane_host(root) as host:
             workspace = await permitted_workspace_context(host)
             personal = await personal_context_id(host)
-            run = await _interrupted_run(host, inference, workspace)
+            admission = await _interrupted_inference(host, inference, workspace)
         inference.release_first_response()
-        damage(root, run)
+        damage(root, admission)
         before = _stored(root, workspace)
         # `perdura status` names the damage its check reads, and passes.
         check = instance_store_check(root)
@@ -192,7 +205,7 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     owner_faults: list[RuntimeDiagnosticDraft],
-    damage: Callable[[Path, RunRecord], None],
+    damage: Callable[[Path, InferenceAdmission], None],
     failure: str,
 ) -> None:
     """Its workspaces stay readable, but new work needs its declarations.
@@ -206,9 +219,9 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
         async with open_lane_host(root) as host:
             workspace = await permitted_workspace_context(host)
             personal = await personal_context_id(host)
-            run = await _interrupted_run(host, inference, personal)
+            admission = await _interrupted_inference(host, inference, personal)
         inference.release_first_response()
-        damage(root, run)
+        damage(root, admission)
         before = _stored(root, personal)
 
         async with open_lane_host(root) as host:

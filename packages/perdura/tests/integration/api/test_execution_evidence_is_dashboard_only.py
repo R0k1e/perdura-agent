@@ -14,7 +14,18 @@ from perdura.primitive.identities import ContextId
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _EXECUTION_ID_FIELDS = frozenset(
-    {"run_id", "owner_run_id", "source_run_id", "origin_run_id", "registered_by_run_id"}
+    {
+        "run_id",
+        "owner_run_id",
+        "source_run_id",
+        "origin_run_id",
+        "registered_by_run_id",
+        "inference_id",
+        "owner_inference_id",
+        "source_inference_id",
+        "origin_inference_id",
+        "registered_by_inference_id",
+    }
 )
 
 
@@ -45,7 +56,7 @@ async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
         'request = next(row for row in received["messages"] if row["data"].get("text") == "Read the retained reply")\n'
         'await me.get(request["message_id"]).reply("retained reply")\n'
         "page = await me.dashboard.messages()\n"
-        'execution_fields = {"run_id", "owner_run_id", "origin_run_id", "source_run_id"}\n'
+        'execution_fields = {"run_id", "owner_run_id", "origin_run_id", "source_run_id", "inference_id", "owner_inference_id", "origin_inference_id", "source_inference_id"}\n'
         "def execution_keys(value):\n"
         "    if isinstance(value, dict):\n"
         "        return [key for key in value if key in execution_fields] + "
@@ -80,7 +91,7 @@ async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
             )
             assert evidence.status_code == 200, evidence.text
             retained_execution_ids = {
-                message["meta"]["origin"]["run_id"]
+                message["meta"]["origin"]["inference_id"]
                 for message in evidence.json()["messages"]
                 if message["meta"]["origin"] is not None
             }

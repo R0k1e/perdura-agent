@@ -11,13 +11,13 @@ import { useContextFileTree } from "./contextFilesQueries";
 describe("native Files HTTP boundary", () => {
   it("reads an explicit frozen execution root without translating its owner", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ context_id: "owner", run_id: "frozen", cursor: "cursor", observed_at: 1, nodes: [] }), { headers: { "content-type": "application/json" } }));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ context_id: "owner", inference_id: "frozen", cursor: "cursor", observed_at: 1, nodes: [] }), { headers: { "content-type": "application/json" } }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
     const api = createApiClient("https://remote.example");
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     function Probe() {
-      const query = useContextFileTree(api, { connectionId: "remote", contextId: "owner", runId: "frozen" }, { root: "user", path: "papers" });
-      return <span>{query.isSuccess ? query.data.run_id : "reading"}</span>;
+      const query = useContextFileTree(api, { connectionId: "remote", contextId: "owner", inferenceId: "frozen" }, { root: "user", path: "papers" });
+      return <span>{query.isSuccess ? query.data.inference_id : "reading"}</span>;
     }
     const container = document.createElement("div");
     const root = createRoot(container);

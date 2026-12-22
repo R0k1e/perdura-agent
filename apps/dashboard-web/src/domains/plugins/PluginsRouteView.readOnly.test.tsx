@@ -17,7 +17,7 @@ vi.mock("@/app/useWorkspaceNavigation", () => ({useWorkspaceNavigation: () => ({
 vi.mock("@tanstack/react-query", () => ({
  useQueryClient: () => ({invalidateQueries: vi.fn(), setQueryData: vi.fn()}),
  useMutation: () => ({mutate: writes.binding, isPending: false, isError: false, error: null}),
- useQuery: ({queryKey}: {queryKey: readonly unknown[]}) => ({data: queryKey.includes("plugin-configuration") ? {context_id:"child-context",run_id: state.frozen ? "frozen-run" : null,revision:7,lineage:LINEAGE,config:CONFIG} : {context_id:"child-context",run_id:state.frozen ? "frozen-run" : null,revision:7,lineage:LINEAGE,read_only:state.frozen,bindings:[{name:"shared-provider",binding:{name:"shared-provider",version:"1.0.0",content_digest:"b".repeat(64),binding_message_id:"bound"},local_binding:null,origin:LINEAGE[0],disabled:false}]},isPending:false,isError:false,error:null,refetch:vi.fn()}),
+ useQuery: ({queryKey}: {queryKey: readonly unknown[]}) => ({data: queryKey.includes("plugin-configuration") ? {context_id:"child-context",inference_id: state.frozen ? "frozen-run" : null,revision:7,lineage:LINEAGE,config:CONFIG} : {context_id:"child-context",inference_id:state.frozen ? "frozen-run" : null,revision:7,lineage:LINEAGE,read_only:state.frozen,bindings:[{name:"shared-provider",binding:{name:"shared-provider",version:"1.0.0",content_digest:"b".repeat(64),binding_message_id:"bound"},local_binding:null,origin:LINEAGE[0],disabled:false}]},isPending:false,isError:false,error:null,refetch:vi.fn()}),
 }));
 vi.mock("./pluginRouteQueries", () => ({
   usePluginDependencyQuery: () => ({ data: undefined }),
@@ -120,7 +120,7 @@ const CATALOG: DashboardPluginCatalogView = {
 async function mount(frozen:boolean, catalog=false) {
  state.frozen=frozen;
  const container=document.createElement("div");document.body.appendChild(container);const root=createRoot(container);
- await act(async()=>root.render(catalog ? <InstancePluginSettingsSurface /> : <ContextPluginSettingsRoute target={{connectionId:"backend-a",contextId:"child-context",runId:frozen ? "frozen-run" : null}} />));
+ await act(async()=>root.render(catalog ? <InstancePluginSettingsSurface /> : <ContextPluginSettingsRoute target={{connectionId:"backend-a",contextId:"child-context",inferenceId:frozen ? "frozen-run" : null}} />));
  return {container,root};
 }
 async function unmount(mounted:Awaited<ReturnType<typeof mount>>) {await act(async()=>mounted.root.unmount());mounted.container.remove();}

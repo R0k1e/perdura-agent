@@ -25,6 +25,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginRemovalRefusalKind,
 )
 from perdura.kernel.context.code_run_state import InferenceLifecycle, InferencePhase
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_admission import (
     inference_admission_message_definition,
     native_admission_fact,
@@ -37,6 +38,7 @@ from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ContextId,
     EndpointId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -169,7 +171,7 @@ async def test_removal_refuses_a_package_naming_instance_and_context_owners() ->
         (OwnerScopeKind.CONTEXT, ContextId("root")),
         (OwnerScopeKind.CONTEXT, ContextId("child")),
     )
-    assert refusal.model_dump(mode="json")["runs"] == []
+    assert refusal.model_dump(mode="json")["inferences"] == []
     assert runtime.submitted == []
 
 
@@ -289,9 +291,9 @@ async def test_closed_context_nonterminal_run_snapshot_still_blocks_removal() ->
     assert refusal is not None
     assert refusal.kind is PluginRemovalRefusalKind.BOUND
     assert refusal.references == ()
-    assert tuple((item.context_id, item.run_id) for item in refusal.runs) == (
-        (ContextId("root"), RunId("unfinished")),
-    )
+    assert tuple(
+        (item.context_id, item.inference_id) for item in refusal.inferences
+    ) == ((ContextId("root"), InferenceAddress("unfinished")),)
     assert runtime.context_snapshot_calls == [ContextId("root")]
     assert runtime.submitted == []
 
@@ -452,9 +454,8 @@ async def test_active_native_inference_retains_its_unbound_exact_package() -> No
     )
     endpoint = initial.record.responsible_endpoint_id
     assert endpoint is not None
-    invocation = RunInvocation(
+    invocation = InferenceInvocation(
         context_id=owner,
-        run_id=RunId("active-native"),
         operation_id=OperationId("active-native"),
         wake_message_id=initial.record.opened_message_id,
     )
@@ -507,9 +508,9 @@ async def test_active_native_inference_retains_its_unbound_exact_package() -> No
     assert blocked is not None
     assert blocked.kind is PluginRemovalRefusalKind.BOUND
     assert blocked.references == ()
-    assert tuple((item.context_id, item.run_id) for item in blocked.runs) == (
-        (owner, active.origin.run_id),
-    )
+    assert tuple(
+        (item.context_id, item.inference_id) for item in blocked.inferences
+    ) == ((owner, InferenceAddress(str(active.origin.operation_id))),)
     assert runtime.submitted == []
 
     terminal = detached.model_copy(

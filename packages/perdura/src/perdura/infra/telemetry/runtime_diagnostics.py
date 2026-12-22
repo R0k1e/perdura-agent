@@ -64,6 +64,8 @@ CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_recency
     ON runtime_diagnostics (occurred_at, diagnostic_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_run_recency
     ON runtime_diagnostics (context_id, run_id, occurred_at, diagnostic_id);
+CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_operation_recency
+    ON runtime_diagnostics (context_id, operation_id, occurred_at, diagnostic_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_step_recency
     ON runtime_diagnostics (context_id, step_id, occurred_at, diagnostic_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_context_recency
@@ -118,17 +120,17 @@ _SELECT_ORDER_SQL = "ORDER BY occurred_at DESC, diagnostic_id DESC LIMIT ?"
 # leading column is its filter and whose order is the listing's order.
 # Each named Run's newest records, ranked newest-first within the Run so one
 # statement answers what separate per-Run reads would.
-_SELECT_RUNS_SQL = """
+_SELECT_EXECUTIONS_SQL = """
 SELECT diagnostic_id, severity, code, occurred_at, summary, run_id,
        step_id, operation_id, trace_id, attempt, provider, delay_ms,
        provider_category, provider_code, cause_type, context_id, {host}
 FROM (
     SELECT *, ROW_NUMBER() OVER (
-        PARTITION BY run_id
+        PARTITION BY {identity}
         ORDER BY occurred_at DESC, diagnostic_id DESC
     ) AS run_rank
     FROM runtime_diagnostics
-    WHERE context_id = ? AND run_id IN (SELECT value FROM json_each(?))
+    WHERE context_id = ? AND {identity} IN (SELECT value FROM json_each(?))
 )
 WHERE run_rank <= ?
 ORDER BY occurred_at DESC, diagnostic_id DESC
@@ -168,6 +170,7 @@ class RuntimeDiagnosticReads(Protocol):
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        operation_id: OperationId | None = None,
         limit: int = 500,
     ) -> tuple[RuntimeDiagnosticRecord, ...]: ...
 
@@ -233,6 +236,20 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
         if reads is None:
             return None
         records = reads.list_records(context_id=context_id, run_id=run_id, limit=1)
+        if not records or records[0].host_runtime_id != reads.host_runtime_id:
+            return None
+        return records[0]
+
+    def latest_native_inference_record(
+        self, context_id: ContextId, inference_id: OperationId
+    ) -> RuntimeDiagnosticRecord | None:
+        """Read the exact native Inference diagnostic of the current Host."""
+        reads = self._reads
+        if reads is None:
+            return None
+        records = reads.list_records(
+            context_id=context_id, operation_id=inference_id, limit=1
+        )
         if not records or records[0].host_runtime_id != reads.host_runtime_id:
             return None
         return records[0]
@@ -344,6 +361,7 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
         context_id: ContextId | None = None,
         run_id: RunId | None = None,
         step_id: StepId | None = None,
+        operation_id: OperationId | None = None,
         limit: int = 500,
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
         if limit < 1:
@@ -351,14 +369,19 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
                 "SQLiteRuntimeDiagnosticStore.list_records: limit must be >= 1; "
                 f"actual={limit!r} db_path={self._db_path!s}"
             )
-        if context_id is None and (run_id is not None or step_id is not None):
-            raise ValueError("Run and Step diagnostic filters require their Context")
+        if context_id is None and (
+            run_id is not None or step_id is not None or operation_id is not None
+        ):
+            raise ValueError(
+                "Run, Step and Operation diagnostic filters require their Context"
+            )
         filters: list[str] = []
         values: list[str | int] = []
         for name, value in (
             ("context_id", context_id),
             ("run_id", run_id),
             ("step_id", step_id),
+            ("operation_id", operation_id),
         ):
             if value is not None:
                 filters.append(f"{name} = ?")
@@ -398,7 +421,9 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
             if not self._has_table:
                 return {}
             rows = connection.execute(
-                _SELECT_RUNS_SQL.format(host=self._host_column),
+                _SELECT_EXECUTIONS_SQL.format(
+                    host=self._host_column, identity="run_id"
+                ),
                 (
                     str(context_id),
                     json.dumps([str(run_id) for run_id in run_ids]),
@@ -411,6 +436,37 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
             if record.run_id is not None:
                 grouped.setdefault(record.run_id, []).append(record)
         return {run_id: tuple(records) for run_id, records in grouped.items()}
+
+    def list_operation_records(
+        self,
+        context_id: ContextId,
+        operation_ids: tuple[OperationId, ...],
+        *,
+        limit: int = 500,
+    ) -> Mapping[OperationId, tuple[RuntimeDiagnosticRecord, ...]]:
+        """Each exact Operation's newest diagnostics in one bounded read."""
+        if limit < 1:
+            raise ValueError("Operation diagnostic limit must be positive")
+        with self._lock:
+            connection = self._open_connection()
+            if not self._has_table:
+                return {}
+            rows = connection.execute(
+                _SELECT_EXECUTIONS_SQL.format(
+                    host=self._host_column, identity="operation_id"
+                ),
+                (
+                    str(context_id),
+                    json.dumps([str(identity) for identity in operation_ids]),
+                    limit,
+                ),
+            ).fetchall()
+        grouped: dict[OperationId, list[RuntimeDiagnosticRecord]] = {}
+        for row in rows:
+            record = _record(row)
+            if record.operation_id is not None:
+                grouped.setdefault(record.operation_id, []).append(record)
+        return {identity: tuple(records) for identity, records in grouped.items()}
 
     def close(self) -> None:
         """Release the connection; the store accepts no further use."""

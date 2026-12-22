@@ -152,7 +152,7 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
   promptRequested: boolean;
   onRequestPrompt: () => void;
   inferenceName: string | null;
-  onOpenInference: (runId: string) => void;
+  onOpenInference: (inferenceId: string) => void;
   pane: CodeRunDetailPaneKey;
   onPaneChange: (pane: CodeRunDetailPaneKey) => void;
   workItemGoal: (workItemId: string) => string | null;

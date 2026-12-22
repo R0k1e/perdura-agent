@@ -48,7 +48,7 @@ class _PreparableProvider(Protocol):
 @dataclass(frozen=True)
 class _ServiceEntry:
     provider: ILLMService
-    service: ILLMService
+    service: SingleCallInferenceService
 
 
 class LLMRegistry:
@@ -84,7 +84,7 @@ class LLMRegistry:
         model_name: str | None,
         *,
         chain: ContributionOwnerChain,
-    ) -> ILLMService:
+    ) -> SingleCallInferenceService:
         """Resolve one configured model's inference service."""
         return self._entry(model_name, chain=chain).service
 
@@ -93,7 +93,7 @@ class LLMRegistry:
         model_name: str | None,
         *,
         chain: ContributionOwnerChain,
-    ) -> ILLMService:
+    ) -> SingleCallInferenceService:
         """Acquire the selected provider before minting its request deadline."""
         entry = self._entry(model_name, chain=chain)
         if isinstance(entry.provider, _PreparableProvider):

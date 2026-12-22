@@ -468,8 +468,14 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
                 await runtime.conversations.dispatch_pending_context_conversation(
                     context
                 )
-                queued = runtime.resident_state(context).code_runs.active_inference()
+                resident = runtime.resident_state(context)
+                queued = resident.code_runs.active_inference()
                 assert queued is not None and queued.maintenance
+                assert queued.origin.run_id is None
+                staged = resident.context_sections.head.maintenance
+                assert staged is not None
+                assert staged.inference_id == queued.origin.operation_id
+                assert staged.run_id is None
                 assert (
                     queued.lifecycle is not None
                     and queued.lifecycle.phase is InferencePhase.QUEUED
@@ -658,9 +664,9 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     for msg in history.json()["messages"]
                     if msg["message_id"] == anchor
                 )
-                (delivery,) = original["run_inbox_deliveries"]
+                (delivery,) = original["inference_inbox_deliveries"]
                 assert delivery["phase"] == "consumed"
-                assert delivery["run_failed"] is False
+                assert delivery["inference_failed"] is False
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )

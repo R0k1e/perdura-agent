@@ -78,7 +78,7 @@ class RecordedRun:
         facts = inference_read_facts(self.state)
         if not facts:
             raise LookupError("The Context has no recorded Inference or historical Run")
-        return facts[0].run_id
+        return RunId(str(facts[0].inference_id))
 
     def steps(self) -> tuple[StepProjection, ...]:
         """The Context's committed Steps in continuous sequence order."""

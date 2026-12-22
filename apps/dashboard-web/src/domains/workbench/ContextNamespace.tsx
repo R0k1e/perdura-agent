@@ -44,6 +44,6 @@ function NamespaceContent({ namespace, onOpen }: { namespace: DashboardNamespace
 export function ContextNamespace({ target, onNavigate }: { target: ContextTarget; onNavigate: (target: ContextTarget, page: ContextPage, focus?: ContextFocus | null) => void }) {
   const { api } = useConnectionApi(target.connectionId);
   const query = useContextNamespace(api, target);
-  const open: OpenCodeRun = (ref) => onNavigate({ connectionId: target.connectionId, contextId: ref.context_id, runId: ref.run_id }, "records", { kind: "code_run", codeRunId: ref.code_run_id });
+  const open: OpenCodeRun = (ref) => onNavigate({ connectionId: target.connectionId, contextId: ref.context_id, inferenceId: ref.inference_id }, "records", { kind: "code_run", codeRunId: ref.code_run_id });
   return <ProductSection title={t("workbench.namespace.heading")}><ContextQueryView connectionId={target.connectionId} query={query}>{(namespace) => <NamespaceContent namespace={namespace} onOpen={open} />}</ContextQueryView></ProductSection>;
 }

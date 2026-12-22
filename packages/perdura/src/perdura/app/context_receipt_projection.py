@@ -27,13 +27,19 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
-from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.code_run_state import (
+    InferencePhase,
+    code_run_public_execution_id,
+    inference_public_id,
+    inference_turn_public_id,
+)
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -97,12 +103,12 @@ async def _is_opening_work(
     ):
         native = None
     if native is not None:
-        first_id = native.origin.run_id
+        first_id = inference_public_id(native.origin)
         wake_id = native.origin.input_message_id
         communication = native.communication_origin
         recovery = None
     elif run is not None:
-        first_id = run.invocation.run_id
+        first_id = InferenceAddress(str(run.invocation.run_id))
         wake_id = run.invocation.wake_message_id
         communication = run.invocation.communication_origin
         recovery = run.invocation.recovery_of
@@ -111,14 +117,14 @@ async def _is_opening_work(
     if item.created_by_run_id is None:
         created_by = next(
             (
-                record.run_id
+                code_run_public_execution_id(record)
                 for record in state.code_runs.records
                 if item.work_item_id in served_work_item_ids(state, record)
             ),
             None,
         )
     else:
-        created_by = item.created_by_run_id
+        created_by = InferenceAddress(str(item.created_by_run_id))
     if created_by != first_id:
         return False
     if communication is not None or recovery is not None:
@@ -130,21 +136,23 @@ async def _is_opening_work(
     ):
         return False
     later = tuple(
-        candidate for candidate in state.runs if candidate.invocation.run_id != first_id
+        candidate
+        for candidate in state.runs
+        if InferenceAddress(str(candidate.invocation.run_id)) != first_id
     )
     native_later = {
-        candidate.origin.run_id
+        inference_public_id(candidate.origin)
         for candidate in state.code_runs.admissions
-        if candidate.origin.run_id != first_id
+        if inference_public_id(candidate.origin) != first_id
     }
     if not later and not native_later:
         return True
     served = {
-        record.run_id
+        code_run_public_execution_id(record)
         for record in state.code_runs.records
         if item.work_item_id in served_work_item_ids(state, record)
     } | {
-        turn.run_id
+        inference_turn_public_id(turn)
         for turn in state.code_runs.turns
         if item.work_item_id in turn.work_item_ids
     }
@@ -152,7 +160,7 @@ async def _is_opening_work(
         return False
     if read_step is not None:
         for candidate in later:
-            if candidate.invocation.run_id in served:
+            if InferenceAddress(str(candidate.invocation.run_id)) in served:
                 continue
             for step_id in candidate.step_ids:
                 if item.work_item_id in (await read_step(step_id)).work_item_ids:
@@ -162,9 +170,14 @@ async def _is_opening_work(
         return True
     # Later Inferences join the episode by the work they are recorded to serve.
     admitted_runs = served | {
-        step.run_id for step in state.steps if item.work_item_id in step.work_item_ids
+        InferenceAddress(str(step.run_id))
+        for step in state.steps
+        if item.work_item_id in step.work_item_ids
     }
-    return all(candidate.invocation.run_id in admitted_runs for candidate in later)
+    return all(
+        InferenceAddress(str(candidate.invocation.run_id)) in admitted_runs
+        for candidate in later
+    )
 
 
 def receipt_outcome(
@@ -194,9 +207,19 @@ def receipt_outcome(
             if working
             else DashboardReceiptOutcome.NOT_FINISHED
         )
-    run_id = item.created_by_run_id if latest is None else latest.run_id
+    inference_id = (
+        (
+            None
+            if item.created_by_run_id is None
+            else InferenceAddress(str(item.created_by_run_id))
+        )
+        if latest is None
+        else latest.inference_id
+    )
     native = (
-        None if run_id is None else state.code_runs.admission_for_legacy_run(run_id)
+        None
+        if inference_id is None
+        else state.code_runs.inference_for_public_id(inference_id)
     )
     if native is not None and native.lifecycle is not None:
         return (
@@ -204,7 +227,7 @@ def receipt_outcome(
             if native.lifecycle.phase is InferencePhase.QUEUED
             else DashboardReceiptOutcome.NOT_FINISHED
         )
-    run = None if run_id is None else state.run(run_id)
+    run = None if inference_id is None else state.run(RunId(str(inference_id)))
     if run is not None and run.phase in _WORKING_PHASES:
         return DashboardReceiptOutcome.RUNNING
     if run is not None and run.phase is RunPhase.WAITING:
@@ -212,11 +235,11 @@ def receipt_outcome(
     return DashboardReceiptOutcome.NOT_FINISHED
 
 
-def _wake_id(state: ContextState, run_id: RunId) -> MessageId | None:
-    native = state.code_runs.admission_for_legacy_run(run_id)
+def _wake_id(state: ContextState, inference_id: InferenceAddress) -> MessageId | None:
+    native = state.code_runs.inference_for_public_id(inference_id)
     if native is not None:
         return native.origin.input_message_id
-    return state.run(run_id).invocation.wake_message_id
+    return state.run(RunId(str(inference_id))).invocation.wake_message_id
 
 
 @dataclass(frozen=True)
@@ -236,7 +259,7 @@ class ReceiptCodeRunIndex:
             sorted(facts, key=lambda fact: (fact.submitted_at, fact.number))
         )
         wakers = tuple(
-            None if fact.run_id is None else _wake_id(state, fact.run_id)
+            None if fact.inference_id is None else _wake_id(state, fact.inference_id)
             for fact in ordered
         )
         boundaries = [0]
@@ -303,11 +326,11 @@ async def receipt_code_run_groups(
                         message_id=first.submitted_message_id,
                         source_seq=position,
                         recorded_at=first.submitted_at,
-                        run_id=first.run_id,
+                        inference_id=first.inference_id,
                         code_run_id=first.code_run_id,
                         number=first.number,
                         origin=first.origin,
-                        run_wake_message_id=wake,
+                        inference_wake_message_id=wake,
                         associations=DashboardWorkActivityAssociations(
                             plans=DashboardWorkActivityPlanAssociations(
                                 availability=DashboardWorkActivityAssociationAvailability.UNAVAILABLE,
@@ -320,7 +343,7 @@ async def receipt_code_run_groups(
                         ),
                         detail=DashboardWorkActivityCodeRunDetail(
                             context_id=first.context_id,
-                            run_id=first.run_id,
+                            inference_id=first.inference_id,
                             code_run_id=first.code_run_id,
                         ),
                     )

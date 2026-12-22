@@ -130,7 +130,7 @@ async def _conversation(host: LaneHost, context: str) -> dict[str, dict[str, obj
 
 
 def _deliveries(message: dict[str, object]) -> list[dict[str, object]]:
-    rows = message["run_inbox_deliveries"]
+    rows = message["inference_inbox_deliveries"]
     assert isinstance(rows, list)
     return rows
 
@@ -184,7 +184,7 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
                 )
                 assert replied.status_code == 200, replied.text
                 receipt = replied.json()
-                assert receipt["run_id"] is None
+                assert receipt["inference_id"] is None
                 assert expected.items() <= receipt.items()
                 answers.append(receipt["message_id"])
                 settled = await wait_for_context_state(
@@ -208,7 +208,7 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
             for identity in answers:
                 for row in _deliveries(before[identity]):
                     assert row["phase"] == "consumed"
-                    assert "read_by_run_id" not in row
+                    assert "read_by_inference_id" not in row
                     claim = row["claimed_by"]
                     assert isinstance(claim, dict)
                     assert claim["kind"] == "code"
@@ -311,10 +311,10 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
             before = _deliveries((await _conversation(host, context))[reply])
             assert {row["phase"] for row in before} == {"consumed"}
             if kind is None:
-                assert len({row["read_by_run_id"] for row in before}) == 1
+                assert len({row["read_by_inference_id"] for row in before}) == 1
             else:
                 (row,) = before
-                assert row["run_id"] == held["run_id"]
+                assert row["inference_id"] == held["inference_id"]
                 claim = row["claimed_by"]
                 assert isinstance(claim, dict)
                 assert claim["kind"] == kind

@@ -127,8 +127,11 @@ from perdura.contracts.dashboard.inferences import (
     DashboardCodeRunRef,
     DashboardInferenceDetailView,
     DashboardInferenceFailureCause,
+    DashboardInferenceLimit,
     DashboardInferenceListView,
+    DashboardInferenceNameSource,
     DashboardInferenceNamingUsageView,
+    DashboardInferencePhase,
     DashboardInferenceSummaryView,
 )
 from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
@@ -168,7 +171,11 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
-from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    InferencePhase,
+    inference_public_id,
+)
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.events.projections import (
     next_agent_timer_fire_at,
@@ -220,6 +227,7 @@ from perdura.primitive.identities import (
     ChannelId,
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -444,7 +452,7 @@ class ContextDashboardReadPort(Protocol):
         self,
         call: BoundaryCallContext,
         state: ContextState,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
         *,
         owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]: ...
@@ -517,7 +525,7 @@ def _posting_code_run(
     return str(origin.step_id)
 
 
-def _progress_run_ids(state: ContextState) -> set[RunId]:
+def _progress_inference_ids(state: ContextState) -> set[InferenceAddress]:
     # The views use the newest admission, phase representatives, and the
     # latest settlement time. Keep the last committed admission for streams.
     newest_by_phase: dict[RunPhase, RunRecord] = {}
@@ -535,11 +543,13 @@ def _progress_run_ids(state: ContextState) -> set[RunId]:
             or run.settled_at > latest_settlement.settled_at
         ):
             latest_settlement = run
-    selected = {run.invocation.run_id for run in newest_by_phase.values()}
+    selected = {
+        InferenceAddress(str(run.invocation.run_id)) for run in newest_by_phase.values()
+    }
     if state.runs:
-        selected.add(state.runs[-1].invocation.run_id)
+        selected.add(InferenceAddress(str(state.runs[-1].invocation.run_id)))
     if latest_settlement is not None:
-        selected.add(latest_settlement.invocation.run_id)
+        selected.add(InferenceAddress(str(latest_settlement.invocation.run_id)))
     return selected
 
 
@@ -668,6 +678,9 @@ class ContextDashboardQueries:
         inference_diagnostic: Callable[
             [ContextId, RunId], RuntimeDiagnosticRecord | None
         ] = lambda _context, _run: None,
+        native_inference_diagnostic: Callable[
+            [ContextId, OperationId], RuntimeDiagnosticRecord | None
+        ] = lambda _context, _inference: None,
         read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
         read_inference_configuration: Callable[
             [ContextId, OperationId], Awaitable[ResolvedContext]
@@ -693,6 +706,7 @@ class ContextDashboardQueries:
         self._read_model_prices = read_model_prices
         self._redact_failure = redact_failure
         self._inference_diagnostic = inference_diagnostic
+        self._native_inference_diagnostic = native_inference_diagnostic
         self._row_lock = Lock()
         self._rows: dict[ContextId, _DirectoryRow] = {}
         self._home_records: dict[ContextId, tuple[ContextState, DashboardHomeWork]] = {}
@@ -1191,19 +1205,21 @@ class ContextDashboardQueries:
         )
         pending_requests = self._project_pending_requests(state, requests)
         latest_native = latest_inference(state)
-        latest_ids = {run.invocation.run_id for run in state.runs[-1:]}
+        latest_ids = {
+            InferenceAddress(str(run.invocation.run_id)) for run in state.runs[-1:]
+        }
         if latest_native is not None:
-            latest_ids.add(latest_native.origin.run_id)
+            latest_ids.add(inference_public_id(latest_native.origin))
         summaries = self._inference_summaries(state, latest_ids)
-        latest_run = summaries[-1] if summaries else None
+        latest_summary = summaries[-1] if summaries else None
         failed_runs = (
             ()
-            if latest_run is None
+            if latest_summary is None
             or (
                 run_needing_attention(state) is None
                 and inference_needing_attention(state) is None
             )
-            else (latest_run,)
+            else (latest_summary,)
         )
         attention = channel_attention(state, requests)
         contextual_preview = (
@@ -1243,14 +1259,14 @@ class ContextDashboardQueries:
                 else period.latest_code_run_at,
                 cursor=encode_message_log_cursor(state.log_position),
                 responsible=self._responsible(state),
-                latest_run=latest_run,
+                latest_inference=latest_summary,
                 pending_request_count=len(pending_requests),
                 unread_count=sum(
                     summary.unread_info_message_count for summary in attention.values()
                 ),
                 first_unread=_first_unread(state, attention),
                 latest_unread_excerpt=_latest_unread_excerpt(state, attention),
-                failed_run_count=len(failed_runs),
+                failed_inference_count=len(failed_runs),
                 active_work_item_count=sum(
                     item.phase is WorkPhase.ACTIVE for item in state.work.items
                 ),
@@ -1299,7 +1315,7 @@ class ContextDashboardQueries:
                 sorted(pending, key=lambda request: request.asked_at)
             ),
             alerts=tuple(alerts),
-            failed_runs=tuple(failed),
+            failed_inferences=tuple(failed),
             submissions=self._with_result_seen(submissions),
             sources=tuple(row.item for row in rows),
         )
@@ -1456,12 +1472,15 @@ class ContextDashboardQueries:
         live = historic[-1] if historic else None
         native = state.code_runs.active_inference()
         if native is not None:
-            run_id = native.origin.run_id
+            record = self._native_inference_diagnostic(
+                state.record.context_id, native.origin.operation_id
+            )
         elif live is not None and live.phase in (RunPhase.QUEUED, RunPhase.RUNNING):
-            run_id = live.invocation.run_id
+            record = self._inference_diagnostic(
+                state.record.context_id, live.invocation.run_id
+            )
         else:
             return None
-        record = self._inference_diagnostic(state.record.context_id, run_id)
         if (
             record is None
             or record.code is not RuntimeDiagnosticCode.INFERENCE_RETRY
@@ -1476,7 +1495,9 @@ class ContextDashboardQueries:
                 native is not None
                 and any(
                     turn.completed_at >= record.occurred_at
-                    for turn in state.code_runs.turns_of(run_id)
+                    for turn in state.code_runs.turns_for_inference(
+                        native.origin.operation_id
+                    )
                 )
             )
         ):
@@ -1494,12 +1515,12 @@ class ContextDashboardQueries:
         provider_retry: DashboardProviderRetryView | None = None,
     ) -> DashboardContextProgressView:
         context_id = state.record.context_id
-        selected = _progress_run_ids(state)
-        native_by_phase: dict[InferencePhase, RunId] = {}
+        selected = _progress_inference_ids(state)
+        native_by_phase: dict[InferencePhase, InferenceAddress] = {}
         latest_settled: InferenceAdmission | None = None
         for item in state.code_runs.admissions:
             if item.lifecycle is not None:
-                native_by_phase[item.lifecycle.phase] = item.origin.run_id
+                native_by_phase[item.lifecycle.phase] = inference_public_id(item.origin)
                 if item.lifecycle.settled_at is not None and (
                     latest_settled is None
                     or latest_settled.lifecycle is None
@@ -1509,7 +1530,7 @@ class ContextDashboardQueries:
                     latest_settled = item
         selected.update(native_by_phase.values())
         if latest_settled is not None:
-            selected.add(latest_settled.origin.run_id)
+            selected.add(inference_public_id(latest_settled.origin))
         attention = inference_needing_attention(state)
         historical_attention = run_needing_attention(state)
         return DashboardContextProgressView(
@@ -1528,10 +1549,10 @@ class ContextDashboardQueries:
             if state.work.items
             else None,
             pending_requests=self._project_pending_requests(state, requests),
-            runs=tuple(reversed(self._inference_summaries(state, selected))),
-            attention_run_id=attention.origin.run_id
+            inferences=tuple(reversed(self._inference_summaries(state, selected))),
+            attention_inference_id=inference_public_id(attention.origin)
             if attention is not None
-            else historical_attention.invocation.run_id
+            else InferenceAddress(str(historical_attention.invocation.run_id))
             if historical_attention is not None
             else None,
             waits_only_for_reply=_waits_only_for_reply(state),
@@ -1911,14 +1932,18 @@ class ContextDashboardQueries:
         ]
         index = ReceiptCodeRunIndex.from_facts(state, served) if served else None
         latest = None if index is None else index.latest
-        run_id = None if latest is None else latest.run_id
+        run_id = None if latest is None else latest.inference_id
         stopped = (
             next(
                 (
                     summary
                     for summary in self._inference_summaries(state)
-                    if summary.run_id == run_id
-                    and summary.phase in (RunPhase.FAILED, RunPhase.CANCELLED)
+                    if summary.inference_id == run_id
+                    and summary.phase
+                    in (
+                        DashboardInferencePhase.FAILED,
+                        DashboardInferencePhase.CANCELLED,
+                    )
                 ),
                 None,
             )
@@ -2218,15 +2243,15 @@ class ContextDashboardQueries:
             else:
                 native = (
                     None
-                    if first.run_id is None
-                    else state.code_runs.admission_for_legacy_run(first.run_id)
+                    if first.inference_id is None
+                    else state.code_runs.inference_for_public_id(first.inference_id)
                 )
                 admitted = (
                     native.admitted_at
                     if native is not None
                     else None
-                    if first.run_id is None
-                    else state.run(first.run_id).admitted_at
+                    if first.inference_id is None
+                    else state.run(RunId(str(first.inference_id))).admitted_at
                 )
                 started = admitted or first.submitted_at
             settled = terminal_at.get(item_id) if item.phase.is_terminal else None
@@ -2272,14 +2297,18 @@ class ContextDashboardQueries:
                 )
                 if state.record.opened_message_id is not None:
                     messages[item_id].append(state.record.opened_message_id)
-            run_id = item.created_by_run_id if latest is None else latest.run_id
+            run_id = item.created_by_run_id if latest is None else latest.inference_id
             native = (
                 None
                 if run_id is None
-                else state.code_runs.admission_for_legacy_run(run_id)
+                else state.code_runs.inference_for_public_id(run_id)
             )
             lifecycle = None if native is None else native.lifecycle
-            run = None if run_id is None or lifecycle is not None else state.run(run_id)
+            run = (
+                None
+                if run_id is None or lifecycle is not None
+                else state.run(RunId(str(run_id)))
+            )
             settled_at = (
                 lifecycle.settled_at
                 if lifecycle is not None
@@ -2350,7 +2379,7 @@ class ContextDashboardQueries:
                     ),
                     default=None,
                 ),
-                latest_run=None
+                latest_inference=None
                 if run is None
                 else self._run_summary(run, run_display(state, run)),
                 cancellation_note=cancellations.get(item_id),
@@ -2465,7 +2494,7 @@ class ContextDashboardQueries:
         source_context_id, source_run_id, operation_id = (
             entry.intent.source_operation_identity
         )
-        if source_context_id is None or source_run_id is None:
+        if source_context_id is None:
             return ()
         try:
             personal = await self._port.current(call, source_context_id)
@@ -2487,12 +2516,33 @@ class ContextDashboardQueries:
         ):
             return ()
 
-        native = personal.code_runs.admission_for_legacy_run(source_run_id)
-        run = (
-            None
-            if native is not None and native.lifecycle is not None
-            else personal.run(source_run_id)
-        )
+        if source_run_id is None:
+            if not isinstance(operation.origin, CodeRunOperationOrigin):
+                return ()
+            claim_id = operation.origin.claim_message_id
+            record = next(
+                (
+                    record
+                    for record in personal.code_runs.records
+                    if record.claim_id == claim_id
+                ),
+                None,
+            )
+            native = (
+                None
+                if record is None
+                else personal.code_runs.admitted_inference_for_code_run(
+                    record.code_run_id
+                )
+            )
+            run = None
+        else:
+            native = personal.code_runs.admission_for_legacy_run(source_run_id)
+            run = (
+                None
+                if native is not None and native.lifecycle is not None
+                else personal.run(source_run_id)
+            )
         origin = (
             native.communication_origin
             if run is None and native is not None
@@ -2509,9 +2559,13 @@ class ContextDashboardQueries:
         )
         if origin is None or admitted_at is None:
             return ()
-        first_inputs: tuple[MessageId, ...] = tuple(
-            delivery.message_id
-            for delivery in personal.inbox.deliveries_of_run(source_run_id)
+        first_inputs: tuple[MessageId, ...] = (
+            ()
+            if source_run_id is None
+            else tuple(
+                delivery.message_id
+                for delivery in personal.inbox.deliveries_of_run(source_run_id)
+            )
         )
         if native is not None and native.lifecycle is not None:
             first_inputs = tuple(
@@ -2598,12 +2652,14 @@ class ContextDashboardQueries:
         return DashboardContextWorkItemDetailView(
             **plan.model_dump(mode="python"),
             origin=item.origin.value,
-            created_by_run_id=item.created_by_run_id,
+            created_by_inference_id=None
+            if item.created_by_run_id is None
+            else InferenceAddress(str(item.created_by_run_id)),
             created_from=next(
                 (
                     DashboardCodeRunRef(
                         context_id=view.context_id,
-                        run_id=view.run_id,
+                        inference_id=view.inference_id,
                         code_run_id=view.code_run_id,
                     )
                     for view in code_runs
@@ -2808,22 +2864,26 @@ class ContextDashboardQueries:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> DashboardContextApplicationListView:
         state = await self._snapshot(call, context_id)
+        if inference_id is not None:
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
         if (
-            run_id is not None
-            and state.run_position(run_id) is None
-            and state.code_runs.admission_for_legacy_run(run_id) is None
+            inference_id is not None
+            and state.run_position(RunId(str(inference_id))) is None
+            and state.code_runs.inference_for_public_id(inference_id) is None
         ):
-            raise LookupError(f"Run does not exist in Context {context_id}: {run_id}")
+            raise LookupError(
+                f"Inference does not exist in Context {context_id}: {inference_id}"
+            )
         items = self._with_application_seen(
-            await self._port.applications(call, state, run_id)
+            await self._port.applications(call, state, inference_id)
         )
         if any(item.context_id != context_id for item in items):
             raise ValueError("Application projection contains another Context")
-        if any(item.run_id != run_id for item in items):
-            raise ValueError("Application projection contains another Run")
+        if any(item.inference_id != inference_id for item in items):
+            raise ValueError("Application projection contains another Inference")
         return DashboardContextApplicationListView(
             context_id=context_id,
             cursor=encode_message_log_cursor(state.log_position),
@@ -2831,13 +2891,15 @@ class ContextDashboardQueries:
             items=items,
         )
 
-    async def runs(
+    async def inferences(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardInferenceListView:
         state = await self._snapshot(call, context_id)
-        return await to_thread.run_sync(self._runs, state, self._clock())
+        return await to_thread.run_sync(self._inferences, state, self._clock())
 
-    def _runs(self, state: ContextState, now: OccurredAt) -> DashboardInferenceListView:
+    def _inferences(
+        self, state: ContextState, now: OccurredAt
+    ) -> DashboardInferenceListView:
         return DashboardInferenceListView(
             context_id=state.record.context_id,
             cursor=encode_message_log_cursor(state.log_position),
@@ -2845,11 +2907,15 @@ class ContextDashboardQueries:
             items=tuple(reversed(self._inference_summaries(state))),
         )
 
-    async def run(
-        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
+    async def inference(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        inference_id: InferenceAddress,
     ) -> DashboardInferenceDetailView:
         state = await self._snapshot(call, context_id)
-        admission = state.code_runs.admission_for_legacy_run(run_id)
+        inference_id = state.code_runs.canonical_inference_address(inference_id)
+        admission = state.code_runs.inference_for_public_id(inference_id)
         if admission is not None and admission.lifecycle is not None:
             configuration = (
                 state.inference_configuration(admission.configuration_ref.sha256)
@@ -2861,32 +2927,34 @@ class ContextDashboardQueries:
             display = next(
                 display
                 for candidate, display in inference_displays(state)
-                if candidate.origin.run_id == run_id
+                if candidate.origin.operation_id == admission.origin.operation_id
             )
-            facts = inference_code_runs(state, run_id)
+            facts = inference_code_runs(state, inference_id)
             return DashboardInferenceDetailView(
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 cursor=encode_message_log_cursor(state.log_position),
                 observed_at=self._clock(),
-                run=self._native_summary(state, admission, display),
+                inference=self._native_summary(state, admission, display),
                 configuration=self._configuration(configuration),
                 naming_usage=self._naming_usage(display.recorded),
-                turn_count=len(state.code_runs.turns_of(run_id)),
+                turn_count=len(
+                    state.code_runs.turns_for_inference(admission.origin.operation_id)
+                ),
                 code_run_count=len(facts),
                 failed_code_run_count=sum(fact.failed for fact in facts),
                 active_code_run_count=sum(not fact.settled for fact in facts),
             )
         try:
-            selected = state.run(run_id)
+            selected = state.run(RunId(str(inference_id)))
         except ValueError as error:
             raise LookupError(
-                f"Run does not exist in Context {context_id}: {run_id}"
+                f"Inference does not exist in Context {context_id}: {inference_id}"
             ) from error
         if self._read_run is not None and isinstance(
             selected.configuration, UnreadRunConfiguration
         ):
-            selected = await self._read_run(context_id, run_id)
+            selected = await self._read_run(context_id, RunId(str(inference_id)))
         return await to_thread.run_sync(
             self._run_detail, state, selected, self._clock()
         )
@@ -2901,10 +2969,10 @@ class ContextDashboardQueries:
         display = run_display(state, selected)
         return DashboardInferenceDetailView(
             context_id=context_id,
-            run_id=run_id,
+            inference_id=InferenceAddress(str(run_id)),
             cursor=encode_message_log_cursor(state.log_position),
             observed_at=now,
-            run=self._run_summary(selected, display),
+            inference=self._run_summary(selected, display),
             configuration=self._configuration(selected.configuration),
             naming_usage=self._naming_usage(display.recorded),
             turn_count=turns,
@@ -3120,7 +3188,7 @@ class ContextDashboardQueries:
         )
 
     def _inference_summaries(
-        self, state: ContextState, selected: set[RunId] | None = None
+        self, state: ContextState, selected: set[InferenceAddress] | None = None
     ) -> list[DashboardInferenceSummaryView]:
         native = tuple(inference_displays(state))
         aliases = {admission.origin.run_id for admission, _ in native}
@@ -3128,12 +3196,15 @@ class ContextDashboardQueries:
             self._run_summary(run, display)
             for run, display in run_displays(state)
             if run.invocation.run_id not in aliases
-            and (selected is None or run.invocation.run_id in selected)
+            and (
+                selected is None
+                or InferenceAddress(str(run.invocation.run_id)) in selected
+            )
         ]
         summaries.extend(
             self._native_summary(state, admission, display)
             for admission, display in native
-            if selected is None or admission.origin.run_id in selected
+            if selected is None or inference_public_id(admission.origin) in selected
         )
         return sorted(summaries, key=lambda summary: summary.admitted_at)
 
@@ -3143,9 +3214,13 @@ class ContextDashboardQueries:
         lifecycle = admission.lifecycle
         if lifecycle is None:
             raise ValueError("Inference has no lifecycle evidence")
-        turns = state.code_runs.turns_of(admission.origin.run_id)
+        turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
         failure = lifecycle.failure
-        historical = state.run_position(admission.origin.run_id)
+        historical = (
+            None
+            if admission.origin.run_id is None
+            else state.run_position(admission.origin.run_id)
+        )
         prior = None if historical is None else state.runs[historical]
         cause = _failure_cause(
             failure,
@@ -3162,11 +3237,13 @@ class ContextDashboardQueries:
         model_failure, reason = self._failure_summary(failure, cause)
         return DashboardInferenceSummaryView(
             context_id=admission.context_id,
-            run_id=admission.origin.run_id,
+            inference_id=inference_public_id(admission.origin),
             name=display.name,
-            name_source=None if display.recorded is None else display.recorded.source,
+            name_source=None
+            if display.recorded is None
+            else DashboardInferenceNameSource(display.recorded.source.value),
             trigger_excerpt=display.excerpt,
-            phase=RunPhase(lifecycle.phase.value),
+            phase=DashboardInferencePhase(lifecycle.phase.value),
             admitted_at=admission.admitted_at,
             started_at=turns[0].requested_at
             if turns
@@ -3176,7 +3253,9 @@ class ContextDashboardQueries:
             settled_at=lifecycle.settled_at,
             failure=reason,
             failure_cause=cause,
-            failure_limit=None if failure is None else failure.limit,
+            failure_limit=None
+            if failure is None or failure.limit is None
+            else DashboardInferenceLimit(failure.limit.value),
             model_failure=model_failure,
         )
 
@@ -3190,19 +3269,22 @@ class ContextDashboardQueries:
         model_failure, reason = self._failure_summary(failure, cause)
         return DashboardInferenceSummaryView(
             context_id=run.invocation.context_id,
-            run_id=run.invocation.run_id,
+            inference_id=InferenceAddress(str(run.invocation.run_id)),
             name=display.name,
-            name_source=None if display.recorded is None else display.recorded.source,
+            name_source=None
+            if display.recorded is None
+            else DashboardInferenceNameSource(display.recorded.source.value),
             trigger_excerpt=display.excerpt,
-            phase=run.phase,
+            phase=DashboardInferencePhase(run.phase.value),
             admitted_at=run.admitted_at,
             started_at=run.started_at,
             settled_at=run.settled_at,
             failure=reason,
             failure_cause=cause,
             failure_limit=(
-                failure.limit
+                DashboardInferenceLimit(failure.limit.value)
                 if failure is not None
+                and failure.limit is not None
                 and cause is DashboardInferenceFailureCause.LIMIT_REACHED
                 else None
             ),

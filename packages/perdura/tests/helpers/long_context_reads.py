@@ -20,12 +20,17 @@ from perdura.app.application_boundary import (
 )
 from perdura.contracts.dashboard.contexts import DashboardContextApplicationView
 from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    inference_public_id,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     RequestId,
@@ -151,17 +156,25 @@ class LongContextObservabilityReads:
         raise AssertionError("A Context query does not request system statistics")
 
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
         raise AssertionError("Summary derives canonical usage")
 
     async def attention(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[AttentionGroupView, ...]:
         raise AssertionError("Summary does not request attention")
 
     async def traces(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[TraceSummary, ...]:
         raise AssertionError("Summary does not request traces")
 
@@ -169,24 +182,36 @@ class LongContextObservabilityReads:
         raise AssertionError("Summary does not request a trace")
 
     async def diagnostics(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
         self.diagnostic_reads += 1
         return tuple(
             record
             for record in self.records
-            if record.context_id == context_id and record.run_id == run_id
+            if record.context_id == context_id and record.run_id == inference_id
         )
 
-    async def run_diagnostics(
-        self, *, context_id: ContextId, run_ids: tuple[RunId, ...]
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
+    async def inference_diagnostics(
+        self,
+        *,
+        context_id: ContextId,
+        inference_ids: tuple[InferenceAddress, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
         self.diagnostic_reads += 1
+        native = {inference_public_id(origin): origin for origin in native_inferences}
         return {
-            run_id: tuple(
+            inference_id: tuple(
                 record
                 for record in self.records
-                if (record.context_id, record.run_id) == (context_id, run_id)
+                if record.context_id == context_id
+                and (
+                    record.run_id == inference_id
+                    or (
+                        inference_id in native
+                        and record.operation_id == native[inference_id].operation_id
+                    )
+                )
             )
-            for run_id in run_ids
+            for inference_id in inference_ids
         }

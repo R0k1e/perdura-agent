@@ -39,9 +39,9 @@ if (overviewReview) {
   if (template === undefined) throw new Error("Overview review requires a recorded CodeRun");
   activity.items.unshift(...[1, 2].map(index => ({
     ...template, kind: "inference_returned" as const, context_id: "personal", message_id: `personal-return-${index}`,
-    run_id: `personal-run-${index}`, recorded_at: now - index, inference_title: `核对资料 ${index}`,
+    inference_id: `personal-run-${index}`, recorded_at: now - index, inference_title: `核对资料 ${index}`,
     trigger: "message" as const, produced: false, result_count: 0,
-    detail: { kind: "inference" as const, observation: template.detail.observation, context_id: "personal", run_id: `personal-run-${index}` },
+    detail: { kind: "inference" as const, observation: template.detail.observation, context_id: "personal", inference_id: `personal-run-${index}` },
   })));
 }
 if (fixtureMode === "long-cancellation") {
@@ -100,7 +100,7 @@ if (fixtureMode === "unread-landing") {
   const supplier = contexts.find(item => item.context_id === "supplier");
   if (supplier) supplier.title = "激活个人知识库与秘书能力：整理文档、日程和研究资料";
 }
-const runs: { context_id: string; run_id: string; name: string; admitted_at: number; started_at: number; phase: "running" | "failed" | "succeeded" | "waiting"; settled_at: number | null; failure: string | null; failure_cause?: "model_request_failed" | "runtime_fault" }[] = contexts.filter(item => item.lifecycle === "open" && item.context_id !== "personal").map(item => ({ context_id: item.context_id, run_id: item.context_id === "supplier" ? "supplier-run-1" : item.context_id + "-run", name: item.context_id === "supplier" ? "整理报价与计算成本" : `推进${item.title}`, admitted_at: now - 800, started_at: now - 800, failure: null,
+const runs: { context_id: string; inference_id: string; name: string; admitted_at: number; started_at: number; phase: "running" | "failed" | "succeeded" | "waiting"; settled_at: number | null; failure: string | null; failure_cause?: "model_request_failed" | "runtime_fault" }[] = contexts.filter(item => item.lifecycle === "open" && item.context_id !== "personal").map(item => ({ context_id: item.context_id, inference_id: item.context_id === "supplier" ? "supplier-run-1" : item.context_id + "-run", name: item.context_id === "supplier" ? "整理报价与计算成本" : `推进${item.title}`, admitted_at: now - 800, started_at: now - 800, failure: null,
   // The monthly report's last job failed on its model request, so its Overview offers Try again and See details.
   ...(item.context_id === "reports" ? { phase: "failed" as const, settled_at: now - 400, failure_cause: "model_request_failed" as const } : { phase: "running" as const, settled_at: null }) }));
 if (manyWorkspaces) {
@@ -125,22 +125,22 @@ if (fixtureMode === "internal-failure") {
 }
 if (overviewReview) {
   runs.unshift(...[1, 2].map(index => ({
-    context_id: "personal", run_id: `personal-run-${index}`, name: `核对资料 ${index}`,
+    context_id: "personal", inference_id: `personal-run-${index}`, name: `核对资料 ${index}`,
     phase: "succeeded" as const, admitted_at: now - 100 - index, started_at: now - 100 - index,
     settled_at: now - index, failure: null,
   })));
 }
-const reviewCodeRun = { context_id: "supplier", run_id: "supplier-run-1", code_run_id: "code-run-3" };
+const reviewCodeRun = { context_id: "supplier", inference_id: "supplier-run-1", code_run_id: "code-run-3" };
 const reviewCode = "await me.mailbox[2][0].reply('已核对三家供应商的含税价格和交付时间。剩余的问题是送货范围、最小订单量以及退货条件，确认后就能确定采购建议。')\nawait suspend()";
 const codeRunDefaults = { origin: "inference", started_at: null, settled_at: null } as const;
 /** Every CodeRun of one Context, from the recorded activity and the fixture's failed workspace. */
 function contextCodeRuns(id: string) {
   const recorded = activity.items.flatMap(item => item.kind === "code_run" && item.context_id === id ? [{
-    ...codeRunDefaults, context_id: id, run_id: item.run_id, code_run_id: item.code_run_id, number: item.number, title: item.title ?? null,
+    ...codeRunDefaults, context_id: id, inference_id: item.inference_id, code_run_id: item.code_run_id, number: item.number, title: item.title ?? null,
     submitted_at: item.recorded_at, started_at: item.recorded_at, settled_at: item.terminal?.recorded_at ?? null, status: item.terminal?.status ?? "running",
     ...(fixtureMode === "owner-review" && item.code_run_id === reviewCodeRun.code_run_id ? { status: "succeeded", settled_at: now - 784, title: "核对报价并记录待确认的交付条件", usage: { model_id: "fixture-model", input_tokens: 56300, output_tokens: 111 } } : {}),
   }] : []);
-  const failed = id === "reports" ? [{ ...codeRunDefaults, context_id: id, run_id: "reports-run", code_run_id: "reports-code-run-1", number: 0, title: "汇总本月数据并生成报告", submitted_at: now - 790, started_at: now - 780, settled_at: now - 400, status: "failed", error: "The report service did not answer." }] : [];
+  const failed = id === "reports" ? [{ ...codeRunDefaults, context_id: id, inference_id: "reports-run", code_run_id: "reports-code-run-1", number: 0, title: "汇总本月数据并生成报告", submitted_at: now - 790, started_at: now - 780, settled_at: now - 400, status: "failed", error: "The report service did not answer." }] : [];
   return [...recorded, ...failed].map(item => valid("CodeRun", DashboardCodeRunView, item)).sort((left, right) => left.number - right.number);
 }
 // A workspace app the Apps center lists and its workspace's Applications page renders; its page is inline, so the frame makes no network request.
@@ -151,8 +151,8 @@ const withSeen = <T extends { unseen: boolean; context_id: string }>(item: T, su
   ({ ...item, unseen: item.unseen && (viewed.get(seenKey(item.context_id, kind, subject)) ?? 0) < version });
 const resultWithSeen = (item: z.output<typeof DashboardContextResultView>) =>
   withSeen(item, item.series_id ?? item.work_item_id ?? item.result_id, item.version, "result");
-const applications = firstRun ? [] : [valid("DashboardContextApplicationView", DashboardContextApplicationView, { unseen: true, context_id: "research", run_id: null, id: "context:research:plugin:reading-board", title: "每周阅读看板", src: "data:text/html;charset=utf-8," + encodeURIComponent(readingBoard + "<!--"), content_revision: 1, icon: null, plugin_name: "reading-board", plugin_version: "1.0.0", bridge: null, unavailable_reason: null })];
-const results = [valid("DashboardContextResultView", DashboardContextResultView, { unseen: true, context_id: "supplier", result_id: "submission-comparison", title: "供应商报价对比与采购建议", primary_resource_id: "supplier-summary", version: 2, source_context_id: "supplier", source_run_id: "supplier-run-1", work_item_id: "supplier-plan-10", resources: [{resource_id:"supplier-summary",name:"supplier-comparison.md",media_type:"text/markdown"},{resource_id:"supplier-report",name:"supplier-comparison.html",media_type:"text/html"}], committed_at: now - 300 }), valid("DashboardContextResultView", DashboardContextResultView, { context_id: "personal", result_id: "investment", title: "个人投资助手 · 极简离线版", primary_resource_id: null, version: 1, source_context_id: "personal", source_run_id: null, work_item_id: "investment-plan", resources: [{resource_id:"investment-tool",name:"investment-bot.html",media_type:"text/html"}], committed_at: now - 1600 })];
+const applications = firstRun ? [] : [valid("DashboardContextApplicationView", DashboardContextApplicationView, { unseen: true, context_id: "research", inference_id: null, id: "context:research:plugin:reading-board", title: "每周阅读看板", src: "data:text/html;charset=utf-8," + encodeURIComponent(readingBoard + "<!--"), content_revision: 1, icon: null, plugin_name: "reading-board", plugin_version: "1.0.0", bridge: null, unavailable_reason: null })];
+const results = [valid("DashboardContextResultView", DashboardContextResultView, { unseen: true, context_id: "supplier", result_id: "submission-comparison", title: "供应商报价对比与采购建议", primary_resource_id: "supplier-summary", version: 2, source_context_id: "supplier", source_inference_id: "supplier-run-1", work_item_id: "supplier-plan-10", resources: [{resource_id:"supplier-summary",name:"supplier-comparison.md",media_type:"text/markdown"},{resource_id:"supplier-report",name:"supplier-comparison.html",media_type:"text/html"}], committed_at: now - 300 }), valid("DashboardContextResultView", DashboardContextResultView, { context_id: "personal", result_id: "investment", title: "个人投资助手 · 极简离线版", primary_resource_id: null, version: 1, source_context_id: "personal", source_inference_id: null, work_item_id: "investment-plan", resources: [{resource_id:"investment-tool",name:"investment-bot.html",media_type:"text/html"}], committed_at: now - 1600 })];
 const receipt = fixtureMode === "receipt" || fixtureMode === "receipt-short" || fixtureMode === "receipt-activity"
   ? receiptFixture(activity, results[0], now, new URLSearchParams(location.search).get("locale") === "en", fixtureMode !== "receipt-short")
   : null;
@@ -195,13 +195,13 @@ if (fixtureMode === "receipt-history") {
     { context_id: "supplier", age: 86400 * 3, title: "Spring forecast" },
     { context_id: "archive", age: 86400 * 5, title: "Old project handover" },
   ].map(({ context_id, age, title }, index) => valid("historical result", DashboardContextResultView, {
-    ...results[0], context_id, source_context_id: context_id, source_run_id: null, result_id: `history-${index}`,
+    ...results[0], context_id, source_context_id: context_id, source_inference_id: null, result_id: `history-${index}`,
     work_item_id: `history-work-${index}`, title, unseen: false, committed_at: now - age,
     resources: [{ resource_id: `history-file-${index}`, name: `history-${index}.md`, media_type: "text/markdown" }],
   })));
 }
 if (fixtureMode === "resource-navigation") results.push(...Array.from({ length: 9 }, (_, index) => valid("Personal report", DashboardContextResultView, {
-  ...results[0], context_id: "personal", source_context_id: "personal", source_run_id: null, work_item_id: `recorded-work-${index}`,
+  ...results[0], context_id: "personal", source_context_id: "personal", source_inference_id: null, work_item_id: `recorded-work-${index}`,
   result_id: `recorded-report-${index}`, title: `Recorded Personal report ${index + 1}`, committed_at: now - 1000 - index,
 })));
 // Approval requests and rules name objects in this one synthetic instance at its current goal epoch.
@@ -252,7 +252,7 @@ Object.defineProperty(window, "fixtureSetOwnerUnavailable", { value: (unavailabl
 const control = new Map<string, string>();
 const controlRevisions = new Map<string, number>();
 const textBody = z.object({ message: z.string() }).passthrough();
-function row(id: string, text: string, user = false) { return { channel: "operator", message_id: id, observation_position: 1, created_at: now - 100, data: { kind: "text", text }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: user ? "user" : "agent", sender_name: user ? "你" : "Agent", sender_is_user: user, sender_identity: { avatar_label: user ? "你" : "A", display_name: user ? "你" : "Agent", endpoint_id: user ? "user" : "agent", endpoint_kind: user ? "user" : "context", is_user: user } } }; }
+function row(id: string, text: string, user = false) { return { channel: "operator", message_id: id, observation_position: 1, created_at: now - 100, data: { kind: "text", text }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: user ? "user" : "agent", sender_name: user ? "你" : "Agent", sender_is_user: user, sender_identity: { avatar_label: user ? "你" : "A", display_name: user ? "你" : "Agent", endpoint_id: user ? "user" : "agent", endpoint_kind: user ? "user" : "context", is_user: user } } }; }
 const messages: Record<string, object[]> = Object.fromEntries(contexts.map(item => [item.context_id, [row("question", item.context_id === "supplier" ? "优先考虑两周内能交货的方案。" : "帮我推进这项工作。", true), row("reply", "收到。我会核对资料、成本和交期，再给出建议。")]]));
 if (fixtureMode === "result-versions") {
   messages.supplier.push(
@@ -280,14 +280,14 @@ if (fixtureMode === "first-run") {
     const created = valid("first workspace", DashboardContextDetailView, { ...contexts[0], context_id: "created-work", layer: "workspace", parent_context_id: "personal", title: "First workspace", instructions: "Collect evidence" });
     contexts.push(created);
     messages[created.context_id] = [];
-    runs.push({ context_id: created.context_id, run_id: "created-run", name: "Collect evidence", phase: "running", admitted_at: now, started_at: now, settled_at: null, failure: null });
+    runs.push({ context_id: created.context_id, inference_id: "created-run", name: "Collect evidence", phase: "running", admitted_at: now, started_at: now, settled_at: null, failure: null });
     changed();
   });
 }
 // An Agent that writes its files' absolute Host paths and Markdown into its message; the Host places the paths it owns.
 const FIXTURE_WORKSPACE_ROOT = "/private/tmp/perdura/instance4/contexts/supplier/workspace";
-function withOrigin(message: ReturnType<typeof row>, origin: { context_id: string; run_id: string; code_run_id: string }) { return { ...message, meta: { ...message.meta, origin } }; }
-if (fixtureMode === "message-paths") messages.supplier.push(withOrigin(row("paths", `## 对比完成\n\n[comparison.md](reports/comparison.md) **Path:** ${FIXTURE_WORKSPACE_ROOT}/reports/comparison.md\n\n- 报价表 \`${FIXTURE_WORKSPACE_ROOT}/supplier-quotes.csv\`\n- 外部文件 /srv/archive/notes.txt`), { context_id: "supplier", run_id: "supplier-run-1", code_run_id: "code-run-3" }));
+function withOrigin(message: ReturnType<typeof row>, origin: { context_id: string; inference_id: string; code_run_id: string }) { return { ...message, meta: { ...message.meta, origin } }; }
+if (fixtureMode === "message-paths") messages.supplier.push(withOrigin(row("paths", `## 对比完成\n\n[comparison.md](reports/comparison.md) **Path:** ${FIXTURE_WORKSPACE_ROOT}/reports/comparison.md\n\n- 报价表 \`${FIXTURE_WORKSPACE_ROOT}/supplier-quotes.csv\`\n- 外部文件 /srv/archive/notes.txt`), { context_id: "supplier", inference_id: "supplier-run-1", code_run_id: "code-run-3" }));
 const unreadReplies = new Set(firstRun ? [] : ["personal", "archive", ...(fixtureMode === "message-paths" || fixtureMode === "unread-landing") ? ["supplier"] : []]);
 const seenThrough = new Map<string, string>();
 Object.defineProperty(window, "fixtureSeenThrough", { get: () => Object.fromEntries(seenThrough) });
@@ -322,7 +322,7 @@ if (fixtureMode === "sender-identity") {
     ];
   }
 }
-messages.supplier?.push(...requests.map((request, index) => ({ ...row("pending-" + index, ""), data: { kind: "interaction_request", context_id: "supplier", run_id: "supplier-run-1", request, lifecycle: { state: "awaiting_response", delivery_id: "fixture", provider_message_id: "fixture" } }, meta: { ...row("", "").meta, name: "interaction.request" } })));
+messages.supplier?.push(...requests.map((request, index) => ({ ...row("pending-" + index, ""), data: { kind: "interaction_request", context_id: "supplier", inference_id: "supplier-run-1", request, lifecycle: { state: "awaiting_response", delivery_id: "fixture", provider_message_id: "fixture" } }, meta: { ...row("", "").meta, name: "interaction.request" } })));
 if (fixtureMode === "unread-landing") {
   messages.supplier.push(
     { ...row("older-unread", "整理工作已经开始。"), created_at: now - 60 },
@@ -332,7 +332,7 @@ if (fixtureMode === "unread-landing") {
 }
 if (fixtureMode === "cross-workspace-decisions" || manyWorkspaces) {
   messages.research.push({ ...row("research-decision", ""), data: {
-    kind: "interaction_request", context_id: "research", run_id: "research-run",
+    kind: "interaction_request", context_id: "research", inference_id: "research-run",
     request: { intent: "confirmation", title: "确认研究范围", body: "核对本周的新资料。" },
     lifecycle: { state: "awaiting_response", delivery_id: "fixture", provider_message_id: "fixture" },
   }, meta: { ...row("", "").meta, name: "interaction.request" } });
@@ -356,13 +356,13 @@ export function catalogPendingRequests() {
 }
 // The backend attention rule: an open Context whose latest Run failed.
 function failedRun(id: string) { const latest = contexts.find(item => item.context_id === id)?.lifecycle === "open" ? runs.find(run => run.context_id === id) : undefined; return latest?.phase === "failed" ? latest : undefined; }
-function progress(id: string) { return valid("DashboardContextProgressView", DashboardContextProgressView, { context_id: id, cursor: "1", observed_at: now, work_items: id === "supplier" ? details : overviewReview && id === "personal" ? reviewPlan : [], runs: contexts.find(item => item.context_id === id)?.lifecycle === "open" ? runs.filter(item => item.context_id === id) : [], pending_requests: pending(id), continuation_conditions: headerReview && id === "supplier" ? [{
+function progress(id: string) { return valid("DashboardContextProgressView", DashboardContextProgressView, { context_id: id, cursor: "1", observed_at: now, work_items: id === "supplier" ? details : overviewReview && id === "personal" ? reviewPlan : [], inferences: contexts.find(item => item.context_id === id)?.lifecycle === "open" ? runs.filter(item => item.context_id === id) : [], pending_requests: pending(id), continuation_conditions: headerReview && id === "supplier" ? [{
   event_id: "morning-export", source_message_id: "recorded-morning-export", next_fire_at: now + 86400,
   source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 4 },
-}] : [], attention_run_id: failedRun(id)?.run_id ?? null, plan_counts: id === "supplier" ? { completed: details.filter(item => item.phase === "completed").length, total: details.length } : overviewReview && id === "personal" ? { completed: reviewPlan.length, total: reviewPlan.length } : null }); }
+}] : [], attention_inference_id: failedRun(id)?.inference_id ?? null, plan_counts: id === "supplier" ? { completed: details.filter(item => item.phase === "completed").length, total: details.length } : overviewReview && id === "personal" ? { completed: reviewPlan.length, total: reviewPlan.length } : null }); }
 // A directory row carries the Context's listing facts, not its detail-only fields; a reclaimed workspace has no active work.
 function directory() { return contexts.map(item => fixtureMode === "unavailable-workspace" && item.context_id === "supplier" ? { context_id: item.context_id, title: item.title, instructions: null, layer: item.layer, parent_context_id: item.parent_context_id, lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "Context current state is unavailable", unavailable_context_id: item.context_id, ...Object.fromEntries(Object.entries(typedOwner).map(([key, value]) => [`unavailable_${key}`, value])) } : availableDirectoryItem(item)); }
-function availableDirectoryItem({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, reopens_on_message }: (typeof contexts)[number]) { return ({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, availability: "available", ...directoryUnread(context_id), pending_request_count: pending(context_id).length, active_work_item_count: context_id === "supplier" ? 18 : layer === "personal" || reopens_on_message ? 0 : 1, result_head_count: results.filter(result => result.context_id === context_id).length, failed_run_count: failedRun(context_id) === undefined ? 0 : 1, latest_activity_at: now - 60, latest_run: lifecycle === "open" ? runs.find(run => run.context_id === context_id) ?? null : null }); }
+function availableDirectoryItem({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, reopens_on_message }: (typeof contexts)[number]) { return ({ context_id, title, instructions, layer, parent_context_id, lifecycle, revision, cursor, responsible, availability: "available", ...directoryUnread(context_id), pending_request_count: pending(context_id).length, active_work_item_count: context_id === "supplier" ? 18 : layer === "personal" || reopens_on_message ? 0 : 1, result_head_count: results.filter(result => result.context_id === context_id).length, failed_inference_count: failedRun(context_id) === undefined ? 0 : 1, latest_activity_at: now - 60, latest_inference: lifecycle === "open" ? runs.find(run => run.context_id === context_id) ?? null : null }); }
 function directoryUnread(id: string) {
   const replies = unreadMessages(id);
   return replies.length === 0 ? {} : {
@@ -435,7 +435,7 @@ function receiptRows(id: string, contextInstructions: string) {
         outcome_at: delivered ? at : null,
         elapsed_seconds: Math.max(0, at - (run?.admitted_at ?? at)), code_run_count: facts.filter(item => item.kind === "code_run").length, ...sampleSummary },
       outcome: decisions.length > 0 ? "needs_you" : delivered ? "delivered" : phase === "active" && run?.phase !== "failed" ? "running" : "not_finished",
-      latest_run: phase === "active" ? run : null, results: submitted, pending_requests: decisions,
+      latest_inference: phase === "active" ? run : null, results: submitted, pending_requests: decisions,
       unread_message_count: unread.length, latest_unread_excerpt: unread.at(-1)?.data.text,
       unseen: submitted.some(result => result.unseen) && (viewed.get(seenKey(id, "receipt", work_item_id)) ?? 0) < 2,
       version: 2,
@@ -461,7 +461,7 @@ function personalReceiptRows(id: string) {
 let defaultModel = "primary";
 let permissionSettings = { sandbox: "workspace-write", approval: "on-request", network: true, always_allow: [{kind: "network", target: "api.fixture.invalid:443"}] };
 const settingsValues = new Map<string | null, {temperature: number; code_context_keep_steps: number; subagents_enabled: boolean}>();
-function settings(id: string | null) { const document = valid("DashboardScopedSettingsDocumentView", DashboardScopedSettingsDocumentView, { scope: id === null ? "instance" : "context", context_id: id, run_id: null, revision: 1, lineage: [], read_only: contexts.find(item => item.context_id === id)?.lifecycle === "closed", fields: [{ key: "execution.subagents_enabled", section: "execution", control_kind: "boolean", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.subagents_enabled ?? true, effective_value: settingsValues.get(id)?.subagents_enabled ?? true, inherited_from: id === null ? "instance" : "context", metadata: null }, { key: "execution.temperature", section: "execution", control_kind: "number", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.temperature ?? 0.2, effective_value: settingsValues.get(id)?.temperature ?? 0.2, inherited_from: id === null ? "instance" : "context", metadata: null }, { key: "execution.code_context_keep_steps", section: "execution", control_kind: "number", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.code_context_keep_steps ?? 10, effective_value: settingsValues.get(id)?.code_context_keep_steps ?? 10, inherited_from: "instance", metadata: null }], surfaces: [{ id: "execution", groups: [{ id: "inference", kind: "scoped-fields", field_keys: ["execution.temperature"] }, { id: "context", kind: "scoped-fields", field_keys: ["execution.code_context_keep_steps"] }, { id: "subagents", kind: "scoped-fields", field_keys: ["execution.subagents_enabled"] }] }] });
+function settings(id: string | null) { const document = valid("DashboardScopedSettingsDocumentView", DashboardScopedSettingsDocumentView, { scope: id === null ? "instance" : "context", context_id: id, inference_id: null, revision: 1, lineage: [], read_only: contexts.find(item => item.context_id === id)?.lifecycle === "closed", fields: [{ key: "execution.subagents_enabled", section: "execution", control_kind: "boolean", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.subagents_enabled ?? true, effective_value: settingsValues.get(id)?.subagents_enabled ?? true, inherited_from: id === null ? "instance" : "context", metadata: null }, { key: "execution.temperature", section: "execution", control_kind: "number", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.temperature ?? 0.2, effective_value: settingsValues.get(id)?.temperature ?? 0.2, inherited_from: id === null ? "instance" : "context", metadata: null }, { key: "execution.code_context_keep_steps", section: "execution", control_kind: "number", editable: true, secret: false, supported_scopes: ["instance", "context"], local_value: settingsValues.get(id)?.code_context_keep_steps ?? 10, effective_value: settingsValues.get(id)?.code_context_keep_steps ?? 10, inherited_from: "instance", metadata: null }], surfaces: [{ id: "execution", groups: [{ id: "inference", kind: "scoped-fields", field_keys: ["execution.temperature"] }, { id: "context", kind: "scoped-fields", field_keys: ["execution.code_context_keep_steps"] }, { id: "subagents", kind: "scoped-fields", field_keys: ["execution.subagents_enabled"] }] }] });
   if (id === null) {
     const models = [{ model_id: "primary", model_name: "gpt-5.5", protocol: "openai", api_base: "https://api.openai.com/v1", api_key_ref: "FIXTURE_MODEL_KEY", context_window: 128000, args: {} }, { model_id: "compact", model_name: "gpt-5.5-mini", protocol: "openai", api_base: "https://api.openai.com/v1", api_key_ref: "FIXTURE_MODEL_KEY", context_window: 128000, args: {} }, { model_id: "claude", model_name: "claude-sonnet-4-5", protocol: "claude-code", api_base: "", context_window: 200000, args: {} }];
     return valid("DashboardScopedSettingsDocumentView", DashboardScopedSettingsDocumentView, { ...document, fields: [...document.fields,
@@ -500,7 +500,7 @@ if (fixtureMode === "quota-retained-failure") {
 let conflictDelivered = false;
 let reloadFailureDelivered = false;
 const permissionDocuments = new Map(contexts.map(context => [context.context_id, valid("DashboardContextPermissionsView", DashboardContextPermissionsView, {
-  context_id: context.context_id, run_id: null, revision: context.revision,
+  context_id: context.context_id, inference_id: null, revision: context.revision,
   lineage: context.parent_context_id === null ? [{ context_id: context.context_id, revision: context.revision }] : [{ context_id: "personal", revision: 1 }, { context_id: context.context_id, revision: context.revision }],
   read_only: context.lifecycle === "closed",
   local_permissions: valid("PermissionConfiguration", PermissionConfiguration, { rules: [operatorDirectoryRule(`${context.context_id}-workspace`, context.context_id, "/fixture/workspace", "read_write")] }),
@@ -616,14 +616,14 @@ export const fixtureApi: ApiClient = {
       });
     }
   }
-  else if (path.endsWith("/attention")) data = { observed_at: now, sources: directory(), failed_runs: contexts.flatMap(item => { const failed = failedRun(item.context_id); return failed === undefined ? [] : [failed]; }), pending_requests: pending(), alerts: [], submissions: results.map(resultWithSeen) };
+  else if (path.endsWith("/attention")) data = { observed_at: now, sources: directory(), failed_inferences: contexts.flatMap(item => { const failed = failedRun(item.context_id); return failed === undefined ? [] : [failed]; }), pending_requests: pending(), alerts: [], submissions: results.map(resultWithSeen) };
   else if (path.endsWith("/workspaces")) {
     const items = directory().filter(item => item.layer === "workspace");
     if (url.searchParams.get("include_home") === "true") {
       const home = items.flatMap((item, index) => {
         if (item.lifecycle !== "open") return [];
         const { items: workItems, totals } = receiptRows(item.context_id, item.instructions ?? "");
-        const working = manyWorkspaces ? ["website", "home-0", "home-1"].includes(item.context_id) : item.latest_run?.phase === "running" || item.latest_run?.phase === "waiting";
+        const working = manyWorkspaces ? ["website", "home-0", "home-1"].includes(item.context_id) : item.latest_inference?.phase === "running" || item.latest_inference?.phase === "waiting";
         const goal = workItems.find(work => ["running", "waiting"].includes(work.outcome))?.goal ?? item.instructions ?? "";
         const trigger = manyWorkspaces && index >= 4 && index < 10;
         return [{
@@ -633,10 +633,10 @@ export const fixtureApi: ApiClient = {
             activity: manyWorkspaces ? [((result) => ({
               kind: "result_submission" as const, category: "results" as const, context_id: item.context_id, message_id: item.context_id + "-draft", source_seq: 2, recorded_at: result.committed_at,
               result, title: result.title, version: result.version, work_item_id: result.work_item_id,
-              source_context_id: result.source_context_id, source_run_id: result.source_run_id,
+              source_context_id: result.source_context_id, source_inference_id: result.source_inference_id,
               associations: { plans: { availability: "unavailable" as const, references: [] }, results: { availability: "unavailable" as const, references: [] } },
               detail: { kind: "result" as const, context_id: item.context_id, result_id: result.result_id },
-            }))({ ...results[0]!, unseen: false, context_id: item.context_id, result_id: item.context_id + "-draft", title: goal, version: 1, source_context_id: item.context_id, source_run_id: null, work_item_id: item.context_id + "-work", resources: [{ resource_id: item.context_id + "-draft", name: "draft.md", media_type: "text/markdown" }], primary_resource_id: item.context_id + "-draft", committed_at: now - index * 30 })] : [],
+            }))({ ...results[0]!, unseen: false, context_id: item.context_id, result_id: item.context_id + "-draft", title: goal, version: 1, source_context_id: item.context_id, source_inference_id: null, work_item_id: item.context_id + "-work", resources: [{ resource_id: item.context_id + "-draft", name: "draft.md", media_type: "text/markdown" }], primary_resource_id: item.context_id + "-draft", committed_at: now - index * 30 })] : [],
           } : null,
           triggers: trigger ? [{
             event_id: item.context_id + "-timer", source_message_id: item.context_id + "-registered",
@@ -660,19 +660,19 @@ export const fixtureApi: ApiClient = {
   else if (path.endsWith(":retry") && init?.method === "POST") {
     const request = z.object({ expected_revision: z.number().int() }).parse(body), revision = controlRevisions.get(id) ?? 1, failed = runs.find(run => run.context_id === id);
     if (failed?.phase !== "failed" || request.expected_revision !== revision) throw await apiErrorFromResponse(Response.json({ detail: { code: "conflict", message: "The workspace changed. Reload it and try again.", request_id: "fixture-retry-conflict" } }, { status: 409 }), { method: "POST", url: url.href });
-    runs.unshift({ context_id: failed.context_id, run_id: failed.run_id + "-retry", name: failed.name, phase: "running", admitted_at: now, started_at: now, settled_at: null, failure: null });
+    runs.unshift({ context_id: failed.context_id, inference_id: failed.inference_id + "-retry", name: failed.name, phase: "running", admitted_at: now, started_at: now, settled_at: null, failure: null });
     control.set(id, "working");controlRevisions.set(id, revision + 1);
     data = { context_id: id, control_revision: revision + 1, status: "working" };
   }
   else if (/:(pause|resume|cancel)$/.test(path)) { control.set(id, path.endsWith(":pause") ? "paused" : "working");data = { context_id: id, control_revision: 2, status: control.get(id) }; }
   else if (/\/inferences\/[^/]+\/requests/.test(path)) {
-    const [, runId = "", requestId] = path.match(/inferences\/([^/]+)\/requests(?:\/([^/]+))?$/) ?? [];
+    const [, inferenceId = "", requestId] = path.match(/inferences\/([^/]+)\/requests(?:\/([^/]+))?$/) ?? [];
     const requests = [{ request_id: "request-2", purpose: "reply", turn: 1 }, { request_id: "request-1", purpose: "reply", turn: 0 }, { request_id: "request-name", purpose: "naming", turn: 0 }]
       .map((request) => ({ ...request, model_id: "gpt-5.5", requested_at: now }));
     const request = requests.find((item) => item.request_id === requestId);
-    if (requestId === undefined) data = valid("Inference requests", DashboardInferenceRequestPage, { context_id: id, run_id: runId, items: requests, next_before: null });
+    if (requestId === undefined) data = valid("Inference requests", DashboardInferenceRequestPage, { context_id: id, inference_id: inferenceId, items: requests, next_before: null });
     else if (request === undefined) return new Response(null, { status: 404 });
-    else data = valid("Inference request", DashboardInferenceRequestView, { ...request, context_id: id, run_id: runId, tools: [], messages: [
+    else data = valid("Inference request", DashboardInferenceRequestView, { ...request, context_id: id, inference_id: inferenceId, tools: [], messages: [
       { role: "system", content: "You are Perdura, the Agent responsible for this Context.", tool_calls: [], tool_call_id: null },
       { role: "user", content: "[Standing context]\n- The supplier quotes are in the workspace.\n\n[Input]\n比较这三家供应商的报价。", tool_calls: [], tool_call_id: null },
     ] });
@@ -693,16 +693,16 @@ export const fixtureApi: ApiClient = {
     }
   }
   else if (path.endsWith("/code-runs")) {
-    const runId = url.searchParams.get("run_id"), after = Number(url.searchParams.get("after") ?? -1), limit = Number(url.searchParams.get("limit") ?? 100);
-    const codeRuns = contextCodeRuns(id).filter(codeRun => runId === null || codeRun.run_id === runId);
+    const inferenceId = url.searchParams.get("inference_id"), after = Number(url.searchParams.get("after") ?? -1), limit = Number(url.searchParams.get("limit") ?? 100);
+    const codeRuns = contextCodeRuns(id).filter(codeRun => inferenceId === null || codeRun.inference_id === inferenceId);
     const remaining = codeRuns.filter(codeRun => codeRun.number > after), items = remaining.slice(0, limit);
-    data = valid("CodeRuns", DashboardCodeRunPage, { context_id: id, run_id: runId, items, total: codeRuns.length, next_after: remaining.length > items.length ? items.at(-1)?.number ?? null : null });
+    data = valid("CodeRuns", DashboardCodeRunPage, { context_id: id, inference_id: inferenceId, items, total: codeRuns.length, next_after: remaining.length > items.length ? items.at(-1)?.number ?? null : null });
   }
   else if (path.endsWith("/namespace")) data = valid("namespace", DashboardNamespaceView, { context_id: id, cursor: "1", observed_at: now, left_by: id === "supplier" ? reviewCodeRun : null, ...(id === "supplier" ? { total_bytes: 74, variables: [{ name: "quotes", type_label: "list", excerpt: "[...3 items]", estimated_bytes: 74, written_by: reviewCodeRun, written_by_title: "核对报价" }] } : {}) });
   else if (path.endsWith("/files/links")) data = (body as { destinations: string[] }).destinations.map(destination => destination.startsWith(FIXTURE_WORKSPACE_ROOT + "/") ? { destination, root: "workspace", path: destination.slice(FIXTURE_WORKSPACE_ROOT.length + 1) } : destination.startsWith("/") ? { destination, root: null, path: destination } : { destination, root: "workspace", path: destination });
-  else if (path.endsWith("/files/roots")) data = { context_id: id, run_id: null, cursor: "1", observed_at: now, roots: [{ root: "workspace", access: "read_write" }] };
+  else if (path.endsWith("/files/roots")) data = { context_id: id, inference_id: null, cursor: "1", observed_at: now, roots: [{ root: "workspace", access: "read_write" }] };
   else if (path.endsWith("/memory")) data = { context_id: id, memory_root: null, available: false, section: null };
-  else if (path.endsWith("/files/tree")) data = { context_id: id, run_id: null, cursor: "1", observed_at: now, nodes: url.searchParams.get("path") ? [{ kind: "file", name: "comparison.md", path: "reports/comparison.md", size: 1850, modified_at: "2026-10-28T07:36:00Z" }] : [{ kind: "dir", name: "reports", path: "reports", size: null, modified_at: "2026-10-28T07:36:00Z" }, { kind: "file", name: "supplier-quotes.csv", path: "supplier-quotes.csv", size: 4200, modified_at: "2026-10-28T06:50:00Z" }] };
+  else if (path.endsWith("/files/tree")) data = { context_id: id, inference_id: null, cursor: "1", observed_at: now, nodes: url.searchParams.get("path") ? [{ kind: "file", name: "comparison.md", path: "reports/comparison.md", size: 1850, modified_at: "2026-10-28T07:36:00Z" }] : [{ kind: "dir", name: "reports", path: "reports", size: null, modified_at: "2026-10-28T07:36:00Z" }, { kind: "file", name: "supplier-quotes.csv", path: "supplier-quotes.csv", size: 4200, modified_at: "2026-10-28T06:50:00Z" }] };
   else if (path.endsWith("/files/content")) return new Response("# Supplier comparison\n\nThe recorded quotes are ready for review.", { headers: { "content-type": "text/plain" } });
   else if (path.endsWith("/runtime/model-price")) { const model = url.searchParams.get("model_name") ?? ""; data = { provider: url.searchParams.get("provider") ?? "", model_name: model, price: model.startsWith("claude-sonnet") ? { input_per_1m: 3, output_per_1m: 15 } : model === "gpt-5.5" ? { input_per_1m: 1.25, output_per_1m: 10 } : null }; }
   else if (path.endsWith("/runtime/provider-models") && url.searchParams.get("provider") === "claude-code") data = { provider: "claude-code", source: "dynamic", models: [{ model_name: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" }], default_auth_source: "keychain", default_auth_path: "/home/fixture/.claude/.credentials.json" };
@@ -722,22 +722,22 @@ export const fixtureApi: ApiClient = {
     const message_id = "user-" + messages[id].length;
     messages[id].push(row(message_id, payload.message, true));
     if (fixtureMode === "first-run" && id === "personal" && !runs.some(run => run.context_id === id)) {
-      runs.push({ context_id: id, run_id: "first-run", name: payload.message, phase: "running", admitted_at: now, started_at: now, settled_at: null, failure: null });
+      runs.push({ context_id: id, inference_id: "first-run", name: payload.message, phase: "running", admitted_at: now, started_at: now, settled_at: null, failure: null });
     }
     data = { message_id };
   }
   else if (path.endsWith("/messages")) data = { messages: [...messages[id]].reverse(), has_more: false, next_cursor: null, stream_cursor: "1" };
-  else if (path.endsWith("/channels/messages/respond") && init?.method === "POST") { const response = responseBody.parse(body);answered.add(response.reply_to_message_id);messages[id] = messages[id].map(message => { const record = z.object({ message_id: z.string(), data: z.record(z.string(), z.unknown()) }).passthrough().parse(message);return record.message_id === response.reply_to_message_id ? { ...record, data: { ...record.data, lifecycle: { state: "answered", delivery_id: "fixture", provider_message_id: "fixture" } } } : message; });messages[id].push({ ...row("response-" + messages[id].length, "", true), data: { kind: "interaction_response", response: response.response }, meta: { ...row("", "", true).meta, name: "interaction.response", reply_parent: { message_id: response.reply_to_message_id, preview: requests[Number(response.reply_to_message_id.split("-").at(-1))]?.title ?? "请求", sender_identity: row("", "").meta.sender_identity } } });data = { context_id: id, run_id: "supplier-run-1", status: "ok", message_id: "response-" + (messages[id].length - 1) }; }
+  else if (path.endsWith("/channels/messages/respond") && init?.method === "POST") { const response = responseBody.parse(body);answered.add(response.reply_to_message_id);messages[id] = messages[id].map(message => { const record = z.object({ message_id: z.string(), data: z.record(z.string(), z.unknown()) }).passthrough().parse(message);return record.message_id === response.reply_to_message_id ? { ...record, data: { ...record.data, lifecycle: { state: "answered", delivery_id: "fixture", provider_message_id: "fixture" } } } : message; });messages[id].push({ ...row("response-" + messages[id].length, "", true), data: { kind: "interaction_response", response: response.response }, meta: { ...row("", "", true).meta, name: "interaction.response", reply_parent: { message_id: response.reply_to_message_id, preview: requests[Number(response.reply_to_message_id.split("-").at(-1))]?.title ?? "请求", sender_identity: row("", "").meta.sender_identity } } });data = { context_id: id, inference_id: "supplier-run-1", status: "ok", message_id: "response-" + (messages[id].length - 1) }; }
   else if (path.endsWith("/read")) return new Response(null, { status: 204 });
   else if (path === "/ui-api/v1/contexts/reports/inferences/reports-run/diagnosis" && fixtureMode === "internal-failure") {
     return new Response("Fixture diagnosis", { headers: { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="reports-run.zip"' } });
   }
   else if (/\/inferences\/[^/]+$/.test(path)) {
     const run = runs.find(run => run.context_id === id);
-    const review = fixtureMode === "owner-review" && run?.run_id === reviewCodeRun.run_id;
-    const codeRuns = contextCodeRuns(id).filter(codeRun => codeRun.run_id === run?.run_id);
-    data = valid("Inference", DashboardInferenceDetailView, { context_id: id, run_id: run?.run_id ?? "supplier-run-1",
-      run: review ? { ...run, phase: "waiting", settled_at: now - 784, trigger_excerpt: "送货范围和退货条件确认了吗？" } : run,
+    const review = fixtureMode === "owner-review" && run?.inference_id === reviewCodeRun.inference_id;
+    const codeRuns = contextCodeRuns(id).filter(codeRun => codeRun.inference_id === run?.inference_id);
+    data = valid("Inference", DashboardInferenceDetailView, { context_id: id, inference_id: run?.inference_id ?? "supplier-run-1",
+      inference: review ? { ...run, phase: "waiting", settled_at: now - 784, trigger_excerpt: "送货范围和退货条件确认了吗？" } : run,
       cursor: "1", observed_at: now, turn_count: codeRuns.length, code_run_count: codeRuns.length, failed_code_run_count: codeRuns.filter(codeRun => codeRun.status === "failed").length, active_code_run_count: codeRuns.filter(codeRun => codeRun.status === "running").length,
       naming_usage: review ? { model_id: "fixture-model", input_tokens: 65, output_tokens: 52 } : null,
       configuration: { lineage: [], permission_scopes: [], plugins: [], secrets: [], setting_origins: [], settings: ExecutionSettings.parse({}) } });
@@ -767,7 +767,7 @@ export const fixtureApi: ApiClient = {
       context_id: result.context_id, source_seq: 80 + index, message_id: result.result_id,
       recorded_at: result.committed_at, title: result.title, version: result.version,
       work_item_id: result.work_item_id, source_context_id: result.source_context_id,
-      source_run_id: result.source_run_id, result,
+      source_inference_id: result.source_inference_id, result,
       associations: { plans: { availability: "available" as const, references: [] }, results: { availability: "available" as const, references: [] } },
       detail: { kind: "result" as const, context_id: result.context_id, result_id: result.result_id },
     }));
@@ -810,14 +810,14 @@ export const fixtureApi: ApiClient = {
       : { ...activity, context_id: id, creation_evidence: !includesCreation ? "not_applicable" : creationUnavailable ? "unavailable" : "available", source_high_water: id === "supplier" || overviewReview ? activity.source_high_water : workspaceCreation.length, filter: query.filter, items: pageItems, next_cursor: offset + limit < items.length ? `fixture-page-${offset + limit}` : null };
   }
   else if (path.endsWith("/plugins/catalog")) data = valid("DashboardPluginCatalogView", DashboardPluginCatalogView, { packages: [], bindings: { instance: [] } });
-  else if (path.endsWith("/plugins") && context) data = valid("DashboardContextPluginListView", DashboardContextPluginListView, { context_id: id, run_id: url.searchParams.get("run_id"), revision: context.revision, lineage: [{ context_id: id, revision: context.revision }], read_only: context.lifecycle === "closed" || url.searchParams.has("run_id"), bindings: [] });
+  else if (path.endsWith("/plugins") && context) data = valid("DashboardContextPluginListView", DashboardContextPluginListView, { context_id: id, inference_id: url.searchParams.get("inference_id"), revision: context.revision, lineage: [{ context_id: id, revision: context.revision }], read_only: context.lifecycle === "closed" || url.searchParams.has("inference_id"), bindings: [] });
   else if (path === "/ui-api/v1/applications") data = valid("DashboardApplicationListView", DashboardApplicationListView, { observed_at: now, items: applications.map(item => withSeen(item, item.id)), sources: directory().filter(item => applications.some(application => application.context_id === item.context_id)) });
   else if (path.endsWith("/applications") && context) data = valid("DashboardContextApplicationListView", DashboardContextApplicationListView, { context_id: id, cursor: "1", observed_at: now, items: applications.filter(application => application.context_id === id).map(item => withSeen(item, item.id)) });
   else if (path.endsWith("/permissions/objects") && context) data = permissionObjectCatalog(id);
   else if (path.endsWith("/permissions") && context) {
     const document = permissionDocuments.get(id);
     if (document === undefined) throw new Error("Missing synthetic permission document");
-    const runId = path.match(/\/inferences\/([^/]+)\/permissions$/)?.[1] ?? null;
+    const inferenceId = path.match(/\/inferences\/([^/]+)\/permissions$/)?.[1] ?? null;
     if (init?.method !== "PATCH" && fixtureMode === "permissions-conflict-reload-failure" && conflictDelivered && !reloadFailureDelivered) {
       reloadFailureDelivered = true;
       throw await apiErrorFromResponse(Response.json({ detail: { code: "unavailable", message: "Synthetic permission reload is unavailable once.", request_id: "fixture-permissions-reload" } }, { status: 503 }));
@@ -825,7 +825,7 @@ export const fixtureApi: ApiClient = {
     permissionReadsAndWrites.push({ method: init?.method ?? "GET", contextId: id, revision: init?.method === "PATCH" ? ContextPermissionsPatchRequest.parse(body).expected_revision : document.revision });
     if (init?.method === "PATCH") {
       const patch = ContextPermissionsPatchRequest.parse(body);
-      if (runId !== null || context.lifecycle === "closed") return Response.json({ detail: { code: "forbidden", message: "Recorded permissions are read-only.", request_id: "fixture-permissions-frozen" } }, { status: 403 });
+      if (inferenceId !== null || context.lifecycle === "closed") return Response.json({ detail: { code: "forbidden", message: "Recorded permissions are read-only.", request_id: "fixture-permissions-frozen" } }, { status: 403 });
       if (fixtureMode === "permissions-conflict" || ((fixtureMode === "permissions-conflict-once" || fixtureMode === "permissions-conflict-reload-failure") && !conflictDelivered) || patch.expected_revision !== document.revision) {
         conflictDelivered = true;
         document.revision++;
@@ -837,7 +837,7 @@ export const fixtureApi: ApiClient = {
       document.local_permissions = permissions;
       document.revision++;
     }
-    data = valid("DashboardContextPermissionsView", DashboardContextPermissionsView, { ...document, run_id: runId, read_only: runId !== null || context.lifecycle === "closed" });
+    data = valid("DashboardContextPermissionsView", DashboardContextPermissionsView, { ...document, inference_id: inferenceId, read_only: inferenceId !== null || context.lifecycle === "closed" });
   }
   else if (path.endsWith("/settings") || path.endsWith("/settings/instance")) {
     const owner = path.includes("/contexts/") ? id : null;

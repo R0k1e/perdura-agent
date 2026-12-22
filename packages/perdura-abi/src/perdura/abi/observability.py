@@ -11,19 +11,19 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     SandboxMode,
 )
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, is_string_object_dict
 from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.plugin.provider_usage import ProviderErrorCode
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticSeverity,
 )
-from perdura.primitive.identities import ContextId, RunId
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from perdura.primitive.identities import ContextId, InferenceAddress
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 @unique
-class ObservedRunPhase(StrEnum):
+class ObservedInferencePhase(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     CANCELLING = "cancelling"
@@ -73,8 +73,8 @@ class InferenceObservabilitySummaryView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
-    status: ObservedRunPhase
+    inference_id: InferenceAddress
+    status: ObservedInferencePhase
     usage: UsageTotalsView
     operations: OperationTotalsView
     compute_ms: int | None = Field(default=None, ge=0)
@@ -118,7 +118,7 @@ class TraceSummary(BaseModel, frozen=True):
     trace_id: str
     root_name: str
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     start_ns: int
     duration_ns: int
     span_count: int
@@ -139,8 +139,22 @@ class SpanRecord(BaseModel, frozen=True):
     status_message: str
     service_name: str
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None = Field(
+        validation_alias=AliasChoices("inference_id", "run_id")
+    )
     attributes: JsonObject
+
+    @model_validator(mode="before")
+    @classmethod
+    def _exact_retained_address(cls, value: object) -> object:
+        if (
+            is_string_object_dict(value)
+            and "run_id" in value
+            and "inference_id" in value
+            and value["run_id"] != value["inference_id"]
+        ):
+            raise ValueError("Conflicting recorded Inference addresses")
+        return value
 
 
 class UsageSummaryView(BaseModel):
@@ -256,11 +270,11 @@ class AttentionGroupView(BaseModel):
     # Absent for an observation recorded without a Run, which no reader can
     # resolve to an owning Context. Such a group is stated and reaches nothing.
     context_id: ContextId | None = None
-    run_id: RunId | None = None
+    inference_id: InferenceAddress | None = None
     # The owning Run's own name, resolved where the Context state that defines it
     # is already open. A reader deciding what to handle reads a name; an
     # opaque identity would make them open the Run to find out what it is.
-    run_name: str | None = None
+    inference_name: str | None = None
     # What makes these occurrences one group within their Run and kind: the
     # recorded terminal error summary, the failing Operation's name, or the diagnostic
     # code. `summary` is the newest occurrence's own recorded sentence, which

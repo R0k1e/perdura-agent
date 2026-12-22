@@ -1,5 +1,6 @@
 """What one native inference reads and what its own text reaches."""
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -21,6 +22,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
@@ -158,6 +160,7 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             assert input_record.claimed_by.consumer_id == str(
                 authority.origin.operation_id
             )
+            assert authority.origin.run_id is None
             assert authority.origin.input_message_id == MessageId(str(asked))
             assert authority.request_message_id == MessageId(str(asked))
             assert authority.model_id == SCRIPTED_MODEL_ID
@@ -223,6 +226,14 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
                 == finished.code_runs.turns[-1].message_id
             )
             assert finished.runs == ()
+            (record,) = finished.code_runs.records
+            assert record.inference_id == authority.origin.operation_id
+            assert record.run_id is None
+            assert all(
+                turn.inference_id == authority.origin.operation_id
+                and turn.run_id is None
+                for turn in finished.code_runs.turns
+            )
             requests = inference.request_count
         async with open_lane_host(tmp_path) as restarted:
             recovered = await host_server_state(
@@ -247,3 +258,29 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             assert connection.execute(
                 "SELECT message_id FROM message_log WHERE name='inference.reply_recorded'"
             ).fetchall() == [(str(terminal.lifecycle.terminal_message_id),)]
+
+            # The new raw facts carry one actual Inference identity. Older
+            # retained records may still have their original Run alias.
+            rows = connection.execute(
+                "SELECT name, data_json FROM message_log WHERE name IN "
+                "('inference.admitted', 'inference.prompt_recorded', "
+                "'code_run.submitted', 'inference.reply_recorded') ORDER BY seq"
+            ).fetchall()
+            assert [name for name, _ in rows] == [
+                "inference.admitted",
+                "inference.prompt_recorded",
+                "code_run.submitted",
+                "inference.prompt_recorded",
+                "inference.reply_recorded",
+            ]
+            for name, payload in rows:
+                body = json.loads(decode_payload_bytes(payload))
+                if name == "inference.prompt_recorded":
+                    assert body["inference_id"] == str(authority.origin.operation_id)
+                    assert "run_id" not in body
+                else:
+                    origin = body[
+                        "origin" if name == "inference.admitted" else "inference_origin"
+                    ]
+                    assert origin["operation_id"] == str(authority.origin.operation_id)
+                    assert "run_id" not in origin

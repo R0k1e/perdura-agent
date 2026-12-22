@@ -258,9 +258,18 @@ def _run_configurations(
             digest, sizes.get(digest)
         )
     held = dict(stored)
+    native_aliases = {
+        admission.origin.run_id
+        for admission in admissions
+        if admission.lifecycle is not None and admission.origin.run_id is not None
+    }
     for run in runs:
         digest = run.configuration_ref.sha256
-        if digest not in read and run.phase not in SETTLED_RUN_PHASES:
+        if (
+            digest not in read
+            and run.phase not in SETTLED_RUN_PHASES
+            and run.invocation.run_id not in native_aliases
+        ):
             raise ValueError(
                 "Persisted Run configurations must match their Run references"
             )
@@ -830,11 +839,12 @@ def read_context_metadata(
     if root is None or root.scope is not MessageScope.CONTEXT:
         raise ValueError("Current-state root does not describe a Context")
     metadata = CONTEXT_METADATA.singleton(materialization)
-    # A Context whose refusals never ended records no such time. Old stores
-    # omit the cancel revision; no CodeRun running in a previous Host survives
-    # restart, so new claims start at the current control revision.
+    # A Context with no ended refusal or native control target records no
+    # such evidence. Older stores also predate the separate Inference target,
+    # and omit the cancel revision; no CodeRun running in a previous Host
+    # survives restart, so new claims start at the current control revision.
     absent = set(ContextMetadata.model_fields) - metadata.model_fields_set
-    if absent - {"refusals_ended_at", "last_cancel_revision"}:
+    if absent - {"refusals_ended_at", "control_inference_id", "last_cancel_revision"}:
         raise ValueError("Persisted Context metadata must have the exact current shape")
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")

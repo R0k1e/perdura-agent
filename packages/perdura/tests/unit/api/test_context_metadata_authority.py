@@ -424,7 +424,8 @@ async def test_dashboard_waiting_run_is_not_a_pending_operator_request(tmp_path)
         progress = response.json()
         assert progress["context_id"] == context_id
         assert [
-            (run["context_id"], run["run_id"], run["phase"]) for run in progress["runs"]
+            (run["context_id"], run["inference_id"], run["phase"])
+            for run in progress["inferences"]
         ] == [(context_id, run_id, canonical.run(run_id).phase.value)]
         assert canonical.run(run_id).phase.value == "waiting"
         assert (
@@ -531,7 +532,7 @@ async def test_dashboard_work_commands_survive_recovery_without_settling_the_run
                 assert item["phase"] == canonical.work.require(work_id).phase.value
                 assert {key: detail.json()[key] for key in item} == item
                 assert (
-                    detail.json()["created_by_run_id"],
+                    detail.json()["created_by_inference_id"],
                     detail.json()["created_from"]["code_run_id"],
                 ) == (run_id, step_id)
                 assert canonical.runs == initial.runs
@@ -716,7 +717,7 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
         assert row["data"] == posted.content.model_dump(mode="json")
         assert posted.content.answered_by_policy is False
         assert row["meta"]["reply_parent"]["message_id"] == request_id
-        assert (result.json()["context_id"], result.json()["run_id"]) == (
+        assert (result.json()["context_id"], result.json()["inference_id"]) == (
             context_id,
             run_id,
         )
@@ -730,10 +731,13 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
         assert original.origin is not None
         assert request_row["meta"]["origin"] == {
             "context_id": context_id,
-            "run_id": run_id,
+            "inference_id": run_id,
             "code_run_id": step_id,
         }
-        assert (request_row["data"]["context_id"], request_row["data"]["run_id"]) == (
+        assert (
+            request_row["data"]["context_id"],
+            request_row["data"]["inference_id"],
+        ) == (
             context_id,
             run_id,
         )

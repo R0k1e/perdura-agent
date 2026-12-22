@@ -62,7 +62,7 @@ def test_context_summary_aggregates_all_and_only_its_runs() -> None:
         result["code_run_count"],
         result["failed_inference_count"],
     ) == (2, 8, 1)
-    assert [run["run_id"] for run in result["inferences"]] == ["run-0", "run-1"]
+    assert [run["inference_id"] for run in result["inferences"]] == ["run-0", "run-1"]
     assert [run["status"] for run in result["inferences"]] == ["failed", "running"]
 
 

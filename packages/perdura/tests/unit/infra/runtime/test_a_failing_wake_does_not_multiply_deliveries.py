@@ -1,10 +1,10 @@
-"""A wake that fails before reading keeps its input once, for its own retry.
+"""An input a failed Inference left passes to the next one, once.
 
 Each case drives one Context through a real ContextActor on SQLite: events
 wake native Inferences that fail before they read, and the Messages nobody
-read wait. However many Inferences fail, each unread Message stays one input,
-held by the Inference it woke, so only that Inference's continuation reads it;
-a later wake neither reads it nor copies it.
+read wait. However many Inferences fail, each unread Message stays one input:
+the next Inference takes every input one that failed left, so none is lost,
+and none is copied.
 """
 
 from __future__ import annotations
@@ -57,11 +57,14 @@ async def test_repeated_failing_wakes_keep_one_input_per_unread_message(
             for entry in state.conversation_inputs
             if entry.message_id in left
         }
-        # Each unread Message is one input, held by the Inference it woke.
+        # Each unread Message is one input, handed on to the latest Inference.
         assert list(held) == left
         assert [
             None if claim is None else claim.consumer_id for claim in held.values()
-        ] == [str(inference_id) for inference_id in failed]
+        ] == [str(failed[-1])] * failures
+        latest = state.code_runs.inference_admission(failed[-1])
+        assert latest is not None
+        assert list(latest.additional_input_ids) == left[:-1]
         assert not any(state.inbox.has_consumed(message_id) for message_id in left)
         assert state.inbox.deliveries == ()
 
@@ -89,7 +92,7 @@ async def test_more_failed_wakes_add_one_delivery_per_message(
     assert deliveries_after - deliveries_before <= frames_after - frames_before
 
 
-async def test_a_later_wake_leaves_the_input_a_failed_inference_holds(
+async def test_a_later_wake_reads_the_inputs_failed_inferences_left(
     tmp_path: Path,
 ) -> None:
     failures = 4
@@ -101,7 +104,13 @@ async def test_a_later_wake_leaves_the_input_a_failed_inference_holds(
         admission = state.code_runs.inference_admission(reader)
         assert admission is not None
         left = _left(failures)
-        read = (admission.origin.input_message_id, *admission.additional_input_ids)
-        assert not [message_id for message_id in read if message_id in left]
-        assert not any(state.inbox.has_consumed(message_id) for message_id in left)
+        assert admission.lifecycle is not None
+        assert admission.lifecycle.phase is InferencePhase.SUCCEEDED
+        # The wake reads every input the failed Inferences left, each once.
+        assert list(admission.additional_input_ids) == left
+        assert [
+            entry.claimed_by.consumer_id
+            for entry in state.conversation_inputs
+            if entry.message_id in left and entry.claimed_by is not None
+        ] == [str(reader)] * failures
         assert pending_context_deliveries(state) == ()

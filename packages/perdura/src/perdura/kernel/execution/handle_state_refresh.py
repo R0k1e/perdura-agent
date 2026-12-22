@@ -58,7 +58,7 @@ class HandleStateQuestion(BaseModel):
     identity: JsonObject
     reported: HandleStates
     step_started_at: OccurredAt
-    holding_run_id: RunId
+    holding_run_id: RunId | None
 
 
 class HandleStateAnswer(BaseModel):
@@ -247,7 +247,7 @@ async def refresh_handle_observations(
     source: HandleStateSource,
     *,
     step_started_at: OccurredAt,
-    holding_run_id: RunId,
+    holding_run_id: RunId | None,
 ) -> HandleStateRefresh:
     """Replace every observed Handle's states with its authority's answer.
 
@@ -331,7 +331,7 @@ async def handles_as_now(
     handle_classes: HandleClassRegistry,
     messages: ContextObservationMessages,
     observed_at: OccurredAt,
-    holding_run_id: RunId,
+    holding_run_id: RunId | None,
 ) -> AgentDataPlaneNamespaceObservation:
     """The namespace a settlement observed, its Handles as this snapshot has them.
 

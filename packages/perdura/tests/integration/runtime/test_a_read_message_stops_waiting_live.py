@@ -51,7 +51,8 @@ async def test_the_end_of_an_inference_is_streamed_to_the_message_it_read(
                         if message["message_id"] != message_id:
                             continue
                         phases = [
-                            row["phase"] for row in message["run_inbox_deliveries"]
+                            row["phase"]
+                            for row in message["inference_inbox_deliveries"]
                         ]
                         if phases == ["consumed"]:
                             break

@@ -16,10 +16,11 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneSectionKindValue,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -79,7 +80,7 @@ async def post_directed_message(host: LaneHost, context_id: str, text: str) -> s
     return str(posted.json()["message_id"])
 
 
-def _originated(snapshot: ContextState, message_id: str) -> RunId | None:
+def _originated(snapshot: ContextState, message_id: str) -> InferenceAddress | None:
     for admission in snapshot.code_runs.admissions:
         origin = admission.communication_origin
         if (
@@ -88,14 +89,14 @@ def _originated(snapshot: ContextState, message_id: str) -> RunId | None:
             or any(str(item) == message_id for item in admission.additional_input_ids)
             or (origin is not None and str(origin.message_id) == message_id)
         ):
-            return admission.origin.run_id
+            return inference_public_id(admission.origin)
     for run in snapshot.runs:
         invocation = snapshot.original_invocation(run)
         origin = invocation.communication_origin
         if str(invocation.input_message_id) == message_id or (
             origin is not None and str(origin.message_id) == message_id
         ):
-            return run.invocation.run_id
+            return InferenceAddress(str(run.invocation.run_id))
     return None
 
 
@@ -104,7 +105,7 @@ def answered(snapshot: ContextState, message_id: str) -> bool:
 
     run_id = _originated(snapshot, str(message_id))
     return run_id is not None and any(
-        fact.run_id == run_id and fact.phase in SETTLED_RUN_PHASES
+        fact.inference_id == run_id and fact.phase in SETTLED_RUN_PHASES
         for fact in inference_read_facts(snapshot)
     )
 

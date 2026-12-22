@@ -27,7 +27,7 @@ export function CreateWorkDialog({ api, connectionId, onCreated, onClose }: { ap
     const created = await dashboardContextCreate({ ...(request.name === undefined ? {} : { name: request.name }), instructions: request.instructions, ...(request.folder === undefined ? {} : { folder: request.folder }) }, mutationRequestOptions(request), api.fetch);
     void client.invalidateQueries({ queryKey: queryKeys.contextDirectory(connectionId) });
     void client.invalidateQueries({ queryKey: queryKeys.contextAttention(connectionId) });
-    onCreated({ connectionId, contextId: created.context_id, runId: null });
+    onCreated({ connectionId, contextId: created.context_id, inferenceId: null });
     onClose();
   } });
   const chosenFolder = useFolder ? folder : null;

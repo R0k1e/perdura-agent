@@ -57,6 +57,7 @@ from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
 from perdura.infra.diagnostics.message_log_access import (
     DiagnosticsMessageRecord,
     SqliteDiagnosticsMessageLogReader,
+    inference_ids,
     iter_context_roots,
     run_ids,
 )
@@ -81,6 +82,10 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.infra.update_surface import resolve_product_version
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    inference_public_id,
+)
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
@@ -91,7 +96,7 @@ from perdura.kernel.resource.models import (
     ResourceStoreLocator,
     validate_resource_locator,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 from pydantic import BaseModel
 
 _PROCESS_LOG_MAX_BYTES = 32 * 1024 * 1024
@@ -131,6 +136,7 @@ class _ObservabilityScope(NamedTuple):
 
     run_pairs: tuple[tuple[str, str], ...] | None = None
     context_ids: tuple[str, ...] | None = None
+    native_origins: tuple[tuple[str, ContextInferenceOrigin], ...] = ()
 
 
 def _json_file(
@@ -436,7 +442,10 @@ def _message_lines(source: DiagnosticMessageSource) -> Iterator[bytes]:
         for record in reader.iter_records(
             through=context.through, owner_id=context.context_id
         ):
-            if source.run_id is not None and source.run_id not in run_ids((record,)):
+            if source.run_id is not None and source.run_id not in (
+                *run_ids((record,)),
+                *inference_ids((record,)),
+            ):
                 continue
             yield (
                 json.dumps(
@@ -554,13 +563,29 @@ def _read_runtime_diagnostics(
                 (),
             )
         collected: list[RuntimeDiagnosticRecord] = []
+        native = {
+            (owner, str(inference_public_id(origin))): origin
+            for owner, origin in scope.native_origins
+        }
         for scoped_context_id, scoped_run_id in scope.run_pairs:
-            collected.extend(
-                store.list_records(
-                    context_id=ContextId(scoped_context_id),
-                    run_id=RunId(scoped_run_id),
+            origin = native.get((scoped_context_id, scoped_run_id))
+            if origin is not None:
+                collected.extend(
+                    store.list_records(
+                        context_id=ContextId(scoped_context_id),
+                        operation_id=origin.operation_id,
+                    )
                 )
-            )
+            if origin is None or origin.run_id is not None:
+                collected.extend(
+                    store.list_records(
+                        context_id=ContextId(scoped_context_id),
+                        run_id=RunId(scoped_run_id),
+                    )
+                )
+        collected = list(
+            {record.diagnostic_id: record for record in collected}.values()
+        )
     return _DiagnosticCollection(
         tuple(collected), DiagnosticTruncationStatus.NOT_TRUNCATED, ()
     )
@@ -648,13 +673,30 @@ async def _collect_spans(
         description = "Subtree span export"
     elif scope.run_pairs is not None:
         selected = []
+        native = {
+            (owner, str(inference_public_id(origin))): origin
+            for owner, origin in scope.native_origins
+        }
         for scoped_context_id, scoped_run_id in scope.run_pairs:
-            selected.extend(
-                await reader.list_run_spans(
-                    context_id=ContextId(scoped_context_id),
-                    run_id=RunId(scoped_run_id),
+            origin = native.get((scoped_context_id, scoped_run_id))
+            identities = (
+                (InferenceAddress(scoped_run_id),)
+                if origin is None
+                else tuple(
+                    dict.fromkeys(
+                        (
+                            InferenceAddress(str(origin.operation_id)),
+                            InferenceAddress(scoped_run_id),
+                        )
+                    )
                 )
             )
+            for identity in identities:
+                selected.extend(
+                    await reader.list_inference_spans(
+                        context_id=ContextId(scoped_context_id), inference_id=identity
+                    )
+                )
         description = "Run span export"
     else:
         selected = list(await anyio.to_thread.run_sync(reader.read_all))
@@ -695,6 +737,7 @@ def _observability_scope(
     *,
     run_pairs: tuple[tuple[str, str], ...],
     selection: DiagnosticSelection | None,
+    native_origins: tuple[tuple[str, ContextInferenceOrigin], ...] = (),
 ) -> _ObservabilityScope:
     """Choose the one retained-evidence selector for this archive."""
 
@@ -706,7 +749,7 @@ def _observability_scope(
         )
     if scope is DiagnosisScope.INSTANCE:
         return _ObservabilityScope()
-    return _ObservabilityScope(run_pairs=run_pairs)
+    return _ObservabilityScope(run_pairs=run_pairs, native_origins=native_origins)
 
 
 def _json_payload(content: bytes) -> object:
@@ -1093,6 +1136,7 @@ def build_diagnostic_bundle(
     diagnostics: list[CollectorDiagnostic] = []
     run_candidates: tuple[str, ...] = ()
     run_scope_pairs: list[tuple[str, str]] = []
+    native_scope_origins: list[tuple[str, ContextInferenceOrigin]] = []
     readable_by_id: dict[str, bool] = {}
     for addressed in selected_contexts:
         try:
@@ -1119,7 +1163,7 @@ def build_diagnostic_bundle(
             readable_by_id[addressed.context_id] = True
         selected_context_id = str(state.record.context_id)
         candidate_run_ids = tuple(
-            str(run.run_id) for run in inference_read_facts(state)
+            str(run.inference_id) for run in inference_read_facts(state)
         )
         if selected_scope is DiagnosisScope.RUN:
             if run_id is None:
@@ -1167,6 +1211,11 @@ def build_diagnostic_bundle(
         core_dumps.extend(context_core_dumps)
         diagnostics.extend(context_diagnostics)
         if selected_scope in {DiagnosisScope.CONTEXT, DiagnosisScope.RUN}:
+            native_scope_origins.extend(
+                (selected_context_id, admission.origin)
+                for admission in state.code_runs.admissions
+                if str(inference_public_id(admission.origin)) in selected_run_ids
+            )
             run_scope_pairs.extend(
                 (selected_context_id, scoped_run_id)
                 for scoped_run_id in selected_run_ids
@@ -1200,6 +1249,7 @@ def build_diagnostic_bundle(
         selected_scope,
         run_pairs=tuple(run_scope_pairs),
         selection=selection,
+        native_origins=tuple(native_scope_origins),
     )
     diagnostic_collection = _read_runtime_diagnostics(
         diagnostic_database_path, scope=observability_scope
@@ -1529,19 +1579,22 @@ def write_diagnostic_bundle(bundle: DiagnosticBundle, output_path: Path) -> Path
         ) from exc
 
 
-def write_run_diagnostic_bundle(
-    store_root: Path, context_id: ContextId, run_id: RunId, output: Path
+def write_inference_diagnostic_bundle(
+    store_root: Path,
+    context_id: ContextId,
+    inference_id: InferenceAddress,
+    output: Path,
 ) -> None:
     try:
         bundle = build_diagnostic_bundle(
-            store_root=store_root, context_id=str(context_id), run_id=str(run_id)
+            store_root=store_root, context_id=str(context_id), run_id=str(inference_id)
         )
     except DiagnosticBundleError as error:
         if error.code in {
             DiagnosticBundleErrorCode.CONTEXT_ROOT_MISSING,
             DiagnosticBundleErrorCode.RUN_MISSING_IN_CONTEXT,
         }:
-            raise LookupError("Run diagnosis was not found.") from error
+            raise LookupError("Inference diagnosis was not found.") from error
         raise
     write_diagnostic_bundle(bundle, output)
 

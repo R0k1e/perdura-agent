@@ -29,7 +29,7 @@ it("creates one explicitly named Context with optional instructions and opens th
     await act(async () => document.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await act(async () => { await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("503"), untilObserved); });
     await act(async () => document.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    await act(async () => { await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ connectionId: "remote", contextId: "created-work", runId: null }), untilObserved); });
+    await act(async () => { await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ connectionId: "remote", contextId: "created-work", inferenceId: null }), untilObserved); });
     expect(requests).toHaveLength(2);
     expect(requests[1]).toEqual(requests[0]);
     expect(requests[0]).toMatchObject({ path: "/ui-api/v1/contexts", method: "POST", body: { name: "Source review", instructions: "" } });
@@ -59,7 +59,7 @@ it("creates from unnamed raw instructions and reuses its intent after an uncerta
     await act(async () => { await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain(t("failure.connectionKind.unreachable")), untilObserved); });
     expect(control.value).toBe(rawInstructions);
     await act(async () => document.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    await act(async () => { await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ connectionId: "remote", contextId: "automatic-work", runId: null }), untilObserved); });
+    await act(async () => { await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ connectionId: "remote", contextId: "automatic-work", inferenceId: null }), untilObserved); });
     expect(requests).toHaveLength(2);
     expect(requests[0]).toEqual({ body: { instructions: rawInstructions }, key: requests[1].key });
     expect(requests[1]).toEqual(requests[0]);
@@ -90,7 +90,7 @@ it("creates a workspace on the chosen existing folder only once one is chosen", 
     expect(document.querySelector(".create-work-folder-note")).not.toBeNull();
     await vi.waitFor(async () => { await act(async () => undefined); expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false); }, untilObserved);
     await act(async () => document.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    await act(async () => { await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ connectionId: "remote", contextId: "folder-work", runId: null }), untilObserved); });
+    await act(async () => { await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ connectionId: "remote", contextId: "folder-work", inferenceId: null }), untilObserved); });
     expect(creations).toEqual([{ name: "Site", instructions: "", folder: "/srv/project" }]);
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); vi.restoreAllMocks(); }
 });

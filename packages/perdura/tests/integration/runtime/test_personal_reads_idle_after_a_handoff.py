@@ -161,7 +161,7 @@ while not Path({str(release)!r}).exists():
             progress = await _progress(host, personal_id)
             detail = [
                 (run["phase"], run["name"], run["name_source"])
-                for run in progress["runs"]
+                for run in progress["inferences"]
             ]
             assert all(run["phase"] == "succeeded" for run in progress["runs"]), detail
             assert progress["code_execution"] is None
@@ -172,10 +172,10 @@ while not Path({str(release)!r}).exists():
                 str(run.invocation.run_id): _named_automatically(parked, run)
                 for run in parked.runs
             }
-            # Progress lists one Run per phase; the record holds both.
-            assert len(parked.runs) == 2, detail
+            assert len(progress["inferences"]) == 2, detail
             assert sum(named.values()) == 1, detail
-            assert [run["name_source"] for run in progress["runs"]] == [
-                "auto" if named[run["run_id"]] else None for run in progress["runs"]
+            assert [run["name_source"] for run in progress["inferences"]] == [
+                "auto" if named[run["inference_id"]] else None
+                for run in progress["inferences"]
             ], detail
-            assert not any("/" in run["name"] for run in progress["runs"]), detail
+            assert not any("/" in run["name"] for run in progress["inferences"]), detail

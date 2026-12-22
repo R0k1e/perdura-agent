@@ -127,6 +127,7 @@ from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     TerminateInference,
 )
+from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.operation_source import (
     calls_left_by_code,
     outlived_its_code,
@@ -1160,7 +1161,9 @@ class ContextRunLoop:
         if (
             active is not None
             and active.maintenance
-            and state.context_sections.staged_edits_of(active.origin.run_id)
+            and state.context_sections.staged_edits_of(
+                active.origin.run_id, inference_id=active.origin.operation_id
+            )
         ):
             await self._fail_inference(
                 active,
@@ -1550,13 +1553,14 @@ class ContextRunLoop:
 
         record = state.record
         if (
-            record.control_execution_id is not None
+            (
+                record.control_execution_id is not None
+                or record.control_inference_id is not None
+            )
             and record.control_message_id is not None
             and record.control_occurred_at is not None
         ):
-            admission = state.code_runs.admission_for_legacy_run(
-                record.control_execution_id
-            )
+            admission = controlled_inference(state)
             if admission is not None and admission.lifecycle is not None:
                 if (
                     admission.lifecycle.phase is InferencePhase.QUEUED
@@ -1575,6 +1579,8 @@ class ContextRunLoop:
                         occurred_at=record.control_occurred_at,
                     )
                     return True
+                return False
+            if record.control_execution_id is None:
                 return False
             controlled = state.run(record.control_execution_id)
             if controlled.phase in {

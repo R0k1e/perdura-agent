@@ -212,7 +212,7 @@ def _run_delivery(
 ) -> RunId | None:
     name = message.meta.name
     if only_run is None and any(
-        state.run_position(item.origin.run_id) is None
+        item.origin.run_id is None or state.run_position(item.origin.run_id) is None
         for item in state.code_runs.admissions
     ):
         # Native input claims are Context-owned; a retained Run is not its receiver.

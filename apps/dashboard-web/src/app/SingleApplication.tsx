@@ -9,7 +9,7 @@ import { t } from "@/infra/i18n/t";
 const descriptor = DashboardContextApplicationView.pick({
   id: true,
   context_id: true,
-  run_id: true,
+  inference_id: true,
   plugin_name: true,
   content_revision: true,
   src: true,
@@ -46,7 +46,7 @@ export function SingleApplication() {
   return <main className="personal-application-document" style={{ height: "100dvh" }}>
     {failed ? <div className="dashboard-frame-fallback" role="status">{t("app.dashboardFrame.unavailableTitle")}</div> : null}
     {app === null ? null : <DashboardFrame api={api}
-      target={{ connectionId: window.location.origin, contextId: app.context_id, runId: app.run_id }}
+      target={{ connectionId: window.location.origin, contextId: app.context_id, inferenceId: app.inference_id }}
       dashboardId={app.id} pluginName={app.plugin_name} contentRevision={app.content_revision}
       src={app.src} title={app.title} bridge={app.bridge} unavailable={null}
       callPort={callPort} />}

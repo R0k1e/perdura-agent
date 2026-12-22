@@ -75,9 +75,9 @@ async def _page(host: LaneHost, context_id: str) -> dict[str, object]:
 
 
 def _deliveries(message: dict[str, object]) -> set[tuple[str, bool]]:
-    rows = message["run_inbox_deliveries"]
+    rows = message["inference_inbox_deliveries"]
     assert isinstance(rows, list)
-    return {(row["run_id"], row["run_failed"]) for row in rows}
+    return {(row["inference_id"], row["inference_failed"]) for row in rows}
 
 
 def _message(page: dict[str, object], text: str) -> dict[str, object]:
@@ -145,8 +145,8 @@ async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
                         working = await streamed_until(
                             lambda item: item["message_id"] == message_id
                             and any(
-                                not row["run_failed"]
-                                for row in item["run_inbox_deliveries"]
+                                not row["inference_failed"]
+                                for row in item["inference_inbox_deliveries"]
                             )
                         )
                         (failed_run,) = {run_id for run_id, _ in _deliveries(working)}

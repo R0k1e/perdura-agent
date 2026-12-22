@@ -31,7 +31,12 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OccurredAt,
+    OperationId,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
 
@@ -103,12 +108,6 @@ def _admission(context: AgingContext, inference_id: OperationId) -> InferenceAdm
     return admission
 
 
-def _run_id(context: AgingContext, inference_id: OperationId) -> RunId:
-    run_id = _admission(context, inference_id).origin.run_id
-    assert run_id is not None
-    return run_id
-
-
 def _digest(context: AgingContext, inference_id: OperationId) -> str:
     return _admission(context, inference_id).configuration_ref.sha256
 
@@ -162,8 +161,8 @@ async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
 
         monkeypatch.setattr(StoredRunConfiguration, "hydrate", counted)
         asked = _digest(context, ended[2])
-        detail = await _queries(context).run(
-            call_context(), CONTEXT_ID, _run_id(context, ended[2])
+        detail = await _queries(context).inference(
+            call_context(), CONTEXT_ID, InferenceAddress(str(ended[2]))
         )
         assert detail.configuration.settings.default_model_id == _model(2)
         # A second read finds it held.
@@ -196,10 +195,12 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
     async with open_aging_context(tmp_path, reopen=True) as context:
         queries = _queries(context)
         with pytest.raises(StoredRunConfigurationInvalid) as failed:
-            await queries.run(call_context(), CONTEXT_ID, _run_id(context, ended[lost]))
+            await queries.inference(
+                call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))
+            )
         assert failed.value.__cause__ is not None
-        other = await queries.run(
-            call_context(), CONTEXT_ID, _run_id(context, ended[0])
+        other = await queries.inference(
+            call_context(), CONTEXT_ID, InferenceAddress(str(ended[0]))
         )
         assert other.configuration.settings.default_model_id == _model(0)
         # The Context goes on working: its next Inference is admitted and ends.
@@ -216,8 +217,8 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
                 code=code_history,
                 settings=ExecutionSettings(default_model_id=_model(lost)),
             )
-            restored = await queries.run(
-                call_context(), CONTEXT_ID, _run_id(context, ended[lost])
+            restored = await queries.inference(
+                call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))
             )
             assert restored.configuration.settings.default_model_id == _model(lost)
 

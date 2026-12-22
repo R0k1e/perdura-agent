@@ -549,7 +549,7 @@ def project_conversation_input(
         # candidates in the Context's own inbox; wake readiness is decided at
         # the scheduling boundary as for every other input.
         if state.runs and not any(
-            state.run_position(item.origin.run_id) is None
+            item.origin.run_id is None or state.run_position(item.origin.run_id) is None
             for item in state.code_runs.admissions
         ):
             return state

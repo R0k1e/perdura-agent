@@ -1333,11 +1333,11 @@ def test_approval_and_confirmation_requests_preserve_canonical_data() -> None:
 
     assert isinstance(authorization.data, ChannelInteractionRequestData)
     assert isinstance(access.data, ChannelInteractionRequestData)
-    assert (authorization.data.context_id, authorization.data.run_id) == (
+    assert (authorization.data.context_id, authorization.data.inference_id) == (
         _CONTEXT,
         _RUN,
     )
-    assert (access.data.context_id, access.data.run_id) == (_CONTEXT, _RUN)
+    assert (access.data.context_id, access.data.inference_id) == (_CONTEXT, _RUN)
     assert authorization.data.request == _APPROVAL
     assert access.data.request == _CONFIRMATION
 

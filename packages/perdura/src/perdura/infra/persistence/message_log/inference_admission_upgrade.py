@@ -208,6 +208,10 @@ def _retained_admissions(
     }
     projected: list[InferenceAdmission] = []
     for admission in admitted:
+        if admission.origin.run_id is None:
+            raise ValueError(
+                "Retained Inference admission must name its actual old Run"
+            )
         current = present.get(admission.origin.run_id)
         if (
             current is None

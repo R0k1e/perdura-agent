@@ -419,7 +419,7 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
     assert isinstance(observation, _HomeObservation)
     query = parse_qs(urlsplit(observation.url).query)
     assert query.get("context") is None
-    assert query.get("run") is None
+    assert query.get("inference") is None
     assert observation.home_present is True
     assert observation.home_visible is True
     assert workspace_title in observation.home_workspace_titles
@@ -583,11 +583,11 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                         for message in receiving_channel.json()["messages"]
                         if message["message_id"] == message_id
                     )
-                    deliveries = received_message["run_inbox_deliveries"]
+                    deliveries = received_message["inference_inbox_deliveries"]
                     assert len(deliveries) == 1
                     receiving = deliveries[0]
                     assert receiving["phase"] == "consumed"
-                    assert receiving["run_id"] not in {
+                    assert receiving["inference_id"] not in {
                         str(run.invocation.run_id) for run in before_message.runs
                     }
                     work_detail = await raw.get(
@@ -595,8 +595,8 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     )
                     work_detail.raise_for_status()
                     assert (
-                        work_detail.json()["created_from"]["run_id"]
-                        == receiving["run_id"]
+                        work_detail.json()["created_from"]["inference_id"]
+                        == receiving["inference_id"]
                     )
 
                 observation = await _browser_observation(

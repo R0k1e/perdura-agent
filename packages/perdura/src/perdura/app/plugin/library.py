@@ -77,6 +77,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginFamilyRemovalBlockedRefusal,
     PluginFamilyRemovalBlockedVersion,
     PluginFamilyRemovalResultView,
+    PluginInferenceReference,
     PluginOwnerReference,
     PluginPackageReference,
     PluginRemovalAbsentRefusal,
@@ -86,8 +87,11 @@ from perdura.contracts.dashboard.plugins import (
     PluginRemovalRefusal,
     PluginRemovalResultView,
     PluginRemovalSkillPinnedRefusal,
-    PluginRunReference,
     PluginSkillReference,
+)
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    inference_public_id,
 )
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.inference_reading import active_execution_configurations
@@ -108,6 +112,7 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -165,7 +170,7 @@ def _removal_refusal_message(
         execution_owners = ", ".join(
             f"context:{context_id}"
             for context_id in dict.fromkeys(
-                reference.context_id for reference in refusal.runs
+                reference.context_id for reference in refusal.inferences
             )
         )
         references = ", ".join(value for value in (owners, execution_owners) if value)
@@ -1006,26 +1011,26 @@ async def _removal_refusal(
         if refused is None:
             return PluginRemovalAbsentRefusal()
         # Nothing depends on a refused package; only live pins keep it.
-        binding_references, run_references = await _binding_references(
+        binding_references, inference_references = await _binding_references(
             runtime, name, version, refused.content_digest
         )
-        if binding_references or run_references:
+        if binding_references or inference_references:
             return PluginRemovalBoundRefusal(
-                references=binding_references, runs=run_references
+                references=binding_references, inferences=inference_references
             )
         return None
     if package.artifact_location is PluginArtifactLocation.BUILTIN:
         return PluginRemovalBuiltinRefusal()
-    binding_references, run_references = await _binding_references(
+    binding_references, inference_references = await _binding_references(
         runtime,
         name,
         version,
         package.content_digest,
     )
-    if binding_references or run_references:
+    if binding_references or inference_references:
         return PluginRemovalBoundRefusal(
             references=binding_references,
-            runs=run_references,
+            inferences=inference_references,
         )
     dependents = tuple(
         PluginPackageReference(name=candidate.name, version=candidate.version)
@@ -1046,9 +1051,9 @@ async def _binding_references(
     name: PluginName,
     version: PluginVersion,
     content_digest: PluginContentDigest,
-) -> tuple[tuple[PluginOwnerReference, ...], tuple[PluginRunReference, ...]]:
+) -> tuple[tuple[PluginOwnerReference, ...], tuple[PluginInferenceReference, ...]]:
     references: list[PluginOwnerReference] = []
-    run_references: list[PluginRunReference] = []
+    inference_references: list[PluginInferenceReference] = []
     binding = runtime.state.plugins.binding(name)
     if (
         binding is not None
@@ -1103,7 +1108,7 @@ async def _binding_references(
                     context_id=state.record.context_id,
                 )
             )
-        for execution_id, configuration in active_execution_configurations(state):
+        for execution, configuration in active_execution_configurations(state):
             if any(
                 plugin.name == name
                 and plugin.binding is not None
@@ -1111,13 +1116,15 @@ async def _binding_references(
                 and plugin.binding.content_digest == content_digest
                 for plugin in configuration.plugins
             ):
-                run_references.append(
-                    PluginRunReference(
+                inference_references.append(
+                    PluginInferenceReference(
                         context_id=state.record.context_id,
-                        run_id=execution_id,
+                        inference_id=inference_public_id(execution.origin)
+                        if isinstance(execution, InferenceAdmission)
+                        else InferenceAddress(str(execution.invocation.run_id)),
                     )
                 )
-    return tuple(references), tuple(run_references)
+    return tuple(references), tuple(inference_references)
 
 
 async def _invalid_plugin_source_refusal(

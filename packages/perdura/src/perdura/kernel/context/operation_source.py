@@ -271,7 +271,9 @@ def _require_live_code(
         admission = queue.inference_admission(request.operation_id)
         interaction_mode = (
             current.run(request.run_id).configuration.settings.interaction_mode
-            if admission is None and current.run_position(request.run_id) is not None
+            if admission is None
+            and request.run_id is not None
+            and current.run_position(request.run_id) is not None
             else None
             if admission is None
             else admission.interaction_mode

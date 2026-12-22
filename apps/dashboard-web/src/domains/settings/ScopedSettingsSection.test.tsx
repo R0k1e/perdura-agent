@@ -81,7 +81,7 @@ function documentOf(
   return {
     scope: target.scope,
     context_id: target.scope === "instance" ? null : target.contextId,
-    run_id: target.scope === "context" ? target.runId : null,
+    inference_id: target.scope === "context" ? target.inferenceId : null,
     surfaces: [],
     fields: [...fields],
   };
@@ -89,7 +89,7 @@ function documentOf(
 
 async function renderSection(
   fields: readonly LocalizedSettingsField[],
-  target: ScopedSettingsTarget = { scope: "context", contextId: "context-1", runId: null },
+  target: ScopedSettingsTarget = { scope: "context", contextId: "context-1", inferenceId: null },
   groupTitle?: string,
   strict = false,
   onSave = vi.fn(async () => undefined),
@@ -617,7 +617,7 @@ describe("Scoped settings controls", () => {
           local_value: null,
         }),
       ],
-      { scope: "context", contextId: "context-1", runId: "run-1" },
+      { scope: "context", contextId: "context-1", inferenceId: "run-1" },
     );
 
     const trigger = container.querySelector('[aria-haspopup="listbox"]');

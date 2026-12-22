@@ -31,7 +31,7 @@ def describe_context_progress(snapshot: ContextState) -> str:
     """
 
     runs = ", ".join(
-        f"{fact.run_id}={fact.phase.value}(error={fact.error})"
+        f"{fact.inference_id}={fact.phase.value}(error={fact.error})"
         for fact in inference_read_facts(snapshot)
     )
     steps = ", ".join(
@@ -171,7 +171,7 @@ async def wait_for_run_phase(
             (
                 fact.phase
                 for fact in inference_read_facts(snapshot)
-                if fact.run_id == run
+                if fact.inference_id == run
             ),
             None,
         )

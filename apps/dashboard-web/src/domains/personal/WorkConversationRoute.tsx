@@ -64,11 +64,11 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const channels = useContextChannelsQuery(api, target.connectionId, target.contextId);
   const progress = useContextProgressQuery(api, target);
   const heldChannels = useHeldRead(channels), heldProgress = useHeldRead(progress);
-  const progressExecution = receiverExecution(progress.data?.runs ?? [], target.runId);
-  const historicalExecution = useContextRunQuery(api, progress.isSuccess && target.runId !== null && progressExecution === null ? target : null);
-  const execution = progressExecution ?? historicalExecution.data?.run;
+  const progressExecution = receiverExecution(progress.data?.inferences ?? [], target.inferenceId);
+  const historicalExecution = useContextRunQuery(api, progress.isSuccess && target.inferenceId !== null && progressExecution === null ? target : null);
+  const execution = progressExecution ?? historicalExecution.data?.inference;
   const presented = presentedAgentStatus(progress.data, context.data?.lifecycle);
-  const status = agentStatus({ available: progress.isSuccess, pendingDecisions: progress.data?.pending_requests.length ?? 0, runs: progress.data?.runs ?? [], needsAttention: progress.data?.attention_run_id != null });
+  const status = agentStatus({ available: progress.isSuccess, pendingDecisions: progress.data?.pending_requests.length ?? 0, runs: progress.data?.inferences ?? [], needsAttention: progress.data?.attention_inference_id != null });
   const explicitChannel = focus?.kind === "channel" || focus?.kind === "message" || focus?.kind === "thread" ? focus.channelId : null;
   const channel = channels.data?.find((item) => item.channel_id === explicitChannel) ?? (explicitChannel === null ? channels.data?.find((item) => item.is_default) : undefined);
   const channelId = channel?.channel_id ?? null;
@@ -194,16 +194,16 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   if (heldChannels.isError) return <RetryableFailure connectionId={target.connectionId} failure={heldChannels.error} onRetry={() => { void channels.refetch(); }} />;
   if (channels.data === undefined) return <LoadingIndicator />;
   if (channel === undefined) return <SurfaceEmptyState icon={<ChatCircle aria-hidden="true" size={24} />} title={explicitChannel === null ? t("channels.rail.empty") : t("personal.channelUnavailable")} body={explicitChannel === null ? t("channels.rail.emptyBody") : undefined} />;
-  const invite = inline && progress.isSuccess && progress.data.runs.length === 0;
+  const invite = inline && progress.isSuccess && progress.data.inferences.length === 0;
   // The failed Run the runtime still retries: the Context's latest work, shown while nothing newer runs.
-  const retryableRunId = status === "problem" ? progress.data?.attention_run_id ?? null : null;
-  const flowNotes: FlowNote[] = failedRunIds(events, retryableRunId).map((runId) => ({
-    key: runId,
-    afterMessageId: runMessageId(events, runId),
-    content: <ConversationRunFailure api={api} target={target} runId={runId} run={progress.data?.runs.find((run) => run.run_id === runId && run.phase === "failed")} retryable={runId === retryableRunId} folder={context.data?.workspace_folder?.path ?? null} onNavigate={onNavigate} />,
+  const retryableRunId = status === "problem" ? progress.data?.attention_inference_id ?? null : null;
+  const flowNotes: FlowNote[] = failedRunIds(events, retryableRunId).map((inferenceId) => ({
+    key: inferenceId,
+    afterMessageId: runMessageId(events, inferenceId),
+    content: <ConversationRunFailure api={api} target={target} inferenceId={inferenceId} run={progress.data?.inferences.find((run) => run.inference_id === inferenceId && run.phase === "failed")} retryable={inferenceId === retryableRunId} folder={context.data?.workspace_folder?.path ?? null} onNavigate={onNavigate} />,
   }));
   for (const item of delegations.data ?? []) {
-    const workspace = { connectionId: target.connectionId, contextId: item.workspace_id, runId: null };
+    const workspace = { connectionId: target.connectionId, contextId: item.workspace_id, inferenceId: null };
     flowNotes.push({
       key: JSON.stringify([item.workspace_id, item.work_item_id]),
       afterMessageId: item.request_message_id,
@@ -220,14 +220,14 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       </Stack>,
     });
   }
-  const jumpCodeRun = (codeRun: DashboardCodeRunRefOutput) => onNavigate({ connectionId: target.connectionId, contextId: codeRun.context_id, runId: codeRun.run_id }, "records", { kind: "code_run", codeRunId: codeRun.code_run_id });
+  const jumpCodeRun = (codeRun: DashboardCodeRunRefOutput) => onNavigate({ connectionId: target.connectionId, contextId: codeRun.context_id, inferenceId: codeRun.inference_id }, "records", { kind: "code_run", codeRunId: codeRun.code_run_id });
   return <Stack gap="0" className="personal-conversation" data-run-phase={execution?.phase}>
     {channels.data.length > 1 ? <AgentPanelAction><Button variant="icon" {...tooltip(t("personal.conversationHistory"))} aria-pressed={historyOpen} onClick={() => setHistoryOpen((value) => !value)}><ClockCounterClockwise aria-hidden="true" size={16} /></Button></AgentPanelAction> : null}
     <Activity mode={historyOpen ? "hidden" : "visible"}><Stack gap="0" className="personal-conversation-chat">
     {channels.data.length > 1 ? <TextField value={channelSearch} onChange={setChannelSearch} label={t("personal.searchChannels")} /> : null}
     {channels.data.length > 1 ? <Row as="nav" gap="tight" className="personal-conversation-channels" aria-label={t("personal.views.conversation")}>{orderChannelsForRail(filterChannels(channels.data, channelSearch)).map((item) => <Button key={item.channel_id} variant="tab" aria-current={item.channel_id === channelId ? "page" : undefined} onClick={() => onNavigate(target, "conversation", { kind: "channel", channelId: item.channel_id })}>{item.name || t("personal.views.conversation")}{item.unread_count > 0 ? ` (${item.unread_count})` : ""}</Button>)}</Row> : null}
     {heldProgress.isError ? <RetryableFailure connectionId={target.connectionId} failure={heldProgress.error} onRetry={() => { void progress.refetch(); }} /> : null}
-    <MessageReferenceContext.Provider value={{ connectionId: target.connectionId, api, localFiles: backend.data?.access.can_manage_devices === true, openFile: (origin, path, root = "workspace") => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, runId: origin.run_id }, "files", { kind: "file", root, path }), openDashboardLink: onOpenDashboard === undefined ? undefined : (link) => onOpenDashboard(messageDashboardSnapshot(link, target.connectionId)) }}>
+    <MessageReferenceContext.Provider value={{ connectionId: target.connectionId, api, localFiles: backend.data?.access.can_manage_devices === true, openFile: (origin, path, root = "workspace") => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, inferenceId: origin.inference_id }, "files", { kind: "file", root, path }), openDashboardLink: onOpenDashboard === undefined ? undefined : (link) => onOpenDashboard(messageDashboardSnapshot(link, target.connectionId)) }}>
     <ChannelChatSurface
       composerRecipient={context.data?.title ?? t(personalId === target.contextId ? "personal.personalAgent" : "personal.unknownWorkSource")}
       composerIntroduction={invite ? <FirstUseIntroduction /> : undefined}
@@ -243,9 +243,9 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       interactionContext={{ contextId: target.contextId, api }}
       processingState={send.isPending ? "sending" : processingStateOf(presented)}
       processingLabel={presented?.label}
-      onJumpToOriginatingCodeRun={jumpCodeRun} onOpenReceivingInference={(contextId, runId) => onNavigate({ connectionId: target.connectionId, contextId, runId }, "records", { kind: "run" })}
-      onJumpToSenderContext={(contextId) => onNavigate({ connectionId: target.connectionId, contextId, runId: null }, "progress")}
-      onJumpToSenderFile={(origin, path) => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, runId: origin.run_id }, "files", { kind: "file", root: "workspace", path })}
+      onJumpToOriginatingCodeRun={jumpCodeRun} onOpenReceivingInference={(contextId, inferenceId) => onNavigate({ connectionId: target.connectionId, contextId, inferenceId }, "records", { kind: "inference" })}
+      onJumpToSenderContext={(contextId) => onNavigate({ connectionId: target.connectionId, contextId, inferenceId: null }, "progress")}
+      onJumpToSenderFile={(origin, path) => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, inferenceId: origin.inference_id }, "files", { kind: "file", root: "workspace", path })}
       onJumpToWorkItem={(workItemId) => onNavigate(target, "progress", { kind: "work_item", workItemId })}
       onOpenReplyThread={(messageId) => onNavigate(target, "conversation", { kind: "thread", channelId: channel.channel_id, messageId })}
       scrollToMessageId={openAtLatest ? null : messageFocus?.messageId ?? historyMessage ?? unreadFocus}
@@ -281,16 +281,16 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
 
 /** Every Run that failed for good: those the loaded Messages were taken in by, and the one the runtime still retries. */
 function failedRunIds(events: readonly ChannelChatEventViewModel[], retryableRunId: string | null): string[] {
-  const failed = new Set(events.flatMap((event) => event.runInboxDeliveries.filter((delivery) => delivery.runFailed).map((delivery) => delivery.runId)));
+  const failed = new Set(events.flatMap((event) => event.runInboxDeliveries.filter((delivery) => delivery.runFailed).map((delivery) => delivery.inferenceId)));
   if (retryableRunId !== null) failed.add(retryableRunId);
   return [...failed];
 }
 
 /** The newest Message the Run took in or sent: where its failure reads in the conversation. */
-function runMessageId(events: readonly ChannelChatEventViewModel[], runId: string): string | null {
+function runMessageId(events: readonly ChannelChatEventViewModel[], inferenceId: string): string | null {
   let found: ChannelChatEventViewModel | null = null;
   for (const event of events) {
-    const belongs = event.originatingCodeRun?.run_id === runId || event.runInboxDeliveries.some(delivery => delivery.runId === runId);
+    const belongs = event.originatingCodeRun?.inference_id === inferenceId || event.runInboxDeliveries.some(delivery => delivery.inferenceId === inferenceId);
     if (belongs && (found === null || event.sentAt >= found.sentAt)) found = event;
   }
   return found?.messageId ?? null;

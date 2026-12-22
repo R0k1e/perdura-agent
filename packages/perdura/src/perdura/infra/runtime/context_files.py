@@ -39,6 +39,7 @@ from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -138,17 +139,17 @@ class LocalContextFileRuntime:
         return await self._contexts.read_command_receipt(context_id, command_id)
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for(state, run_id)
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration_held(state, run_id)
 
@@ -202,7 +203,7 @@ class LocalContextFileRuntime:
         )
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for_held(state, run_id)
 
@@ -210,7 +211,7 @@ class LocalContextFileRuntime:
         return await self._configurations.lineage_for_held(state)
 
     def filesystem_roots(
-        self, context_id: ContextId, run_id: RunId | None = None
+        self, context_id: ContextId, run_id: RunId | InferenceAddress | None = None
     ) -> ContextFilesystemRoots:
         return self._contexts.directories.roots(context_id)
 

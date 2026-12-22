@@ -30,15 +30,19 @@ from perdura.infra.diagnostics.inference_usage import build_usage_view
 from perdura.infra.diagnostics.message_log_access import (
     SqliteDiagnosticsMessageLogReader,
 )
+from perdura.infra.diagnostics.observability_query import (
+    diagnostic_records_for_executions,
+)
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.message_log import MessageLogError
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 
 @dataclass(frozen=True)
@@ -92,33 +96,55 @@ class RecordedObservabilityReads:
         raise ValueError("Live system diagnostics require a resident Host")
 
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        if context_id is not None and run_id is not None:
-            (await self.snapshot(context_id)).run(run_id)
+        if context_id is not None and inference_id is not None:
+            state = await self.snapshot(context_id)
+            if state.code_runs.inference_for_public_id(inference_id) is None:
+                state.run(RunId(str(inference_id)))
         return await build_usage_view(
             self,
             self.model_identity,
             resolve_price=project_configured_model_prices(self.instance.settings).get,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
 
     async def attention(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[AttentionGroupView, ...]:
         return await build_attention_view(
             self,
-            diagnostics=await self.diagnostics(context_id=context_id, run_id=run_id),
+            diagnostics=await self.diagnostics(
+                context_id=context_id, inference_id=inference_id
+            ),
             limit=limit,
             host_runtime_id=self.host_runtime_id,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
 
     async def traces(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[TraceSummary, ...]:
+        aliases: tuple[InferenceAddress, ...] = ()
+        if context_id is not None and inference_id is not None:
+            state = await self.snapshot(context_id)
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
+            admission = state.code_runs.inference_for_public_id(inference_id)
+            if admission is not None:
+                direct = InferenceAddress(str(admission.origin.operation_id))
+                if direct != inference_id:
+                    state.code_runs.canonical_inference_address(direct)
+                    aliases = (direct,)
         return (
             ()
             if self.span_reader is None
@@ -126,7 +152,8 @@ class RecordedObservabilityReads:
                 await self.span_reader.list_recent_traces(
                     limit,
                     context_id=context_id,
-                    run_id=run_id,
+                    inference_id=inference_id,
+                    inference_aliases=aliases,
                 )
             )
         )
@@ -139,23 +166,45 @@ class RecordedObservabilityReads:
         )
 
     async def diagnostics(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
         if self.diagnostic_store is None:
             return ()
+        if context_id is not None and inference_id is not None:
+            state = await self.snapshot(context_id)
+            inference_id = state.code_runs.canonical_inference_address(inference_id)
+            admission = state.code_runs.inference_for_public_id(inference_id)
+            if admission is not None:
+                return (
+                    await self.inference_diagnostics(
+                        context_id=context_id,
+                        inference_ids=(inference_id,),
+                        native_inferences=(admission.origin,),
+                    )
+                ).get(inference_id, ())
         return await to_thread.run_sync(
             partial(
                 self.diagnostic_store.list_records,
                 context_id=context_id,
-                run_id=run_id,
+                run_id=None if inference_id is None else RunId(str(inference_id)),
             )
         )
 
-    async def run_diagnostics(
-        self, *, context_id: ContextId, run_ids: tuple[RunId, ...]
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
+    async def inference_diagnostics(
+        self,
+        *,
+        context_id: ContextId,
+        inference_ids: tuple[InferenceAddress, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
         if self.diagnostic_store is None:
             return {}
         return await to_thread.run_sync(
-            partial(self.diagnostic_store.list_run_records, context_id, run_ids)
+            partial(
+                diagnostic_records_for_executions,
+                self.diagnostic_store,
+                context_id,
+                inference_ids,
+                native_inferences,
+            )
         )

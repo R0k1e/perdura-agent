@@ -234,9 +234,9 @@ class RegistryCodeInference:
                             tool_options={**code_options} if offered else {},
                         ),
                         context_id=self.context_id,
-                        run_id=None
+                        inference_id=None
                         if inference_origin is None
-                        else inference_origin.run_id,
+                        else inference_origin.operation_id,
                     )
                 except ProviderRequestStopped as stopped:
                     if looping and inference_origin is not None:

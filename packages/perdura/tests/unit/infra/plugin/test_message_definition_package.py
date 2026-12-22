@@ -44,6 +44,7 @@ from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import InferenceLifecycle, InferencePhase
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_admission import (
     InferenceAdmitted,
     inference_admission_message_definition,
@@ -641,8 +642,10 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
     if native:
         message = native_admission_fact(
             state,
-            invocation=admitted.invocation.model_copy(
-                update={"wake_message_id": child.opened_message_id}
+            invocation=InferenceInvocation(
+                context_id=child.context_id,
+                operation_id=admitted.invocation.operation_id,
+                wake_message_id=child.opened_message_id,
             ),
             configuration=configuration,
             model_id="fake-model",

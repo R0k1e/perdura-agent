@@ -13,11 +13,11 @@
  */
 export type ObservabilityScope = {
   readonly contextId: string | null;
-  readonly runId: string | null;
+  readonly inferenceId: string | null;
 };
 
 /** Where the surface opens: the backend as a whole, no Context named yet. */
 export const EMPTY_SCOPE: ObservabilityScope = {
   contextId: null,
-  runId: null,
+  inferenceId: null,
 };

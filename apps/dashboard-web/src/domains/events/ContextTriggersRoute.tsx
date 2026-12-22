@@ -31,7 +31,7 @@ function RuleRow({ api, target, rule, onOpen }: { api: ApiClient | null; target:
 
 /** The rules an Agent set up for this Context. The runtime's own watchers are not rules a person reads here. */
 export function ContextTriggersRoute({ target, onNavigate }: { target: ContextTarget; onNavigate: (target: ContextTarget, page: ContextPage, focus?: ContextFocus | null) => void }) {
-  const live = { ...target, runId: null };
+  const live = { ...target, inferenceId: null };
   const { api } = useConnectionApi(target.connectionId);
   const rules = useContextEvents(api, live);
   if (api === null) return <SourceUnavailable />;

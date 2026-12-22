@@ -80,6 +80,8 @@ InstanceId = NewType("InstanceId", _NonEmptyText)
 SecretRevision = NewType("SecretRevision", str)
 ContextId = NewType("ContextId", _OpaqueIdentity)
 RunId = NewType("RunId", _OpaqueIdentity)
+# Read address of an actual native Inference or a retained historical execution.
+InferenceAddress = NewType("InferenceAddress", _OpaqueIdentity)
 StepId = NewType("StepId", _NonEmptyText)
 StepSeq = NewType("StepSeq", _NonNegativeStepSeq)
 WorkItemId = NewType("WorkItemId", _NonEmptyText)
@@ -142,6 +144,7 @@ __all__ = [
     "EndpointId",
     "ExportId",
     "HealthCheckId",
+    "InferenceAddress",
     "InstanceId",
     "LogPosition",
     "MessageId",

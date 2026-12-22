@@ -1182,16 +1182,15 @@ class ContextCodeEffects:
             _require_live_code_run_operation(state, origin, operation_id)
             submission = state.code_runs.running_submission(origin.claim_message_id)
             inference = None if submission is None else submission.inference_origin
-            maintenance_run = (
-                inference.run_id
-                if submission is not None
-                and submission.maintenance
-                and inference is not None
-                else None
+            maintenance = (
+                inference if submission is not None and submission.maintenance else None
             )
             view = context_view(
                 state,
-                maintenance_run=maintenance_run,
+                maintenance_run=None if maintenance is None else maintenance.run_id,
+                maintenance_inference=None
+                if maintenance is None
+                else maintenance.operation_id,
                 now=runtime.clock(),
                 workspaces=workspaces,
             )
@@ -1466,7 +1465,11 @@ class _ResidentCodeRuns:
             attributes={
                 "perdura.context_id": str(self._owner),
                 "perdura.code_run_id": str(claim.code_run_id),
-                **({} if origin is None else {"perdura.run_id": str(origin.run_id)}),
+                **(
+                    {}
+                    if origin is None
+                    else {"perdura.inference_id": str(origin.operation_id)}
+                ),
             },
         ):
             reads: list[tuple[str, ...]] = []

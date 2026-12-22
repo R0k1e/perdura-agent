@@ -26,7 +26,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunPhase, RunRecord
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 from perdura.primitive.json import JsonValue
 from perdura.sdk import Client
 from perdura.sdk import ContextId as RemoteContextId
@@ -119,7 +119,9 @@ def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
     return _last_code_run_value(state, run.invocation.run_id)
 
 
-def _last_code_run_value(state: ContextState, run_id: RunId) -> JsonValue | None:
+def _last_code_run_value(
+    state: ContextState, run_id: RunId | InferenceAddress
+) -> JsonValue | None:
     """The value the Run's last succeeded CodeRun ended with, when it had one.
 
     The record keeps the value's bounded `repr`; a literal reads back as the
@@ -169,20 +171,20 @@ def run_outcome(state: ContextState) -> RunOutcome:
     admission = (
         None
         if latest is None
-        else state.code_runs.admission_for_legacy_run(latest.run_id)
+        else state.code_runs.inference_for_public_id(latest.inference_id)
     )
     historical = next(
         (
             run
             for run in state.runs
-            if latest is not None and run.invocation.run_id == latest.run_id
+            if latest is not None and run.invocation.run_id == latest.inference_id
         ),
         None,
     )
     output = None
     if latest is not None and status is RunOutcomeStatus.RETURNED:
         if admission is not None and admission.lifecycle is not None:
-            output = _last_code_run_value(state, latest.run_id)
+            output = _last_code_run_value(state, latest.inference_id)
         elif historical is not None:
             output = _returned_output(state, historical)
     return RunOutcome(

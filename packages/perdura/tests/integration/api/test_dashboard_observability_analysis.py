@@ -84,7 +84,7 @@ async def test_observability_query_uses_canonical_visible_info_tool_call(
     executions = await host.http.get(f"/ui-api/v1/contexts/{run.context_id}/inferences")
     assert executions.status_code == 200, executions.text
     (execution,) = executions.json()["items"]
-    execution_id = execution["run_id"]
+    execution_id = execution["inference_id"]
 
     response = await host.http.get(
         f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
@@ -95,7 +95,7 @@ async def test_observability_query_uses_canonical_visible_info_tool_call(
     rows = {row["name"]: row for row in summary["operations"]["by_name"]}
 
     assert summary["context_id"] == run.context_id
-    assert summary["run_id"] == execution_id
+    assert summary["inference_id"] == execution_id
     assert "man" in rows, observation
     assert summary["operations"]["call_count"] >= 3
     assert summary["operations"]["failed_count"] == 1
@@ -170,7 +170,7 @@ async def test_inference_route_survives_a_restart_and_refuses_a_deleted_owner(
                 )
                 assert executions.status_code == 200, executions.text
                 (execution,) = executions.json()["items"]
-                execution_id = execution["run_id"]
+                execution_id = execution["inference_id"]
                 path = f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
                 initial = await host.http.get(path)
                 initial.raise_for_status()

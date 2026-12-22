@@ -2,15 +2,15 @@ import { authenticateDashboard } from "./dashboardAuthentication.mjs";
 import { chromium } from "playwright";
 import { underObservationBackstop } from "./observationBackstop.mjs";
 
-const [baseUrl, contextId, runId] = process.argv.slice(2);
+const [baseUrl, contextId, inferenceId] = process.argv.slice(2);
 
 if (
   baseUrl === undefined ||
   contextId === undefined ||
-  runId === undefined
+  inferenceId === undefined
 ) {
   throw new Error(
-    "chatProjectionLifecycleFlow: expected baseUrl, contextId, and runId",
+    "chatProjectionLifecycleFlow: expected baseUrl, contextId, and inferenceId",
   );
 }
 
@@ -107,20 +107,20 @@ try {
     if (!response.ok) throw new Error(`message evidence lookup returned ${response.status}`);
     return response.json();
   }, { requestedContextId: contextId, requestedChannelId: defaultChannel.channel_id });
-  const receiving = messages.messages.find((message) => message.message_id === messageId)?.run_inbox_deliveries.find((delivery) => delivery.phase === "consumed");
-  if (receiving === undefined || receiving.run_id === runId) throw new Error("The Chat input must have an exact receiving Inference in a fresh execution");
+  const receiving = messages.messages.find((message) => message.message_id === messageId)?.inference_inbox_deliveries.find((delivery) => delivery.phase === "consumed");
+  if (receiving === undefined || receiving.inference_id === inferenceId) throw new Error("The Chat input must have an exact receiving Inference in a fresh execution");
   const receivingInference = receivingRow.getByRole("button", { name: "Open the inference that read it", exact: true });
   await receivingInference.waitFor({ state: "visible" });
   await receivingRow.hover();
   await receivingInference.click();
   await page.waitForFunction(() => {
     const url = new URL(location.href);
-    return JSON.parse(url.searchParams.get("preview") ?? "null")?.focus.kind === "run";
+    return JSON.parse(url.searchParams.get("preview") ?? "null")?.focus.kind === "inference";
   });
   await page.locator(".work-run").waitFor({ state: "visible" });
   const destination = new URL(page.url());
   const selectedPreview = JSON.parse(destination.searchParams.get("preview") ?? "null");
-  const exactInferenceOpen = selectedPreview?.target.connectionId === "local" && selectedPreview.target.contextId === receiving.context_id && selectedPreview.target.runId === receiving.run_id && selectedPreview.focus.kind === "run";
+  const exactInferenceOpen = selectedPreview?.target.connectionId === "local" && selectedPreview.target.contextId === receiving.context_id && selectedPreview.target.inferenceId === receiving.inference_id && selectedPreview.focus.kind === "inference";
   destination.searchParams.delete("preview");
   if (destination.href !== bodyUrl) throw new Error("Opening the receiving Inference replaced the mounted conversation owner");
   process.stdout.write(`${JSON.stringify({ phases, chat_open: await chat.isVisible(), body_url_preserved: bodyUrlPreserved, exact_inference_open: exactInferenceOpen, draft_retained: await input.inputValue() === "A retained draft after execution settled", no_reload: await page.evaluate(() => performance.timeOrigin) === timeOrigin, message_statuses: [messageResponse.status, terminalResponse] })}\n`);

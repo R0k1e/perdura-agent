@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
@@ -22,18 +21,17 @@ from perdura.contracts.dashboard.inference_configuration import (
     DashboardInferenceSettingOriginView,
 )
 from perdura.contracts.dashboard.inferences import (
-    DashboardCodeRunRef,
     DashboardInferenceDetailView,
+    DashboardInferencePhase,
     DashboardInferenceSummaryView,
 )
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     ResourceId,
-    RunId,
-    StepId,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -64,7 +62,7 @@ def result(context: str = "research") -> DashboardContextResultView:
         context_id=ContextId(context),
         result_id=MessageId("submission"),
         source_context_id=None,
-        source_run_id=None,
+        source_inference_id=None,
         title="Brief",
         resources=(
             DashboardContextResourceRefView(
@@ -102,28 +100,23 @@ def test_result_list_refuses_content_from_another_context() -> None:
 def test_run_evidence_cannot_silently_point_to_another_run() -> None:
     run = DashboardInferenceSummaryView(
         context_id=ContextId("research"),
-        run_id=RunId("one"),
+        inference_id=InferenceAddress("one"),
         name="Read",
-        phase=RunPhase.RUNNING,
+        phase=DashboardInferencePhase.RUNNING,
         admitted_at=OccurredAt(1),
     )
     with pytest.raises(ValueError):
         DashboardInferenceDetailView(
             context_id=ContextId("research"),
-            run_id=RunId("one"),
+            inference_id=InferenceAddress("two"),
             cursor=MessageLogCursor("ml1.MQ"),
             observed_at=OccurredAt(1),
-            run=run,
+            inference=run,
             configuration=configuration(),
-            observed_namespace_step=None,
-            step_count=1,
-            steps=(
-                DashboardCodeRunRef(
-                    context_id=ContextId("research"),
-                    run_id=RunId("two"),
-                    step_id=StepId("step"),
-                ),
-            ),
+            turn_count=0,
+            code_run_count=0,
+            failed_code_run_count=0,
+            active_code_run_count=0,
         )
 
 

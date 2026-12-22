@@ -800,3 +800,86 @@ async def test_native_background_result_restores_its_narrow_request_after_new_in
         assert ended.code_runs.settled[-1].value_excerpt == "True"
         assert not (folder / "continued.txt").exists()
         assert _states_refused(inference.received_payloads[-2])
+
+
+async def test_native_timer_registers_direct_request_flags_without_a_run(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (
+                code_tool_turn(
+                    "Set a timer.",
+                    "await events.subscribe(events.source.timer.after(1.0), name='Check')",
+                ),
+                "Timer set.",
+                code_tool_turn("Write after the timer.", _write("timer.txt")),
+                "Noted.",
+            ),
+        ),
+        open_lane_host(root) as host,
+    ):
+        context_id = await _request(
+            host, folder, "workspace-write", SandboxMode.READ_ONLY
+        )
+        finished = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda current: len(current.code_runs.admissions) >= 2
+            and current.code_runs.active_inference() is None,
+            what="the native timer's request and its following inference to end",
+        )
+        assert finished.runs == ()
+        _, wake = finished.code_runs.admissions
+        assert all(item.origin.run_id is None for item in finished.code_runs.admissions)
+        (timer,) = [
+            item.subscription
+            for item in finished.events.subscriptions
+            if item.subscription.name == "Check"
+        ]
+        assert timer.registered_by_run_id is None
+        assert timer.request_flags is not None
+        assert timer.request_flags.sandbox is SandboxMode.READ_ONLY
+        assert wake.request_flags.sandbox is SandboxMode.READ_ONLY
+        assert finished.code_runs.records[-1].run_id is None
+        assert finished.code_runs.records[-1].inference_id == wake.origin.operation_id
+        assert finished.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+        assert finished.code_runs.settled[-1].value_excerpt == "True"
+        assert not (folder / "timer.txt").exists()
+        address = str(wake.origin.operation_id)
+        for resource in ("settings", "permissions"):
+            observed = await host.http.get(
+                f"/ui-api/v1/contexts/{context_id}/inferences/{address}/{resource}"
+            )
+            assert observed.status_code == 200, observed.text
+            assert observed.json()["read_only"] is True
+            assert observed.json()["inference_id"] == address
+        roots = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/inferences/{address}/files/roots"
+        )
+        assert roots.status_code == 200, roots.text
+        assert roots.json()["inference_id"] == address
+        assert roots.json()["roots"]
+        plugins = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"inference_id": address},
+        )
+        assert plugins.status_code == 200, plugins.text
+        assert plugins.json()["inference_id"] == address
+        assert plugins.json()["read_only"] is True
+        legacy_plugins = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"run_id": address},
+        )
+        assert legacy_plugins.status_code == 200, legacy_plugins.text
+        assert legacy_plugins.json()["inference_id"] == address
+        assert legacy_plugins.json()["bindings"] == plugins.json()["bindings"]
+        conflicting = await host.http.get(
+            f"/ui-api/v1/contexts/{context_id}/plugins",
+            params={"inference_id": address, "run_id": "different"},
+        )
+        assert conflicting.status_code == 422, conflicting.text

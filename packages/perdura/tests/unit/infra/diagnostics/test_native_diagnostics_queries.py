@@ -20,17 +20,18 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PrincipalId,
     RequestId,
-    RunId,
 )
 from returns.result import Failure
 
 CONTEXT_ID = ContextId("long-context")
-RUN_ID = RunId("run-0")
+RUN_ID = InferenceAddress("run-0")
 
 
 @pytest.mark.asyncio
@@ -84,21 +85,29 @@ class _Reads(LongContextObservabilityReads):
         return self.state
 
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        self.calls.append(("usage", (context_id, run_id)))
+        self.calls.append(("usage", (context_id, inference_id)))
         return UsageView(summary=UsageSummaryView())
 
     async def attention(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[AttentionGroupView, ...]:
-        self.calls.append(("attention", (context_id, run_id, limit)))
+        self.calls.append(("attention", (context_id, inference_id, limit)))
         return ()
 
     async def traces(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[TraceSummary, ...]:
-        self.calls.append(("traces", (context_id, run_id, limit)))
+        self.calls.append(("traces", (context_id, inference_id, limit)))
         return ()
 
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]:
@@ -106,15 +115,19 @@ class _Reads(LongContextObservabilityReads):
         return self.spans
 
     async def diagnostics(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
-        self.calls.append(("diagnostics", (context_id, run_id)))
+        self.calls.append(("diagnostics", (context_id, inference_id)))
         return ()
 
-    async def run_diagnostics(
-        self, *, context_id: ContextId, run_ids: tuple[RunId, ...]
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
-        self.calls.append(("run_diagnostics", (context_id, run_ids)))
+    async def inference_diagnostics(
+        self,
+        *,
+        context_id: ContextId,
+        inference_ids: tuple[InferenceAddress, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
+        self.calls.append(("inference_diagnostics", (context_id, inference_ids)))
         return {}
 
 
@@ -140,9 +153,9 @@ async def test_context_summary_exposes_run_comparison_without_telemetry() -> Non
 async def test_native_filtered_reads_preserve_exact_owner() -> None:
     reads = _Reads()
     provider = ObservabilityQueryProvider(reads)
-    await provider.usage(context_id=CONTEXT_ID, run_id=RUN_ID)
-    await provider.traces(context_id=CONTEXT_ID, run_id=RUN_ID, limit=7)
-    await provider.attention(context_id=CONTEXT_ID, run_id=RUN_ID, limit=12)
+    await provider.usage(context_id=CONTEXT_ID, inference_id=RUN_ID)
+    await provider.traces(context_id=CONTEXT_ID, inference_id=RUN_ID, limit=7)
+    await provider.attention(context_id=CONTEXT_ID, inference_id=RUN_ID, limit=12)
     assert reads.calls == [
         ("usage", (CONTEXT_ID, RUN_ID)),
         ("traces", (CONTEXT_ID, RUN_ID, 7)),

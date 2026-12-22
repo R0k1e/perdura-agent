@@ -95,7 +95,11 @@ async def _prompt_rows(log: SQLiteMessageLog, state: ContextState) -> list[Row]:
     recorded as Steps has none.
     """
 
-    inferences = {turn.run_id: turn.inference_id for turn in state.code_runs.turns}
+    inferences = {
+        turn.run_id: turn.inference_id
+        for turn in state.code_runs.turns
+        if turn.run_id is not None
+    }
     rows: list[Row] = []
     earlier: tuple[MessageId, OperationId, list[JsonValue]] | None = None
     after = LogPosition(0)
@@ -231,6 +235,17 @@ def _prompt_id(state: ContextState, turn: InferenceTurnRecord) -> str | None:
     )
 
 
+def _maintenance(state: ContextState, turn: InferenceTurnRecord) -> bool:
+    """An admitted Inference states it; a retained Run turn reads its Run."""
+
+    admission = state.code_runs.inference_admission(turn.inference_id)
+    if admission is not None:
+        return admission.maintenance
+    return turn.run_id is not None and is_idle_maintenance(
+        state.run(turn.run_id).invocation
+    )
+
+
 def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
     """One line per model request, in the order they completed."""
 
@@ -247,13 +262,13 @@ def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
                 "message_id": str(turn.message_id),
                 "context_id": str(state.record.context_id),
                 "inference_id": str(turn.inference_id),
-                "run_id": str(turn.run_id),
+                "run_id": None if turn.run_id is None else str(turn.run_id),
                 "turn": turn.turn,
                 "input_message_id": None
                 if origin is None
                 else str(origin.input_message_id),
                 "prompt_message_id": prompt if prompt in prompts else None,
-                "maintenance": is_idle_maintenance(state.run(turn.run_id).invocation),
+                "maintenance": _maintenance(state, turn),
                 "model_id": turn.model_id,
                 "requested_at": turn.requested_at,
                 "completed_at": turn.completed_at,
@@ -353,7 +368,9 @@ def context_full_rows(messages: NativeMessages) -> list[Row]:
                 "at": message.meta.at,
                 "context_id": str(fact.context_id),
                 "inference_id": str(fact.inference_origin.operation_id),
-                "run_id": str(fact.inference_origin.run_id),
+                "run_id": None
+                if fact.inference_origin.run_id is None
+                else str(fact.inference_origin.run_id),
                 "input_message_id": str(fact.input_message_id),
                 "reason": fact.reason,
             }

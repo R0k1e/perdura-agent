@@ -120,7 +120,7 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             )
             progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
             assert progress.status_code == 200, progress.text
-            assert progress.json()["runs"][0]["failure_cause"] == (
+            assert progress.json()["inferences"][0]["failure_cause"] == (
                 "model_request_failed"
             )
             (failed_admission,) = failed.code_runs.admissions
@@ -155,9 +155,13 @@ async def test_try_again_retries_the_failed_request_without_a_message(
                 replacement.origin.input_message_id == original.origin.input_message_id
             )
             assert replacement.request_message_id == retried.record.control_message_id
+            assert retried.record.control_inference_id == original.origin.operation_id
+            assert retried.record.control_execution_id is None
             assert retried.code_runs.turns[0] == failed_turn
             (code,) = retried.code_runs.records
-            assert code.run_id == replacement.origin.run_id
+            assert code.inference_id == replacement.origin.operation_id
+            assert code.run_id is None
+            assert replacement.origin.run_id is None
             (settlement,) = retried.code_runs.settled
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED
             assert settlement.value_excerpt == "True"

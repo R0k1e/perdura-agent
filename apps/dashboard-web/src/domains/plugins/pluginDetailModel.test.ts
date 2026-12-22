@@ -60,6 +60,6 @@ describe("Instance Plugin catalog", () => {
     expect(resolveExactVersion(families[0], "missing")).toBeNull();
   });
   it("states exact Context references that prevent package removal", () => {
-    expect(describePluginRemovalRefusal({ kind: "bound", references: [{ scope: "context", context_id: "research" }], runs: [] })).toContain("research");
+    expect(describePluginRemovalRefusal({ kind: "bound", references: [{ scope: "context", context_id: "research" }], inferences: [] })).toContain("research");
   });
 });
