@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-shared-operation-recovery"
+
+[change.source]
+kind = "human_direction"
+summary = "Extract shared interrupted-operation recovery into the neutral kernel syscall layer."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized extracting shared interrupted-operation decisions and cancellation helpers into a neutral kernel syscall recovery module while preserving run-specific recovery behavior."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446"
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Interrupted operation recovery has one neutral kernel syscall implementation shared by run and execution consumers."
+acceptance = [
+  "Move decision and recovery protocol types, outcome settlement and never-started cancellation helpers into the neutral syscall layer without behavior changes.",
+  "Keep Step-specific interrupted recovery planning and run-specific operation cancellation behavior in the run layer.",
+  "Update production and test consumers to import shared recovery from the neutral module.",
+  "Preserve existing recovery behavior and tests."
+]
+
+[change.contract.autonomy]
+allowed = ["Move existing shared interrupted-operation recovery code and update direct imports without changing behavior."]
+requires_confirmation = ["Change interrupted-operation settlement semantics or persisted command contracts."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extract shared syscall recovery, update consumers, and run focused recovery tests."

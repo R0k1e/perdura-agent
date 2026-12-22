@@ -31,7 +31,7 @@ from perdura.abi.plugin.ui import PluginUiResolver
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.port import IVFSDispatcher
@@ -363,20 +363,20 @@ class RuntimeDriverRegistry:
             return holders[0]
         return None
 
-    def run_resource_authorities(
+    def session_authorities(
         self,
         *,
         chain: ContributionOwnerChain,
-    ) -> tuple[RunResourceAuthority, ...]:
-        """Return every driver on *chain* that lists the sessions a Task holds."""
+    ) -> tuple[HeldSessionAuthority, ...]:
+        """Return every driver on *chain* that lists the sessions a Context holds."""
 
         scopes = frozenset(chain)
-        found: list[RunResourceAuthority] = []
+        found: list[HeldSessionAuthority] = []
         for entry in self._entries():
             registrar = entry.registrar
             if entry.scope not in scopes:
                 continue
-            if not isinstance(registrar, RunResourceAuthority):
+            if not isinstance(registrar, HeldSessionAuthority):
                 continue
             if any(registrar is seen for seen in found):
                 continue

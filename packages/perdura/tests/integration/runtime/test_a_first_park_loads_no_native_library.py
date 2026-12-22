@@ -17,11 +17,19 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.http_app import open_test_http_client
+from helpers.context_completion import run_outcome
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.package_cache import LocalDistributionWheels, install_wheels_and_wait_turn
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
+    create_agent_context,
     execute_agent_program,
     scripted_agent_host,
 )
@@ -39,16 +47,17 @@ _PARK_ON_A_TIMER = """subscription = await events.subscribe(
 await suspend()"""
 
 _TURNS = (
-    execute_python_turn(
-        "Bind a string and a Handle, then park.",
-        'note = "parked with a string and a Handle"\n' + _PARK_ON_A_TIMER,
+    code_tool_turn(
+        "Bind a string and a Handle, then wait.",
+        'note = "idle with a string and a Handle"\n'
+        "subscription = await events.subscribe(events.source.timer.after(1.0))",
     ),
-    execute_python_turn(
+    "Waiting for the timer.",
+    code_tool_turn(
         "Read what this sandbox loaded.",
-        "import sys\n"
-        f"loaded = {{name: name in sys.modules for name in {_NATIVE_LIBRARIES!r}}}",
+        f"import sys\n{{name: name in sys.modules for name in {_NATIVE_LIBRARIES!r}}}",
     ),
-    execute_python_turn("Report it.", "return loaded"),
+    "Reported the imported modules.",
 )
 _FRAME_TURNS = (
     execute_python_turn(
@@ -63,8 +72,23 @@ _FRAME_TURNS = (
 
 def _host_reports(store_root: str, connection: Connection) -> None:
     async def run() -> dict[str, object]:
-        async with open_test_http_client(Path(store_root)) as client:
-            parked = await execute_agent_program(client, "park on a Handle")
+        async with open_lane_host(Path(store_root)) as host:
+            created = await create_agent_context(host.sdk, "wait on a Handle")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=created.context_id,
+                predicate=lambda snapshot: any(
+                    note.text == "Reported the imported modules."
+                    for note in snapshot.code_runs.notes
+                ),
+                what="the timer-woken inference to report native libraries",
+            )
+            assert [
+                record.fire_count
+                for record in state.events.subscriptions
+                if record.fire_count
+            ] == [1]
+            parked = run_outcome(state)
             host_after_first_park = {
                 name: name in sys.modules for name in _NATIVE_LIBRARIES
             }
@@ -95,6 +119,7 @@ def _host_reports(store_root: str, connection: Connection) -> None:
 async def test_a_park_without_a_frame_loads_no_native_library(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(store_root, monkeypatch, _TURNS) as inference:
         context = multiprocessing.get_context("spawn")
