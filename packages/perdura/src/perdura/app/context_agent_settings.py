@@ -20,6 +20,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
@@ -150,7 +151,6 @@ class ContextAgentSettings:
                     raise ValueError(
                         "Context model must exist in the Instance model catalog"
                     )
-                source_run = source.run(caller.run_id)
                 await self._access.submit_target(
                     caller,
                     context_id,
@@ -166,7 +166,7 @@ class ContextAgentSettings:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=source_run.responsible_endpoint_id,
+                                endpoint_id=caller_endpoint(source, caller),
                             ),
                         ),
                     ),

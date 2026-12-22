@@ -22,6 +22,7 @@ from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
+from perdura.app.im_setup_restart import ConfiguredSetupAccounts
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.recorded_operation import RecordedOperationRecovery
@@ -85,6 +86,7 @@ def compose_context_observers(
     config: ConfigService,
     execution_deadline: Callable[[], LocalDeadline],
     execution: ContextExecutionSupervisor,
+    code_runtime: bool,
     plugin_library_runtime: ContextHostRuntime,
     schedule: DurableScheduleExecutor,
     delivery: DurableDeliveryExecutor,
@@ -105,6 +107,10 @@ def compose_context_observers(
     async def prepared_data_plane_declarations(
         run: RunRecord,
     ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
+        # Native inferences read resident instructions on every request;
+        # only Steps need default instruction watches.
+        if code_runtime:
+            return ()
         await context_configurations.prepare_configuration(run.configuration)
         return (
             *host_data_plane_declarations(memory_runtimes),
@@ -147,6 +153,7 @@ def compose_context_observers(
         operation_recovery=RecordedOperationRecovery(
             runtime=plugin_library_runtime,
             owns_live_operation=owns_live_operation,
+            setup_account_exists=ConfiguredSetupAccounts(context_configurations),
         ),
         source_bindings=EventSourceBindingRuntime(
             runtime=plugin_library_runtime,

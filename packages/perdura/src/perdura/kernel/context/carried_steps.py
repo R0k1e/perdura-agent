@@ -54,11 +54,11 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.kernel.run.interrupted_step_recovery import (
-    RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
-)
 from perdura.kernel.run.maintenance_round import normal_steps_since_maintenance
 from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
+)
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
