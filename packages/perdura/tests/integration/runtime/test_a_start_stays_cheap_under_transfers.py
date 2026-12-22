@@ -14,16 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.grounded_work_prelude import (
-    grounded_programs,
-)
-from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import code_tool_turn, written_report_return
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
-    json_object,
+    read_written_json_object,
+    scripted_agent_host,
 )
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -132,7 +130,7 @@ def _start_program(origin: _Origin, *, measure: bool):
         else []
     )
     busy_urls = [origin.url(f"busy-{index}") for index in range(_IN_FLIGHT)]
-    return execute_python_turn(
+    return code_tool_turn(
         "Start fifty background transfers.",
         f"""import time
 
@@ -160,26 +158,31 @@ streams_started = False
 if not {measure!r}:
     ready = await web.download(
         {origin.url("ready")!r}, filename="ready.bin", timeout=120
-    ).handle()
-    await suspend()""",
+    ).handle()""",
     )
 
 
-_VERIFY_ORDERING = execute_python_turn(
+_VERIFY_ORDERING = code_tool_turn(
     "Verify all streams started before releasing them.",
     """await ready
 streams_started = True""",
 )
-_CLOSE_WORK = execute_python_turn(
-    "Close the work item.", "await scenario_work.cancel()"
-)
-_REPORT_PROGRAM = execute_python_turn(
-    "Report the results.",
-    """return {"idle": idle, "busy": busy, "distinct": distinct, "streams_started": streams_started}""",
-)
 
 
-@pytest.mark.asyncio(loop_scope="session")
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Writes the fixed transfer timing report as JSON using the native report helper.",
+)
+def _report_program():
+    return code_tool_turn(
+        "Report the results.",
+        """report = {"idle": idle, "busy": busy, "distinct": distinct, "streams_started": streams_started}
+"""
+        + written_report_return(),
+    )
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "measure",
     [
@@ -188,22 +191,27 @@ _REPORT_PROGRAM = execute_python_turn(
     ],
 )
 async def test_a_start_costs_the_same_while_transfers_run(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     measure: bool,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with _Origin(measure=measure) as origin:
         verification = () if measure else (_VERIFY_ORDERING,)
-        lane_inference.load(
-            grounded_programs(
+        async with scripted_agent_host(
+            store_root=tmp_path,
+            monkeypatch=monkeypatch,
+            responses=(
                 _start_program(origin, measure=measure),
                 *verification,
-                _CLOSE_WORK,
-                _REPORT_PROGRAM,
+                _report_program(),
+            ),
+        ) as (client, _inference):
+            run = await execute_agent_program(client, "start downloads under load")
+            assert run.output is True
+            report = await read_written_json_object(
+                tmp_path, ContextId(run.context_id), context="start latency run output"
             )
-        )
-        run = await execute_agent_program(host.sdk, "start downloads under load")
-        report = json_object(run.output, context="start latency run output")
 
     assert report["distinct"] == _IN_FLIGHT
     if not measure:
