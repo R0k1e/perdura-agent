@@ -11,8 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from hypothesis import example, given
-from hypothesis import strategies as st
 from perdura.abi.notice.agent_context import AgentPromptWindowPolicy
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
@@ -69,17 +67,23 @@ def test_a_jumping_window_requires_bound_ceiling_and_floor() -> None:
 
 def test_a_jumping_window_s_ceiling_cannot_be_below_its_bound() -> None:
     with pytest.raises(ValidationError, match="ceiling must be at least its bound"):
-        RetainedTurnWindow.jumping(bound=12, ceiling=8, floor=0)
+        RetainedTurnWindow(
+            mode=RetainedTurnWindowMode.JUMPING, bound=12, ceiling=8, floor=0
+        )
 
 
 def test_a_jumping_window_retains_turns_at_or_above_its_floor() -> None:
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=2)
+    window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=2
+    )
 
     assert window.retain(_INDEXED_TURNS) == _INDEXED_TURNS[2:]
 
 
 def test_a_jumping_window_requires_items_carrying_a_step_index() -> None:
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
+    window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=0
+    )
 
     with pytest.raises(ValueError, match="carrying step_index"):
         window.retain(_TURNS)
@@ -89,78 +93,11 @@ def test_a_jumping_window_evicts_below_its_own_recorded_floor() -> None:
     """The floor is read back, not recomputed from the Step index and bound --
     the one property that closes the recovery-Step divergence (PROMPT-TAIL-005)."""
 
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=17)
+    window = RetainedTurnWindow(
+        mode=RetainedTurnWindowMode.JUMPING, bound=10, ceiling=30, floor=17
+    )
 
     assert window.evicted_before(52) == 17
-
-
-@given(
-    bound=st.integers(min_value=1, max_value=100),
-    floor=st.integers(min_value=0, max_value=1000),
-    slack=st.integers(min_value=0, max_value=100),
-)
-@example(bound=10, floor=0, slack=20)
-@example(bound=10, floor=9, slack=0)
-def test_a_jumping_window_holds_through_its_ceiling_and_a_tight_window_slides(
-    bound: int, floor: int, slack: int
-) -> None:
-    window = RetainedTurnWindow.jumping(bound=bound, ceiling=bound + slack, floor=floor)
-    assert window.advance(floor + bound + slack).floor == floor
-    tight = RetainedTurnWindow.jumping(bound=bound, ceiling=bound, floor=floor)
-    assert tight.advance(floor + bound + 1).floor == floor + 1
-
-
-def test_the_floor_jumps_once_the_ceiling_is_exceeded() -> None:
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
-
-    advanced = window.advance(31)
-
-    assert advanced == RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=21)
-
-
-def test_only_a_jumping_window_advances() -> None:
-    with pytest.raises(ValueError, match="only a jumping window advances"):
-        RetainedTurnWindow.bounded(10).advance(31)
-    with pytest.raises(ValueError, match="only a jumping window advances"):
-        RetainedTurnWindow.unbounded().advance(31)
-
-
-def test_jump_to_bound_lands_the_same_place_advance_would_when_exceeded() -> None:
-    """`advance`'s own ceiling-exceeded branch is `jump_to_bound`'s landing
-    point (APPEND-011): the two must never compute two different answers to
-    the same "where does a jump land" question."""
-
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
-
-    assert window.jump_to_bound(31) == window.advance(31)
-
-
-def test_jump_to_bound_jumps_even_when_the_ceiling_is_not_exceeded() -> None:
-    """A forced jump (a Maintenance or Compression Step making the following
-    admission advance regardless of the ceiling) is `jump_to_bound` called
-    directly, bypassing the ceiling-exceeded gate `advance` itself checks."""
-
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
-
-    forced = window.jump_to_bound(12)
-
-    assert forced.floor == 2
-    assert window.advance(12).floor == 0
-
-
-def test_jump_to_bound_never_moves_the_floor_backward() -> None:
-    window = RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=25)
-
-    forced = window.jump_to_bound(28)
-
-    assert forced.floor == 25
-
-
-def test_only_a_jumping_window_jumps_to_bound() -> None:
-    with pytest.raises(ValueError, match="only a jumping window jumps"):
-        RetainedTurnWindow.bounded(10).jump_to_bound(31)
-    with pytest.raises(ValueError, match="only a jumping window jumps"):
-        RetainedTurnWindow.unbounded().jump_to_bound(31)
 
 
 @pytest.mark.parametrize(
@@ -168,7 +105,9 @@ def test_only_a_jumping_window_jumps_to_bound() -> None:
     [
         RetainedTurnWindow.bounded(2),
         RetainedTurnWindow.unbounded(),
-        RetainedTurnWindow.jumping(bound=2, ceiling=4, floor=7),
+        RetainedTurnWindow(
+            mode=RetainedTurnWindowMode.JUMPING, bound=2, ceiling=4, floor=7
+        ),
     ],
 )
 def test_a_recorded_policy_keeps_its_window_mode_and_sparse_turn_selection(

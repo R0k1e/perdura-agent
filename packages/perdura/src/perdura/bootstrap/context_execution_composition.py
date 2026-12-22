@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
 from time import time
@@ -11,7 +11,6 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.process_environment import HostExecutionSnapshot
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.app.config.derive import project_inference_config
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -39,9 +38,6 @@ from perdura.infra.runtime.context_execution import (
     ContextExecutionSupervisor,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.agent_projection_binding import (
-    AgentProjectionResolverFactory,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
     SessionNetworkRouteResolver,
@@ -49,7 +45,6 @@ from perdura.infra.runtime.execution.network_routes import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
 )
-from perdura.infra.runtime.execution.task_environment_cache import protected_storage
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
 )
@@ -70,15 +65,9 @@ from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
-from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
-from perdura.kernel.execution.step_prompt_record import recorded_definition_segment
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.continuation_planner import CurrentStateRunContinuationPlanner
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
-from perdura.primitive.identities import ContextId, OccurredAt, StepId
+from perdura.primitive.identities import OccurredAt
 
 
 def compose_context_python_runtime(
@@ -115,7 +104,6 @@ def compose_context_python_runtime(
     completion_capture: BindableLocalTraceCapture,
 ) -> tuple[
     ContextPythonRuntimeFactory,
-    AgentProjectionResolverFactory,
     Callable[[], OccurredAt],
     Callable[[], LocalDeadline],
     Callable[[], ExperimentConfig],
@@ -141,14 +129,6 @@ def compose_context_python_runtime(
             config.instance_dir, context_id
         )
         / sha256(str(name).encode()).hexdigest(),
-    )
-    projection = AgentProjectionResolverFactory(
-        configurations=context_configurations,
-        core_guides=lambda context_id: context_actors.artifacts_for(context_id).guides,
-        capabilities=capabilities,
-        memory=memory_runtimes,
-        step_compute_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,
-        process_boundary=process_boundary,
     )
     python_runtime = ContextPythonRuntimeFactory(
         approval_grants=approval_grants,
@@ -179,7 +159,6 @@ def compose_context_python_runtime(
         profile=sandbox_profile,
         environment=task_environment_registry,
         context_runtime_cache=context_runtime_cache,
-        protected_roots=protected_storage(config.instance_dir),
         host_environment=host_environment,
         process_boundary=process_boundary,
         process_registry=process_registry,
@@ -195,53 +174,10 @@ def compose_context_python_runtime(
     )
     return (
         python_runtime,
-        projection,
         execution_clock,
         execution_deadline,
         inference_config,
     )
-
-
-def compose_context_continuation(
-    *,
-    context_actors: ContextSupervisor,
-    inference_config: Callable[[], ExperimentConfig],
-    bootstrap: FinalBootstrapConfig,
-) -> tuple[
-    Callable[..., Awaitable[RetainedDefinitionSegment | None]],
-    Callable[..., CurrentStateRunContinuationPlanner],
-]:
-    async def retained_front(
-        *, state: ContextState, step_id: StepId
-    ) -> RetainedDefinitionSegment | None:
-        snapshot = assemble_recorded_prompt(step_id, state)
-        return None if snapshot is None else recorded_definition_segment(snapshot)
-
-    def continuation_planner(
-        *, context_id: ContextId
-    ) -> CurrentStateRunContinuationPlanner:
-        configured = inference_config()
-        window = RetainedTurnWindow.jumping(
-            bound=configured.observation_window,
-            ceiling=configured.observation_window_ceiling,
-            floor=0,
-        )
-        return CurrentStateRunContinuationPlanner(
-            message_definitions=context_actors.artifacts_for(
-                context_id
-            ).message_definitions,
-            retained_turn_window=window,
-            compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-            context_budget_measured_factor=configured.context_budget_measured_factor,
-            context_budget_estimated_factor=configured.context_budget_estimated_factor,
-            model_context_windows={
-                name: model.context_window for name, model in configured.models.items()
-            },
-            code_context_keep_steps=configured.code_context_keep_steps,
-            replay_retained_calls=True,
-        )
-
-    return (retained_front, continuation_planner)
 
 
 def compose_context_execution_supervisor(
@@ -249,9 +185,6 @@ def compose_context_execution_supervisor(
     context_actors: ContextSupervisor,
     context_configurations: ContextRuntimeQueries,
     python_runtime: ContextPythonRuntimeFactory,
-    projection: AgentProjectionResolverFactory,
-    continuation_planner: Callable[..., CurrentStateRunContinuationPlanner],
-    retained_front: Callable[..., Awaitable[RetainedDefinitionSegment | None]],
     execution_authorities: ContextExecutionAuthorities,
     context_admission: ContextAdmissionCoordinator,
     execution_deadline: Callable[[], LocalDeadline],
@@ -265,7 +198,6 @@ def compose_context_execution_supervisor(
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
         configurations=context_configurations,
-        runtime_factory=python_runtime,
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory.downloads,
         continue_code_calls=code_runtime_factory.continue_calls,
@@ -285,10 +217,6 @@ def compose_context_execution_supervisor(
             facts=ContextInferenceFacts(python_runtime),
             state_access=context_actors,
         ),
-        projection_factory=projection,
-        continuation_planner_factory=continuation_planner,
-        retained_front=retained_front,
-        opening_facts=projection.opening_facts(),
         complete_run=CompleteContextRun(
             context_configurations,
             WorkspaceResultDelivery(
@@ -299,8 +227,6 @@ def compose_context_execution_supervisor(
                 deadline=execution_deadline,
             ),
         ),
-        step_admission=execution_authorities.step_admission,
-        filesystem=execution_authorities.filesystem,
         instance_root=config.instance_dir,
         clock=execution_clock,
         execution_config=bootstrap.runtime.execution,

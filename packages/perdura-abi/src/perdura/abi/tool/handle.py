@@ -18,7 +18,6 @@ from perdura.abi.execution.tool_invocation import get_tool_invoker
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import Tool, returned_value
-from perdura.abi.tool.gist import gist_of
 from perdura.abi.tool.handle_status import (
     HandleCapability,
     HandleStates,
@@ -576,19 +575,6 @@ class ResultCapability:
         """Whether this Handle type supplies its own ``result_digest``."""
 
         return cls.result_digest.__func__ is not ResultCapability.result_digest.__func__
-
-    @classmethod
-    def result_gist(cls, value: object) -> object:
-        """What a delivered ``handle.ready`` says of ``value``.
-
-        The one gist of a Handle type's result, so the two never state one
-        result two ways: the value itself for a result that declares
-        ``ToolGist.VALUE`` or when it is small, else ``result_digest``.
-        """
-
-        if not cls.declares_result_digest():
-            return value
-        return gist_of(value, cls.result_digest)
 
 
 def mark_result(handle: BaseHandle, state: ResultState) -> None:

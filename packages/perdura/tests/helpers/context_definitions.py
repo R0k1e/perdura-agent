@@ -22,6 +22,8 @@ from perdura.kernel.messaging.presentation_registry import (
 from perdura.primitive.identities import PluginName
 from pydantic import BaseModel
 
+from helpers.historical_step_commands import historical_context_command_definitions
+
 
 def context_message_registry() -> EffectiveMessageDefinitionRegistry:
     """The native core definitions and presentations used by Context commands."""
@@ -42,6 +44,17 @@ def context_commands(
     execution_config: ExecutionConfig,
 ) -> tuple[CommandDefinition, ...]:
     return context_command_definitions(
+        execution_config,
+        message_definitions=context_message_registry(),
+        skill_is_effective=no_effective_skills,
+        delivery_policies=fixture_delivery_policy,
+    )
+
+
+def historical_context_commands(
+    execution_config: ExecutionConfig,
+) -> tuple[CommandDefinition, ...]:
+    return historical_context_command_definitions(
         execution_config,
         message_definitions=context_message_registry(),
         skill_is_effective=no_effective_skills,

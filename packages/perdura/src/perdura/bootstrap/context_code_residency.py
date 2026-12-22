@@ -5,7 +5,7 @@ from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from secrets import token_hex
-from typing import Never, Protocol
+from typing import Protocol
 
 from anyio import CancelScope, Lock, to_thread
 from loguru import logger
@@ -242,6 +242,7 @@ from perdura.kernel.execution.inference_prompt import ChangedSource
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationCommit,
+    NamespaceHandleBinding,
 )
 from perdura.kernel.execution.namespace_publication import NamespacePublication
 from perdura.kernel.execution.namespace_state import CodeRunContextBinding
@@ -249,6 +250,7 @@ from perdura.kernel.execution.namespace_transport import (
     decode_generation,
     encode_namespace_restore,
 )
+from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
@@ -1415,16 +1417,6 @@ class ContextCodeEffects:
                 ) from None
             return source_policy
 
-    async def build_context(self, **_operation: object) -> Never:
-        raise PermissionError("CodeRun has no Step hook context")
-
-    async def dispatch_unrecorded(
-        self, request: SyscallRequest, **_operation: object
-    ) -> Never:
-        raise PermissionError(
-            f"CodeRun effects require a committed operation: {request.name}"
-        )
-
 
 class _ResidentCodeRuns:
     """The CodeRuns of one resident process, each committing at its settlement.
@@ -1444,9 +1436,15 @@ class _ResidentCodeRuns:
         value_limit: int,
         is_current: Callable[[ContextState], Awaitable[bool]],
         close_sessions: Callable[[], Awaitable[None]],
+        reconcile_sessions: Callable[
+            [tuple[NamespaceHandleBinding, ...]], Awaitable[None]
+        ],
+        reconcile_committed_sessions: Callable[[], Awaitable[None]],
     ) -> None:
         self._is_current = is_current
         self._close_sessions = close_sessions
+        self._reconcile_sessions = reconcile_sessions
+        self._reconcile_committed_sessions = reconcile_committed_sessions
         self._value_limit = value_limit
         self._execute = execute
         self._process = process
@@ -1454,6 +1452,7 @@ class _ResidentCodeRuns:
         self._contexts = contexts
         self._owner = owner
         self._commit = Lock()
+        self._running = 0
 
     async def __call__(
         self,
@@ -1461,55 +1460,73 @@ class _ResidentCodeRuns:
         claim: CodeRunClaim,
         settle: SettleCodeRunCallback,
     ) -> CodeRunSettlement:
-        origin = submission.inference_origin
-        with get_tracer().start_as_current_span(
-            "code_run",
-            attributes={
-                "perdura.context_id": str(self._owner),
-                "perdura.code_run_id": str(claim.code_run_id),
-                **(
-                    {}
-                    if origin is None
-                    else {"perdura.inference_id": str(origin.operation_id)}
-                ),
-            },
-        ):
-            reads: list[tuple[str, ...]] = []
-            settlement = await self._execute(
-                submission, claim, on_namespace_reads=reads.append
-            )
-        namespace = None
         async with self._commit:
-            # A cancelled CodeRun was stopped because its authority, goal or
-            # operator said so; what it bound is not committed. Maintenance
-            # code curates the context and binds nothing for the Agent.
-            if not submission.maintenance and settlement.outcome not in {
-                CodeRunOutcome.INTERRUPTED,
-                CodeRunOutcome.CANCELLED,
-            }:
-                current = await self._contexts.current(self._owner)
-                command_id = code_run_settlement_command_id(claim.claim_id)
-                reference, _ = await self._publication.publish(
-                    self._process.dump_current_task_namespace,
-                    owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
-                    command_id=command_id,
-                    terminal_message_id=derive_message_id(command_id, 0),
+            self._running += 1
+        registered = True
+        try:
+            origin = submission.inference_origin
+            with get_tracer().start_as_current_span(
+                "code_run",
+                attributes={
+                    "perdura.context_id": str(self._owner),
+                    "perdura.code_run_id": str(claim.code_run_id),
+                    **(
+                        {}
+                        if origin is None
+                        else {"perdura.inference_id": str(origin.operation_id)}
+                    ),
+                },
+            ):
+                reads: list[tuple[str, ...]] = []
+                settlement = await self._execute(
+                    submission, claim, on_namespace_reads=reads.append
                 )
-                settlement = settlement.model_copy(
-                    update={
-                        "namespace_commit": NamespaceGenerationCommit(
-                            generation=reference, predecessor=current.namespace_head
-                        )
-                    }
-                )
-                namespace = await self._process.observe_data_plane_namespace(
-                    value_limit=self._value_limit
-                )
-                namespace = namespace.model_copy(
-                    update={"read_public_paths": reads[0] if reads else ()}
-                )
-            await settle(settlement, namespace=namespace)
-        return settlement
+            namespace = None
+            async with self._commit:
+                # A cancelled CodeRun was stopped because its authority, goal or
+                # operator said so; what it bound is not committed. Maintenance
+                # code curates the context and binds nothing for the Agent.
+                bindings = None
+                if not submission.maintenance and settlement.outcome not in {
+                    CodeRunOutcome.INTERRUPTED,
+                    CodeRunOutcome.CANCELLED,
+                }:
+                    current = await self._contexts.current(self._owner)
+                    command_id = code_run_settlement_command_id(claim.claim_id)
+                    reference, manifest = await self._publication.publish(
+                        self._process.dump_current_task_namespace,
+                        owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
+                        command_id=command_id,
+                        terminal_message_id=derive_message_id(command_id, 0),
+                    )
+                    bindings = manifest.handle_bindings
+                    settlement = settlement.model_copy(
+                        update={
+                            "namespace_commit": NamespaceGenerationCommit(
+                                generation=reference, predecessor=current.namespace_head
+                            )
+                        }
+                    )
+                    namespace = await self._process.observe_data_plane_namespace(
+                        value_limit=self._value_limit
+                    )
+                    namespace = namespace.model_copy(
+                        update={"read_public_paths": reads[0] if reads else ()}
+                    )
+                await settle(settlement, namespace=namespace)
+                if self._running == 1:
+                    if bindings is None:
+                        await self._reconcile_committed_sessions()
+                    else:
+                        await self._reconcile_sessions(bindings)
+                self._running -= 1
+                registered = False
+            return settlement
+        finally:
+            if registered:
+                with CancelScope(shield=True):
+                    async with self._commit:
+                        self._running -= 1
 
     async def cancel(self, claim: CodeRunClaim) -> None:
         await self._process.cancel_code(str(claim.claim_id))
@@ -1522,6 +1539,11 @@ class _ResidentCodeRuns:
 
     async def close_sessions(self) -> None:
         await self._close_sessions()
+
+    async def reconcile_sessions(self) -> None:
+        async with self._commit:
+            if self._running == 0:
+                await self._reconcile_committed_sessions()
 
 
 def _started_with(
@@ -1741,6 +1763,13 @@ class ContextCodeRuntimeFactory:
             tool_docs = code_run_tool_docs(registry, configuration)
             links = link_map_for_tools(tool_docs.tool_specs)
             modules = registry.build_module_specs_for(links)
+            provider_env_mutators = registry.provider_registry.sandbox_env_mutators(
+                chain=contribution_owner_chain(
+                    context_lineage=tuple(
+                        node.context_id for node in configuration.lineage
+                    )
+                )
+            )
             identity = f"code-{token_hex(16)}"
             # The process's death handler writes its core dump here.
             for directory in (
@@ -1787,12 +1816,12 @@ class ContextCodeRuntimeFactory:
                     "callable": "set_sandbox_ctx",
                 },
                 timezone_name=configuration.settings.user_timezone,
+                provider_env_mutators=provider_env_mutators,
                 sandbox_profile=compiled.profile,
                 process_boundary=boundary,
                 process_registry=runtime.process_registry,
                 process_home_registry=runtime.process_home_registry,
                 filesystem_sources=compiled.sources,
-                filesystem_views=runtime.authorities.filesystem_views,
                 filesystem_ownership=compiled.ownership,
                 filesystem_bindings=compiled.bindings,
                 runtime_ipc_profile=profile,
@@ -1961,6 +1990,64 @@ class ContextCodeRuntimeFactory:
                                 resource.handle_type,
                             )
 
+            async def reconcile_sessions(
+                bindings: tuple[NamespaceHandleBinding, ...],
+            ) -> None:
+                async with runtime.coordinator.hold():
+                    state = await runtime.contexts.current(owner)
+                    # A cancelled sandbox wait does not cancel its Host syscall.
+                    # Any unsettled plugin operation could still acquire a session.
+                    if any(
+                        operation.phase is not OperationPhase.SETTLED
+                        for operation in state.current_operations.operations
+                    ):
+                        return
+                    current = await runtime.configurations.configuration_for_held(state)
+                    lineage = (
+                        await runtime.configurations.runtime_file_policy(state)
+                    ).lineage
+                index = runtime.configurations.runtime_for(
+                    current
+                ).resource_authority_index
+                chain = contribution_owner_chain(
+                    context_lineage=tuple(node.context_id for node in lineage.nodes)
+                )
+                for authority in index.session_authorities(chain=chain):
+                    for resource in unreferenced_resources(
+                        authority.held_by(context_id=owner), bindings
+                    ):
+                        try:
+                            await authority.release_held(resource, context_id=owner)
+                        except Exception:
+                            logger.exception(
+                                "An unreferenced session could not be closed; "
+                                "context_id={} handle_type={}",
+                                owner,
+                                resource.handle_type,
+                            )
+
+            async def reconcile_committed_sessions() -> None:
+                state = await runtime.contexts.snapshot(owner)
+                lineage = namespace_lineage(
+                    state, runtime.bootstrap.runtime.residency.namespace_generation_keep
+                )
+                if not lineage:
+                    await reconcile_sessions(())
+                    return
+                stored = await read_latest_namespace_generation(store, owner, lineage)
+                if stored is None:
+                    # No generation could be read: the process started empty,
+                    # so no committed handle holds a session.
+                    await reconcile_sessions(())
+                    return
+                await reconcile_sessions(
+                    decode_generation(stored.payload).handle_bindings
+                )
+
+            # A lost interpreter may leave sessions whose opening code never
+            # committed a handle. Restore first, then reconcile before new code.
+            await reconcile_committed_sessions()
+
             yield _ResidentCodeRuns(
                 ResidentCodeRunExecutor(
                     owner,
@@ -1978,6 +2065,8 @@ class ContextCodeRuntimeFactory:
                 runtime.security.max_var_value_len,
                 started_as_now,
                 close_sessions,
+                reconcile_sessions,
+                reconcile_committed_sessions,
             )
         finally:
             with CancelScope(shield=True):

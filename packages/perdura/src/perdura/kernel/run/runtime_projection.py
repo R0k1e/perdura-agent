@@ -18,12 +18,7 @@ from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
-from perdura.kernel.execution.directives import RunActivation, RunRebindAuthority
-from perdura.kernel.execution.media_retention import referenced_media_digests
-from perdura.kernel.run.generation_recovery import (
-    namespace_lineage,
-    retained_generation_references,
-)
+from perdura.kernel.execution.directives import RunRebindAuthority
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OperationId, RunId, SubscriptionId
 
@@ -369,40 +364,4 @@ def run_rebind_authority(
         settings=run.configuration.settings,
         sandbox=file_policy.lineage.sandbox,
         file_policy=file_policy,
-    )
-
-
-def same_runtime_binding(
-    left: RunRebindAuthority,
-    right: RunRebindAuthority,
-) -> bool:
-    """Compare construction authority independently of evolving Step history."""
-    return (
-        left.run.invocation == right.run.invocation
-        and left.run.responsible_endpoint_id == right.run.responsible_endpoint_id
-        and left.run.driver == right.run.driver
-        and left.run.configuration == right.run.configuration
-        and left.run.execution_skills == right.run.execution_skills
-        and left.model_copy(update={"run": right.run}) == right
-    )
-
-
-def run_activation(
-    state: ContextState,
-    authority: RunRebindAuthority,
-    *,
-    keep: int,
-    file_policy: CurrentFilePolicy,
-) -> RunActivation:
-    """Derive destructive-consumer inputs only from the newest owned state."""
-    current = run_rebind_authority(state, authority.run, file_policy=file_policy)
-    if current != authority:
-        raise ValueError("Run activation requires current canonical binding authority")
-    return RunActivation(
-        **authority.model_dump(),
-        owned_generation_references=retained_generation_references(state, keep),
-        recovery_generations=namespace_lineage(state, keep),
-        referenced_media_digests=referenced_media_digests(
-            state.steps, state.step_prompts
-        ),
     )

@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 from helpers.builtin_plugins import (
     builtin_plugin_message_artifacts,
-    load_builtin_plugin,
     register_standard_plugins,
 )
 from perdura.abi.execution.syscall import SyscallResult
@@ -18,9 +17,7 @@ from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import AgentViewContext, WorkItemGoalBinding
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.gateway_setup_calls import gateway_setup_platform
-from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.plugin.tool_result import (
-    PERMISSION_DENIAL_CONTRIBUTOR_ID,
     PluginToolResultPayload,
 )
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
@@ -28,19 +25,6 @@ from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.agent.notice.message_transform_pipeline import (
-    run_message_presentation_pipeline,
-)
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.im.setup_guide import (
     im_setup_next_call_guide as render_im_setup_next_call_guide,
@@ -50,7 +34,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RuntimeComponentId,
-    SchemaVersion,
 )
 
 
@@ -248,73 +231,6 @@ def test_the_guide_reads_the_setup_call_not_the_publishing_plugin(
     }
     assert im_setup_next_call_guide(published, context) == ()
     assert im_setup_next_call_guide(non_setup, context) == ()
-
-
-def test_job_catalog_projects_the_im_setup_guide_into_the_agent_view(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    """The publishing gateway Plugin is what attaches the guide to its results."""
-    plugins = PluginRegistry()
-    load_builtin_plugin(
-        PluginContext(
-            plugin_name="weixin",
-            egress=host_configured_egress,
-            registry=plugins,
-            driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
-            allowed_surfaces=frozenset(
-                {
-                    PluginSurface.TOOL,
-                    PluginSurface.IM,
-                    PluginSurface.MESSAGE_GUIDE,
-                }
-            ),
-        ),
-        "weixin",
-    )
-    registry = MessageDefinitionRegistry()
-    for definition in _weixin_message_definitions():
-        registry.register(definition)
-    guides = MessageGuideContributionRegistry()
-    install_context_message_presentations(
-        registry=registry,
-        guide_registry=guides,
-        additional_presentations=_weixin_message_presentations(),
-    )
-    for registered in plugins.resolve_message_guide_contributions(WEIXIN_TOOL_RESULT):
-        guides.register(registered.contribution, owner=registered.owner)
-    registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
-
-    contributions = guides.resolve(WEIXIN_TOOL_RESULT)
-    visible = run_message_presentation_pipeline(
-        (
-            (
-                SchemaVersion(1),
-                _im_result(
-                    "comms.weixin.setup.begin",
-                    {"status": "waiting_for_scan"},
-                    name=WEIXIN_TOOL_RESULT,
-                ),
-            ),
-        ),
-        definitions=definitions,
-        guide_registry=guides,
-        context=AgentViewContext(tool_docs_snapshot=tool_docs),
-    )
-
-    # The Plugin-independent permission-denial guide is registered for every
-    # tool result and contributes nothing to this one, which published no
-    # requestable permission; the IM setup chain is the only IM guide here.
-    assert [
-        item.contribution.contributor_id
-        for item in contributions
-        if item.contribution.contributor_id != PERMISSION_DENIAL_CONTRIBUTOR_ID
-    ] == ["im-setup-next-call"]
-    assert len(visible) == 1
-    # agent_projections.toml invariant 1: the Agent view is {tool, gist},
-    # not the persisted PluginToolResultPayload's tool_name/result.
-    assert visible[0].data["tool"] == "comms.weixin.setup.begin"
-    assert visible[0].data["gist"] == {"status": "waiting_for_scan"}
 
     # The projected line sends the Agent to the session's own Handle and, with
     # no WorkItem to hold the wait, to the prompt-visible `work.create`

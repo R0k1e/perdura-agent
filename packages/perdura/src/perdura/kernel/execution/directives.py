@@ -61,7 +61,7 @@ class ExecuteCommittedStep(BaseModel):
     settings: ExecutionSettings
     prior_turns: tuple[AgentGenerationTurn, ...]
     # The Step's own recorded window (PROMPT-TAIL-005): the sole source
-    # render_agent_prompt retains turns by, replacing the executor-level
+    # the recorded prompt retained turns by, replacing the executor-level
     # policy built once at composition.
     window_policy: AgentPromptWindowPolicy
     mode: StepMode = StepMode.NORMAL

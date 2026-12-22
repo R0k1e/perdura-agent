@@ -56,31 +56,6 @@ def render_iso_timestamp(value: float, *, timezone_name: str | None) -> str:
     return normalized.replace(microsecond=0).isoformat()
 
 
-def drop_explicit_utc_offset(value: str) -> str:
-    """Reformat an already timezone-qualified ISO-8601 string without its offset.
-
-    ``value`` was already produced by ``render_iso_timestamp`` (or is any
-    ``AgentVisibleTimestamp``-shaped string ``validate_agent_visible_timestamp``
-    accepts): its wall-clock fields already state the correct local time in
-    the resolved timezone, so this performs no second conversion -- only a
-    reparse and removal of the now-redundant offset suffix, for a caller
-    whose surrounding context already states that timezone once (for
-    example ``me.settings.user_timezone``, or the UTC default when unset)
-    rather than repeating it on every rendered timestamp. Use
-    ``render_iso_timestamp`` for any value another consumer -- Dashboard, a
-    durable Message field -- reads independently of that stated timezone;
-    this is a display-only reformatting, never the durable form.
-    """
-
-    parsed = datetime.fromisoformat(value)
-    if parsed.utcoffset() is None:
-        raise ValueError(
-            "abi.temporal.drop_explicit_utc_offset: value must carry an "
-            f"explicit timezone; value={value!r}"
-        )
-    return parsed.replace(tzinfo=None).isoformat(timespec="seconds")
-
-
 _INSTANT_FORMS = (
     "epoch seconds (a finite, non-negative int or float), an ISO-8601 string that "
     'carries a UTC offset such as "2026-09-19T08:30:00+08:00", or a datetime with '
@@ -188,7 +163,6 @@ __all__ = [
     "admit_duration_seconds",
     "admit_instant_datetime",
     "admit_instant_epoch_seconds",
-    "drop_explicit_utc_offset",
     "render_iso_timestamp",
     "resolve_timezone",
     "validate_agent_visible_timestamp",

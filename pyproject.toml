@@ -762,8 +762,6 @@ source_modules = [
     "perdura.kernel.execution.agent_prompt_namespace_rendering",
     "perdura.kernel.execution.agent_prompt_rendering",
     "perdura.kernel.execution.agent_prompt_segments",
-    "perdura.kernel.execution.agent_prompt_state_form",
-    "perdura.kernel.execution.agent_prompt_support",
     "perdura.kernel.execution.agent_prompt_turn_visibility",
     "perdura.kernel.execution.step_report_transform",
     "perdura.kernel.execution.code_history_entry",

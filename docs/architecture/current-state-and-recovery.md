@@ -558,8 +558,8 @@ There is no Home dispatch partition or relay. See
   atomically commits history and current-state deltas and loads current state.
 - [`perdura.infra.runtime.actor_state_recovery`](../../packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py)
   validates and assembles current state.
-- [`perdura.infra.runtime.execution.python_runtime_factory`](../../packages/perdura/src/perdura/infra/runtime/execution/python_runtime_factory.py)
-  restores referenced generations and the exact environment.
+- [`perdura.bootstrap.context_code_residency`](../../packages/perdura/src/perdura/bootstrap/context_code_residency.py)
+  restores referenced generations and the Context environment.
 - [`perdura.infra.runtime.sandbox.namespace_generation_store`](../../packages/perdura/src/perdura/infra/runtime/sandbox/namespace_generation_store.py)
   owns immutable lane storage and orphan removal.
 - [`perdura.kernel.syscall.outcome_lookup`](../../packages/perdura/src/perdura/kernel/syscall/outcome_lookup.py)

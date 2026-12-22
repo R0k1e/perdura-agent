@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -86,29 +85,6 @@ class ModelConfig(BaseModel):
         if not provider:
             raise ValueError("ModelConfig.provider must be a non-empty string")
         return provider
-
-
-def model_streams_completion(
-    models: Mapping[str, ModelConfig],
-    *,
-    model_id: str | None,
-    default_model_id: str,
-) -> bool:
-    """Whether this Step's model streams, defaulting to the shipped ``True``.
-
-    A missing model id or an unknown id is treated as streaming: that is the
-    production default, and it is the conservative choice for the decision
-    mint (idle-only rather than a total wall clock that would kill a
-    healthy stream).
-    """
-
-    resolved = (model_id or default_model_id).strip()
-    if not resolved:
-        return True
-    model = models.get(resolved)
-    if model is None:
-        return True
-    return model.stream
 
 
 class SystemRuntimeConfig(Protocol):

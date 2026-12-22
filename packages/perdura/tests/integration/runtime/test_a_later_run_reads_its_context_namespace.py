@@ -19,6 +19,7 @@ import anyio
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
+from helpers.historical_step_text import folded_stdout_path
 from helpers.host_context_observation import (
     wait_for_context_state,
 )
@@ -48,7 +49,6 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
     context_shared_root,
     context_workspace_root,
-    folded_stdout_path,
 )
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
 from perdura.infra.runtime.retained_directory import reconcile_retained_children

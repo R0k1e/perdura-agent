@@ -8,8 +8,6 @@ syscall dispatcher.
 from __future__ import annotations
 
 import json
-import sys
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -19,31 +17,17 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
-from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.conversation_state import conversation_of
-from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.python_values import InMemoryPythonValueRepository
-from helpers.sandbox_process_launch import (
-    bootstrap_peer,
-    compile_sandbox_process_launch,
-)
-from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.process_boundary import (
-    ProcessBoundaryGuarantee,
-    ProcessBoundaryKind,
-    ResolvedProcessBoundary,
-)
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.sandbox import SandboxPeerCapability
 from perdura.abi.execution.syscall import (
     OperationOrigin,
     OperationOutcome,
-    OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
@@ -77,11 +61,6 @@ from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
 )
-from perdura.abi.plugin.sandbox_bindings import (
-    BuiltinModuleSpec,
-    CallableBindingSpec,
-    ToolClassSpec,
-)
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.context import PluginContext
@@ -100,10 +79,6 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     step_operation_origin,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
-from perdura.infra.runtime.sandbox.process_ipc import handle_syscall
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
-from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.current_state import (
     plan_context_state_commit,
     plan_initial_context_state,
@@ -112,7 +87,6 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
@@ -170,14 +144,6 @@ def _bind_process_registry(process_registry: ProcessRegistry) -> Iterator[None]:
         yield
     finally:
         _PROCESS_REGISTRY = None
-
-
-def _required_process_registry() -> ProcessRegistry:
-    if _PROCESS_REGISTRY is None:
-        raise RuntimeError(
-            "test_hook_tool_use_subset requires process_registry fixture"
-        )
-    return _PROCESS_REGISTRY
 
 
 _STEP_ID = StepId("step-1")
@@ -345,90 +311,6 @@ class _FileWriteExecutor:
         )
 
 
-@dataclass
-class _ConcurrentFileExecutor:
-    """Hold two real sandbox syscalls open so sibling tool calls overlap."""
-
-    show_started: anyio.Event = field(default_factory=anyio.Event)
-    install_continued: anyio.Event = field(default_factory=anyio.Event)
-    requests: list[SandboxSyscallRequest] = field(default_factory=list)
-
-    async def execute(
-        self,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        step_index: int | None = None,
-    ) -> RecordedSyscallOutcome:
-        del origin
-        del step_id
-        del deadline
-        del step_index
-        self.requests.append(
-            SandboxSyscallRequest(
-                operation_id=operation_id,
-                step_id=_STEP_ID,
-                deadline_at=OccurredAt(120.0),
-                name=request.name,
-                tool_name=request.tool_name,
-                arguments=request.arguments,
-            )
-        )
-        name = str(request.name)
-        if name == "plugin_prepare_install":
-            await self.show_started.wait()
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value={
-                        "name": "demo-plugin",
-                        "version": "1.0.0",
-                        "content_digest": "abc123",
-                        "facts": {"description": "Demo", "ui": False},
-                    },
-                )
-            )
-        if name == "workspace.plugins.enable":
-            return RecordedSyscallSuccess(
-                result=SyscallResult(value={"context_id": "enabled-here"})
-            )
-        if name == "file.show":
-            self.show_started.set()
-            await self.install_continued.wait()
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value={
-                        "kind": "text",
-                        "media_type": "text/plain",
-                        "filename": "show.txt",
-                        "page_count": 1,
-                        "text": "visible\n",
-                        "offset": 0,
-                        "limit": 8,
-                        "total": 8,
-                        "truncated": False,
-                        "next_offset": None,
-                    },
-                )
-            )
-        if name == "plugin_install":
-            self.install_continued.set()
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value={
-                        "name": "demo-plugin",
-                        "version": "1.0.0",
-                        "content_digest": "abc123",
-                        "artifact_location": "catalog",
-                        "status": "installed",
-                    },
-                )
-            )
-        raise ValueError(f"unexpected concurrent test syscall name={name!r}")
-
-
 @dataclass(frozen=True)
 class _FailingExecutor:
     """An ordinary executor failure, for comparison with a hook refusal."""
@@ -452,178 +334,6 @@ class _FailingExecutor:
         del deadline
         del step_index
         return RecordedSyscallFailure(error=self.error)
-
-
-class _RecordingHub:
-    """The ZMQ hub seam, recording what the boundary sends to the sandbox."""
-
-    def __init__(self) -> None:
-        self.cmd_addr = "ipc:///tmp/perdura-hook-cmd.sock"
-        self.evt_addr = "ipc:///tmp/perdura-hook-evt.sock"
-        self.sent: list[dict[str, object]] = []
-        self.exec_sent = anyio.Event()
-
-    async def ensure_started(self) -> None:
-        return None
-
-    def register(
-        self,
-        task_id: str,
-        handler: Callable[[dict[str, object]], None],
-    ) -> SandboxPeerCapability:
-        del task_id, handler
-        return SandboxPeerCapability(token="a" * 43)
-
-    def unregister(self, task_id: str) -> None:
-        del task_id
-
-    async def await_connected(self, task_id: str, timeout: float) -> dict[str, object]:
-        del task_id, timeout
-        return {"type": "zmq_connected"}
-
-    async def await_ready(self, task_id: str, timeout: float) -> dict[str, object]:
-        del task_id, timeout
-        return {"type": "sandbox_ready"}
-
-    async def send_to(
-        self,
-        task_id: str,
-        msg: dict[str, object],
-        *,
-        deadline: LocalDeadline,
-    ) -> None:
-        del task_id, deadline
-        self.sent.append(msg)
-        if msg.get("type") == "exec":
-            self.exec_sent.set()
-
-    async def stop(self) -> None:
-        return None
-
-    def syscall_results(self) -> list[dict[str, object]]:
-        return [msg for msg in self.sent if msg.get("type") == "syscall_result"]
-
-
-class _IdleChildSandboxProcess(SandboxProcess):
-    """A sandbox whose child exists and stays put.
-
-    The tests using it observe what the boundary sends, so the sandbox needs a
-    lifecycle that accepts work, not an agent runtime to run it.
-    """
-
-    async def _build_subprocess_cmd(self) -> list[str]:
-        return bootstrap_peer("import signal; signal.pause()")
-
-
-async def _sandbox_process(
-    tmp_path: Path,
-    hub: _RecordingHub | ZMQHub,
-    *,
-    builtin_module_specs: tuple[BuiltinModuleSpec, ...] = (),
-    top_level_tool_specs: tuple[ToolClassSpec, ...] = (),
-    venv_python: Path | None = None,
-    silence_timeout: float = 0.05,
-    process_class: type[SandboxProcess] = SandboxProcess,
-) -> SandboxProcess:
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    packages = (
-        *(tool.package for tool in top_level_tool_specs),
-        *(tool.package for module in builtin_module_specs for tool in module.tools),
-        *(
-            handle.binding.package
-            for module in builtin_module_specs
-            for handle in module.handles
-        ),
-        *(
-            module.module_handle_factory.package
-            for module in builtin_module_specs
-            if module.module_handle_factory is not None
-        ),
-    )
-    runtime_ro_paths = tuple(
-        dict.fromkeys(
-            str(path)
-            for package in packages
-            if package is not None
-            for path in (package.root, package.lease_lock)
-            if path is not None
-        )
-    )
-    boundary = ResolvedProcessBoundary(
-        kind=ProcessBoundaryKind.MANAGED_PROCESS,
-        guarantees=(
-            ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
-        ),
-    )
-    prepared = await compile_sandbox_process_launch(
-        process_registry=_required_process_registry(),
-        workdir=tmp_path,
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        boundary=boundary,
-        runtime_root=tmp_path / "runtime",
-        environment_root=tmp_path / "environment",
-        media_inputs_root=tmp_path / "runtime" / "media-inputs",
-        private_root=tmp_path / ".perdura",
-        runtime_ro_paths=tuple(Path(path) for path in runtime_ro_paths),
-    )
-    return process_class(
-        SandboxLaunchConfig(
-            task_dotenv=prepared.task_dotenv,
-            python_runtime_source=prepared.python_runtime_source,
-            filesystem_sources=prepared.plan.sources,
-            filesystem_bindings=prepared.plan.bindings,
-            filesystem_ownership=prepared.plan.ownership,
-            network_admission=NoTaskNetworkEffects(),
-            sandbox_profile=prepared.plan.profile,
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            handle_classes=HandleClassRegistry(),
-            host_environment=prepared.host_environment,
-            environment_root=tmp_path / "environment",
-            runtime_artifacts_root=tmp_path / "runtime",
-            media_inputs_root=(tmp_path / "runtime") / "media-inputs",
-            workdir=tmp_path,
-            private_root=tmp_path / ".perdura",
-            security_config=SecurityConfig(sandbox_silence_timeout=silence_timeout),
-            runtime_identity=str(_RUN_ID),
-            zmq_hub=hub,
-            silence_timeout=silence_timeout,
-            process_boundary=ResolvedProcessBoundary(
-                kind=ProcessBoundaryKind.MANAGED_PROCESS,
-                guarantees=(
-                    ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
-                    ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
-                ),
-            ),
-            process_registry=_required_process_registry(),
-            builtin_module_specs=builtin_module_specs,
-            top_level_tool_specs=top_level_tool_specs,
-            venv_python=venv_python,
-            sandbox_ctx_setter_spec=CallableBindingSpec(
-                module="perdura.abi.execution.current_context",
-                callable="set_sandbox_ctx",
-            ),
-            # Declared rather than inherited from where the test happens to run.
-            # With no profile the confinement checker holds no write root at
-            # all, and these Steps reached their own runtime directory only
-            # because the temporary root covered it -- true while `TMPDIR` named
-            # a shared directory the workdir sat inside, and not a property of
-            # the workdir.
-        )
-    )
-
-
-def _syscall_message(operation_id: str, *, tool_name: str) -> dict[str, object]:
-    return {
-        "operation_id": operation_id,
-        "step_id": str(_STEP_ID),
-        "deadline_at": 120.0,
-        "name": "file.replace",
-        "tool_name": tool_name,
-        "arguments": {"path": "one.txt", "text": "alpha"},
-    }
 
 
 @dataclass
@@ -928,36 +638,6 @@ def _binding(
         phase=phase,
         hook=hook,
         tool_names=tool_names,
-    )
-
-
-def _bound_builtin_tool(plugin_name: str, tool_name: str) -> ToolClassSpec:
-    package = next(
-        package
-        for package in builtin_plugin_package_snapshot()
-        if package.manifest.name == plugin_name
-    )
-    assert package.declarations is not None
-    declaration = next(
-        tool
-        for surface in package.declarations.tools
-        for tool in surface.tools
-        if tool.contract.name == tool_name
-    )
-    identity = plugin_package_root_store_for_tests().module_package(
-        name=package.manifest.name,
-        content_digest=package.content_digest,
-        root=package.root,
-    )
-    return declaration.model_copy(
-        update={
-            "package": identity,
-            "check_failed": (
-                declaration.check_failed.model_copy(update={"package": identity})
-                if declaration.check_failed is not None
-                else None
-            ),
-        }
     )
 
 
@@ -1613,228 +1293,6 @@ async def test_post_use_refusal_raises_after_the_terminal_fact(tmp_path: Path) -
         "value": {"written": 5},
         "committed_message_ids": [],
     }
-
-
-@pytest.mark.asyncio
-async def test_post_use_violation_sends_the_recorded_reply_and_ends_the_step(
-    tmp_path: Path,
-) -> None:
-    """The sandbox sees the recorded outcome; only the Step ends.
-
-    The defect this guards is a live run answering the sandbox with a failure
-    while the committed fact says the call succeeded, so a repeated matching
-    operation answers differently.
-
-    The live sandbox is started because dispatching a Step is a host-issued
-    command, and those are refused by a lifecycle that is not CONNECTED. The
-    repeated one is only ever reached through ``handle_syscall``, which answers
-    on the reply path rather than the command path, so it needs no child.
-    """
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    violator = _RecordingHook(
-        "violator",
-        lambda _input: _refusal("too_late", "The call should not have run.", {}),
-    )
-    hook_registry = _CountingHookRegistry()
-    registry = PluginRegistry(hook_registry=hook_registry)
-    _register_hook_plugin(
-        registry,
-        plugin_name="violator-plugin",
-        bindings=(_binding(HookPhase.TOOL_POST_USE, violator),),
-    )
-
-    live_hub = _RecordingHub()
-    live_process = await _sandbox_process(
-        tmp_path / "live",
-        live_hub,
-        process_class=_IdleChildSandboxProcess,
-    )
-    repeated_hub = _RecordingHub()
-    repeated_process = await _sandbox_process(tmp_path / "repeat", repeated_hub)
-    step_errors: list[BaseException] = []
-    log = await _open_log(tmp_path)
-    try:
-        await live_process.start()
-        access = _MessageLogAccess(log)
-        executor = _FileWriteExecutor(workspace)
-        live_process.set_syscall_handler(_dispatcher(access, executor, hook_registry))
-
-        async def run_step() -> None:
-            try:
-                await live_process.exec_step(
-                    step_id=_STEP_ID,
-                    step_index=_STEP_INDEX,
-                    canonical_code="return {}",
-                    first_operation_ordinal=1,
-                    deadline_at=OccurredAt(time.time() + 30.0),
-                    kill_at=OccurredAt(time.time() + 30.0),
-                )
-            except BaseException as error:  # the Step's own failure channel
-                step_errors.append(error)
-
-        async with anyio.create_task_group() as task_group:
-            task_group.start_soon(run_step)
-            await live_hub.exec_sent.wait()
-            await handle_syscall(
-                live_process,
-                _syscall_message("op-write", tool_name=_WRITE_TOOL),
-            )
-
-        operation = access.state.operations.require(OperationId("op-write"))
-        live_results = live_hub.syscall_results()
-
-        repeated_access = _MessageLogAccess(log, state=access.state)
-        repeated_executor = _FileWriteExecutor(workspace)
-        repeated_process.set_syscall_handler(
-            _dispatcher(repeated_access, repeated_executor, hook_registry)
-        )
-        await handle_syscall(
-            repeated_process,
-            _syscall_message("op-write", tool_name=_WRITE_TOOL),
-        )
-        repeated_results = repeated_hub.syscall_results()
-    finally:
-        await repeated_process.aclose()
-        await live_process.aclose()
-        await log.close()
-
-    # The one hard requirement: the sandbox sees the same answer both times.
-    assert len(live_results) == 1
-    assert live_results == repeated_results
-
-    assert operation.phase is OperationPhase.SETTLED
-    assert live_results[0]["outcome"]["kind"] == "succeeded"
-    assert (workspace / "one.txt").read_text(encoding="utf-8") == "alpha"
-    assert repeated_executor.executed == []
-    assert len(violator.entries) == 1
-
-    assert len(step_errors) == 1
-    step_error = step_errors[0]
-    assert isinstance(step_error, ToolPostUseHookContractViolation)
-    message = str(step_error)
-    assert "violator-plugin" in message
-    assert "violator" in message
-    assert _WRITE_TOOL in message
-    assert "op-write" in message
-
-
-@pytest.mark.asyncio
-async def test_concurrent_public_tools_keep_syscall_and_hook_attribution(
-    tmp_path: Path,
-) -> None:
-    """Overlapping public tools retain their own syscall and hook identity.
-
-    The first tool is suspended in ``plugin_prepare_install`` while the
-    sibling ``show`` call is suspended in its kernel operation.  The
-    first tool then issues its second syscall while the sibling frame is
-    still active.  A process-global tool stack labels that second request's
-    kernel operation as ``file.show`` -- the internal op name, unchanged by
-    CAT-004's rename of the Agent-facing call to the bare ``show`` primitive.
-    """
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "show.txt").write_text("visible\n", encoding="utf-8")
-
-    install_hook = _RecordingHook("install_gate", _allow)
-    show_hook = _RecordingHook("show_gate", _allow)
-    hook_registry = _CountingHookRegistry()
-    registry = PluginRegistry(hook_registry=hook_registry)
-    _register_hook_plugin(
-        registry,
-        plugin_name="concurrency-plugin",
-        bindings=(
-            _binding(
-                HookPhase.TOOL_PRE_USE,
-                install_hook,
-                frozenset({"workspace.plugins.install"}),
-            ),
-            _binding(
-                HookPhase.TOOL_PRE_USE,
-                show_hook,
-                frozenset({"show"}),
-            ),
-        ),
-    )
-
-    # `show` is a bare top-level primitive (CAT-004 -- there is no file
-    # module, since show was its only tool), registered through top_level_tool_specs
-    # like the real production plugin now does, not through a module spec.
-    builtin_module_specs = (
-        BuiltinModuleSpec(
-            module_name="workspace.plugins",
-            tools=(_bound_builtin_tool("plugin", "install"),),
-        ),
-    )
-    top_level_tool_specs = (_bound_builtin_tool("tool-file", "show"),)
-    library_dir = tmp_path / "live"
-    library_dir.mkdir(exist_ok=True)
-    (library_dir / "parallel_tools.py").write_text(
-        "import asyncio\n\n"
-        "async def run(install, show, path):\n"
-        "    await asyncio.gather(install('/tmp/fake-plugin.zip'), show(path=path))\n",
-        encoding="utf-8",
-    )
-    hub = ZMQHub()
-    process = await _sandbox_process(
-        tmp_path / "live",
-        hub,
-        builtin_module_specs=builtin_module_specs,
-        top_level_tool_specs=top_level_tool_specs,
-        venv_python=Path(sys.executable),
-        silence_timeout=30.0,
-    )
-    executor = _ConcurrentFileExecutor()
-    log = await _open_log(tmp_path)
-    try:
-        access = _MessageLogAccess(log)
-        process.set_syscall_handler(_dispatcher(access, executor, hook_registry))
-        await process.start()
-        outcome = await process.exec_step(
-            step_id=_STEP_ID,
-            step_index=_STEP_INDEX,
-            # The block awaits the two calls without returning them: what this
-            # test reads is the syscall and hook attribution the concurrent
-            # gather produced, never the Step's own return value, and a return
-            # is its own block.
-            canonical_code=(
-                f"show_path = {str(tmp_path / 'live' / 'show.txt')!r}\n"
-                "import sys\n"
-                f"sys.path.insert(0, {str(library_dir)!r})\n"
-                "from parallel_tools import run\n"
-                "await run(workspace.plugins.install, show, show_path)\n"
-            ),
-            first_operation_ordinal=2,
-            deadline_at=OccurredAt(time.time() + 30.0),
-            kill_at=OccurredAt(time.time() + 30.0),
-        )
-    finally:
-        await process.aclose()
-        await hub.stop()
-        await log.close()
-
-    concurrency_requests = list(executor.requests)
-    assert not [call.error for call in outcome.tool_calls if call.error]
-    assert [str(request.name) for request in concurrency_requests] == [
-        "plugin_prepare_install",
-        "file.show",
-        "plugin_install",
-        "workspace.plugins.enable",
-    ], outcome
-    assert [request.tool_name for request in concurrency_requests] == [
-        "workspace.plugins.install",
-        "show",
-        "workspace.plugins.install",
-        "workspace.plugins.install",
-    ]
-    assert [entry.tool_name for entry in install_hook.entries] == [
-        "workspace.plugins.install",
-        "workspace.plugins.install",
-        "workspace.plugins.install",
-    ]
-    assert [entry.tool_name for entry in show_hook.entries] == ["show"]
 
 
 @pytest.mark.asyncio

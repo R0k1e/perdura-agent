@@ -214,11 +214,6 @@ async def code_run_kernel_context(
         media_inputs_root=media_inputs_root,
         shared_dir=filesystem.shared_root,
         settings=configuration.settings,
-        input_resource_ids=(),
-        readonly_resource_roots=(
-            *runtime.protected_roots(),
-            filesystem.reference_inputs_root,
-        ),
         effective_sandbox_profile=operations.services.sandbox_profile,
         process_boundary=boundary,
         pending_signals=frozenset(),

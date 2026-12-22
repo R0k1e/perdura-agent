@@ -118,7 +118,7 @@ class NativeRunOwnedOperationBuilderFactory:
     secret_backend: SecretOperationPort
     plugin_agent: PluginAgentUseCasesPort
     resources: Callable[[ContextId], ResourceRegistrarPort]
-    submission_files: SubmissionFileReader
+    submission_files: SubmissionFileReader | None
     file_sources: FileWatchAuthority
     interaction_support: InteractionSupportPort
     im_admission: RunIMAdmission
