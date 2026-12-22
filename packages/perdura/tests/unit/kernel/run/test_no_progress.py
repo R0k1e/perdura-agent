@@ -28,10 +28,11 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import StepProgress, text_sha256
+from perdura.kernel.execution.progress import execution_progress
 from perdura.kernel.execution.step_observation import step_observation_digest
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.no_progress import admit_progress, step_progress
+from perdura.kernel.run.no_progress import admit_progress
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 _DIGESTS = st.sampled_from(("a" * 64, "b" * 64, "c" * 64))
@@ -39,12 +40,12 @@ _DIGESTS = st.sampled_from(("a" * 64, "b" * 64, "c" * 64))
 
 @st.composite
 def _histories(draw: st.DrawFn) -> tuple[StepProgress, ...]:
-    """Earlier verdicts, oldest first, each derived by `step_progress` itself."""
+    """Earlier verdicts, oldest first, each derived by `execution_progress` itself."""
 
     history: list[StepProgress] = []
     for _ in range(draw(st.integers(min_value=0, max_value=8))):
         history.append(
-            step_progress(
+            execution_progress(
                 new_input=draw(st.booleans()),
                 state_changed=draw(st.booleans()),
                 observation_digest=draw(_DIGESTS),
@@ -61,7 +62,7 @@ def test_new_input_or_a_state_change_is_progress(
     new_input: bool,
     state_changed: bool,
 ) -> None:
-    verdict = step_progress(
+    verdict = execution_progress(
         new_input=new_input,
         state_changed=state_changed,
         observation_digest=digest,
@@ -75,7 +76,7 @@ def test_new_input_or_a_state_change_is_progress(
 def test_the_streak_grows_by_one_or_resets(
     history: tuple[StepProgress, ...], digest: str
 ) -> None:
-    verdict = step_progress(
+    verdict = execution_progress(
         new_input=False,
         state_changed=False,
         observation_digest=digest,
@@ -89,13 +90,13 @@ def test_the_streak_grows_by_one_or_resets(
 def test_a_repeat_of_the_last_observation_is_no_progress(
     history: tuple[StepProgress, ...], digest: str
 ) -> None:
-    last = step_progress(
+    last = execution_progress(
         new_input=False,
         state_changed=False,
         observation_digest=digest,
         earlier=tuple(reversed(history)),
     )
-    repeated = step_progress(
+    repeated = execution_progress(
         new_input=False,
         state_changed=False,
         observation_digest=digest,
@@ -108,7 +109,7 @@ def test_alternating_observations_without_change_are_no_progress() -> None:
     history: list[StepProgress] = []
     for digest in ("a" * 64, "b" * 64, "a" * 64, "b" * 64, "a" * 64):
         history.append(
-            step_progress(
+            execution_progress(
                 new_input=False,
                 state_changed=False,
                 observation_digest=digest,
@@ -119,7 +120,7 @@ def test_alternating_observations_without_change_are_no_progress() -> None:
 
 
 def test_a_step_with_no_recorded_verdict_bounds_the_window() -> None:
-    repeated = step_progress(
+    repeated = execution_progress(
         new_input=False,
         state_changed=False,
         observation_digest="a" * 64,
@@ -198,7 +199,7 @@ def _verdicts(digests: tuple[str, ...]) -> list[StepProgress]:
     history: list[StepProgress] = []
     for digest in digests:
         history.append(
-            step_progress(
+            execution_progress(
                 new_input=False,
                 state_changed=False,
                 observation_digest=digest,

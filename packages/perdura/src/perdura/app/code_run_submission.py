@@ -14,6 +14,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import ModelCompletion, ProviderError
 from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
+from perdura.app import code_tool_contract
 from perdura.kernel.context.code_run_definitions import (
     END_FULL_INFERENCE,
     END_INFERENCE,
@@ -56,7 +57,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-CODE_TOOL_NAME = "code"
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -90,13 +90,17 @@ class CodeToolArguments(BaseModel):
             return 0.0
         return DEFAULT_CODE_WAIT_SECONDS if self.wait is None else self.wait
 
-    @property
-    def reminder_seconds(self) -> float | None:
-        if self.progress_reminder is None:
+    def reminder_seconds(self, agent_default: float | None = None) -> float | None:
+        """The first reminder: this call's, else the Agent's, else the Runtime's."""
+
+        stated = self.progress_reminder
+        if stated is None:
+            stated = agent_default
+        if stated is None:
             return DEFAULT_PROGRESS_REMINDER_SECONDS
-        if self.progress_reminder == 0:
+        if stated == 0:
             return None
-        return max(MIN_PROGRESS_REMINDER_SECONDS, self.progress_reminder)
+        return max(MIN_PROGRESS_REMINDER_SECONDS, stated)
 
 
 class ModelAnswerRejected(ValueError):
@@ -150,10 +154,10 @@ def read_code_call(completion: ModelCompletion) -> CodeCall:
             "The arguments of your code call are not valid JSON, so nothing ran."
         )
     call = completion.tool_calls[0]
-    if call.name != CODE_TOOL_NAME:
+    if call.name != code_tool_contract.CODE_TOOL_NAME:
         raise ModelAnswerRejected(
             f"There is no tool named {call.name}, so nothing ran. Call "
-            f"{CODE_TOOL_NAME}."
+            f"{code_tool_contract.CODE_TOOL_NAME}."
         )
     try:
         arguments = CodeToolArguments.model_validate(call.arguments)
@@ -489,6 +493,7 @@ async def end_full_inference(
     inference_origin: ContextInferenceOrigin,
     conversation_anchor: MessageId | None,
     reason: str,
+    progress_limited: bool,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
 ) -> None:
@@ -516,6 +521,7 @@ async def end_full_inference(
                 inference_origin=inference_origin,
                 conversation_reply_to=conversation_anchor,
                 reason=reason,
+                progress_limited=progress_limited,
             ),
         ),
         deadline=admission_deadline,
@@ -536,12 +542,14 @@ async def submit_model_code(
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
     turn: int | None = None,
+    progress_reminder: float | None = None,
 ) -> CodeSubmissionReceipt:
     """Acknowledge an accepted native call as soon as the Context commits it.
 
     Raises ``ModelAnswerRejected`` for an answer that cannot run.
     ``conversation_anchor`` is the conversation input the submitting inference
     answers; a handoff from this CodeRun is routed under it.
+    ``progress_reminder`` is the Agent's own default first reminder.
     """
     call = read_code_call(completion)
     args = call.arguments
@@ -574,7 +582,7 @@ async def submit_model_code(
                     goal_revision=goal_revision,
                     title=args.title,
                     notify=args.notify,
-                    progress_reminder_seconds=args.reminder_seconds,
+                    progress_reminder_seconds=args.reminder_seconds(progress_reminder),
                     write_names=top_level_write_names(call.tree),
                     awaited_inline=awaited_inline,
                     inference_turn=turn,

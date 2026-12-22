@@ -32,7 +32,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.first_version_store import remove_grounded_write_projection
+from helpers.first_version_store import remove_work_terminal_projection
 from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import (
@@ -489,7 +489,7 @@ def _previous_format(store: Path) -> None:
     """A store the update upgrades: the last step rewrites what it reads."""
 
     with closing(sqlite3.connect(store)) as connection, connection:
-        remove_grounded_write_projection(connection)
+        remove_work_terminal_projection(connection)
         connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
 
 

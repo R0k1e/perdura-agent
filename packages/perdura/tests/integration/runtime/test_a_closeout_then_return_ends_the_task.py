@@ -14,8 +14,13 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus
+from helpers.execution_path import native_execution
 from helpers.http_app import read_test_context_state, read_test_context_steps
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import (
+    execute_python_turn,
+    opening_work_reference,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -33,18 +38,23 @@ from perdura.sdk import (
 from perdura.sdk._generated.models import ChannelTextMessageData
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
 _CLOSE_ONE_OF_TWO_SEND_THEN_RETURN = execute_python_turn(
     "Opening two WorkItems, completing one, cancelling the other, sending, and returning.",
-    '''first = await work.create(
+    """first = await work.create(
     goal="Close the first item.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["the first item is closed"],
 )
 second = await work.create(
     goal="Close the second item.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["the second item is closed"],
 )
 await first.start()
@@ -52,11 +62,17 @@ await second.start()
 await first.complete()
 await second.cancel()
 await me.dashboard.send("done")
-return "done"''',
+"""
+    + return_expression('"done"'),
+    opening_reference=True,
 )
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script creates and settles two WorkItems, posts a fixed Dashboard message and records a literal result; it launches no process or dependency installation.",
+)
 async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -73,7 +89,7 @@ async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
                 "complete one of two, send, then return",
                 permissions=_OWNED_CONTEXT_PERMISSIONS,
             )
-        assert inference.request_count == 1, "the return ended the Run in its Step"
+        assert inference.request_count == 1 + int(native_execution())
 
         assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == "done", "the return carries its constant"
@@ -98,6 +114,11 @@ async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
         ].count("done") == 1, "the Message sent before the return stays sent once"
 
         state = await read_test_context_state(store_root, ContextId(run.context_id))
+        opening = opening_work_reference(state)
+        assert all(
+            tuple(ref.message_id for ref in item.refs) == (opening,)
+            for item in state.work.items
+        )
         assert [(item.goal, item.phase) for item in state.work.items] == [
             ("Close the first item.", WorkPhase.COMPLETED),
             ("Close the second item.", WorkPhase.CANCELLED),

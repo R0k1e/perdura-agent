@@ -14,6 +14,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
+from helpers.native_aging_context import native_code_wake
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.run_operation_services import IsolatedRuntimeMaterializer
 from helpers.stored_configurations import (
@@ -40,14 +41,33 @@ def _model(number: int) -> str:
     return f"model-{number}"
 
 
-async def _ended_runs(root: Path, count: int) -> tuple[RunId, ...]:
+async def _wake(
+    context: AgingContext,
+    label: str,
+    *,
+    native: bool,
+    settings: ExecutionSettings | None = None,
+) -> RunId:
+    if native:
+        return await native_code_wake(context, label, settings=settings)
+    return await context.failing_wake(label, settings=settings)
+
+
+@pytest.fixture(params=[False, True], ids=["legacy", "native"])
+def native_history(request: pytest.FixtureRequest) -> bool:
+    return bool(request.param)
+
+
+async def _ended_runs(root: Path, count: int, *, native: bool) -> tuple[RunId, ...]:
     """A store of `count` ended Runs, each admitted under its own settings."""
 
     async with open_aging_context(root) as context:
         return tuple(
             [
-                await context.failing_wake(
+                await _wake(
+                    context,
                     f"run-{number}",
+                    native=native,
                     settings=ExecutionSettings(default_model_id=_model(number)),
                 )
                 for number in range(count)
@@ -80,7 +100,7 @@ def _on_store(root: Path, statement: str, *values: object) -> None:
 
 @pytest.mark.anyio
 async def test_opening_reads_no_more_configurations_with_more_ended_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_history: bool
 ) -> None:
     decoded: list[str] = []
     hydrate = StoredRunConfiguration.hydrate
@@ -94,7 +114,7 @@ async def test_opening_reads_no_more_configurations_with_more_ended_runs(
     for count in (2, 25):
         root = tmp_path / str(count)
         root.mkdir()
-        await _ended_runs(root, count)
+        await _ended_runs(root, count, native=native_history)
         with monkeypatch.context() as patch:
             patch.setattr(StoredRunConfiguration, "hydrate", counted)
             decoded.clear()
@@ -109,9 +129,9 @@ async def test_opening_reads_no_more_configurations_with_more_ended_runs(
 
 @pytest.mark.anyio
 async def test_a_query_reads_the_configuration_of_the_one_run_it_asks_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_history: bool
 ) -> None:
-    runs = await _ended_runs(tmp_path, 6)
+    runs = await _ended_runs(tmp_path, 6, native=native_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         decoded: list[str] = []
         hydrate = StoredRunConfiguration.hydrate
@@ -142,9 +162,9 @@ async def test_a_query_reads_the_configuration_of_the_one_run_it_asks_for(
     ids=("missing", "corrupt"),
 )
 async def test_a_lost_configuration_of_an_ended_run_fails_only_its_own_reads(
-    tmp_path: Path, damage: str, lost: int
+    tmp_path: Path, damage: str, lost: int, native_history: bool
 ) -> None:
-    runs = await _ended_runs(tmp_path, 4)
+    runs = await _ended_runs(tmp_path, 4, native=native_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         digest = _digest(context, runs[lost])
     _on_store(tmp_path, damage, str(actor_state_record_key(digest)))
@@ -159,12 +179,17 @@ async def test_a_lost_configuration_of_an_ended_run_fails_only_its_own_reads(
         other = await queries.run(call_context(), CONTEXT_ID, runs[0])
         assert other.configuration.settings.default_model_id == _model(0)
         # The Context goes on working: its next Run is admitted and ends.
-        later = await context.failing_wake("later")
-        assert context.state.run(later).phase is RunPhase.FAILED
+        later = await _wake(context, "later", native=native_history)
+        assert context.state.run(later).phase is (
+            RunPhase.SUCCEEDED if native_history else RunPhase.FAILED
+        )
         if damage.startswith("DELETE"):
             # The same settings admitted again are recorded, and read by both.
-            await context.failing_wake(
-                "same", settings=ExecutionSettings(default_model_id=_model(lost))
+            await _wake(
+                context,
+                "same",
+                native=native_history,
+                settings=ExecutionSettings(default_model_id=_model(lost)),
             )
             restored = await queries.run(call_context(), CONTEXT_ID, runs[lost])
             assert restored.configuration.settings.default_model_id == _model(lost)
@@ -173,16 +198,23 @@ async def test_a_lost_configuration_of_an_ended_run_fails_only_its_own_reads(
 @pytest.mark.anyio
 async def test_work_after_a_restart_keeps_every_stored_configuration(
     tmp_path: Path,
+    native_history: bool,
 ) -> None:
-    runs = await _ended_runs(tmp_path, 5)
+    runs = await _ended_runs(tmp_path, 5, native=native_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         assert isinstance(context.state, CurrentContextState)
-        new = await context.failing_wake(
-            "new", settings=ExecutionSettings(default_model_id=_model(9))
+        new = await _wake(
+            context,
+            "new",
+            native=native_history,
+            settings=ExecutionSettings(default_model_id=_model(9)),
         )
         # An earlier configuration is named again, not stored again.
-        again = await context.failing_wake(
-            "again", settings=ExecutionSettings(default_model_id=_model(1))
+        again = await _wake(
+            context,
+            "again",
+            native=native_history,
+            settings=ExecutionSettings(default_model_id=_model(1)),
         )
     with closing(sqlite3.connect(tmp_path / "domain.db")) as store:
         ordinals = [
@@ -219,10 +251,11 @@ class _Port:
 @pytest.mark.anyio
 async def test_a_decision_on_an_earlier_state_finds_what_its_preparation_read(
     tmp_path: Path,
+    native_history: bool,
 ) -> None:
     """A delivery takes its state first, prepares, and then decides at once."""
 
-    runs = await _ended_runs(tmp_path, 3)
+    runs = await _ended_runs(tmp_path, 3, native=native_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         queries = ContextRuntimeQueries(
             _Port(context),

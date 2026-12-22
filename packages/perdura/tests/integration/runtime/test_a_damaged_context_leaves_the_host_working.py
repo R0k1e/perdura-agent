@@ -13,7 +13,7 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
-from helpers.first_version_store import remove_grounded_write_projection
+from helpers.first_version_store import remove_work_terminal_projection
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -242,7 +242,7 @@ def _written_by_the_previous_format(root: Path, context_id: str) -> None:
 
     store = context_store_path(root, ContextId(context_id))
     with closing(sqlite3.connect(store)) as connection, connection:
-        remove_grounded_write_projection(connection)
+        remove_work_terminal_projection(connection)
         connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
 
 
@@ -269,8 +269,10 @@ async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
     root = tmp_path / "instance"
     turns = [
         code_tool_turn(
-            "Create a workspace file.",
-            "from pathlib import Path\n(Path(me.workspace) / 'proof.txt').write_text('proof')",
+            "Create a workspace file and subscribe to a timer.",
+            "from pathlib import Path\n"
+            "(Path(me.workspace) / 'proof.txt').write_text('proof')\n"
+            "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=2))",
         ),
         *(["Noted."] * 6),
     ]

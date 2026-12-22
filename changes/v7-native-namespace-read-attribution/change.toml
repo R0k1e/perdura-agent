@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-namespace-read-attribution"
+
+[change.source]
+kind = "human_direction"
+summary = "Preserve native CodeRun namespace read attribution per submission, including concurrent work."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized a scoped native namespace attribution fix and functional tests while preserving legacy behavior."
+
+[change.contract]
+version = 1
+approved_base = "3ab35f4d82cea4d060ceda553acab8022c4644d0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each native CodeRun's committed namespace observation attributes only its own reads."
+acceptance = ["Sequential reads and unrelated work produce separate observed read sets; overlapping CodeRuns retain distinct attribution through settlement.", "Legacy Step memory accounting and previously recorded namespace observations remain readable."]
+
+[change.contract.autonomy]
+allowed = ["Change sandbox submission scope and existing settlement observation flow", "Add functional tests through existing Host and state boundaries"]
+requires_confirmation = ["Adding a Dashboard contract or changing the runtime history authority"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce attribution through real native CodeRuns, then preserve the scope's read set through settlement and namespace observation."

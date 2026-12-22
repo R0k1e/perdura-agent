@@ -13,7 +13,10 @@ from perdura.abi.execution.syscall import (
     operation_outcome_certainty,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneVariable,
+)
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -79,6 +82,7 @@ from perdura.kernel.context.context_sections import (
     ContextEdit,
     EditSources,
 )
+from perdura.kernel.context.events.pending_firings import require_pending_firing
 from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -94,12 +98,18 @@ from perdura.kernel.context.source_basis import (
     instructions_read,
     maintained_entries,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.execution.observation_deltas import variable_deltas_between
+from perdura.kernel.execution.progress import (
+    code_run_observation_digest,
+    code_run_state_changed,
+    execution_progress,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -110,11 +120,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.no_progress import (
-    code_run_observation_digest,
-    code_run_state_changed,
-    step_progress,
-)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -247,6 +252,7 @@ class EndFullInference(RecordCodeRunTransition):
     context_id: ContextId
     inference_origin: ContextInferenceOrigin
     conversation_reply_to: MessageId | None = None
+    progress_limited: bool = False
     reason: str = Field(min_length=1)
 
 
@@ -410,8 +416,16 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue.model_copy(update={"pending": (*queue.pending, fact)})
     if isinstance(fact, CodeRunClaim):
         submission = queue.submission(fact.code_run_id)
+        closing_cancellation = (
+            state.record.lifecycle is ContextLifecycle.CLOSING
+            and submission is not None
+            and submission.cancel_reason is not None
+        )
         if (
-            state.record.lifecycle is not ContextLifecycle.OPEN
+            (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                and not closing_cancellation
+            )
             or fact.context_id != state.record.context_id
             or submission is None
             or any(claim.code_run_id == fact.code_run_id for claim in queue.running)
@@ -612,6 +626,25 @@ def continued_inference(
     ):
         return None
     return InferenceContextFull.model_validate(frame.payload)
+
+
+def continuation_progress_limited(
+    state: ContextState, continued: InferenceContextFull, *, progress_limit: int
+) -> bool:
+    """Whether a continuing inference begins with its code tool already closed."""
+
+    if continued.progress_limited is not None:
+        return continued.progress_limited
+    # Earlier full-inference facts kept only the chain. The predecessor's
+    # turns retain its last progress verdict, even after the continuation runs.
+    for turn in reversed(state.code_runs.turns_of(continued.inference_origin.run_id)):
+        if turn.progress is not None:
+            return turn.progress.streak >= progress_limit
+        if turn.code_run_id is not None:
+            settlement = state.code_runs.settlement(turn.code_run_id)
+            if settlement is not None:
+                return settlement.progress_limited
+    return False
 
 
 def _work_input(state: ContextState, input_message_id: MessageId) -> MessageId:
@@ -847,9 +880,17 @@ def code_run_work_item_ids(
 def served_work_item_ids(
     state: ContextState, record: CodeRunRecord
 ) -> tuple[WorkItemId, ...]:
-    """The WorkItems a CodeRun serves, with what it changed so far while it runs."""
+    """The WorkItems a CodeRun serves, kept with its current record.
 
-    if record.settled_at is not None or record.claim_id is None:
+    A full history reader can also see the calls of older, unsettled records
+    that were committed before each successful Work call kept its owner here.
+    """
+
+    if (
+        isinstance(state, CurrentContextState)
+        or record.settled_at is not None
+        or record.claim_id is None
+    ):
         return record.work_item_ids
     return tuple(
         dict.fromkeys(
@@ -903,10 +944,29 @@ def _namespace_view(
     settlement: CodeRunSettlement,
     observation: AgentDataPlaneNamespaceObservation,
 ) -> NamespaceView:
-    """Name the CodeRun behind each claim the observation records as a writer."""
+    """Name the CodeRun that last changed each observed value."""
 
     queue = state.code_runs
     previous = queue.namespace_view
+    if previous is not None:
+        earlier = previous.observed()
+        unchanged_writers = {
+            variable.public_path: variable.last_changed_step_id
+            for variable in earlier.variables
+        }
+        for delta in variable_deltas_between(observation, earlier):
+            unchanged_writers.pop(delta.public_path, None)
+        # The sandbox stamps assignments and mutable accesses. An unchanged
+        # value retains its actual writer in the native namespace view.
+        variables: list[AgentDataPlaneVariable] = []
+        for variable in observation.variables:
+            writer = unchanged_writers.get(
+                variable.public_path, variable.last_changed_step_id
+            )
+            if writer != variable.last_changed_step_id:
+                variable = variable.model_copy(update={"last_changed_step_id": writer})
+            variables.append(variable)
+        observation = observation.model_copy(update={"variables": tuple(variables)})
     claims = {
         str(claim)
         for claim in (
@@ -1219,7 +1279,7 @@ def _settled_progress(
         inputs_digest=text_sha256(submission.inputs.model_dump_json()),
         operations=operations,
     )
-    return chain, step_progress(
+    return chain, execution_progress(
         new_input=False,
         state_changed=code_run_state_changed(
             succeeded=succeeded,
@@ -1456,6 +1516,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     # settlement moves the namespace and appends its own tail entry.
     edited: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
+        require_pending_firing(state, data.submission)
         name = CODE_RUN_SUBMITTED
         submission = data.submission.model_copy(
             update={
@@ -1484,6 +1545,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             input_message_id=_work_input(state, data.inference_origin.input_message_id),
             conversation_reply_to=data.conversation_reply_to,
             progress_chain=_inference_chain(state, data.inference_origin),
+            progress_limited=data.progress_limited,
             maintenance_request_id=turns[-1].message_id,
             reason=data.reason,
         )
