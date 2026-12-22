@@ -150,6 +150,11 @@ class InferenceContextFull(BaseModel):
     conversation_reply_to: MessageId | None = None
     # What the continuing inference counts its progress on.
     progress_chain: str = Field(min_length=1)
+    # Whether the chain closed its code tool before Maintenance. Earlier facts
+    # lack this verdict and the continuation reads it from the predecessor.
+    progress_limited: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The Maintenance it asks for, named by the inference's last model request:
     # this message is the input of the work, and Maintenance does not take it.
     maintenance_request_id: MessageId
@@ -668,6 +673,17 @@ class CodeRunState(BaseModel):
         position = self._positions.get(code_run_id)
         return None if position is None else self.records[position]
 
+    def record_for_claim(self, claim_id: MessageId) -> CodeRunRecord | None:
+        """The retained CodeRun whose execution used this claim identity."""
+        return _CLAIM_RECORDS.of(
+            self,
+            lambda: {
+                record.claim_id: record
+                for record in self.records
+                if record.claim_id is not None
+            },
+        ).get(claim_id)
+
     def settlement(self, code_run_id: CodeRunId) -> CodeRunSettlement | None:
         return _SETTLEMENTS.of(
             self, lambda: {item.claim.code_run_id: item for item in self.settled}
@@ -728,6 +744,9 @@ class CodeRunState(BaseModel):
 CodeRunSubmission.model_rebuild()
 
 _RECORD_POSITIONS: DerivedIndex[CodeRunState, dict[CodeRunId, int]] = DerivedIndex()
+_CLAIM_RECORDS: DerivedIndex[CodeRunState, dict[MessageId, CodeRunRecord]] = (
+    DerivedIndex()
+)
 _SETTLEMENTS: DerivedIndex[CodeRunState, dict[CodeRunId, CodeRunSettlement]] = (
     DerivedIndex()
 )

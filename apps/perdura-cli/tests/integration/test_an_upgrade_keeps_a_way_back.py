@@ -32,7 +32,11 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.first_version_store import remove_grounded_write_projection
+from helpers.first_version_store import (
+    remove_grounded_write_projection,
+    remove_pending_event_projection,
+    remove_work_terminal_projection,
+)
 from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import (
@@ -490,12 +494,14 @@ def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
 def _previous_format(store: Path) -> None:
     """A store the update upgrades: its steps rewrite what they read.
 
-    It is marked before grounded write versions, whose step rebuilds the
-    projection removed here.
+    It is marked before grounded write versions; the later steps rebuild the
+    projections removed here.
     """
 
     with closing(sqlite3.connect(store)) as connection, connection:
         remove_grounded_write_projection(connection)
+        remove_pending_event_projection(connection)
+        remove_work_terminal_projection(connection)
         connection.execute(f"PRAGMA user_version = {_BEFORE_GROUNDED_WRITES}")
 
 

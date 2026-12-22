@@ -185,19 +185,38 @@ class InfoTool(Tool):
         provenance = function_provenance(public_path)
         if provenance is None:
             return rendered
-        lines = [str(rendered), "", f"Defined at Step {provenance.created_step_id}."]
+        arguments = {"step_id": str(provenance.last_modified_step_id)}
         if provenance.last_modified_step_id != provenance.created_step_id:
-            lines.append(f"Last modified at Step {provenance.last_modified_step_id}.")
+            arguments["created_step_id"] = str(provenance.created_step_id)
         source = await self._ctx.sys_call(
             RunOperation.CANONICAL_CODE.value,
-            {"step_id": str(provenance.last_modified_step_id)},
+            arguments,
         )
+        modified = self._source_label(provenance.last_modified_step_id, source)
+        created = modified
+        if provenance.last_modified_step_id != provenance.created_step_id:
+            original = source.get("defined_at") if isinstance(source, Mapping) else None
+            created = self._source_label(provenance.created_step_id, original)
+        lines = [str(rendered), "", f"Defined at {created}."]
+        if provenance.last_modified_step_id != provenance.created_step_id:
+            lines.append(f"Last modified at {modified}.")
         if not isinstance(source, Mapping):
             return rendered.model_copy(update={"text": "\n".join(lines)})
         canonical_code = source.get("canonical_code")
         if not isinstance(canonical_code, str):
             return rendered.model_copy(update={"text": "\n".join(lines)})
         lines.append("")
-        lines.append(f"Source as of Step {provenance.last_modified_step_id}:")
+        lines.append(f"Source as of {modified}:")
         lines.append(canonical_code)
         return rendered.model_copy(update={"text": "\n".join(lines)})
+
+    @staticmethod
+    def _source_label(identity: str, source: object) -> str:
+        if not isinstance(source, Mapping):
+            return f"Step {identity}"
+        code_run_id = source.get("code_run_id")
+        if isinstance(code_run_id, str):
+            label = f"CodeRun {code_run_id}"
+            title = source.get("title")
+            return label if not isinstance(title, str) else f"{label} ({title})"
+        return f"Step {identity}"

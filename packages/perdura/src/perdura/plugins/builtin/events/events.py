@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import ClassVar, Literal
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.current_context import get_sandbox_ctx_optional
 from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject, project_boundary_models, validate_json_value
@@ -51,7 +52,11 @@ from perdura.abi.tool.definition import (
     tool_contract,
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
-from perdura.abi.tool.object_reference import waited_identity
+from perdura.abi.tool.object_reference import (
+    OBJECT_GET,
+    ResolvedObject,
+    waited_identity,
+)
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.specification import (
     CallableExecutionKind,
@@ -179,6 +184,21 @@ class EventSubscriptionHandle(BaseHandle):
     source: RuntimeEventSourceSpec
     action: EventFunctionAction | None = None
     notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
+
+    class state(BaseHandle.state):
+        async def __call__(self) -> JsonObject:
+            ctx = get_sandbox_ctx_optional()
+            if ctx is not None and ctx.run_id is None:
+                handle = self._handle
+                if not isinstance(handle, EventSubscriptionHandle):
+                    raise TypeError("Subscription state requires a subscription Handle")
+                current = ResolvedObject.model_validate(
+                    await ctx.sys_call(
+                        OBJECT_GET, {"object_id": handle.subscription_id}
+                    )
+                )
+                self._handle = EventSubscriptionHandle.model_validate(current.fields)
+            return await super().__call__()
 
     class resume(HandleTool):
         async def __call__(self) -> JsonObject:

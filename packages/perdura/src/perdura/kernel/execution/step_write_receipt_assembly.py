@@ -29,6 +29,7 @@ from perdura.abi.execution.workdir_snapshot import (
 )
 from perdura.abi.json import JsonValue
 from perdura.kernel.execution.agent_prompt_namespace_rendering import python_literal
+from perdura.kernel.execution.captured_write_messages import captured_content_unchanged
 from perdura.kernel.execution.run_operation_facts import run_operation_facts
 from perdura.kernel.execution.step_write_receipt import (
     DIRECTORY_COUNT_LIMIT,
@@ -298,13 +299,13 @@ def _leaves_content_unchanged(
     captured at all states no content, so it never counts as unchanged.
     """
 
-    if first.before_sha256 is not None and last.after_sha256 is not None:
-        return first.before_sha256 == last.after_sha256
-    return (
-        first.before_status is _CAPTURED
-        and last.after_status is _CAPTURED
-        and first.before_text is not None
-        and first.before_text == last.after_text
+    return captured_content_unchanged(
+        before_status=first.before_status,
+        before_sha256=first.before_sha256,
+        before_text=first.before_text,
+        after_status=last.after_status,
+        after_sha256=last.after_sha256,
+        after_text=last.after_text,
     )
 
 

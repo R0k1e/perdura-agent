@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import pytest
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     json_object,
@@ -20,7 +24,7 @@ _CREATE_PROGRAM = execute_python_turn(
     "Recording the commitment this Run makes.",
     """tracked = await work.create(
     goal="Write the tracked file.",
-    refs=[me.context],
+    refs=[opening_request],
     done_when=["the tracked file exists"],
 )
 await tracked.start()
@@ -33,11 +37,12 @@ report = {
     "task_module_has_work": "task" in globals() and hasattr(globals()["task"], "work"),
     "file": (Path(me.workspace) / "tracked.txt").read_text(encoding="utf-8"),
 }""",
+    opening_reference=True,
 )
 
 _REPORT_PROGRAM = execute_python_turn(
     "Reporting where the WorkItem tool lives.",
-    """return report""",
+    return_expression("report"),
 )
 
 

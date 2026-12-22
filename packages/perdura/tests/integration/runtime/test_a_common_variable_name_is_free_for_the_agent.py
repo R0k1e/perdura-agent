@@ -1,27 +1,28 @@
 """An Agent's own variables may be named `im`, `info` and `memory`.
 
-Scenario: AGENT-NAMES-001. A Run's first Step binds the three names the way
-ordinary Python does (`im = Image.open(...)`, `info = {}`, `memory = []`); the
-runtime no longer owns them. Its second Step reaches the renamed surfaces:
-`comms`, `man(...)` and `wiki.search(...)`.
+Scenario: AGENT-NAMES-001. An inference's first CodeRun binds the three names
+the way ordinary Python does (`im = Image.open(...)`, `info = {}`,
+`memory = []`); the runtime no longer owns them. Its second CodeRun reaches the
+renamed surfaces: `comms`, `man(...)` and `wiki.search(...)`.
 """
 
 from __future__ import annotations
 
+from ast import literal_eval
+from pathlib import Path
+
 import pytest
-from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
-from helpers.tool_sandbox_lane_support import (
-    execute_agent_program,
-    json_object,
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
 )
-from perdura.abi.plugin.permission import (
-    PermissionRulesDraft,
-)
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 
-_OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace")]
 
 _BIND_COMMON_VARIABLES = execute_python_turn(
     "Binding the names an Agent's own code uses.",
@@ -33,41 +34,56 @@ memory = ["state"]""",
 _REACH_THE_RENAMED_SURFACES = execute_python_turn(
     "Reaching comms, man and wiki.",
     """page = await man("web")
-hits = await wiki.search("nothing stored yet", context=me.context)
+hits = await wiki.search("nothing stored yet", context=me.get(me.context_id))
 report = {
     "variables": [im, info, memory],
     "comms_lists_profiles": callable(comms.list_configured),
     "man_page_is_text": isinstance(str(page), str) and len(str(page)) > 0,
     "wiki_hits": len(hits),
-}""",
+}
+report""",
 )
 
-_RETURN_THE_REPORT = execute_python_turn(
-    "Returning the report.",
-    """return report""",
-)
+_DONE = "The common names and the renamed surfaces were checked."
 
 
-@pytest.mark.asyncio(loop_scope="session")
 async def test_common_variable_names_are_free_and_the_renamed_surfaces_work(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lane_inference.load(
-        (
-            _BIND_COMMON_VARIABLES,
-            _REACH_THE_RENAMED_SURFACES,
-            _RETURN_THE_REPORT,
-        )
-    )
-    run = await execute_agent_program(
-        host.sdk,
-        "bind common variable names then use comms, man and wiki",
-        permissions=_OWNED_CONTEXT_PERMISSIONS,
-    )
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    turns = (_BIND_COMMON_VARIABLES, _REACH_THE_RENAMED_SURFACES, _DONE)
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            created = await host.http.post(
+                "/api/v1/contexts",
+                json={
+                    "instructions": (
+                        "Bind common variable names, then use comms, man and wiki."
+                    ),
+                    "spec": {"model_id": SCRIPTED_MODEL_ID, "mcp_servers": []},
+                },
+                headers=headers("agent-common-names", "agent-common-names"),
+            )
+            assert created.status_code == 200, created.text
+            context_id = str(created.json()["context_id"])
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda snapshot: any(
+                    note.text == _DONE for note in snapshot.code_runs.notes
+                ),
+                what="the inference to check the common names and surfaces",
+            )
 
-    report = json_object(run.output, context="agent names run output")
-    assert report == {
+    settled = state.code_runs.settled
+    assert len(settled) == 2, [
+        (code_run.outcome, code_run.traceback) for code_run in settled
+    ]
+    for code_run in settled:
+        assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
+    report = settled[-1].value_excerpt
+    assert report is not None
+    assert literal_eval(report) == {
         "variables": ["an image", {"kind": "mapping"}, ["state"]],
         "comms_lists_profiles": True,
         "man_page_is_text": True,

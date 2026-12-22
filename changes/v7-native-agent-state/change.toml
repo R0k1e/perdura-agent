@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-agent-state"
+
+[change.source]
+kind = "human_direction"
+summary = "Restore the authorized AgentHandle current-state snapshot in native CodeRuns. The migrated delegated parent setup proof successfully completed both child results but failed the parent's retained Agent-state observation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 refactor and correcting the native Agent snapshot behavior while preserving its existing access boundaries."
+
+[change.contract]
+version = 1
+approved_base = "26bcd7ce4baf7b3e5479ff20ea58d23cd239edaa" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native CodeRun reads an authorized Agent's current instructions, Work, active subscriptions and latest result through its AgentHandle."
+acceptance = ["Prove with a real Host that a parent reads a child's initial subscription and result, then reads its updated result and cancelled subscription while the earlier observation remains unchanged.", "Native object resolution and Handle state use the existing canonical Context observation with exact caller/target lineage authorization, including foreign Context refusal, no duplicate state cache and no forced history load."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing Context observation and native object resolution to correct AgentHandle state; add focused real Host regression coverage."]
+requires_confirmation = ["Relaxing the Agent ownership boundary or changing the established Context state contract."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Hydrate the native AgentHandle from its authorized target snapshot and verify initial, updated and refused state reads."

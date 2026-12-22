@@ -62,6 +62,15 @@ class MemoryRuntimeMaterializer(Protocol):
     def runtime_for(self, configuration: ResolvedContext) -> MemoryPluginRuntime: ...
 
 
+class MemoryRuntimeResolver(Protocol):
+    """Exact Context memory providers and current access for this call."""
+
+    @property
+    def owners(self) -> tuple[ContextId, ...]: ...
+    async def authorize(self, owner: ContextId, access: FileAccess) -> None: ...
+    def __call__(self, owner: ContextId) -> MemoryRuntime | None: ...
+
+
 @dataclass(frozen=True)
 class BoundMemory:
     runtimes: Mapping[ContextId, MemoryRuntime]

@@ -25,6 +25,12 @@ and the admission baseline is 1, the first release format;
 A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
 
+The owning Context's Work terminal index belongs to this admitted storage
+revision. Native waits read an exact terminal from the indexed projection through
+their observed owner snapshot. It commits with the terminal Message and never
+requires assembling past terminal observations at Context open. An interrupted
+CodeRun's recorded wait cannot acquire a new position during restart.
+
 Instance recovery assembles `InstanceState` from bounded current-state records.
 `ContextSupervisor` opens a declared Context lazily and:
 

@@ -1,4 +1,4 @@
-"""Search canonical retained Context Step records without a second index."""
+"""Search canonical retained Context records without a second index."""
 
 from __future__ import annotations
 
@@ -12,6 +12,14 @@ from perdura.abi.tool.search_plane import (
     OBSERVATION_MAX_EXCERPTS_PER_STEP,
     SearchPlane,
 )
+from perdura.app.code_run_facts import code_run_sources
+from perdura.app.context_execution_port import ContextExecutionMessages
+from perdura.app.context_history_records import (
+    code_run_history_item,
+    read_code_run_submission,
+)
+from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.context_tail import message_entry, settlement_text
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_prompt_record import StepPromptRecord
 from perdura.kernel.run.projections import StepProjection
@@ -21,7 +29,7 @@ from pydantic import TypeAdapter
 _JSON_VALUE = TypeAdapter(JsonValue)
 
 
-class ContextSearchReadPort(Protocol):
+class ContextSearchReadPort(ContextExecutionMessages, Protocol):
     async def search_snapshot(
         self,
         caller: ContextCaller,
@@ -52,22 +60,42 @@ class ContextHistorySearch:
             raise ValueError("Search snapshot belongs to another Context")
         needle = query.casefold()
         items: list[JsonValue] = []
-        steps = state.steps
-        for step in steps:
-            prompt = state.step_prompts.get(step.step_id)
-            record = _step_record(step, prompt)
-            if plane is SearchPlane.OBSERVATION:
-                item = _observation_item(record, prompt, needle=needle)
-                if item is None:
-                    continue
-                items.append(item)
+        sources = (
+            state.steps if plane is SearchPlane.MAILBOX else code_run_sources(state)
+        )
+        for source in sources:
+            if isinstance(source, StepProjection):
+                prompt = state.step_prompts.get(source.step_id)
+                record = _step_record(source, prompt)
+                if plane is SearchPlane.OBSERVATION:
+                    item = _observation_item(record, prompt, needle=needle)
+                else:
+                    haystack = _plane_text(record, plane=plane)
+                    item = record if needle in haystack.casefold() else None
             else:
-                haystack = _plane_text(record, plane=plane)
-                if needle not in haystack.casefold():
-                    continue
-                items.append(record)
+                item = await self._native_item(
+                    state, source, plane=plane, needle=needle
+                )
+            if item is None:
+                continue
+            items.append(item)
             if limit is not None and len(items) >= limit:
                 break
+        if plane is SearchPlane.MAILBOX and (limit is None or len(items) < limit):
+            for posted in state.communication.messages:
+                if needle not in message_entry(state, posted).text.casefold():
+                    continue
+                items.append(
+                    {
+                        "context_id": str(context_id),
+                        "message_id": str(posted.message_id),
+                        "message": _JSON_VALUE.validate_python(
+                            posted.model_dump(mode="json")
+                        ),
+                    }
+                )
+                if limit is not None and len(items) >= limit:
+                    break
         step_indices = [
             item["step"] for item in items if isinstance(item, dict) and "step" in item
         ]
@@ -78,6 +106,40 @@ class ContextHistorySearch:
             "steps": step_indices,
             "items": items,
         }
+
+    async def _native_item(
+        self,
+        state: ContextState,
+        record: CodeRunRecord,
+        *,
+        plane: SearchPlane,
+        needle: str,
+    ) -> JsonObject | None:
+        outcome = state.code_runs.settlement(record.code_run_id)
+        if outcome is None or record.settled_message_id is None:
+            return None
+        excerpts = (
+            _observation_excerpts(settlement_text(outcome), needle=needle)
+            if plane is SearchPlane.OBSERVATION
+            else []
+        )
+        if plane is SearchPlane.OBSERVATION and not excerpts:
+            return None
+        source = await read_code_run_submission(
+            self._history,
+            state.record.context_id,
+            record.code_run_id,
+            record.submitted_message_id,
+        )
+        item = code_run_history_item(
+            source, outcome, record.submitted_message_id, record.settled_message_id
+        )
+        item.update(context_id=str(state.record.context_id), intent=source.title)
+        if plane is SearchPlane.OBSERVATION:
+            item["observation"] = excerpts
+        elif needle not in _plane_text(item, plane=plane).casefold():
+            return None
+        return item
 
 
 def _step_record(step: StepProjection, prompt: StepPromptRecord | None) -> JsonObject:
@@ -91,6 +153,7 @@ def _step_record(step: StepProjection, prompt: StepPromptRecord | None) -> JsonO
         )
     return {
         "context_id": str(step.context_id),
+        "code_run_id": str(step.step_id),
         "step_id": str(step.step_id),
         "step": int(step.seq),
         "intent": None if execution is None else execution.intent_summary,
