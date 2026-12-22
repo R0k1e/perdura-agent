@@ -1763,7 +1763,6 @@ async def _open_instance_runtime_capabilities(
                     python_runtime,
                     execution_clock,
                     execution_deadline,
-                    inference_config,
                 ) = compose_context_python_runtime(
                     approval_grants=approval_grants,
                     bootstrap=bootstrap,
