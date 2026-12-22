@@ -70,17 +70,18 @@ def _next_due(state: ContextState) -> float:
 
 
 def _subscriptions(payload: object) -> tuple[str, ...]:
+    """The subscription Handles the request's current state shows."""
+
     assert isinstance(payload, dict)
-    for message in payload["messages"]:
-        text = str(message["content"])
-        _, separator, tail = text.partition("[Subscriptions]\n")
-        if separator:
-            return tuple(
-                line.removeprefix("# ")
-                for line in tail.split("\n\n[", 1)[0].splitlines()
-                if line.startswith("# ") and ": " in line
-            )
-    return ()
+    text = str(payload["messages"][-1]["content"])
+    _, separator, tail = text.partition("[Current state]\n")
+    if not separator:
+        return ()
+    return tuple(
+        line
+        for line in tail.split("\n\n[", 1)[0].splitlines()
+        if ": EventSubscriptionHandle" in line
+    )
 
 
 @pytest.mark.anyio
@@ -168,10 +169,17 @@ async def test_each_fired_timer_wakes_an_idle_agent(
             assert _subscriptions(payloads[0]) == _subscriptions(payloads[1]) == ()
             wake_payloads = payloads[3::2]
             live = [_subscriptions(payload) for payload in wake_payloads[:-1]]
-            assert all(len(rows) == 1 for rows in live)
-            assert all(row.startswith("poll_timer:") for rows in live for row in rows)
-            assert len({rows[0] for rows in live}) == _TIMER_FIRES - 1
-            assert _subscriptions(wake_payloads[-1]) == ()
+            assert all(len(rows) == 1 for rows in live), live
+            # Each wake shows the Handle with the firings it has counted so far.
+            assert [rows[0].split("  # ", 1)[0] for rows in live] == [
+                "poll_timer: EventSubscriptionHandle"
+            ] * (_TIMER_FIRES - 1), live
+            assert [
+                f"status=active fire_count={ordinal} " in rows[0]
+                for ordinal, rows in enumerate(live, 1)
+            ] == [True] * (_TIMER_FIRES - 1), live
+            (last,) = _subscriptions(wake_payloads[-1])
+            assert f"status=exhausted fire_count={_TIMER_FIRES} " in last, last
             triggered = native_input_facts(inference, kinds={"event.fired"})
             assert len(triggered) == 2 * _TIMER_FIRES
             for ordinal, (first, continued) in enumerate(
