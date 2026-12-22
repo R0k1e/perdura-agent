@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-context-restart-stays-alone"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member keeps the Host and the other Contexts working when restarting one Context's owner fails."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "25b743080af1b8692b722fe5445c341fc9c94d51" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "When a Context owner fails and its restart cannot open the Context, only that Context becomes unavailable with its cause; the Host and other Contexts keep working."
+acceptance = ["A real-Host test where one Context's restart raises ContextRuntimeUnavailableError: the Host stays up, another Context still answers, the failed one is shown unavailable with its cause."]
+
+[change.contract.autonomy]
+allowed = ["Change the Context execution supervisor and its tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove it through a real Host first, then route the restart failure into the same quarantine as a damaged store."
