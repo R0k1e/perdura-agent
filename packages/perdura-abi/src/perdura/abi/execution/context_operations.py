@@ -76,10 +76,12 @@ DELEGATED_CONTEXT_OPERATIONS = frozenset({ContextHostOperation.REGISTER_MCP_SERV
 
 
 class ContextCaller(BaseModel):
+    """The recorded call an Agent made. Code names no Run."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operation_id: OperationId
 
 
@@ -426,11 +428,9 @@ def require_context_operations(context: object) -> ContextOperationContext:
 
 
 def context_caller(context: object) -> ContextCaller:
-    """The Run and call an operation of a Step acts for; code has no Run."""
+    """The call this operation acts for, with its Run when a Step made it."""
 
     native = require_context_operations(context)
-    if native.run_id is None:
-        raise PermissionError("This Context operation belongs to a Step of a Run")
     return ContextCaller(
         context_id=native.context_id,
         run_id=native.run_id,

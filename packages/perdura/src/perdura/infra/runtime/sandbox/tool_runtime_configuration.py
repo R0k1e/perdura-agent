@@ -32,7 +32,7 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import AppPortOperationOrigin
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.plugin.shell_runtime import ShellLaunchOwner, StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner, ShellLaunchOwner
 from perdura.infra.persistence.context.layout import context_runtime_cache_key
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.process.protocol import ManagedProcessKind
@@ -88,8 +88,8 @@ def shell_execution_credential(*, persistent: bool) -> NamespaceCredential:
     return NamespaceCredential.ELEVATED
 
 
-def _shell_resource_owner(context_id: ContextId, run_id: RunId) -> str:
-    return sha256(json.dumps((str(context_id), str(run_id))).encode()).hexdigest()
+def _shell_resource_owner(context_id: ContextId, run_id: RunId | None) -> str:
+    return sha256(json.dumps((str(context_id), run_id)).encode()).hexdigest()
 
 
 async def open_persistent_shell_session(
@@ -119,7 +119,7 @@ async def open_persistent_shell_session(
         raise PermissionError("Shell profile differs from its compiled filesystem plan")
     sandbox_profile = filesystem_plan.profile
     credential = shell_execution_credential(persistent=True)
-    if isinstance(owner, StepShellLaunchOwner):
+    if isinstance(owner, AgentShellLaunchOwner):
         runtime_identity = _shell_resource_owner(context_id, owner.run_id)
     else:
         origin_key = (
@@ -228,7 +228,7 @@ async def open_one_shot_shell_process(
     workdir: Path,
     shared_dir: Path | None,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: RunId | None,
     process_boundary: ResolvedProcessBoundary,
     sandbox_profile: SandboxProfile,
     filesystem_plan: ExecutionFilesystemPlan,
@@ -348,7 +348,7 @@ async def open_external_shell_process(
     workdir: Path,
     cwd: Path,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: RunId | None,
     process_boundary: ResolvedProcessBoundary,
     sandbox_profile: SandboxProfile,
     filesystem_plan: ExecutionFilesystemPlan,

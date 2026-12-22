@@ -12,6 +12,7 @@ from pathlib import Path, PurePath
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.scope_write import ScopeArgument, ScopeJudgement
 from perdura.abi.execution.syscall_budget import SyscallCeiling
@@ -592,7 +593,11 @@ def _run_actor(
     An instance concept is read by every Job, so it also names the Job.
     """
 
-    by = f"process:context-{ctx.context_id}/run-{ctx.run_id}"
+    by = (
+        f"process:{require_run_owned_operations(ctx).code_author()}"
+        if ctx.run_id is None
+        else f"process:context-{ctx.context_id}/run-{ctx.run_id}"
+    )
     return MemoryActorEvent(by=by, at=datetime.now(UTC))
 
 
@@ -783,7 +788,7 @@ class WriteMemoryTool(Tool):
         ),
         description=(
             "Write a new memory document for what later work needs but cannot observe again: "
-            "one fact or named quantity per document, in the Step that established it. "
+            "one fact or named quantity per document, in the code that established it. "
             "Keep settings as settings. An insight records a verifiable fact, preference, "
             "constraint or external resource pointer; a diary records events on one subject. "
             "Record exact numbers, names, amounts and absolute dates, resolving relative "
@@ -791,7 +796,7 @@ class WriteMemoryTool(Tool):
             "Read the Memory Index first and update an existing subject's document with its "
             "new value and stated date using ordinary file reads and writes; search only "
             "when the index gives no path and content must be found. "
-            "Exclude repository facts, transient details, Step retellings, tables of contents, "
+            "Exclude repository facts, transient details, retellings of the work, tables of contents, "
             "report bodies and next actions. "
             "scope='personal' selects Personal memory; otherwise write workspace memory. "
             "path names a .md document inside that store, a link target /name, or its Path. "

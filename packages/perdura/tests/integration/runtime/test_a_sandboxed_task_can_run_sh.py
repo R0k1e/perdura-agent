@@ -21,7 +21,7 @@ from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.process_environment import HostExecutionPolicy
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
@@ -79,7 +79,7 @@ async def _run_in_context_shell(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=ContextId("sandboxed-sh-context"),
-                owner=StepShellLaunchOwner(RunId("sandboxed-sh-run")),
+                owner=AgentShellLaunchOwner(RunId("sandboxed-sh-run")),
                 process_boundary=SHARED_LOOPBACK_BOUNDARY,
                 sandbox_profile=_shell_launch.plan.profile,
                 process_home_registry=process_home_registry,

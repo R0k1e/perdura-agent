@@ -1,4 +1,4 @@
-"""Running code goes on when a permission is widened and stops when one is taken away.
+"""Running code stops only for a change that takes back what its process holds.
 
 A real Host runs code that waits for the person. The person changes a
 permission through the Dashboard's requests while it waits, then answers.
@@ -192,9 +192,15 @@ def _question(state: ContextState) -> str | None:
         ),
         pytest.param(_NOTHING, ({}, [_rule(_TOOL, "read_write")]), id="tool-granted"),
         pytest.param(({}, [_rule(_ACCOUNT, "none")]), _NOTHING, id="account-unblocked"),
+        pytest.param(_NOTHING, ({}, [_rule(_ACCOUNT, "none")]), id="account-blocked"),
+        pytest.param(
+            ({}, [_rule(_ACCOUNT, "read_write")]), _NOTHING, id="account-grant-removed"
+        ),
+        pytest.param(_NOTHING, ({}, [_rule(_TOOL, "none")]), id="tool-blocked"),
+        pytest.param(_NOTHING, ({"approval": "never"}, None), id="approval-policy"),
     ],
 )
-async def test_a_widened_permission_leaves_running_code_and_its_process(
+async def test_a_change_the_host_checks_at_each_call_leaves_running_code(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     before: tuple[Rule, list[Rule] | None],
@@ -208,11 +214,6 @@ async def test_a_widened_permission_leaves_running_code_and_its_process(
 @pytest.mark.parametrize(
     ("before", "after"),
     [
-        pytest.param(_NOTHING, ({}, [_rule(_ACCOUNT, "none")]), id="account-blocked"),
-        pytest.param(
-            ({}, [_rule(_ACCOUNT, "read_write")]), _NOTHING, id="account-grant-removed"
-        ),
-        pytest.param(_NOTHING, ({}, [_rule(_TOOL, "none")]), id="tool-blocked"),
         pytest.param(
             ({"always_allow": [_DESTINATION]}, None),
             ({"always_allow": []}, None),
@@ -223,11 +224,6 @@ async def test_a_widened_permission_leaves_running_code_and_its_process(
             ({"sandbox": "workspace-write"}, None),
             ({"sandbox": "read-only"}, None),
             id="process-isolation",
-        ),
-        pytest.param(
-            _NOTHING,
-            ({}, [_rule(_TOOL, "read_write"), _rule(_ACCOUNT, "none")]),
-            id="one-change-grants-a-tool-and-blocks-an-account",
         ),
         pytest.param(
             ({"sandbox": "read-only"}, None),

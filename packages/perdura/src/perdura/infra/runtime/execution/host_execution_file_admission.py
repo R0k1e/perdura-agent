@@ -114,7 +114,10 @@ class HostExecutionFileAdmission(ABC):
                 if required_access is FileAccess.READ_WRITE
                 else PermissionLevel.READ,
             )
-            decision = policy.resolve((requirement,))
+            # The owner's own roots count here as they do for its grant.
+            decision = policy.resolve(
+                (requirement,), ownership=self.filesystem_ownership
+            )
             if decision.denied:
                 raise PermissionDeniedError(
                     decision.denied,

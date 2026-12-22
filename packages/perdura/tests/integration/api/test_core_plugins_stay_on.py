@@ -15,6 +15,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -36,6 +37,11 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
@@ -161,6 +167,10 @@ async def test_a_plugin_others_depend_on_is_disabled_after_its_dependents(
             )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed script attempts only denied core-plugin toggles and makes no process or package changes.",
+)
 async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,10 +182,11 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
         "        await workspace.plugins.disable(name)\n"
         "    except OperationFailed:\n"
         "        refused.append(name)\n"
-        "assert len(refused) == 4\n"
-        "return {}",
+        "assert len(refused) == 4\n" + return_expression("{}"),
     )
-    second = execute_python_turn("Continue after the refusals.", "return {}")
+    second = execute_python_turn(
+        "Continue after the refusals.", return_expression("{}")
+    )
     async with scripted_inference(
         tmp_path / "instance", monkeypatch, (first, second)
     ) as inference:

@@ -54,6 +54,11 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 _RETURN = execute_python_turn("Returning.", """return {"done": True}""")
 
 _BUILD_TREE = execute_python_turn(
@@ -426,6 +431,24 @@ async def test_a_failing_step_that_writes_a_file_each_time_is_not_ended(
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the fixed arithmetic and comment variants in this test's parameter table are accepted; none launches a process or installs dependencies.",
+)
+def _progress_fixture_code(code: str) -> str:
+    if code not in {
+        "3",
+        "# same calculation\n3",
+        "3 # again",
+        "1 + 2",
+        "6 // 2",
+        "9 - 6",
+        "3 * 1",
+    }:
+        raise ValueError("Unknown progress fixture code")
+    return code
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("programs", "streaks"),
@@ -460,7 +483,9 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
         monkeypatch,
         (
             *(
-                code_tool_turn("Calculate.", code, title="Calculate")
+                code_tool_turn(
+                    "Calculate.", _progress_fixture_code(code), title="Calculate"
+                )
                 for code in programs
             ),
             "Finished observing.",

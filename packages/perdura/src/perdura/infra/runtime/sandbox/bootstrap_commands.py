@@ -53,11 +53,11 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_START,
 )
 from perdura.infra.runtime.sandbox.exec_flow import (
-    ToolMaps,
     emit_escaped_failure,
     exec_step_flow,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_raw_impl
+from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,

@@ -42,7 +42,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.context.operation_source import CodeRunCaller
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
@@ -70,7 +70,7 @@ class ReferencedChannelTarget(BaseModel):
 
 class ContextChannelSender(Protocol):
     async def result_attachment(
-        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
+        self, caller: ContextCaller, version_id: MessageId
     ) -> ResourceAttachment: ...
 
     def workspace_sender(
@@ -124,7 +124,7 @@ class ContextAgentMessages:
         self._clock = clock
 
     async def result_attachment(
-        self, caller: ContextCaller | CodeRunCaller, version_id: MessageId
+        self, caller: ContextCaller, version_id: MessageId
     ) -> ResourceAttachment:
         return await self._access.result_attachment(caller, version_id)
 
@@ -159,7 +159,7 @@ class ContextAgentMessages:
                 request.context_id, caller.context_id
             )
             target.communication.channel(channel_id)
-            sender = source.run(caller.run_id).responsible_endpoint_id
+            sender = caller_endpoint(source, caller)
             if not target.communication.is_member(channel_id, sender):
                 raise PermissionError(
                     "Context sender is not a member of the target Channel"
@@ -310,7 +310,7 @@ class ContextAgentMessages:
             caller, expected_owner, FileAccess.READ_WRITE
         )
         target.communication.channel(intent.channel_id)
-        sender = source.run(caller.run_id).responsible_endpoint_id
+        sender = caller_endpoint(source, caller)
         if not target.communication.is_member(intent.channel_id, sender):
             raise PermissionError(
                 "Context sender is not a member of the referenced Channel"
@@ -412,7 +412,7 @@ class ContextAgentMessages:
         message_id = derive_message_id(command_id, 0)
         target = await self._access.target(caller, context_id, FileAccess.READ_WRITE)
         target.communication.channel(channel_id)
-        sender = source.run(caller.run_id).responsible_endpoint_id
+        sender = caller_endpoint(source, caller)
         if expected_sender is not None and sender != expected_sender:
             raise PermissionError("Context sender changed after preparation")
         if not target.communication.is_member(channel_id, sender):
@@ -447,7 +447,7 @@ class ContextAgentMessages:
         step_id = source.operations.origin_step_id(
             source.operations.require(caller.operation_id)
         )
-        if step_id is None:
+        if step_id is None or caller.run_id is None:
             raise ValueError("Context send requires its canonical originating Step")
         occurred_at = self._clock()
         attachments = []
