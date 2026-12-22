@@ -37,7 +37,6 @@ from perdura.infra.runtime.execution.run_network_admission import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxStepProcess
 from perdura.infra.runtime.execution.sandbox_tool_surface import (
     SandboxRuntimeQueries,
     SandboxToolSurfaceResolver,
@@ -50,15 +49,18 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.infra.runtime.sandbox.process_contract import SandboxStepProcess
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
 from perdura.infra.runtime.sandbox.temp_root import (
     allocate_sandbox_socket_path,
 )
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
 )
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.primitive.durable_io import make_directories
@@ -88,6 +90,24 @@ class RunSandboxProfileResolver(Protocol):
         environment_root: Path,
         media_inputs_root: Path,
     ) -> SandboxProfile: ...
+
+    def compile_for_owner(
+        self,
+        *,
+        policy: CurrentFilePolicy,
+        configuration: ResolvedContext,
+        projection: ContextFilesystemProjection,
+        runtime_root: Path,
+        environment_root: Path,
+        media_inputs_root: Path,
+        constructor_private_tmp: bool,
+        runtime_ipc_root: Path | None,
+        isolation_released: bool,
+        publication_only: bool,
+        constructs_process_home: bool,
+    ) -> CompiledRunSandboxProfile:
+        """The profile of a Context's own files, for code that names no Run."""
+        ...
 
 
 class SandboxLaunchConfigFactory(Protocol):

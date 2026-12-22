@@ -7,7 +7,11 @@ from helpers.conversation_runs import permitted_personal_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import patch_context_permission_rules
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
@@ -52,7 +56,7 @@ async def test_a_workspace_dotenv_none_does_not_stop_python_startup(
             "Record that Python startup completed.",
             '(me.workspace / "python-started.marker").write_text("started")',
         ),
-        execute_python_turn("Finish the startup probe.", "return"),
+        execute_python_turn("Finish the startup probe.", return_expression()),
     )
     async with scripted_inference(store, monkeypatch, programs) as inference:
         async with open_lane_host(store) as host:

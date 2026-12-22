@@ -214,6 +214,8 @@ class InferenceFacts(BaseModel):
     # beyond it while this Host runs.
     permissions: tuple[str, ...] = ()
     granted: tuple[str, ...] = ()
+    # Each MCP Handle the first code connects ahead, with its server and state.
+    mcp_connected_ahead: tuple[str, ...] = ()
     # Memory found for this inference's input.
     recalled: tuple[AgentVisibleMessageMemoryHit, ...] = ()
     # The images its input carries.
@@ -281,6 +283,10 @@ def _agent_section(state: ContextState, facts: InferenceFacts) -> str:
         parts.append("[Me]\n" + "\n".join(me_binding_lines(facts.plane)))
     if facts.permissions:
         parts.append("[Permissions]\n" + "\n".join(facts.permissions))
+    if facts.mcp_connected_ahead:
+        parts.append(
+            "[MCP servers connected ahead]\n" + "\n".join(facts.mcp_connected_ahead)
+        )
     return SEGMENT_SEPARATOR.join(parts)
 
 
