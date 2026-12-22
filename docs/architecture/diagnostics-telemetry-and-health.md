@@ -155,7 +155,7 @@ The runtime diagnostic store has its own Instance-root database,
 `runtime-diagnostics.db`. An earlier release kept diagnostics and spans together
 in `traces.db`; a current Host never opens, migrates or deletes that file. The
 storage generation gate still admits it, the protected-storage boundary still
-denies Run capabilities access to it, and an Instance that carries one starts
+denies Agent code access to it, and an Instance that carries one starts
 and upgrades normally. Its diagnostics and spans are not read.
 
 ### Context/execution observation series

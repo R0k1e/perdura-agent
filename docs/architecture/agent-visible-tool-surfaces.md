@@ -1094,7 +1094,9 @@ workspaces unless closing and closed ones are asked for; the Workspace
 directory in Personal's current-state section shows each one's instructions,
 status and open delegations.
 `AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`.
-Its `search`, which `me.context.search` uses, stays while the Step executor does.
+Its `search`, which `me.context.search` uses, reads the Context's recorded
+history, including native Inferences and CodeRuns and retained historical
+Step records, through the Context's history query authority.
 On a workspace's AgentHandle Personal also operates it as the person does:
 pause() and resume() hold and release its input, close() closes it,
 reopen() restores any closed workspace, the person's included, exactly as the

@@ -549,7 +549,7 @@ Context store is quarantined by `ContextSupervisor` and answered through the
 typed unavailable boundary while siblings and Instance administration remain
 available. This includes the reads Host start makes before any owner opens, so
 a damaged record of one Context, such as the configuration of an unfinished
-Run, never stops the Host. Exact package artifacts are retained for live bindings and
+Inference or historical Run, never stops the Host. Exact package artifacts are retained for live bindings and
 nonterminal execution snapshots; settled history is read through its raw-history
 contract. This is independent of process liveness and diagnostics.
 

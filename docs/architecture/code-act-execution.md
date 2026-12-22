@@ -100,30 +100,31 @@ A CodeRun that settles after its Context's instructions changed is cancelled,
 and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.
 
-A CodeRun runs under the security flags of the Run whose inference submitted
+A CodeRun runs under the security flags of the Inference that submitted
 it. A subscription records the flags of the request that registered it,
 and its code runs under them; it needs that request no longer. A message from a person, or from the parent Agent, starts a
-request under its own flags. Every other input continues work, so its Run keeps
-the flags of the request that started that work, until the goal changes:
+request under its own flags. Every other input continues work, so its Inference
+keeps the flags of the request that started that work, until the goal changes:
 
 | Input | Flags of |
 | --- | --- |
-| A CodeRun result, a decision, a long-running reminder or a full inference | The Run that submitted the code |
-| The end of a call that outlived its code | The Run whose code made the call |
-| A subscription event (a timer, a file or a webhook) or a missed timer | The flags the subscription recorded; an older one names the Run that registered it |
-| A delegation result | The Run whose code delegated |
-| A message from an Agent below in the same Workspace | The Run whose work it answers, else its own request; never wider than the work that sent it |
-| A message from an Agent in another Workspace | The Run whose work it answers, else its own request |
-| A delivery report of a message | The Run whose work posted it |
-| A file shown, a result delivered or another fact that names a call | The Run that made the call |
-| An idle or cancelled WorkItem | The latest Run that worked on it, else the request for it |
-| The answer to a card | The Run that posted the card |
-| A recovery or a retry | The Run it goes on from |
-| The health of a connection or of the file watch, and an older record that names no source | The narrowest of the Instance's, the latest Run's and those of unfinished work |
+| A CodeRun result, a decision, a long-running reminder or a full inference | The Inference that submitted the code |
+| The end of a call that outlived its code | The Inference whose code made the call |
+| A subscription event (a timer, a file or a webhook) or a missed timer | The flags the subscription recorded; an older one names the Inference or Run that registered it |
+| A delegation result | The Inference whose code delegated |
+| A message from an Agent below in the same Workspace | The Inference whose work it answers, else its own request; never wider than the work that sent it |
+| A message from an Agent in another Workspace | The Inference whose work it answers, else its own request |
+| A delivery report of a message | The Inference whose work posted it |
+| A file shown, a result delivered or another fact that names a call | The Inference that made the call |
+| An idle or cancelled WorkItem | The latest Inference that worked on it, else the request for it |
+| The answer to a card | The Inference that posted the card |
+| A recovery or a retry | The Inference it goes on from |
+| The health of a connection or of the file watch, and an older record that names no source | The narrowest of the Instance's, the latest Inference's and those of unfinished work |
 
-Each Run records its flags when it is admitted, and each message between Agents
-records those of the work that sent it. An ended Run's configuration is read
-only when its record is older than that. `INPUT_FLAGS` in
+Each Inference records its flags in its admission, and each message between
+Agents records those of the work that sent it. Retained history may name a Run
+instead; an ended Run's configuration is read only when its record is older
+than Runs recording their flags. `INPUT_FLAGS` in
 `kernel/context/request_flags.py` names every kind of input, and a test refuses
 a waking Message without an entry there.
 
@@ -844,7 +845,7 @@ runs any Task code. The Host accepts the view only after the kernel reports
 the process sandboxed. A launch whose environment holds a Task's dotenv
 variables, or that joins a Task namespace, starts its own process. bwrap builds
 its namespaces before the interpreter starts, so no Linux launch binds a spare,
-and a spare is never kept for a Context between its Runs.
+and a spare is never kept for a Context between its CodeRun residencies.
 
 A subprocess that has not exited but has stopped answering is the third state,
 and the transport rather than elapsed time distinguishes it. ZMTP heartbeats on
@@ -1420,7 +1421,7 @@ its concrete imports.
   and preserve acquisition, handshake and cleanup order.
 - [`perdura.infra.runtime.sandbox.process_contract`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process_contract.py)
   owns the Host-side subprocess outcome values and process capability protocol
-  consumed by the transport, launcher and Step adapter.
+  consumed by the transport, launcher and CodeRun residency.
 - [`perdura.infra.runtime.sandbox.patches`](../../packages/perdura/src/perdura/infra/runtime/sandbox/patches.py)
   builds the file-operation interceptors and installs them in one ordered scope.
 - [`perdura.infra.runtime.sandbox.zmq_hub`](../../packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py)

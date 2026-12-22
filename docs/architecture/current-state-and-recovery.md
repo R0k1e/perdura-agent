@@ -48,11 +48,12 @@ Instance recovery assembles `InstanceState` from bounded current-state records.
 A Context opens with current state only, so opening costs the same however long
 its history is. Host start reads only each Context's root and metadata, so its
 cost does not depend on the size of any Context. Startup reconciliation of
-closed Contexts, workspace reclaim and Run filesystem projections decide from
-current state; a Context loads its history only for a Command, an interrupted
-Step to recover, or input whose wake cannot be decided from bounded evidence.
+closed Contexts, workspace reclaim and Context filesystem projections decide from
+current state; a Context loads its history only for a Command, a retained
+interrupted Step to settle, or input whose wake cannot be decided from bounded evidence.
 A loaded history is dropped again once its owner has served nothing for a minute
-and the Context holds no unsettled Run or active Step.
+and the Context holds no active Inference, no unsettled historical Run and no
+retained active Step.
 Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current
@@ -185,7 +186,7 @@ Catalog holds only at another version stays a loud
 it.
 
 A Run whose Plugins still cannot be loaded ends with that cause before its next
-Step or model request. The Agent stays open and answers its next message.
+model request. The Agent stays open and answers its next message.
 
 An owner that still fails to open is quarantined until Host restart. The first
 failure is logged once with its traceback; the `context.owner_failed`

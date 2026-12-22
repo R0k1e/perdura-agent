@@ -237,7 +237,7 @@ requests and validation. Maintainers own integration and release decisions.
 
 | do_not | because |
 | --- | --- |
-| Put rare exception recovery into every Step solely because its explanation repeats | Frequency on the standard path decides placement: exceptional recovery belongs to its triggered guide, while correct first-call use is visible in instruction, the available module summary or an expanded method description |
+| Put rare exception recovery into every inference prompt solely because its explanation repeats | Frequency on the standard path decides placement: exceptional recovery belongs to its triggered guide, while correct first-call use is visible in instruction, the available module summary or an expanded method description |
 
 ## Handles
 
@@ -245,7 +245,7 @@ requests and validation. Maintainers own integration and release decisions.
 | --- | --- |
 | Derive a Handle's state from anything but its Operation record, give a Handle type its own lifecycle field, or keep a Handle directory beside the namespace | One function behind one port resolves every Handle from the Operation record; a per-type field is the stale field again, and the variable observation shows the Handles bound in the namespace |
 | Make `await h.state()` wait for a change or read raw records | It reads the current snapshot; waiting is `await h` |
-| Ask a driver whether it holds an object by calling into the process, browser or server it drives | It blocks a Step's start on something outside the Host; the driver's own table answers in memory |
+| Ask a driver whether it holds an object by calling into the process, browser or server it drives | It blocks execution admission on something outside the Host; the driver's own table answers in memory |
 | Append a Message for a running Operation's progress | Progress is the Operation's current snapshot; a sampled log record is read by nobody, since prompts render from snapshots |
 
 ## Validation gate
@@ -342,7 +342,7 @@ requests and validation. Maintainers own integration and release decisions.
 | do_not | because |
 | --- | --- |
 | Write a rejected request into litellm's model table for a capability the operator or litellm states | One rejection does not say what it rejected, and the write disables that media for every Task of the process |
-| Keep what a provider refused in adapter process memory, in a Task-level map, or anywhere but the Step's completion | A restart would forget what was proven and withdraw valid media; the retained completions already say it |
+| Keep what a provider refused in adapter process memory, in an execution-level map, or anywhere but its recorded completion | A restart would forget what was proven and withdraw valid media; the retained completions already say it |
 | Refuse a later `show()` of bytes a provider refused, or let `file.show` read what was refused | Its admission would depend on a second source beside the planner, and a group's members could no longer be told apart |
 | Publish a raster media fact the Host has not decoded, or trust a `mime=` raster label without decoding | The signature and the label both answered wrongly; the provider then rejects every request that carries the file |
 | List unsupported `show()` types in the Agent-facing contract | The contract lists images, PDFs, and text and does not name unsupported types. An unattachable type returns text with no file content and does not count as a show for a later write |

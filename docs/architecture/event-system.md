@@ -6,12 +6,13 @@ One primitive registers continuing work: a source plus a piece of code.
 await events.subscribe(source, action=None, *, notify="on_failure", name=None) -> EventSubscriptionHandle
 ```
 
-`source` is a timer, the end of a WorkItem, or a message this Agent receives:
-`messages(channel=..., sender=..., reply_to=...)` matches by equality. Code on
-the CodeRun path has no file source, no webhook source and no
-`events.webhook` calls; only a Step registers those. A file or webhook
-subscription a Step or an earlier release registered keeps firing on both
-paths. `action` is a top-level `async def` taking the occurrence or
+`source` is a timer, the end of a WorkItem, a file watch, a webhook endpoint,
+or a message this Agent receives.
+`messages(channel=..., sender=..., reply_to=...)` matches by equality. CodeRuns
+can register file sources and webhook endpoints through the same Event
+Operations as other sources. A file or webhook subscription retained from an
+earlier release continues under the Context's current Event authority.
+`action` is a top-level `async def` taking the occurrence or
 message; a lambda, a plain function, a nested function or one whose source
 cannot be read is refused before anything is registered. On a match the Runtime
 submits one CodeRun with `origin=subscription` whose body is
@@ -23,11 +24,10 @@ and the wake table decides whether the model wakes. `notify` sets when the
 action's settlement wakes the model, by default only on failure,
 `needs_decision` or an unknown outcome; the action's return value is written to
 that settlement. There is no message or spawn action: an action that runs a
-program calls `shell` like any other code. A Host that runs Steps runs actions
-the same way, except that an action's names end with its CodeRun: the Steps own
-the Agent's namespace there, and one may be running. A subscription recorded
-without a goal revision belongs to no goal and goes on after the instructions
-change. A subscription CodeRun that its process did not finish settles as
+program calls `shell` like any other code. Action CodeRuns share the Agent's
+namespace and execution lane with other CodeRuns. A subscription belongs to
+the Context and goes on after its instructions change. A subscription CodeRun
+that its process did not finish settles as
 `interrupted` with its code in the detail, so the model still reads what the
 firing was to do. The occurrence supplies data; the
 Operations the action calls own validation, permissions, recording and
@@ -68,7 +68,7 @@ raises `NeedsDecision`, so the Agent can subscribe again or tell the person.
 A webhook subscription names an endpoint the Instance has registered. Agent code
 registers an endpoint owned by its Context with `events.webhook.register`,
 lists that Context's endpoints with `events.webhook.list`, and removes one with
-`events.webhook.remove`; none of the three needs a Run or a Step. The register Operation reads the Instance webhook
+`events.webhook.remove`; each is an ordinary CodeRun Operation. The register Operation reads the Instance webhook
 state before it submits the Context Command and refuses an endpoint id that
 state does not hold, or that another Context owns, as the expected failure
 `WebhookEndpointNotRegistered`, whose error details carry the `endpoint_id`;
@@ -452,9 +452,9 @@ exactly one of three ways:
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
 addressed to their Context as Inbox inputs and wake it the way a directed
-message does, because whether a source can deliver at all is not an event; an
-Agent whose Steps ended reads them with its next input instead
-([messaging and delivery](messaging-and-delivery.md)). They hold no Context state. The Dashboard and Public Event reads show an active file
+message does, because whether a source can deliver at all is not an event.
+Retained notices of a completed historical Step chain follow the compatibility
+rule in [messaging and delivery](messaging-and-delivery.md). They hold no Context state. The Dashboard and Public Event reads show an active file
 subscription's `source_runtime` as `unavailable` while the latest file-events
 fact of its Context is `event.source_unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared
