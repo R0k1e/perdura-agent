@@ -106,7 +106,6 @@ def compose_context_python_runtime(
     ContextPythonRuntimeFactory,
     Callable[[], OccurredAt],
     Callable[[], LocalDeadline],
-    Callable[[], ExperimentConfig],
 ]:
     def execution_clock() -> OccurredAt:
         return OccurredAt(time())
@@ -176,7 +175,6 @@ def compose_context_python_runtime(
         python_runtime,
         execution_clock,
         execution_deadline,
-        inference_config,
     )
 
 
