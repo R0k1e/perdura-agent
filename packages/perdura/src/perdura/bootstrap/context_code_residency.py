@@ -69,6 +69,8 @@ from perdura.abi.tool.object_reference import (
     ResolvedObject,
 )
 from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextLineageNotOpen,
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
     require_context_control_access,
@@ -208,6 +210,7 @@ from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.events.registration import subscription_handle_row
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.operation_source import (
     calling_code,
     calls_left_by_code,
@@ -861,10 +864,25 @@ class ContextCodeEffects:
                     raise PermissionError("me.get requires a CodeRun claim")
                 lookup = ObjectGetRequest.model_validate(request.arguments)
                 resolved = await self._get_object(lookup, origin, operation_id)
-            except (LookupError, PermissionDeniedError, ValueError) as refusal:
+            except (
+                ContextLineageNotOpen,
+                LookupError,
+                PermissionDeniedError,
+                ValueError,
+            ) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except ContextAccessDenied as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("context_access_denied"),
+                        summary=str(refusal),
+                        details={},
                     )
                 )
             return RecordedSyscallSuccess(
@@ -1094,7 +1112,11 @@ class ContextCodeEffects:
                 object_id, ObjectKind.AGENT
             ):
                 try:
-                    target = await runtime.contexts.snapshot(ContextId(object_id))
+                    target = (
+                        state
+                        if object_id == self.context_id
+                        else await runtime.contexts.current(ContextId(object_id))
+                    )
                 except LookupError:
                     target = None
                 if target is not None:
@@ -1103,16 +1125,15 @@ class ContextCodeEffects:
                         self.context_id,
                         FileAccess.READ_ONLY,
                     )
+                    observation = await context_read_observation(
+                        target, runtime.contexts
+                    )
                     return ResolvedObject(
                         handle_type="AgentHandle",
-                        fields={
-                            "context_id": object_id,
-                            **(
-                                {"instructions": target.record.instructions}
-                                if target.record.instructions
-                                else {}
-                            ),
-                        },
+                        fields=validate_json_object_projection(
+                            observation.model_dump(mode="json"),
+                            location="native AgentHandle observation",
+                        ),
                     )
         raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
 
