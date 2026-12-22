@@ -247,6 +247,7 @@ class EndFullInference(RecordCodeRunTransition):
     context_id: ContextId
     inference_origin: ContextInferenceOrigin
     conversation_reply_to: MessageId | None = None
+    progress_limited: bool = False
     reason: str = Field(min_length=1)
 
 
@@ -612,6 +613,25 @@ def continued_inference(
     ):
         return None
     return InferenceContextFull.model_validate(frame.payload)
+
+
+def continuation_progress_limited(
+    state: ContextState, continued: InferenceContextFull, *, progress_limit: int
+) -> bool:
+    """Whether a continuing inference begins with its code tool already closed."""
+
+    if continued.progress_limited is not None:
+        return continued.progress_limited
+    # Earlier full-inference facts kept only the chain. The predecessor's
+    # turns retain its last progress verdict, even after the continuation runs.
+    for turn in reversed(state.code_runs.turns_of(continued.inference_origin.run_id)):
+        if turn.progress is not None:
+            return turn.progress.streak >= progress_limit
+        if turn.code_run_id is not None:
+            settlement = state.code_runs.settlement(turn.code_run_id)
+            if settlement is not None:
+                return settlement.progress_limited
+    return False
 
 
 def _work_input(state: ContextState, input_message_id: MessageId) -> MessageId:
@@ -1484,6 +1504,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             input_message_id=_work_input(state, data.inference_origin.input_message_id),
             conversation_reply_to=data.conversation_reply_to,
             progress_chain=_inference_chain(state, data.inference_origin),
+            progress_limited=data.progress_limited,
             maintenance_request_id=turns[-1].message_id,
             reason=data.reason,
         )

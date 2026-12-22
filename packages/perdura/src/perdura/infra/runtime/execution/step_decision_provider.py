@@ -506,7 +506,9 @@ def _output_limit_error(
             "model": model_id,
             "completion_shape": shape.value,
             "response_shape": OUTPUT_LIMIT_RESPONSE_SHAPE,
-            OUTPUT_LIMIT_CODE_KEY: salvage_output_limit_code(completion),
+            OUTPUT_LIMIT_CODE_KEY: salvage_output_limit_code(
+                completion, tool_name=EXECUTE_PYTHON_TOOL_NAME
+            ),
         },
         usage=completion.usage,
         prior_attempts=completion.prior_attempts,
