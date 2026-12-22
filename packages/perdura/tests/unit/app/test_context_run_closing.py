@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.context_execution import read_responsible
-from helpers.native_external_runs import native_external_runs
+from helpers.historical_step_commands import (
+    START_RUN,
+    RunOpeningFacts,
+    StartRun,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import historical_external_runs
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
@@ -32,13 +38,11 @@ from perdura.kernel.execution.models import (
     CancellationMode,
     ErrorCategory,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.commands import CancelRun, StartRun
-from perdura.kernel.run.definitions import CANCEL_RUN, START_RUN
+from perdura.kernel.run.commands import CancelRun
+from perdura.kernel.run.definitions import CANCEL_RUN
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
@@ -69,7 +73,7 @@ async def test_close_gracefully_cancels_each_nonterminal_own_run_once(
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test.close"),
     )
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
 
         async def admit(identity: str) -> None:
             current = await opened.contexts.snapshot(owner)
@@ -184,7 +188,7 @@ async def test_close_rereads_the_exact_inference_after_cancellation_is_refused(
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test.close-race"),
     )
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         owner, admission = await admit_active_inference(opened)
         inference_id = admission.origin.operation_id
         before = await opened.contexts.snapshot(owner)

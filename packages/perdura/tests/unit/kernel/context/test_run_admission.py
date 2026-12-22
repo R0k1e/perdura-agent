@@ -6,9 +6,21 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_message_registry
+from helpers.context_definitions import context_commands, context_message_registry
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import (
+    NativeExternalRuns,
+    historical_external_runs,
+    native_external_runs,
+)
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -31,6 +43,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -38,19 +51,12 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, ErrorCategory
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.commands import CancelRun, FailRun, StartRun, StartStep
-from perdura.kernel.run.definitions import (
-    CANCEL_RUN,
-    FAIL_RUN,
-    START_RUN,
-    START_STEP,
-)
+from perdura.kernel.run.commands import CancelRun, FailRun
+from perdura.kernel.run.definitions import CANCEL_RUN, FAIL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -236,6 +242,43 @@ def _admit(state: ContextState, invocation: RunInvocation) -> ContextState:
     )
 
 
+def test_live_context_registry_cannot_admit_historical_steps() -> None:
+    names = {
+        definition.name
+        for definition in context_commands(
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
+        )
+    }
+    assert START_RUN not in names
+    assert START_STEP not in names
+
+
+def test_an_unopened_context_cannot_authorize_a_run_before_its_opening() -> None:
+    state = _state()
+    assert state.record.opened_message_id is None
+    lineage = ContextLineage(nodes=(state.record,))
+    request = AdmitRun(
+        invocation=_invoke("premature"),
+        lineage=lineage,
+        configuration=resolve_context(lineage),
+        responsible=read_responsible(state),
+        message_id=MessageId("premature-admission"),
+        occurred_at=OccurredAt(1),
+        source=SOURCE,
+        system_recovery_ceiling=3,
+    )
+    definition = next(
+        definition
+        for definition in context_commands(
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
+        )
+        if definition.name == ADMIT_RUN
+    )
+
+    assert not definition.authorizer(request, state)
+    assert state.runs == () and state.steps == ()
+
+
 def test_retry_returns_the_committed_identity_without_another_invocation() -> None:
     invocation = _invoke("first")
     admitted = _admit(_state(), invocation)
@@ -248,7 +291,7 @@ def test_retry_returns_the_committed_identity_without_another_invocation() -> No
 
 @pytest.mark.asyncio
 async def test_a_busy_context_queues_and_keeps_its_durable_goal(tmp_path: Path) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         initial = await opened.contexts.snapshot(OWNER)
         await _admit_command(opened, _owned_invocation("first"), identity="admit:first")
         await _start_command(opened, "first")
@@ -303,7 +346,7 @@ async def test_cancel_of_queued_run_leaves_context_and_other_run_addressable(
 async def test_running_cancel_waits_for_step_settlement_before_reporting_terminal(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         await _admit_command(opened, _owned_invocation("first"), identity="admit:first")
         await _start_command(opened, "first")
         started = await opened.contexts.snapshot(OWNER)

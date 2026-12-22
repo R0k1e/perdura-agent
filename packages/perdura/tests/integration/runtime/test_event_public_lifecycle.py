@@ -37,6 +37,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotifications,
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId as RuntimeContextId
@@ -335,14 +336,30 @@ async def _activity(client: Client, context_id: ContextId, event_id: str) -> lis
     return list(result.unwrap().root)
 
 
+def _inferences(state: ContextState) -> list[InferenceAdmission]:
+    """The Context's admitted inferences, oldest first."""
+
+    return sorted(
+        (item for item in state.code_runs.admissions if item.lifecycle is not None),
+        key=lambda item: float(item.admitted_at),
+    )
+
+
+def _succeeded(admission: InferenceAdmission) -> bool:
+    return (
+        admission.lifecycle is not None
+        and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+    )
+
+
 def _last_fire_was_answered(state: ContextState, name: str) -> bool:
     return any(
         event.subscription.name == name
         and event.last_fired_message_id is not None
         and any(
-            run.invocation.wake_message_id == event.last_fired_message_id
-            and run.phase is RunPhase.SUCCEEDED
-            for run in state.runs
+            admission.origin.input_message_id == event.last_fired_message_id
+            and _succeeded(admission)
+            for admission in _inferences(state)
         )
         for event in state.events.subscriptions
     )
@@ -768,8 +785,9 @@ def _bounded_fires(state: ContextState) -> int:
 def _each_firing_parked(state: ContextState) -> bool:
     """The registering inference and one inference per firing have settled."""
 
-    return len(state.runs) == 1 + _bounded_fires(state) and all(
-        run.phase is RunPhase.SUCCEEDED for run in state.runs
+    inferences = _inferences(state)
+    return len(inferences) == 1 + _bounded_fires(state) and all(
+        _succeeded(admission) for admission in inferences
     )
 
 
@@ -854,7 +872,7 @@ async def test_a_partial_timer_bound_survives_host_restart(
                 what="the remaining two firings and the Run the last one starts",
             )
             await _finish_current_work(reopened, context_id)
-            assert len(finished.runs) == 4
+            assert len(_inferences(finished)) == 4
             assert len(finished.code_runs.settled) == 1
             after = (await _events(reopened.sdk, context_id))["bounded restart"]
             assert after.event_id == before.event_id
@@ -863,9 +881,10 @@ async def test_a_partial_timer_bound_survives_host_restart(
             assert after.next_fire_at is None
             activity = await _activity(reopened.sdk, context_id, after.event_id)
             assert len(activity) == 3
-            assert {run.invocation.wake_message_id for run in finished.runs[1:]} == {
-                item.root.activity_id for item in activity
-            }
+            assert {
+                admission.origin.input_message_id
+                for admission in _inferences(finished)[1:]
+            } == {item.root.activity_id for item in activity}
 
 
 @pytest.mark.anyio

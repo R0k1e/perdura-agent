@@ -694,17 +694,3 @@ class MemoryRuntimes:
         return self._directories.memory_relative(
             run.configuration.workspace_id or run.configuration.lineage[0].context_id
         )
-
-    def shown_root_index_grants(self, run: RunRecord) -> tuple[tuple[str, str], ...]:
-        memory = self.bound(
-            context_id=run.invocation.context_id, run_id=run.invocation.run_id
-        )
-        if memory is None:
-            return ()
-        grants: list[tuple[str, str]] = []
-        for runtime in memory.runtimes.values():
-            if isinstance(runtime, MemoryFileEvidence):
-                grant = runtime.shown_root_index_grant()
-                if grant is not None:
-                    grants.append(grant)
-        return tuple(grants)

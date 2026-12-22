@@ -25,7 +25,10 @@ from perdura.abi.notice.agent_context import (
     TimezonePolicy,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.notice.retained_turn_window import (
+    RetainedTurnWindow,
+    RetainedTurnWindowMode,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.search_plane import SearchPlane
@@ -221,8 +224,11 @@ def _calling_state(
     steps = tuple(
         step.model_copy(
             update={
-                "retained_turn_window": RetainedTurnWindow.jumping(
-                    bound=1, ceiling=1, floor=int(step.seq)
+                "retained_turn_window": RetainedTurnWindow(
+                    mode=RetainedTurnWindowMode.JUMPING,
+                    bound=1,
+                    ceiling=1,
+                    floor=int(step.seq),
                 )
             }
         )

@@ -28,6 +28,17 @@ from dataclasses import dataclass
 import pytest
 from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.context_execution import bind_responsible, read_responsible
+from helpers.historical_step_commands import (
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.historical_step_commands import (
+    historical_run_command_definitions as run_command_definitions,
+)
 from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.python_values import python_value_ref
@@ -67,8 +78,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.usage import job_spend
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
@@ -79,21 +88,8 @@ from perdura.kernel.messaging.definition_registry import MessageDefinitionRegist
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunReturn,
-    RunWait,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-    run_command_definitions,
-    run_message_definitions,
-)
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT, run_message_definitions
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

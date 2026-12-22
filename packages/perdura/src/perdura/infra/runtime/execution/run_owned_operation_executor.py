@@ -200,6 +200,7 @@ from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.prepared_communication_targets import (
     RequesterApprovalTargets,
     StepChannelTargetAuthority,
+    channel_owner_context,
     channel_target_requirements,
     context_secret_revisions,
 )
@@ -274,6 +275,7 @@ from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
+    caller_endpoint,
     calling_code,
     operation_source,
     validate_live_operation_permission_origin,
@@ -429,7 +431,7 @@ class RunOperationServices:
     filesystem_projection: ContextFilesystemProjection
     plugin_agent: PluginAgentUseCasesPort
     resources: ResourceRegistrarPort
-    submission_files: SubmissionFileReader
+    submission_files: SubmissionFileReader | None
     file_sources: FileWatchAuthority
     interaction_support: InteractionSupportPort
     live_permissions: LivePermissionResolver
@@ -1091,16 +1093,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 return None, None
             self._require_recorded_user_reply(state, arguments)
             intent = ChannelSendIntent.model_validate(arguments)
-            owners = {
-                item.source_context_id
-                for item in state.conversation_inputs
-                if item.channel_id == intent.channel_id
-                and item.source_context_id != self.context_id
-            }
-            if len(owners) > 1:
-                raise ValueError("A referenced Channel requires one canonical owner")
+            if not state.communication.is_member(
+                intent.channel_id, caller_endpoint(state, self.caller)
+            ):
+                raise ContextAccessDenied(
+                    "Context sender is not a member of its Channel"
+                )
             # A reply on a Channel another Context owns is a message to it.
-            owner = next(iter(owners)) if owners else None
+            owner = channel_owner_context(state, intent.channel_id)
+            if owner == self.context_id:
+                return None, None
             return owner, owner
 
         async def prepare_held(
@@ -1111,7 +1113,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if owner is None:
                 return (
                     await self._communication().prepare_channel(
-                        operation, arguments, ctx
+                        operation, arguments, ctx, instance_root=self.instance_root
                     ),
                     False,
                 )
@@ -1139,6 +1141,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                         target_context_id=owner,
                         targets=targets,
                         members=members,
+                        requirements=requirements,
+                        ownership=ownership,
                     ),
                     _execute=self._execute_cross_context_channel_send,
                     requirements=requirements,
@@ -1191,6 +1195,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         async def send_held(
             _admitted: None, _restored: ContextState | None
         ) -> JsonObject | None:
+            await self._validate_source()
+            await self._require_permissions_held(
+                prepared.requirements,
+                reason="Execute the exact prepared Channel effect",
+                ownership=prepared.ownership,
+            )
+            await self._communication().require_delivery_accounts(ctx, prepared.targets)
             from_code = self.origin_run_id is None
             if from_code and self.sources is not None:
                 await self.sources.confirm_held()
@@ -1397,7 +1408,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     self.caller, MessageId(path.removeprefix("result:"))
                 )
             else:
-                item = await self.services.submission_files.read_held(self.caller, path)
+                item = await self._submission_files().read_held(self.caller, path)
                 staged.setdefault(item.canonical_path or path, item)
         return tuple(staged.values())
 
@@ -1435,6 +1446,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             )
         return tuple(attachments)
 
+    def _submission_files(self) -> SubmissionFileReader:
+        reader = self.services.submission_files
+        if reader is None:
+            raise PermissionError(
+                "Only a call of code reads the files its process holds"
+            )
+        return reader
+
     async def _stage_workdir_files_held(
         self, files: tuple[str, ...]
     ) -> tuple[SubmissionFile, ...]:
@@ -1442,7 +1461,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         await self._validate_source()
         return tuple(
             [
-                await self.services.submission_files.read_held(self.caller, path)
+                await self._submission_files().read_held(self.caller, path)
                 for path in files
             ]
         )

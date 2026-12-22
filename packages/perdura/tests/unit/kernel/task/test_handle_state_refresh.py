@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import pytest
-from helpers.resource_authorities import HandleTypeResourceAuthorities
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import (
@@ -33,7 +32,6 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.tool.async_result import result_state_for_operation_outcome
 from perdura.abi.tool.handle_status import (
     HandleStates,
@@ -45,7 +43,6 @@ from perdura.abi.tool.handle_status import (
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
 from perdura.kernel.execution.handle_authorities import DurableControlObservation
 from perdura.kernel.execution.handle_state_refresh import (
-    DriverTableStateSource,
     DurableControlStateSource,
     FirstAnswerHandleStateSource,
     HandleStateRefresh,
@@ -506,20 +503,6 @@ class _DriverTable:
         return self._ended.get(session_id)
 
 
-def _driver_source(*tables: _DriverTable) -> HandleStateSource:
-    return DriverTableStateSource(
-        index=HandleTypeResourceAuthorities(
-            {
-                handle_type: table
-                for table in tables
-                for handle_type in table.held_handle_types
-            },
-        ),
-        chain=contribution_owner_chain(context_lineage=(_CONTEXT_ID,)),
-        context_id=_CONTEXT_ID,
-    )
-
-
 def _session(
     reported: SessionState, *, session_id: str = "session-1"
 ) -> AgentDataPlaneHandleObservation:
@@ -529,96 +512,3 @@ def _session(
         identity={"session_id": session_id},
         states=HandleStates(session=reported),
     )
-
-
-@pytest.mark.parametrize(
-    ("held", "reported", "recorded", "resolved"),
-    [
-        (True, SessionState.OPEN, None, SessionState.OPEN),
-        (False, SessionState.OPEN, None, SessionState.CRASHED),
-        (False, SessionState.OPEN, SessionState.CLOSED, SessionState.CLOSED),
-        (False, SessionState.OPEN, SessionState.CRASHED, SessionState.CRASHED),
-        (False, SessionState.CRASHED, None, SessionState.CRASHED),
-        (True, SessionState.CRASHED, None, SessionState.OPEN),
-        (False, SessionState.CLOSED, None, SessionState.CLOSED),
-        (True, SessionState.CLOSED, None, SessionState.CLOSED),
-        (False, SessionState.CRASHED, SessionState.CLOSED, SessionState.CLOSED),
-    ],
-)
-async def test_a_session_is_what_its_driver_holds_unless_the_sandbox_closed_it(
-    held: bool,
-    reported: SessionState,
-    recorded: SessionState | None,
-    resolved: SessionState,
-) -> None:
-    table = _DriverTable(
-        "ShellSessionHandle",
-        *(("session-1",) if held else ()),
-        ended={} if recorded is None else {"session-1": recorded},
-    )
-
-    refresh = await _refreshed(_driver_source(table), _session(reported))
-
-    (handle,) = refresh.observation.handles
-    assert handle.state.session is resolved
-    assert handle.state.reference is ReferenceState.PRESENT
-    assert handle.operation is None
-    assert table.asked_contexts == [_CONTEXT_ID]
-    assert [one.states.session for one in refresh.assignments] == (
-        [] if resolved is reported else [resolved]
-    )
-
-
-@pytest.mark.parametrize(
-    ("held", "resolved"),
-    [(True, ReferenceState.PRESENT), (False, ReferenceState.GONE)],
-)
-async def test_an_object_with_no_session_is_present_while_its_driver_holds_it(
-    held: bool, resolved: ReferenceState
-) -> None:
-    table = _DriverTable("LocatorHandle", *(("session-1",) if held else ()))
-    locator = _observed(
-        "button",
-        handle_type="LocatorHandle",
-        identity={"session_id": "session-1"},
-        states=HandleStates(),
-    )
-
-    refresh = await _refreshed(_driver_source(table), locator)
-
-    (handle,) = refresh.observation.handles
-    assert handle.state.reference is resolved
-    assert handle.state.session is None
-
-
-async def test_a_driver_that_is_not_bound_turns_nothing_into_gone() -> None:
-    reported = _session(SessionState.OPEN)
-
-    refresh = await _refreshed(_driver_source(), reported)
-
-    assert refresh.observation.handles == (reported,)
-    assert refresh.assignments == ()
-
-
-async def test_the_operation_record_answers_before_a_driver_that_let_the_object_go() -> (
-    None
-):
-    table = _DriverTable("WebDownloadHandle")
-    download = _observed(handle_type="WebDownloadHandle")
-    source = FirstAnswerHandleStateSource(
-        sources=(
-            _ledger(
-                _handle_operation(
-                    outcome=OperationOutcome.SUCCEEDED, terminal_after=20.0
-                )
-            ),
-            _driver_source(table),
-        )
-    )
-
-    refresh = await _refreshed(source, download, step_after=30.0)
-
-    (handle,) = refresh.observation.handles
-    assert handle.state.reference is ReferenceState.PRESENT
-    assert handle.state.result is ResultState.COMPLETED
-    assert table.asked_contexts == []

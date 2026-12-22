@@ -56,6 +56,7 @@ from perdura.infra.runtime.context_external_bootstrap import ExternalContextBoot
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
@@ -691,7 +692,7 @@ await me.dashboard.send(json.dumps({
             opening = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: bool(state.runs)
+                predicate=lambda state: bool(inference_read_facts(state))
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child's opening observation to settle before assigning work",
             )
@@ -720,7 +721,7 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
             child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(state.runs) == 2
+                predicate=lambda state: len(inference_read_facts(state)) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child to register its timer and submit setup",
             )
@@ -732,7 +733,7 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
             parent = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) == 3
+                predicate=lambda state: len(inference_read_facts(state)) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the parent to delegate and read precisely one setup result notification",
             )
@@ -794,7 +795,7 @@ await me.dashboard.send("Updated setup observed")""",
             observed = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) == 5
+                predicate=lambda state: len(inference_read_facts(state)) == 5
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="exactly two delegation result notifications among the parent's five inferences",
             )
@@ -808,7 +809,7 @@ await me.dashboard.send("Updated setup observed")""",
             revised = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(state.runs) == 3
+                predicate=lambda state: len(inference_read_facts(state)) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child to finish both delegated tasks",
             )
@@ -969,7 +970,7 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
             workspace_opening = await wait_for_context_state(
                 server,
                 context_id=str(workspace_id),
-                predicate=lambda state: bool(state.runs)
+                predicate=lambda state: bool(inference_read_facts(state))
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the Workspace's opening observation to create its worker",
             )
@@ -978,7 +979,7 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
             worker_opening = await wait_for_context_state(
                 server,
                 context_id=str(worker_id),
-                predicate=lambda state: bool(state.runs)
+                predicate=lambda state: bool(inference_read_facts(state))
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the worker's opening observation to settle before assignment",
             )
@@ -988,7 +989,7 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
             final = await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda state: len(state.runs) == 3
+                predicate=lambda state: len(inference_read_facts(state)) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Personal to observe precisely one delegated workspace result notification",
             )
@@ -1012,14 +1013,14 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
                 server,
                 context_id=str(workspace_row["context_id"]),
                 # Opening, the delegated task, the idle reminder and the result.
-                predicate=lambda state: len(state.runs) == 4
+                predicate=lambda state: len(inference_read_facts(state)) == 4
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Workspace to observe precisely one delegated worker result notification",
             )
             worker = await wait_for_context_state(
                 server,
                 context_id=str(worker_row["context_id"]),
-                predicate=lambda state: len(state.runs) == 2
+                predicate=lambda state: len(inference_read_facts(state)) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="worker to deliver its delegated check",
             )

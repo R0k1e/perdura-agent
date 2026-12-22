@@ -4,8 +4,8 @@ The person says a file will arrive in one of their folders. The Agent watches
 that folder and parks; the file then arrives from outside the Host, the way a
 browser or an exporter delivers it, while nothing else happens in the Context.
 Every case runs the Host's own notifications as shipped: nothing is replaced,
-timed or polled. The woken Step reads what fired and returns it, so a second
-wake would ask the scripted model for a Step it does not have.
+timed or polled. The woken inference is given what fired and replies, so a
+second wake would ask the scripted model for a turn it does not have.
 """
 
 from __future__ import annotations
@@ -27,12 +27,19 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.losing_watcher import LosingNativeNotifications
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.native_inference_inputs import native_input_facts
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
+    written_report_return,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.plugin.events import (
     FILE_WATCH_DIRECTORY_MISSING,
     FileEventSource,
+    FileEventValue,
 )
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
@@ -42,6 +49,7 @@ from perdura.abi.plugin.permission import (
 from perdura.api.http.deps import HostServerState
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -65,32 +73,29 @@ _QUIET_SECONDS = 3.0
 _EXPORT = "date,amount\n2026-11-08,12.50\n2026-11-09,30.00\n"
 
 
+_WATCHING = "Watching the folder the person named."
+_ARRIVED = "The export arrived."
+
+
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit fixed file-watch subscribe/wait/suspend and mailbox-read/cancel/return Steps; the watch pattern and change kinds are repr-quoted data, not executable commands.",
+    reason="Emit one fixed file-watch subscribe CodeRun and a parking reply; the watch pattern and change kinds are repr-quoted data, not executable commands.",
 )
 def _wait_for_the_file(pattern: str, changes: tuple[str, ...]) -> tuple[object, ...]:
-    return grounded_programs(
-        execute_python_turn(
+    return (
+        code_tool_turn(
             "Waiting for the export the person named.",
             "export = await events.subscribe(\n"
             f"    source=events.source.file.watch([{pattern!r}], changes={list(changes)!r}),\n"
-            ")\n"
-            "await suspend()",
+            ")",
         ),
-        execute_python_turn(
-            "The export arrived; reading what fired.",
-            "fired = [item.gist for item in me.mailbox[me.step] "
-            "if item.meta['name'] == 'event.fired']\n"
-            "await scenario_work.cancel()",
-        ),
-        execute_python_turn("Returning what fired.", "return fired"),
+        _WATCHING,
     )
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit one fixed file-watch subscribe Step that returns the refusal's kind, code, expected flag, directory and sentence; the watch pattern is repr-quoted data, not an executable command.",
+    reason="Emit one fixed file-watch subscribe CodeRun that returns the refusal's kind, code, expected flag, directory and sentence; the watch pattern is repr-quoted data, not an executable command.",
 )
 def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
     return grounded_programs(
@@ -111,7 +116,8 @@ def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
             "    }\n"
             "await scenario_work.cancel()",
         ),
-        execute_python_turn("Returning the refusal.", "return refused"),
+        # The refusal's sentence is longer than a returned value's excerpt.
+        execute_python_turn("Returning the refusal.", written_report_return("refused")),
     )
 
 
@@ -127,8 +133,8 @@ def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
     )
 
 
-def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs)
+def _ended_with(note: str) -> Callable[[ContextState], bool]:
+    return lambda snapshot: any(item.text == note for item in snapshot.code_runs.notes)
 
 
 async def _until_quiet(state: HostServerState, context_id: str) -> None:
@@ -185,12 +191,14 @@ async def _wake_on(
 ) -> tuple[list[object], int]:
     """Park an Agent on a folder watch, deliver the file, return what woke it.
 
-    Returns what the woken Step read as fired and the watch's final fire count.
+    Returns what the woken inference was given as fired and the watch's final fire count.
     """
 
     root = tmp_path / "instance"
     async with (
-        scripted_inference(root, monkeypatch, _wait_for_the_file(pattern, changes)),
+        scripted_inference(
+            root, monkeypatch, _wait_for_the_file(pattern, changes)
+        ) as inference,
         open_lane_host(root) as host,
     ):
         created = await host.sdk.contexts.create(
@@ -210,7 +218,7 @@ async def _wake_on(
         parked = await wait_for_context_state(
             state,
             context_id=context_id,
-            predicate=lambda snapshot: _parked(snapshot)
+            predicate=lambda snapshot: _ended_with(_WATCHING)(snapshot)
             and _watch(snapshot) is not None,
             what="the Agent to park on its folder watch",
         )
@@ -222,32 +230,41 @@ async def _wake_on(
         idle = _watch(await state.services.runtime.snapshot(ContextId(context_id)))
         assert idle is not None and idle[1] == 0, "a file already there fired"
 
+        # The one reply the woken inference gives; a second wake would ask for
+        # a turn the script does not enqueue.
+        inference.load((_ARRIVED,))
         arrive(folder)
 
-        completed = await wait_for_store_completion(
-            host.store_root, SDKContextIdentity(context_id)
-        )
-        assert isinstance(completed, Success), completed
-        result = completed.unwrap()
-        final = await wait_for_context_state(
+        await wait_for_context_state(
             state,
             context_id=context_id,
-            predicate=lambda snapshot: _watch(snapshot) is not None,
-            what="the finished Context",
+            predicate=_ended_with(_ARRIVED),
+            what="the file Event to wake the Agent",
         )
+        await inference.await_script_consumed()
+        await _until_quiet(state, context_id)
+        final = await state.services.runtime.snapshot(ContextId(context_id))
 
-    assert result.status is RunOutcomeStatus.RETURNED, result.error
-    assert isinstance(result.output, list), result.output
+    fired = [
+        EventFired.model_validate(fact["body"]).source
+        for fact in native_input_facts(inference, kinds={"event.fired"})
+    ]
     watch = _watch(final)
     assert watch is not None
-    return result.output, watch[1]
+    return [_relative(item, folder) for item in fired], watch[1]
+
+
+def _relative(fired: object, folder: Path) -> tuple[str, str]:
+    assert isinstance(fired, FileEventValue), fired
+    path = Path(fired.path)
+    if path.is_absolute():
+        path = path.relative_to(folder.resolve())
+    return (path.as_posix(), str(fired.change))
 
 
 def _gist(fired: object) -> tuple[object, object]:
-    assert isinstance(fired, dict), fired
-    event = fired["event"]
-    assert isinstance(event, dict), event
-    return (event["path"], event["change"])
+    assert isinstance(fired, tuple), fired
+    return fired
 
 
 def _download_by_rename(folder: Path) -> None:
@@ -589,10 +606,11 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
         final = await host_server_state(host.app).services.runtime.snapshot(
             ContextId(context_id)
         )
+        refused = await read_written_json_object(
+            host.store_root, ContextId(context_id), context="missing folder refusal"
+        )
 
     assert result.status is RunOutcomeStatus.RETURNED, result.error
-    refused = result.output
-    assert isinstance(refused, dict), refused
     assert (
         refused["kind"],
         refused["code"],

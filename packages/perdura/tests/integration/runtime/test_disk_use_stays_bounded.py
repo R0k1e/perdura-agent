@@ -14,7 +14,10 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context
-from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -24,7 +27,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_store_root,
@@ -35,7 +37,7 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
     context_python_values_root,
 )
-from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -43,8 +45,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
     PythonValueUnavailable,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, OccurredAt, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, OccurredAt
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")
 
@@ -100,9 +101,9 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
         open_lane_host(store_root) as host,
     ):
         context_id = ContextId(await permitted_workspace_context(host))
-        run_id = await converse(host, str(context_id), "Keep one long value.")
+        await converse(host, str(context_id), "Keep one long value.")
         kept = host_server_state(host.app).services.runtime.resident_state(context_id)
-        assert kept.run(RunId(run_id)).phase is RunPhase.WAITING
+        assert parked(kept)
     referenced = _manifest_checksums(store_root, context_id)
     assert referenced
 
@@ -154,12 +155,14 @@ async def test_an_archived_workspace_leaves_its_venv_and_gets_it_back_on_restore
     store_root = tmp_path / "instance"
     store_root.mkdir()
     turns = (
-        execute_python_turn("Do the first piece.", "return"),
+        execute_python_turn(
+            "Do the first piece.", "None  # perdura-test: report returned"
+        ),
         execute_python_turn(
             "Do the second piece in the restored environment.",
             "import sys\nfrom pathlib import Path\n"
             "(Path(me.workspace) / 'restored.txt').write_text(sys.prefix)\n"
-            "return",
+            "None  # perdura-test: report returned",
         ),
     )
     async with (
@@ -195,9 +198,12 @@ async def test_an_archived_workspace_leaves_its_venv_and_gets_it_back_on_restore
             json={"expected_revision": revision},
         )
         assert restored.status_code == 200, restored.text
-        run_id = await converse(host, str(workspace), "Do the second piece.")
-        settled = state.services.runtime.resident_state(workspace).run(RunId(run_id))
-        assert settled.phase in SETTLED_RUN_PHASES
+        inference_id = await converse(host, str(workspace), "Do the second piece.")
+        settled = state.services.runtime.resident_state(
+            workspace
+        ).code_runs.inference_for_public_id(InferenceAddress(inference_id))
+        assert settled is not None and settled.lifecycle is not None
+        assert settled.lifecycle.phase is not InferencePhase.QUEUED
         written = list(
             context_store_root(store_root, workspace).rglob("restored.txt")
         ) + list(context_workspace_root(store_root, workspace).rglob("restored.txt"))
@@ -205,52 +211,3 @@ async def test_an_archived_workspace_leaves_its_venv_and_gets_it_back_on_restore
         assert written[0].read_text(encoding="utf-8").endswith(".venv")
         assert venv.is_dir()
         assert not record.exists()
-
-
-@pytest.mark.anyio
-async def test_archive_takes_over_a_finished_automatic_reclaim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store_root = tmp_path / "instance"
-    store_root.mkdir()
-    async with (
-        scripted_inference(
-            store_root, monkeypatch, (execute_python_turn("Finish.", "return"),)
-        ),
-        open_lane_host(store_root) as host,
-    ):
-        workspace = await permitted_workspace_context(host)
-        lifecycle_url = f"/api/v1/workspaces/{workspace}/lifecycle"
-        await converse(host, workspace, "Finish this.")
-        await wait_for_context_state(
-            host_server_state(host.app),
-            context_id=workspace,
-            predicate=lambda state: state.record.lifecycle is ContextLifecycle.CLOSED,
-            what="the automatic reclaim completed",
-        )
-        reclaimed = await host.http.get(lifecycle_url)
-        assert reclaimed.status_code == 200, reclaimed.text
-        detail_url = f"/ui-api/v1/contexts/{workspace}"
-        detail = await host.http.get(detail_url)
-        assert detail.json()["reopens_on_message"] is True, detail.text
-
-        request_revision = reclaimed.json()["revision"]
-        for request_id in ("archive-reclaimed", "replay-archive-reclaimed"):
-            archived = await host.http.post(
-                f"/api/v1/workspaces/{workspace}:archive",
-                params={"wait_for_archived": "true"},
-                headers=headers(request_id, "archive-reclaimed"),
-                json={"expected_revision": request_revision},
-            )
-            assert archived.status_code == 200, archived.text
-            assert archived.json()["lifecycle"] == ContextLifecycle.CLOSED.value
-            assert archived.json()["revision"] == request_revision
-        detail = await host.http.get(detail_url)
-        assert detail.json()["reopens_on_message"] is False, detail.text
-        channel = operator_channel_id(ContextId(workspace))
-        refused = await host.http.post(
-            f"/api/v1/contexts/{workspace}/channels/{channel}/messages",
-            headers=headers("send-to-archived", "send-to-archived"),
-            json={"message": "Please reopen."},
-        )
-        assert refused.status_code == 403, refused.text

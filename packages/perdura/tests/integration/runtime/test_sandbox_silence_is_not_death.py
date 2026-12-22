@@ -46,10 +46,14 @@ from perdura.app.application_services import ApplicationRuntime
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, LogPosition, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, LogPosition
 from perdura.sdk import (
     Client,
     ContextCreated,
@@ -192,17 +196,32 @@ def _names(messages: Sequence[Message]) -> tuple[str, ...]:
     return tuple(str(message.meta.name) for message in messages)
 
 
+def _inferences(
+    runtime: ApplicationRuntime, context_id: ContextId
+) -> tuple[InferenceReadFacts, ...]:
+    return inference_read_facts(runtime.resident_state(context_id))
+
+
+def _inference(
+    runtime: ApplicationRuntime, context_id: ContextId, run_id: InferenceAddress
+) -> InferenceReadFacts:
+    (found,) = (
+        fact for fact in _inferences(runtime, context_id) if fact.inference_id == run_id
+    )
+    return found
+
+
 def _run_failures(
-    runtime: ApplicationRuntime, context_id: ContextId, run_id: RunId
+    runtime: ApplicationRuntime, context_id: ContextId, run_id: InferenceAddress
 ) -> tuple[RunFailure, ...]:
-    run = runtime.resident_state(context_id).run(run_id)
-    return () if run.error is None else (run.error,)
+    error = _inference(runtime, context_id, run_id).error
+    return () if error is None else (error,)
 
 
 def _run_phase(
-    runtime: ApplicationRuntime, context_id: ContextId, run_id: RunId
+    runtime: ApplicationRuntime, context_id: ContextId, run_id: InferenceAddress
 ) -> RunPhase:
-    return runtime.resident_state(context_id).run(run_id).phase
+    return _inference(runtime, context_id, run_id).phase
 
 
 async def _await_committed_where(
@@ -236,7 +255,7 @@ async def _await_committed_where(
 async def _await_run_at_rest(
     runtime: ApplicationRuntime,
     context_id: ContextId,
-    run_id: RunId,
+    run_id: InferenceAddress,
 ) -> tuple[Message, ...]:
     """Return the committed log once the Run holds a settled phase.
 
@@ -352,9 +371,9 @@ async def test_a_busy_sandbox_is_not_killed_for_being_slow(
                     runtime,
                     context_id,
                     expectation="Context admitted its first execution",
-                    reached=lambda _: bool(runtime.resident_state(context_id).runs),
+                    reached=lambda _: bool(_inferences(runtime, context_id)),
                 )
-                run_id = runtime.resident_state(context_id).runs[0].invocation.run_id
+                run_id = _inferences(runtime, context_id)[0].inference_id
 
                 await _release_the_serialization_after_the_bound(
                     context_shared_root(store_root, context_id)
@@ -425,11 +444,9 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                         runtime,
                         context_id,
                         expectation="Context admitted its first execution",
-                        reached=lambda _: bool(runtime.resident_state(context_id).runs),
+                        reached=lambda _: bool(_inferences(runtime, context_id)),
                     )
-                    run_id = (
-                        runtime.resident_state(context_id).runs[0].invocation.run_id
-                    )
+                    run_id = _inferences(runtime, context_id)[0].inference_id
 
                     if native_execution():
                         await _await_committed_where(
@@ -455,8 +472,8 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                             )
                             >= 2
                             and all(
-                                run.phase in SETTLED_RUN_PHASES
-                                for run in runtime.resident_state(context_id).runs
+                                fact.phase in SETTLED_RUN_PHASES
+                                for fact in _inferences(runtime, context_id)
                             ),
                         )
                         state = runtime.resident_state(context_id)
@@ -464,7 +481,9 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                         assert first == interrupted
                         assert recovered.outcome is CodeRunOutcome.SUCCEEDED
                         assert recovered.namespace_commit is not None
-                        assert state.runs[-1].phase is RunPhase.SUCCEEDED
+                        assert (
+                            inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED
+                        )
                         return
                     committed = await _await_run_at_rest(runtime, context_id, run_id)
                     phase = _run_phase(runtime, context_id, run_id)

@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.runtime_registries import build_test_provider_registry
 from perdura.abi.execution.process_environment import (
     EnvironmentBoundaryError,
     EnvironmentFilter,
@@ -23,15 +22,14 @@ from perdura.abi.execution.process_environment import (
     capture_host_execution_snapshot,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.infra.runtime.sandbox.process_env import build_sandbox_env
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.sdk_environment import configure_litellm_environment
 
-_PROVIDER_ENV_MUTATORS = build_test_provider_registry().sandbox_env_mutators(
-    chain=INSTANCE_CONFIGURATION_CHAIN
-)
+# The builtin LiteLLM Provider is the one that declares a sandbox env mutator.
+_PROVIDER_ENV_MUTATORS = (configure_litellm_environment,)
 
 _HOST = {
     "PATH": "/host/bin",
