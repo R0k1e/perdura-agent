@@ -140,6 +140,10 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price" not in "".join(_last(inference))
+            state = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context)
+            )
+            assert not state.events.subscriptions
 
 
 async def test_an_active_skill_is_in_the_request(
@@ -202,16 +206,18 @@ found = [name for name in names["tools"] if resolved(name)]
 _EVERY_ACCOUNT = """\
 documented = [name for name in names["tools"] if "not available" not in str(await man(name))]
 said = {}
-for name in ("suspend",):
-    first, *rest = name.split(".")
-    try:
-        target = globals()[first]
-        for part in rest:
-            target = getattr(target, part)
-        target()
-    except Exception as error:
-        said[name] = str(error)
-(me.workspace / "asked.json").write_text(json.dumps([me.tools, documented, said]))
+try:
+    suspend()
+except Exception as error:
+    said["suspend"] = str(error)
+modules = {name: (await man(name)).kind for name in (
+    "comms.email", "comms.email.setup", "comms.feishu", "comms.feishu.setup"
+)}
+listed = await me.packages.list()
+packages = ["me.packages" in str(await man("me")), sorted(listed)]
+(me.workspace / "asked.json").write_text(json.dumps(
+    [me.tools, documented, said, modules, packages]
+))
 """
 
 
@@ -263,11 +269,25 @@ async def test_the_catalog_names_exactly_what_code_can_call(
                 (code_tool_turn("Ask every account.", _EVERY_ACCOUNT), "Asked.")
             )
             await _run_code(host, context, "Ask them")
-            named, documented, said = json.loads((workspace / "asked.json").read_text())
+            named, documented, said, modules, packages = json.loads(
+                (workspace / "asked.json").read_text()
+            )
             assert named == found
             assert set(found) <= set(documented)
             assert "suspend" not in documented
             assert said["suspend"].startswith("suspend is not available to code.")
+            assert modules == {
+                "comms.email": "module",
+                "comms.email.setup": "module",
+                "comms.feishu": "module",
+                "comms.feishu.setup": "module",
+            }
+            assert {
+                "comms.email.connect",
+                "comms.email.setup.begin",
+                "comms.feishu.setup.begin",
+            } <= set(found)
+            assert packages == [True, ["stderr", "stdout", "warning"]]
 
 
 async def test_a_changing_clock_leaves_the_cached_context_unchanged(

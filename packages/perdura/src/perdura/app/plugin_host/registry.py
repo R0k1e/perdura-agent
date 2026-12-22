@@ -781,6 +781,11 @@ class PluginRegistry:
             self, syscall_name, provider_owner=provider_owner
         )
 
+    def syscall_availabilities(
+        self, syscall_name: str
+    ) -> tuple[tool_contract_binder.RegisteredCallableAvailability, ...]:
+        return tool_contract_binder.syscall_availabilities(self, syscall_name)
+
     def resolve_syscall_secret_parameters(self, syscall_name: str) -> tuple[str, ...]:
         return tool_contract_binder.resolve_syscall_secret_parameters(
             self, syscall_name

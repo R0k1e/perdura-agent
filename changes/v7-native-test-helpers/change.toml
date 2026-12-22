@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-test-helpers"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member gives the shared test helpers a native form, so tests can move off Step before the switch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "323fd881ae83e5730aab14b7669183e6d40f3813" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The shared integration test helpers read results, records and reports through the native objects (CodeRun, Inference, WorkItem) and work whether or not the native path is on."
+acceptance = ["Every test that imports a changed helper still passes on the default path, and a sample of them passes with PERDURA_EXPERIMENTAL_ASYNC_RUNTIME=1."]
+
+[change.contract.autonomy]
+allowed = ["Change the shared test helpers and the tests that call them"]
+requires_confirmation = ["Changing product code", "Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give each helper a native form behind one seam, then move its callers."
