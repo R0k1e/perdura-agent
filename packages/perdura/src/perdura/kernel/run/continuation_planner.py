@@ -251,20 +251,6 @@ class CurrentStateRunContinuationPlanner:
             context_budget_estimated_factor=self._context_budget_estimated_factor,
         )
 
-    def idle_maintenance_fits(self, state: ContextState, run: RunRecord) -> bool:
-        window = self._current_window(state)
-        next_index = state.next_step_seq()
-        pressure = self._pressure(
-            state,
-            run,
-            next_index=next_index,
-            prior_steps=state.prior_history_steps(before_seq=next_index),
-            current_window=window,
-            admitted_window=window,
-            evicting_unsummarized=False,
-        )
-        return not pressure.crossed and not pressure.overflowed
-
     def plan(
         self,
         state: ContextState,
