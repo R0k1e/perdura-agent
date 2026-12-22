@@ -98,7 +98,7 @@ from perdura.kernel.context.source_basis import (
     instructions_read,
     maintained_entries,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
@@ -880,9 +880,17 @@ def code_run_work_item_ids(
 def served_work_item_ids(
     state: ContextState, record: CodeRunRecord
 ) -> tuple[WorkItemId, ...]:
-    """The WorkItems a CodeRun serves, with what it changed so far while it runs."""
+    """The WorkItems a CodeRun serves, kept with its current record.
 
-    if record.settled_at is not None or record.claim_id is None:
+    A full history reader can also see the calls of older, unsettled records
+    that were committed before each successful Work call kept its owner here.
+    """
+
+    if (
+        isinstance(state, CurrentContextState)
+        or record.settled_at is not None
+        or record.claim_id is None
+    ):
         return record.work_item_ids
     return tuple(
         dict.fromkeys(
