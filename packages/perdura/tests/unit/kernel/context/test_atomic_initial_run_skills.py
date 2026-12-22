@@ -64,7 +64,11 @@ from perdura.kernel.context.models import (
     ContextRecord,
     retain_definition_pins,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
@@ -74,7 +78,7 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.message_log import CommandIdReuseDetected
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -122,11 +126,11 @@ class _SkillsOnlyPackage:
         return _Publication(message)
 
 
-def _available(run: RunRecord, plugin: PluginName, name: str) -> bool:
+def _available(configuration: ResolvedContext, plugin: PluginName, name: str) -> bool:
     return (
         plugin == PLUGIN
         and name in {"alpha", "zeta"}
-        and any(item.binding == BINDING for item in run.configuration.plugins)
+        and any(item.binding == BINDING for item in configuration.plugins)
     )
 
 

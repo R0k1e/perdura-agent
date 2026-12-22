@@ -410,9 +410,14 @@ async def test_a_recorded_step_is_served_as_a_code_run() -> None:
     service = CodeRunQueries(Reads(), clock=lambda: OccurredAt(10))
     detail = (await service.detail(call, CTX, "step-1")).unwrap()
     served = detail.code_run
-    assert (served.context_id, served.run_id, served.code_run_id, served.number) == (
+    assert (
+        served.context_id,
+        served.inference_id,
+        served.code_run_id,
+        served.number,
+    ) == (
         CTX,
-        RUN,
+        str(RUN),
         "step-1",
         1,
     )

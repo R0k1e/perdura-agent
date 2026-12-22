@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import httpx
 import pytest
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 from fastapi import FastAPI
+from helpers import http_sdk_lane_app
 from helpers.http_sdk_lane_app import (
     BASE_URL,
     LaneHost,
@@ -38,11 +40,25 @@ def host_loop() -> Iterator[BlockingPortal]:
 
 
 @pytest.fixture
-def host_opener() -> tuple[
+def host_opener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[
     list[Path],
     LaneHostOpener,
 ]:
     roots: list[Path] = []
+    # The fake Host serves HTTP only: its Application has no Personal Context.
+    monkeypatch.setattr(
+        http_sdk_lane_app,
+        "application_services",
+        lambda host: SimpleNamespace(
+            runtime=SimpleNamespace(
+                state=SimpleNamespace(
+                    contexts=SimpleNamespace(personal_context_id=None)
+                )
+            )
+        ),
+    )
 
     @asynccontextmanager
     async def open_host(root: Path) -> AsyncIterator[LaneHost]:
