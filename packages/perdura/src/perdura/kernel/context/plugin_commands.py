@@ -6,6 +6,7 @@ from typing import Self
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     SyscallName,
@@ -31,6 +32,10 @@ from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
     retain_definition_pins,
+)
+from perdura.kernel.context.operation_source import (
+    operation_source,
+    validate_live_operation_permission_origin,
 )
 from perdura.kernel.context.resolution import ResolvedContext, with_builtin_bindings
 from perdura.kernel.context.security_commands import (
@@ -710,7 +715,11 @@ def _validate_im_setup_lifecycle_completion(
         raise ContextCommandRefused("IM setup lifecycle arguments are not an object")
     if (
         lifecycle.context_id != request.context_id
-        or lifecycle.run_id is None
+        # A Step's setup has its Run; one code started has none.
+        or (
+            lifecycle.run_id is None
+            and not isinstance(lifecycle.origin, CodeRunOperationOrigin)
+        )
         or lifecycle.phase is not OperationPhase.EXECUTING
         or lifecycle.request.name != SyscallName("im.setup.lifecycle")
         or lifecycle_arguments.get("kind") != "im_setup_lifecycle"
@@ -802,6 +811,17 @@ def _validate_im_setup_lifecycle_completion(
         raise ContextCommandRefused(
             "IM profile write does not match its admitted provider binding"
         )
+    if lifecycle.run_id is None:
+        # Code started it: it goes on while its Context is open, after the
+        # code ended.
+        validate_live_operation_permission_origin(
+            operation_source(
+                context, lifecycle, goal_epoch=context.record.permission_goal_epoch
+            ),
+            context,
+            require_interactive=False,
+        )
+        return
     run = context.run(lifecycle.run_id)
     step_id = context.operations.origin_step_id(source)
     step = None if step_id is None else context.find_step(step_id)

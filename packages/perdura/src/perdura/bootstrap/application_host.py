@@ -1889,6 +1889,7 @@ async def _open_instance_runtime_capabilities(
                     config=config,
                     execution_deadline=execution_deadline,
                     execution=execution,
+                    code_runtime=code_runtime,
                     plugin_library_runtime=context.runtime,
                     schedule=schedule,
                     delivery=delivery,
