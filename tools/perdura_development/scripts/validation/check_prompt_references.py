@@ -385,7 +385,7 @@ async def validate_lifecycle(
     response.raise_for_status()
     # Each phase is one CodeRun, in Context order, owned by its Inference.
     owners = [
-        item["run_id"]
+        item["inference_id"]
         for item in sorted(response.json()["items"], key=lambda item: item["number"])
     ]
     if len(owners) < step + 1:
