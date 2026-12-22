@@ -28,9 +28,18 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Fixed delegation, workspace memory write and read scripts quote only a literal activation text; they start no process or install.",
+)
 @pytest.mark.anyio
 async def test_a_worker_writes_workspace_memory_its_workspace_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
