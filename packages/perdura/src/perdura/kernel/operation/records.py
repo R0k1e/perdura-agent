@@ -20,13 +20,17 @@ from perdura.abi.execution.web_transfer_admission import (
 )
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.results import ShellExecutionInterval
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.primitive.identities import ContextId, LogPosition, OperationId, RunId
 from pydantic import Field, model_validator
 
 from .result_storage import ResultValueRef
 
 
 class NativeOperationRecord(OperationRecord):
+    # Only native WorkItem waits need the exact owner-local request position.
+    request_position: LogPosition | None = Field(
+        default=None, exclude_if=lambda position: position is None
+    )
     host_handle_source_operation_id: OperationId | None
     host_admission: NativeOperationAdmission | None = None
     host_source_operation_id: OperationId | None = None
@@ -64,6 +68,7 @@ class NativeOperationRecord(OperationRecord):
                     "shell_execution",
                     "value_ref",
                     "sources",
+                    "request_position",
                 }
             )
         )

@@ -13,7 +13,7 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
-from helpers.first_version_store import remove_pending_event_projection
+from helpers.first_version_store import remove_work_terminal_projection
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -242,18 +242,18 @@ def _written_by_the_previous_format(root: Path, context_id: str) -> None:
 
     store = context_store_path(root, ContextId(context_id))
     with closing(sqlite3.connect(store)) as connection, connection:
-        remove_pending_event_projection(connection)
+        remove_work_terminal_projection(connection)
         connection.execute(f"PRAGMA user_version = {PERSISTENCE_FORMAT_REVISION - 1}")
 
 
-def _unreadable_subscriptions(root: Path, context_id: str) -> None:
+def _unreadable_operations(root: Path, context_id: str) -> None:
     """Records the upgrade step reads that do not parse, nor match their digest."""
 
     store = context_store_path(root, ContextId(context_id))
     with closing(sqlite3.connect(store)) as connection, connection:
         damaged = connection.execute(
             "UPDATE actor_state_record SET payload_json = '{]' "
-            "WHERE partition = 'context.event_subscription'"
+            "WHERE partition = 'context.operation'"
         )
         assert damaged.rowcount
 
@@ -284,7 +284,7 @@ async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
         for context_id in (workspace, personal):
             _written_by_the_previous_format(root, context_id)
         readable = _stored(root, workspace)
-        _unreadable_subscriptions(root, workspace)
+        _unreadable_operations(root, workspace)
         damaged = _stored(root, workspace)
 
         async with open_lane_host(root) as host:

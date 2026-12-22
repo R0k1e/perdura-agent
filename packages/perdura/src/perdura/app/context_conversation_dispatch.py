@@ -41,12 +41,10 @@ from perdura.app.context_actor_access import (
     require_context_control_access,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_command_admission import (
-    ContextCommandActorPort,
-    ContextCommandAdmission,
-)
+from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_delegation import (
     Attach,
+    ContextDelegationActorPort,
     ContextDelegations,
     idle_work_reminder,
 )
@@ -205,7 +203,7 @@ def sent_message_id(
     return derive_message_id(_send_command_id(sender_id, receiver_id, operation_id), 0)
 
 
-class ContextWakeActorPort(ContextCommandActorPort, Protocol):
+class ContextWakeActorPort(ContextDelegationActorPort, Protocol):
     async def read_by_name(
         self,
         context_id: ContextId,
