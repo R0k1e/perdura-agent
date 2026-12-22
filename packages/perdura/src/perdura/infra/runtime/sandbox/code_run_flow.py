@@ -612,9 +612,11 @@ async def _run(
                 await _await_scope(run)
                 report["exit"] = "cancelled"
                 report["detail"] = "The CodeRun was cancelled"
-        except (KeyboardInterrupt, SystemExit):
+        except KeyboardInterrupt:
             raise
         except BaseException as error:
+            # SystemExit raised by Agent code fails its own CodeRun; the
+            # process and its namespace stay for the next one.
             await _settle_failure(run, error, report)
         else:
             report["exit"] = "succeeded"

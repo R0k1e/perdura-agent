@@ -2505,6 +2505,10 @@ class ContextRunLoop:
                 # process starts from the namespace the Steps left.
                 settlement = settlement.model_copy(update={"namespace_commit": None})
                 self._code_residency_broken = True
+            if settlement.outcome is CodeRunOutcome.INTERRUPTED:
+                # The process that ran this code stopped: the next CodeRun
+                # starts a new one from the committed namespace.
+                self._code_residency_broken = True
             with anyio.CancelScope(shield=True):
                 if settlement.outcome in {
                     CodeRunOutcome.FAILED,
