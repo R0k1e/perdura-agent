@@ -216,4 +216,4 @@ def materialize_inference_admissions(connection: sqlite3.Connection) -> None:
     ).fetchone()
     if root is not None and root[0] == "context":
         _materialize(connection, root[1])
-    connection.execute("PRAGMA user_version = 5")
+    connection.execute("PRAGMA user_version = 6")
