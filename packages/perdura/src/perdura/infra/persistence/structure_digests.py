@@ -78,7 +78,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="29bf2f2a895249ba6c3b05195ebb5b9ded9ddb9dbfb62460c51a10db8633da2e"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CODE_RUN_SETTLED: PersistedStructure(
-        digest="ef45be0789641435fb29bef2713bf24e66ca01a4eaf1e13542150b3f5dd005fa"  # pragma: allowlist secret
+        digest="629420ce19e66d7f175a2159e5bce8a172f3c04e2b4bfb41e0e8520730134ca7"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_INFERENCE_NOTE: PersistedStructure(
         digest="3b6c403807007cd880971f0d27729349c86af9ebffa7833aba18b9f4805bbbc5"  # pragma: allowlist secret
@@ -129,7 +129,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="09b5a995db75e5f8aea2dbd7a631558647f7e32605f009970a1ffc122153fb70"  # pragma: allowlist secret
     ),
     MessageName("code_run.settled"): PersistedStructure(
-        digest="ef45be0789641435fb29bef2713bf24e66ca01a4eaf1e13542150b3f5dd005fa"  # pragma: allowlist secret
+        digest="629420ce19e66d7f175a2159e5bce8a172f3c04e2b4bfb41e0e8520730134ca7"  # pragma: allowlist secret
     ),
     MessageName("inference.reply_recorded"): PersistedStructure(
         digest="d2dfaebf8ce0f11c55297d8c6938baa6f15d266c32351e4aaeefe4cbdc48d2bd"  # pragma: allowlist secret
@@ -183,7 +183,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="f780acb6a865451f1e1f16d50cd9ffc6e7abfb5f3a477e270e25b59bef35dd09"
     ),
     ActorStatePartition.CONTEXT_DELIVERY: PersistedStructure(
-        digest="069e11e0b9bf46abfc15ccc47cff6680e7eb98d1e9cd30b6f72a189ec7952858"
+        digest="e864b44cd87e91a618848d41cf51196dbc9808e4f5a51ca6d6f0eb9e3b33f4c1"
     ),
     ActorStatePartition.CONTEXT_DELIVERY_CIRCUIT: PersistedStructure(
         digest="5857ef1142c9a725b2ae3b49e742dc5b801976e1542c2eb76d9d81405799df6d"
@@ -205,6 +205,9 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ),
     ActorStatePartition.CONTEXT_HISTORY_BLOB: PersistedStructure(
         digest="84c4eedaa164334bd57917b0e28f7dfe9c696407df8e5986eacb3de44d84feb2"
+    ),
+    ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION: PersistedStructure(
+        digest="bed7a842b8963d369b022297627ced4d17f3e5a346fb63427ef6b6b475eefc8a"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_OPERATION: PersistedStructure(
         digest="ee55112890dcc02f714bcb891894dad04a3d6c835aaf661f592e3e6413c67a0d"
@@ -279,7 +282,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="831ecdeae2b402a64e7ce3f9c87cb88a12f6affcdfaf51d275c6ac7aaf85bb6e"
     ),
     ActorStatePartition.INSTANCE_EMAIL_CONNECTION: PersistedStructure(
-        digest="e9d67403e392ec3f64c9c14a6e33577a7e20d080eefa985dd633ba46ffb0069c"
+        digest="8b9ffa836e9943b77f00a69dd91ea8ed5d2dfb5c80ea94ea4aa57aec7e5a5c30"
     ),
     ActorStatePartition.INSTANCE_IM_DISCOVERY: PersistedStructure(
         digest="8aae8c849142c031e37f80ca9b8cd3b7034e80a68c0f74f00e7d5b69f3c76f4f"
@@ -351,7 +354,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="6cbe149b0891d195965de01194a532c3ee6b10487ab314a586f42379b21960bf"
     ),
     MessageName("communication.delivery_requested"): PersistedStructure(
-        digest="a39d0012d6f9c01547b058f732b31df829bf8636e727664cd23b57714ccaa4ce"
+        digest="6746800205d9a22d51ea2f120868d4c7571c39206dd3cba5c2b12e1e7ebe4d6d"
     ),
     MessageName("communication.delivery_succeeded"): PersistedStructure(
         digest="bc8453bd4bcc373b03b2827962508d666ced3242e28355be028057ee4b6dcaba"
@@ -456,7 +459,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="2afc7f769c363ba4a6d5a0f233948f8c2fd6657888ac3cb31283da3c11624163"
     ),
     MessageName("email.connection_registered"): PersistedStructure(
-        digest="bb0d124498e25947130acdf2235646cc6a44a8478eb764685089afda5589dad0"
+        digest="5e86c9800740d8428077b5850b3f7949fef7f7f4dc891e085620a74a77fc5780"
     ),
     MessageName("email.connection_removed"): PersistedStructure(
         digest="4c34dda5c6ee0af29c3369243f531c5a4ccd96f483249254ed611b5faec453f4"

@@ -64,7 +64,9 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlem
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import inherited_workspace_grants
-from perdura.kernel.run.interrupted_step_recovery import settle_interrupted_operation
+from perdura.kernel.syscall.interrupted_operation_recovery import (
+    settle_interrupted_operation,
+)
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,

@@ -60,6 +60,7 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.operation_history_index import (
@@ -172,6 +173,7 @@ class ContextState(BaseModel):
     results: ResultStore = ResultStore()
     schedules: ScheduleState = ScheduleState()
     operations: NativeOperationState = NativeOperationState()
+    grounded_write_versions: tuple[GroundedWriteVersion, ...] = ()
     history_blobs: tuple[HistoryBlob, ...] = ()
     step_prompts: StepPromptState = StepPromptState()
     prompt_definitions: PromptDefinitionState = PromptDefinitionState()

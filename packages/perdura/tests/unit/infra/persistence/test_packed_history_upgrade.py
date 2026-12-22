@@ -19,6 +19,7 @@ from helpers.aging_context import (
     open_aging_context,
     recover_aging_context,
 )
+from helpers.first_version_store import remove_grounded_write_projection
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
@@ -71,6 +72,7 @@ def _as_revision_two(database: Path) -> None:
                 "WHERE partition = ? AND record_key = ?",
                 (unpack_record_payload(packed), partition, key),
             )
+        remove_grounded_write_projection(connection)
         connection.execute("PRAGMA user_version = 2")
 
 
@@ -115,6 +117,7 @@ async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
     async with open_aging_context(tmp_path) as context:
         await context.read_wake("first", decided=True)
         await context.read_wake("second", decided=True)
+        assert context.state.grounded_write_versions == ()
     monkeypatch.undo()
     database = tmp_path / "domain.db"
     _as_revision_two(database)
@@ -140,6 +143,10 @@ async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
     with sqlite3.connect(database) as connection:
         assert connection.execute("PRAGMA freelist_count").fetchone() == (0,)
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute(
+            "SELECT record_count FROM actor_state_partition WHERE partition = ?",
+            (ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION.value,),
+        ).fetchone() == (0,)
         packed = connection.execute(
             "SELECT count(*) FROM actor_state_record WHERE typeof(payload_json) = 'blob'"
         ).fetchone()[0]

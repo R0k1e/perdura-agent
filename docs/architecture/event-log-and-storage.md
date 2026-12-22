@@ -310,7 +310,7 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 4 is the current one, reached by three
+format and the upgrade baseline. Revision 5 is the current one, reached by four
 adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
 to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
@@ -339,7 +339,12 @@ which the Context tells its Agent once. An Inbox
 frame takes the current shape of its Message; a frame about a removed wait goes
 with its deliveries, and the settlement of an event `spawn` command is no longer
 a conversation input. The step reads each payload unpacked and writes it back
-packed, and the log is again untouched. The Inference admission upgrade
+packed, and the log is again untouched. The fourth
+(`grounded_write_upgrade`, revision 5) derives each Context's known canonical
+file path and byte digest versions from successful Operation records, with the
+measured size needed for the write capture bound. It materializes the version
+projection as part of store admission and reseals the current-state root without
+rewriting the log. The fifth (`inference_admission_upgrade`, revision 6)
 materializes keyed authority for historical native requests whose original
 Run admission and first non-naming provider request prove their identity,
 configuration reference and explicit request flags. The current lifecycle is

@@ -23,6 +23,7 @@ from perdura.abi.plugin.configuration import (
     PluginConfigCredentialReference,
 )
 from perdura.abi.plugin.credential_admission import MessagingCredentialAdmissionOrigin
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.gateway import IMSetupSessionStartRequest, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.im_setup_permission import im_setup_permission
@@ -984,9 +985,12 @@ class ContextPluginUseCases:
                     raise PermissionError(
                         "Current object permissions refuse IM setup completion"
                     )
-                if lifecycle.run_id is None:
-                    raise ContextAccessDenied("IM setup lifecycle has no owning Run")
-                run = state.run(lifecycle.run_id)
+                # The Run's endpoint for a Step, the Agent's own for code.
+                endpoint_id = (
+                    context_endpoint_id(context_id)
+                    if lifecycle.run_id is None
+                    else state.run(lifecycle.run_id).responsible_endpoint_id
+                )
                 request = ContextPluginConfigPatchRequest(
                     expected_revision=state.record.revision,
                     values=dict(values),
@@ -1009,7 +1013,7 @@ class ContextPluginUseCases:
                     key,
                     EndpointMessageSource(
                         kind=MessageSourceKind.ENDPOINT,
-                        endpoint_id=run.responsible_endpoint_id,
+                        endpoint_id=endpoint_id,
                     ),
                     submit,
                     agent=True,

@@ -302,7 +302,7 @@ def _materialize(connection: sqlite3.Connection, through: int) -> None:
     )
 
 
-@register_generation_migrator(from_generation=4, to_generation=5)
+@register_generation_migrator(from_generation=5, to_generation=6)
 def materialize_inference_admissions(connection: sqlite3.Connection) -> None:
     root = connection.execute(
         "SELECT scope, position FROM actor_state_root WHERE singleton = 1"

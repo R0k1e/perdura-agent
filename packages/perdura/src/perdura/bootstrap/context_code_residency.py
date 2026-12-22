@@ -1750,7 +1750,7 @@ class ContextCodeRuntimeFactory:
 
             async def context_binding() -> CodeRunContextBinding:
                 nonlocal mcp_ahead
-                state = await runtime.contexts.snapshot(owner)
+                state = await runtime.contexts.current(owner)
                 # The Context's first CodeRun connects them; its Handles stay.
                 connect_mcp = {} if state.code_runs.settled else mcp_ahead
                 mcp_ahead = {}
@@ -1760,6 +1760,7 @@ class ContextCodeRuntimeFactory:
                     agentdir=filesystem.shared_root,
                     userdir=filesystem.user_root,
                     user_timezone=user_timezone,
+                    threshold_bytes=runtime.security.write_capture_threshold_bytes,
                     connect_mcp=connect_mcp,
                 )
 

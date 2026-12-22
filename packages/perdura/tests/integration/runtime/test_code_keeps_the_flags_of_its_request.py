@@ -220,7 +220,6 @@ async def test_the_sandbox_of_a_request_bounds_its_code(
     refused: bool,
     later_refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -265,7 +264,6 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
     requested: SandboxMode,
     refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -343,7 +341,6 @@ async def test_a_background_result_continues_under_the_flags_that_started_it(
     requested: SandboxMode,
     refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -375,7 +372,6 @@ async def test_a_timer_works_under_the_flags_of_the_request_that_set_it(
     requested: SandboxMode,
     refused: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -400,7 +396,6 @@ async def test_a_timer_works_under_the_flags_of_the_request_that_set_it(
 async def test_a_question_is_answered_while_narrower_code_runs(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -443,7 +438,6 @@ async def test_a_question_is_answered_while_narrower_code_runs(
 async def test_narrower_code_stays_narrow_beside_wider_code(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -478,7 +472,6 @@ async def test_narrower_code_stays_narrow_beside_wider_code(
 async def test_a_child_agent_works_under_the_flags_of_the_work_that_asks(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     attempt = _write(str(folder / "child.txt"))
     with DelegatedWorkInference(
@@ -523,7 +516,6 @@ async def test_a_message_of_a_child_stays_within_the_work_that_sent_it(
 ) -> None:
     """The child speaks unasked, after its read-only work is done and wider work came."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     release = str(folder / "release")
     with DelegatedWorkInference(
@@ -591,7 +583,6 @@ async def test_code_of_a_request_from_before_flags_were_recorded(
     have their own flags.
     """
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(
         root,
@@ -662,7 +653,6 @@ async def test_a_message_from_before_flags_were_recorded_still_arrives(
 ) -> None:
     """A child's message waits while the Host stops, and its Run states no flags."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     submit_held = ContextCommandAdmission.submit_held
 

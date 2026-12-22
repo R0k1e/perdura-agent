@@ -30,6 +30,7 @@ from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -506,6 +507,11 @@ class CodeRunSettlement(BaseModel):
     source_reads: CapturedSourceReads | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Completed file observations with their own identities and byte sizes.
+    # Settlement adds their Operations and retains the versions in Context state.
+    captured_files: CapturedFileOperations | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # What the Agent is told about its context edit: entries restored, edits
     # that apply only in Maintenance, edits another settlement overtook.
     context_notes: tuple[str, ...] = Field(
@@ -563,6 +569,12 @@ class CodeRunSettlement(BaseModel):
             # that ended in a live process commits what it left there.
             raise ValueError("An interrupted CodeRun cannot commit a namespace")
         return self
+
+    def current_projection(self) -> CodeRunSettlement:
+        """Keep settlement evidence after file facts have moved to Operations."""
+        if self.source_reads is None and self.captured_files is None:
+            return self
+        return self.model_copy(update={"source_reads": None, "captured_files": None})
 
 
 class InferenceNote(BaseModel):
