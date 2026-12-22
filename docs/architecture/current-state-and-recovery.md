@@ -430,12 +430,17 @@ The head is state under the Context root; its predecessor is cache, in its
 Context's Instance cache entry. The runtime acquires the cache lease within
 its shared-lock wait budget, recreating a removed area beneath the Instance
 cache when needed. Recovery tries the head and then its predecessor and never
-scans unreferenced directories.
+scans unreferenced directories; when neither can be read, the process starts
+with an empty namespace.
 A process is created on first need and restores the head. Values that could
 not be committed (an open connection, a live session) are recorded as missing
-and listed at restore. The first inference after a process replacement sees
-the restore in the variable observation, and the interrupted settlements
-state their boundary and any uncertain effect. An ordinary exception is not
+and listed at restore: the first CodeRun on the restored process carries, in
+its result's context notes, the names not restored, every Handle not
+reconciled, a newest commit that could not be read, or the empty namespace
+that replaced an unreadable one. The notes never say the process restarted.
+The first inference after a process replacement sees the restore in the
+variable observation, and the interrupted settlements state their boundary
+and any uncertain effect. An ordinary exception is not
 described as a rolled-back namespace.
 The Context's Python value repository is one content-addressed store and
 keeps exactly the values `retained_python_value_refs` of current state names.

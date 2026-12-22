@@ -27,8 +27,8 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.run_network_admission import (
@@ -137,8 +137,8 @@ class LiveSandboxLaunchConfigFactory:
     network_admission_factory: RunNetworkAdmissionFactory
     python_runtime_source: Callable[[], Awaitable[PythonRuntimeSource]]
     storage_available: Callable[[], bool] | None = None
-    session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     )
     spare_processes: SpareSandboxProcesses | None = None
 
@@ -199,7 +199,7 @@ class LiveSandboxLaunchConfigFactory:
         selected = self.configurations.runtime_for(
             activation.run.configuration
         ).registry
-        routes = self.session_network_route_resolver(activation=activation)
+        routes = self.session_network_route_resolver(context_id=context_id)
         return SandboxLaunchConfig(
             spare_processes=self.spare_processes,
             task_dotenv=self.task_dotenv,

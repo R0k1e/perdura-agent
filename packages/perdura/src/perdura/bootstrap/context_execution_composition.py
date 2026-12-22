@@ -44,7 +44,7 @@ from perdura.infra.runtime.execution.agent_projection_binding import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
+    SessionNetworkRouteResolver,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
@@ -110,7 +110,7 @@ def compose_context_python_runtime(
     zmq_hub: ZMQHub,
     spare_processes: SpareSandboxProcesses,
     upstream_proxy: TaskEgressUpstreamProxy | None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver,
+    task_session_network_route_resolver: SessionNetworkRouteResolver,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     completion_capture: BindableLocalTraceCapture,
 ) -> tuple[

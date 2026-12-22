@@ -1,9 +1,11 @@
-"""A later Run of a Context reads the namespace an earlier Run of it bound.
+"""A later execution of a Context reads the namespace an earlier one bound.
 
 Each case drives the public HTTP and SDK boundary on a temporary Instance: a
-first Run is executed, a directed message to the same Context admits the next
-one, and what that Run's first Step started from is read back through the
-recorded Step context, the Run result and the Context's own directories.
+first execution runs, a directed message to the same Context admits the next
+one, and what that execution started from is read back through the requests
+the model was sent, the CodeRun settlements and the Context's own directories.
+A new Host restores the namespace from its latest readable commit, and the
+first CodeRun on it is told what could not be restored.
 """
 
 from __future__ import annotations
@@ -16,12 +18,12 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
-from helpers.conversation_runs import first_step_full_context
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import (
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.package_cache import LocalDistributionWheels, install_wheels_and_wait_turn
 from helpers.queued_inference import (
@@ -33,18 +35,12 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
-from helpers.recorded_step import RecordedStepPrompt
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneSection,
-    AgentDataPlaneSectionKind,
-)
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_environment_root,
@@ -60,6 +56,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     context_namespace_generations_root,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
     inference_read_facts,
@@ -136,17 +133,10 @@ _RETURN_ROWS = execute_python_turn(
     "Returning the row count.",
     'report = {"rows": len(df)}\nreport  # perdura-test: report returned',
 )
-_FAIL = execute_python_turn("Failing after binding.", 'raise RunFailed("stop here")')
-_WATCH = execute_python_turn(
-    "Binding the frame and waiting for a text file.",
-    """del installing
-import pandas
-df = pandas.DataFrame({'revenue': [3, 5]})
-await events.subscribe(
-    source=events.source.file.watch(["*.txt"], changes=["created"]),
-)""",
+_FAIL = execute_python_turn("Failing after binding.", 'raise ValueError("stop here")')
+_SLEEP = execute_python_turn(
+    "Waiting for a long time.", "import asyncio\nawait asyncio.sleep(3600)"
 )
-_SUSPEND = execute_python_turn("Waiting.", "await suspend()")
 
 
 def _request(task: str) -> ContextCreateRequest:
@@ -220,28 +210,47 @@ async def _follow_up(
     return later, report
 
 
-async def _first_step(
-    host: LaneHost, context_id: str, run_id: str
-) -> RecordedStepPrompt:
-    return await first_step_full_context(host, context_id, run_id)
+async def _settled_since(
+    host: LaneHost, context_id: str, before: int
+) -> tuple[CodeRunSettlement, ...]:
+    """The CodeRun settlements committed after the first `before` ones."""
+
+    state = await host.read(read_test_context_state, ContextId(context_id))
+    return tuple(state.code_runs.settled[before:])
 
 
-def _variable_names(step: RecordedStepPrompt) -> frozenset[str]:
-    return frozenset(item.public_path for item in step.live_variables or ())
+async def _settled_count(host: LaneHost, context_id: str) -> int:
+    state = await host.read(read_test_context_state, ContextId(context_id))
+    return len(state.code_runs.settled)
 
 
-def _recovery_section(
-    step: RecordedStepPrompt,
-) -> AgentDataPlaneSection | None:
-    sections: Sequence[AgentDataPlaneSection] = step.data_plane_sections or ()
-    return next(
-        (
-            section
-            for section in sections
-            if section.kind is AgentDataPlaneSectionKind.NAMESPACE_RECOVERY
-        ),
-        None,
-    )
+def _restore_notes(settled: tuple[CodeRunSettlement, ...]) -> tuple[str, ...]:
+    """What the first CodeRun on a restored namespace was told."""
+
+    assert settled, "no CodeRun settled after the restore"
+    return settled[0].context_notes
+
+
+def _opening_request(payloads: Sequence[object], text: str) -> str:
+    """The first request that carried `text`, as JSON."""
+
+    for payload in payloads:
+        rendered = json.dumps(payload)
+        if text in rendered:
+            return rendered
+    raise AssertionError(f"no request carried {text!r}")
+
+
+def _corrupt_manifest(generation: Path) -> None:
+    """Make one generation's manifest unreadable without touching another's.
+
+    A generation hard-links the files it shares with the one it continued, so
+    the corrupt manifest is a new file rather than the shared one rewritten.
+    """
+
+    manifest = generation / "manifest.json"
+    manifest.unlink()
+    manifest.write_text("{}", encoding="utf-8")
 
 
 def _generation_names(root: Path) -> frozenset[str]:
@@ -269,75 +278,68 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
     )
     first_turns: tuple[ScriptedTurn, ...] = {
         "returned": (install_pandas, _BIND_FRAME, _RETURN_ROWS),
-        "failed": (install_pandas, _BIND_FRAME, _FAIL),
-        "cancelled": (install_pandas, _WATCH, _SUSPEND),
+        "failed": (install_pandas, _BIND_FRAME, _FAIL, "The code failed."),
+        "cancelled": (install_pandas, _BIND_FRAME, _SLEEP, "Still waiting."),
     }[first_outcome]
     read_total = execute_python_turn(
         "Reading the total from the frame an earlier execution bound.",
         'report = {"total": int(df.revenue.sum())}\n' + written_report_return(),
     )
-    async with scripted_inference(store_root, monkeypatch, (*first_turns, read_total)):
+    async with scripted_inference(
+        store_root, monkeypatch, (*first_turns, read_total)
+    ) as inference:
         async with open_lane_host(store_root) as host:
+            started = await host.sdk.contexts.create(
+                _request(f"bind then {first_outcome}"),
+                idempotency_key=IdempotencyKey(f"run:bind-then-{first_outcome}"),
+            )
+            assert isinstance(started, Success), started
+            context_id = str(started.unwrap().context_id)
             if first_outcome == "cancelled":
-                started = await host.sdk.contexts.create(
-                    _request("bind then wait"),
-                    idempotency_key=IdempotencyKey("run:bind-then-wait"),
-                )
-                assert isinstance(started, Success), started
-                context_id = str(started.unwrap().context_id)
-                # The Run parks twice: on its install, then on the watch
-                # that holds the frame it bound.
-                await wait_for_context_state(
+                # The frame is bound; the code after it is still running.
+                running = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context_id,
                     predicate=lambda snapshot: (
-                        bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.WAITING
-                        and len(snapshot.steps) >= 2
+                        len(snapshot.code_runs.settled) >= 2
+                        and bool(snapshot.code_runs.running)
                     ),
-                    what="the frame-holding park",
-                )
-                parked = host_server_state(host.app).services.runtime.resident_state(
-                    ContextId(context_id)
+                    what="the sleeping CodeRun after the bound frame",
                 )
                 cancelled = await host.sdk.contexts.cancel(
                     SDKContextId(context_id),
                     PublicContextControlRequest(
-                        expected_revision=parked.record.control_revision
+                        expected_revision=running.record.control_revision
                     ),
                     idempotency_key=IdempotencyKey("context:bind-then-wait-cancel"),
                 )
                 assert isinstance(cancelled, Success), cancelled
-                assert (
-                    host_server_state(host.app)
-                    .services.runtime.resident_state(ContextId(context_id))
-                    .runs
-                    == parked.runs
-                )
             else:
-                first = await _execute(host, f"bind then {first_outcome}")
-                context_id = str(first.context_id)
-                expected = (
-                    RunOutcomeStatus.RETURNED
-                    if first_outcome == "returned"
-                    else RunOutcomeStatus.FAILED
-                )
-                assert first.status is expected, first.error
+                await _outcome(host, context_id)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda snapshot: not snapshot.code_runs.running,
+                what="every CodeRun of the first execution to settle",
+            )
+            before = await _settled_count(host, context_id)
             later, later_report = await _follow_up(
                 host, context_id, "What is the total revenue?"
             )
             assert later.phase is RunPhase.SUCCEEDED, later.error
             assert later_report == {"total": 8}
-            step = await _first_step(host, context_id, str(later.inference_id))
-            assert "df" in _variable_names(step)
-            assert _recovery_section(step) is None
+            opening = _opening_request(
+                inference.received_payloads, "What is the total revenue?"
+            )
+            assert "[var:df]" in opening, opening[-2000:]
+            assert _restore_notes(await _settled_since(host, context_id, before)) == ()
 
 
 _BIND_X = execute_python_turn("Binding x.", "x = 1")
 _CREATE_CHILD = execute_python_turn(
     "Starting a child that reports whether it sees x.",
     """child = await agents.create("Report whether x is bound.")
-{"child_id": str(child.context_id)}  # perdura-test: report returned""",
+{"child_id": str(child.context_id)}""",
 )
 _CHILD_PROBE = execute_python_turn(
     "Reporting whether x is bound.",
@@ -345,8 +347,7 @@ _CHILD_PROBE = execute_python_turn(
     seen = x
 except NameError:
     seen = None
-report = {"seen": seen, "context_id": me.context.context_id}
-report  # perdura-test: report returned""",
+{"seen": seen, "context_id": me.context_id}""",
 )
 
 
@@ -355,16 +356,20 @@ async def test_a_child_context_starts_without_its_parents_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
-    with GoalRoutedInferenceServer((_BIND_X, _CREATE_CHILD)) as inference:
-        child_instructions = json.dumps(
-            'me.instructions = "Report whether x is bound."'
-        )[1:-1]
-        inference.enqueue_for(child_instructions, _CHILD_PROBE)
+    # Each Context's turns are routed by its instructions: the parent and its
+    # child ask at the same time.
+    parent_route = "instructions]\\nprobe a child"
+    child_route = "instructions]\\nReport whether x is bound."
+    with GoalRoutedInferenceServer() as inference:
+        for turn in (_BIND_X, _CREATE_CHILD, "The child is started."):
+            inference.enqueue_for(parent_route, turn)
+        for turn in (_CHILD_PROBE, "Reported."):
+            inference.enqueue_for(child_route, turn)
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             parent = await _execute(host, "probe a child")
             assert parent.status is RunOutcomeStatus.RETURNED, parent.error
-            assert isinstance(parent.output, dict)
+            assert isinstance(parent.output, dict), parent.output
             child_id = parent.output["child_id"]
             assert isinstance(child_id, str)
             assert child_id != str(parent.context_id)
@@ -373,49 +378,43 @@ async def test_a_child_context_starts_without_its_parents_namespace(
             assert child.output == {"seen": None, "context_id": child_id}
 
 
+# A generator cannot be saved with the namespace, so a restore cannot bind it.
 _OPEN_HANDLES = execute_python_turn(
-    "Acknowledging the request and opening a WorkItem.",
-    'receipt = await me.mailbox[me.step][0].reply("on it")\nw = await work.create(goal="Track the follow-up", refs=[], done_when=["It is done."])\nawait w.cancel()\nmarker = "kept"\nreport = {"opened": True}\n'
-    + written_report_return(),
+    "Opening a WorkItem and a generator.",
+    'pending = (n for n in range(3))\nw = await work.create(goal="Track the follow-up", refs=[], done_when=["It is done."])\nawait w.cancel()\nmarker = "kept"\n{"opened": True}  # perdura-test: report returned',
 )
 _READ_HANDLES = execute_python_turn(
-    "Reading the WorkItem an earlier Run opened.",
-    'report = {"marker": marker, "work_goal": w.goal}\n' + written_report_return(),
+    "Reading the WorkItem an earlier execution opened.",
+    'report = {"marker": marker, "work_goal": w.goal, "pending": "pending" in globals()}\n'
+    + written_report_return(),
 )
 
 
 @pytest.mark.anyio
-async def test_a_restore_states_every_handle_it_could_not_keep(
+async def test_a_restore_states_every_name_it_could_not_keep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     async with scripted_inference(
-        store_root,
-        monkeypatch,
-        (_RETURN_DEFINED, _OPEN_HANDLES, _READ_HANDLES),
+        store_root, monkeypatch, (_OPEN_HANDLES, _READ_HANDLES)
     ):
         async with open_lane_host(store_root) as host:
-            first = await _execute(host, "start the context")
+            first = await _execute(host, "open a WorkItem")
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
             context_id = str(first.context_id)
-            opening, opening_report = await _follow_up(
-                host, context_id, "Please track this."
-            )
-            assert opening.phase is RunPhase.SUCCEEDED, opening.error
-            plain = await _first_step(host, context_id, str(opening.inference_id))
-            assert _recovery_section(plain) is None
+        # A new Host restores the namespace from its latest commit.
+        async with open_lane_host(store_root) as host:
+            before = await _settled_count(host, context_id)
             later, later_report = await _follow_up(host, context_id, "How is it going?")
             assert later.phase is RunPhase.SUCCEEDED, later.error
             assert later_report == {
                 "marker": "kept",
                 "work_goal": "Track the follow-up",
+                "pending": False,
             }
-            step = await _first_step(host, context_id, str(later.inference_id))
-            facts = _recovery_section(step)
-            assert facts is not None
-            assert facts.body.strip()
-            handles = {handle.public_path for handle in step.live_handles or ()}
-            assert "receipt" not in handles
-            assert "w" in handles
+            notes = _restore_notes(await _settled_since(host, context_id, before))
+            assert any("pending" in note for note in notes), notes
+            assert not any("marker" in note for note in notes), notes
 
 
 @pytest.mark.anyio
@@ -434,33 +433,25 @@ async def test_an_unreadable_head_starts_empty_and_says_why(
             first = await _execute(host, "bind and return")
             assert first.status is RunOutcomeStatus.RETURNED, first.error
             context_id = str(first.context_id)
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.lifecycle
-                is ContextLifecycle.CLOSED,
-                what="the first Run's workspace to be reclaimed",
-            )
-            context = ContextId(context_id)
-            heads = _generation_names(context_namespace_root(store_root, context))
-            assert len(heads) == 1
-            (head,) = heads
-            manifest = context_namespace_root(store_root, context) / head
-            (manifest / "manifest.json").write_text("{}", encoding="utf-8")
-            reconcile_retained_children(
-                instance_cache_root(store_root) / CONTEXT_RUNTIME_CACHE_AREA,
-                frozenset(),
-            )
+        context = ContextId(context_id)
+        heads = _generation_names(context_namespace_root(store_root, context))
+        assert len(heads) == 1
+        (head,) = heads
+        manifest = context_namespace_root(store_root, context) / head
+        _corrupt_manifest(manifest)
+        reconcile_retained_children(
+            instance_cache_root(store_root) / CONTEXT_RUNTIME_CACHE_AREA,
+            frozenset(),
+        )
+        async with open_lane_host(store_root) as host:
+            before = await _settled_count(host, context_id)
             later, later_report = await _follow_up(
                 host, context_id, "Is the frame still there?"
             )
             assert later.phase is RunPhase.SUCCEEDED, later.error
             assert later_report == {"seen": False}
-            step = await _first_step(host, context_id, str(later.inference_id))
-            facts = _recovery_section(step)
-            assert facts is not None
-            assert facts.body.strip()
-            assert "df" not in _variable_names(step)
+            notes = _restore_notes(await _settled_since(host, context_id, before))
+            assert any("empty" in note for note in notes), notes
 
 
 _WRITE_MODULE = execute_python_turn(
@@ -606,6 +597,10 @@ def _bind_marker_step(index: int) -> ExecutePythonTurn:
 
 
 _BIND_STEPS = tuple(_bind_marker_step(index) for index in range(5))
+_KILL_PROCESS = execute_python_turn(
+    "Ending the process.",
+    "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)",
+)
 
 
 @pytest.mark.anyio
@@ -618,15 +613,16 @@ async def test_a_context_keeps_its_newest_two_generations(
         monkeypatch,
         (
             *_BIND_STEPS,
-            _FAIL,
+            _RETURN_DEFINED,
             _BIND_STEPS[0],
             _RETURN_DEFINED_AFTER_FAILURE,
+            _KILL_PROCESS,
             _READ_MARKER,
         ),
     ):
         async with open_lane_host(store_root) as host:
-            first = await _execute(host, "five markers then fail")
-            assert first.status is RunOutcomeStatus.FAILED, first.error
+            first = await _execute(host, "bind five markers")
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
             context = ContextId(str(first.context_id))
             namespace_root = context_namespace_root(store_root, context)
             cache = context_namespace_generations_root(store_root, context)
@@ -637,7 +633,7 @@ async def test_a_context_keeps_its_newest_two_generations(
                 ):
                     await anyio.sleep(0.05)
             first_demoted = _generation_names(cache)
-            second, second_report = await _follow_up(
+            second, _second_report = await _follow_up(
                 host, str(context), "Bind once more."
             )
             assert second.phase is RunPhase.SUCCEEDED, second.error
@@ -648,17 +644,19 @@ async def test_a_context_keeps_its_newest_two_generations(
                     and _generation_names(cache) != first_demoted
                 ):
                     await anyio.sleep(0.05)
+            # With the head unreadable, the process that replaces a dead one
+            # restores the generation before it.
             (head,) = _generation_names(namespace_root)
-            (namespace_root / head / "manifest.json").write_text("{}", encoding="utf-8")
+            _corrupt_manifest(namespace_root / head)
+            before = await _settled_count(host, str(context))
             third, third_report = await _follow_up(
                 host, str(context), "Read the marker."
             )
             assert third.phase is RunPhase.SUCCEEDED, third.error
             assert third_report == {"marker": 0}
-            step = await _first_step(host, str(context), str(third.inference_id))
-            facts = _recovery_section(step)
-            assert facts is not None
-            assert facts.body.strip()
+            settled = await _settled_since(host, str(context), before)
+            notes = tuple(note for item in settled for note in item.context_notes)
+            assert any("could not be read" in note for note in notes), notes
 
 
 @pytest.mark.anyio

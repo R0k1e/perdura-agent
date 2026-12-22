@@ -8,13 +8,12 @@ the Agent wrote it; this module is the one place that admits it. A durable
 wait's Operation deadline is perdura's own clock, in seconds, and is converted
 here too.
 
-A call that occupies the Step is ``SETTLE``: at most ``IN_STEP_BOUND_MS``, with
-no Agent-visible ``timeout``. A wait that must last longer returns a Handle
-immediately and runs on the Host for Playwright's own default timeout when none
-is named -- the pinned release's, which the surface generator records -- or until
-its condition holds; ``timeout=0`` is Playwright's no-limit. The Agent awaits
-that Handle; ``asyncio.timeout`` around the await bounds how long it waits,
-in seconds. A
+In native CodeRun execution every browser call, a durable wait included, is
+bounded by the shared operation limit: its own ``timeout`` in Playwright
+milliseconds, else the Context's ``operation_timeout`` in seconds, else
+``IN_STEP_BOUND_MS``; a limit under ``NATIVE_MIN_TIMEOUT_MS``, 0 included, is
+raised to it. A durable wait returns a Handle immediately and runs on the Host
+until its condition holds or that limit passes; the Agent awaits the Handle. A
 page condition wait also checks at a cadence, which has a default and a floor.
 """
 
@@ -22,6 +21,7 @@ import math
 from dataclasses import dataclass
 
 from perdura.abi.execution.syscall_budget import (
+    MIN_SECONDS,
     SyscallBudget,
     SyscallCeiling,
     operation_limit_seconds,
@@ -41,7 +41,10 @@ if _IN_STEP_CEILING_SECONDS is None:
     raise RuntimeError("the in-Step browser ceiling must be a bounded class")
 
 IN_STEP_BOUND_MS = int(_IN_STEP_CEILING_SECONDS * 1000)
-"""The longest an in-Step browser call may wait, in Playwright milliseconds."""
+"""How long a browser call waits when neither it nor its Context names a limit."""
+
+NATIVE_MIN_TIMEOUT_MS = int(MIN_SECONDS * 1000)
+"""The shortest limit a native browser call runs with; a shorter one is raised."""
 
 CLOSE_BOUND_MS = PLAYWRIGHT_DEFAULT_TIMEOUT_MS
 """The longest closing a session waits for Playwright before ending its processes.
@@ -57,31 +60,26 @@ PAGE_CONDITION_POLLING_MS = 1000
 PAGE_CONDITION_MIN_POLLING_MS = 100
 """The shortest polling a page condition wait accepts, besides 'raf'."""
 
-_IN_STEP_TIMEOUT_SENTENCE = (
-    f"In a Step, this call waits at most {IN_STEP_BOUND_MS} milliseconds."
+_NATIVE_TIMEOUT_SENTENCE = (
+    "The timeout argument is milliseconds, as in Playwright, and overrides the "
+    "Context's "
+    "operation_timeout (seconds); with neither, the call waits at most "
+    f"{IN_STEP_BOUND_MS} ms. A timeout under {NATIVE_MIN_TIMEOUT_MS} ms, 0 "
+    f"included, is raised to {NATIVE_MIN_TIMEOUT_MS} ms, so a long watch names "
+    "a long timeout."
 )
-_DURABLE_TIMEOUT_SENTENCE = (
-    "For a Step, timeout is milliseconds, as in Playwright: omitted, the wait runs until it "
-    f"is met or {PLAYWRIGHT_DEFAULT_TIMEOUT_MS} ms pass, and timeout=0 has no "
-    "limit. Whether or not the returned Handle is kept, the wait's outcome -- "
-    "its result, or its timeout failure -- arrives in the Mailbox as that "
-    "Handle's result."
+_DURABLE_OUTCOME_SENTENCE = (
+    " Await the returned Handle for the wait's result, or its timeout failure."
 )
 
 
 def timeout_sentence(*, durable: bool) -> str:
     """The one statement of how long a browser call waits that the Agent reads.
 
-    A durable wait's also says the unit, the omitted default, and how its
-    outcome arrives. An in-Step call has no timeout parameter.
+    A durable wait's also says how its outcome is read.
     """
 
-    legacy = _DURABLE_TIMEOUT_SENTENCE if durable else _IN_STEP_TIMEOUT_SENTENCE
-    return (
-        f"{legacy} In native CodeRun execution, pass timeout= in Playwright "
-        "milliseconds to override the Context's operation_timeout (seconds). "
-        f"The default without either is {IN_STEP_BOUND_MS} ms."
-    )
+    return _NATIVE_TIMEOUT_SENTENCE + (_DURABLE_OUTCOME_SENTENCE if durable else "")
 
 
 def member_ceiling(member: LocatorMember) -> SyscallCeiling:
@@ -225,6 +223,7 @@ def not_finished(
 __all__ = [
     "CLOSE_BOUND_MS",
     "IN_STEP_BOUND_MS",
+    "NATIVE_MIN_TIMEOUT_MS",
     "PAGE_CONDITION_MIN_POLLING_MS",
     "PAGE_CONDITION_POLLING_MS",
     "BrowserCallNotFinished",

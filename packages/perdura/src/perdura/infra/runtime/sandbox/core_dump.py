@@ -22,7 +22,6 @@ from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.observation_render import build_value_excerpt
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
-from perdura.primitive.identities import StepSeq
 
 # Captured before ``install_patches`` replaces the confinement-checked file
 # surfaces. The dump is runtime-owned evidence written into the runtime-owned
@@ -50,7 +49,7 @@ _DEATH_SIGNALS: Final = _catchable_death_signals()
 
 
 def install_core_dump_signal_handlers(ctx: SandboxProcessContext) -> None:
-    """Install the catchable-death handlers that dump this Task's own frame."""
+    """Install the catchable-death handlers that dump the running CodeRun's frame."""
 
     def _on_death_signal(signum: int, frame: types.FrameType | None) -> None:
         # No further Python handler may run: the process is committed to dying
@@ -95,7 +94,7 @@ def _write_core_dump(
     except Exception as error:
         logger.debug(
             "[core_dump] failed to persist the core dump "
-            f"runtime_identity={ctx.runtime_identity!r} step_index={ctx.current_step_index!r} "
+            f"runtime_identity={ctx.runtime_identity!r} code_run_id={ctx.code_run_id!r} "
             f"error={type(error).__name__}: {error}"
         )
 
@@ -107,19 +106,17 @@ def _write_core_dump_artifact(
     reason: str,
     rendered_traceback: str | None,
 ) -> None:
-    step_index = ctx.current_step_index
-    if step_index is None:
+    code_run_id = ctx.code_run_id
+    if code_run_id is None:
         raise RuntimeError(
-            "core_dump._write_core_dump_artifact: no Step is executing, so there "
-            f"is no agent frame to describe; runtime_identity={ctx.runtime_identity!r} "
-            f"exit_signal={exit_signal.name}"
+            "core_dump._write_core_dump_artifact: no CodeRun is executing, so "
+            "there is no agent frame to describe; "
+            f"runtime_identity={ctx.runtime_identity!r} exit_signal={exit_signal.name}"
         )
-    if ctx.run_id is None:
-        raise RuntimeError("A core dump requires the executing native Run identity")
     dump = CoreDump(
-        run_id=ctx.run_id,
+        context_id=ctx.context_id,
+        code_run_id=code_run_id,
         exit_signal=exit_signal,
-        step_seq=StepSeq(int(step_index)),
         reason=reason,
         traceback=rendered_traceback,
         locals_snapshot=_locals_snapshot(ctx),

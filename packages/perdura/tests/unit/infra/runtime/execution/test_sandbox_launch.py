@@ -280,16 +280,16 @@ async def test_launch_isolates_contexts_and_attempts_with_the_same_run_id(
     selected_registry = PluginRegistry()
     proxy = TaskEgressUpstreamProxy(endpoint="http://127.0.0.1:9080")
 
-    def routes(*, activation: RunActivation) -> TaskSessionNetworkRoutes:
+    def routes(*, context_id: ContextId) -> TaskSessionNetworkRoutes:
         return TaskSessionNetworkRoutes(
             controlled=(
                 TaskSessionControlledEgressRoute(
                     task_destination=NetworkDestinationRequirement(
-                        host=f"mirror-{activation.run.invocation.context_id}.perdura.test",
-                        port=19876 + activation.attempt,
+                        host=f"mirror-{context_id}.perdura.test",
+                        port=19876,
                     ),
                     host_source=NetworkDestinationRequirement(
-                        host="127.0.0.1", port=19876 + activation.attempt
+                        host="127.0.0.1", port=19876
                     ),
                 ),
             )
@@ -347,15 +347,15 @@ async def test_launch_isolates_contexts_and_attempts_with_the_same_run_id(
     assert first.run_id == other.run_id
     assert (
         first.task_session_controlled_routes
-        == routes(activation=activation("first")).controlled
+        == routes(context_id=ContextId("first")).controlled
     )
     assert (
         other.task_session_controlled_routes
-        == routes(activation=activation("other")).controlled
+        == routes(context_id=ContextId("other")).controlled
     )
     assert (
         restarted.task_session_controlled_routes
-        == routes(activation=activation("first", 2)).controlled
+        == routes(context_id=ContextId("first")).controlled
     )
     assert first.handle_classes is selected_registry.handle_classes
     assert other.handle_classes is selected_registry.handle_classes

@@ -415,6 +415,7 @@ def start_code_run(
     linecache.cache[filename] = (len(code), None, run.source_lines, filename)
     scope = SubmissionScope()
     scope.code_run = run
+    scope.code_run_id = context.code_run_id
     scope.current_step_id = StepId(token)
     if (file_limit := msg.get("file_limit")) is not None:
         scope.file_limit = code_run_file_check(ctx.patch, file_limit)

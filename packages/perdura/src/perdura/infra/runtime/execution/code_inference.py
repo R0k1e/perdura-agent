@@ -9,6 +9,11 @@ from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_limit import RunLimit
+from perdura.abi.plugin.media_delivery import (
+    MEDIA_HISTORY_KEY,
+    MediaDeliveryReport,
+    MediaHistory,
+)
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.provider import (
     ModelCompletion,
@@ -60,6 +65,10 @@ from perdura.kernel.execution.agent_provider_message import (
     replayed_call_text,
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
+from perdura.kernel.execution.media_history import (
+    fold_media_reports,
+    request_media_showings,
+)
 from perdura.kernel.execution.profile_config import RetryConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.failure import InferenceRequestFailed
@@ -164,6 +173,9 @@ class RegistryCodeInference:
         if budget_chars is not None and sent_chars > budget_chars:
             budget_chars = None
         code_options = code_tool_request_kwargs()
+        # What each earlier request of this inference carried and what its
+        # committed completion reported about that media, oldest first.
+        sent_media: list[tuple[dict[str, int], MediaDeliveryReport | None]] = []
         service = None
         tools_open = not progress_limited
         turn = 0
@@ -227,11 +239,14 @@ class RegistryCodeInference:
                         deadline=deadline(),
                         stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
                         model_name=model_id,
-                        request_kwargs=snapshot_request_kwargs(
-                            snapshot,
-                            context_id=self.context_id,
-                            model_id=model_id,
-                            tool_options={**code_options} if offered else {},
+                        request_kwargs=_with_media_history(
+                            snapshot_request_kwargs(
+                                snapshot,
+                                context_id=self.context_id,
+                                model_id=model_id,
+                                tool_options={**code_options} if offered else {},
+                            ),
+                            fold_media_reports(sent_media, model=model_id),
                         ),
                         context_id=self.context_id,
                         inference_id=None
@@ -318,6 +333,13 @@ class RegistryCodeInference:
                     )
                     if recorded is None:
                         raise ValueError("A model request was not recorded")
+            if recorded.completion is not None:
+                sent_media.append(
+                    (
+                        request_media_showings(messages),
+                        recorded.completion.media_delivery,
+                    )
+                )
             if recorded.request is not None:
                 request = recorded.request
                 if request.failure is not None:
@@ -504,6 +526,20 @@ class RegistryCodeInference:
             admission_deadline=admission_deadline,
         )
         return Success(CodeInferenceCompletion(completion=None, receipt=None))
+
+
+def _with_media_history(
+    request_kwargs: dict[str, object], settled: MediaHistory | None
+) -> dict[str, object]:
+    """Name what this inference's earlier requests settled about their media.
+
+    A snapshot of a native inference retains no turns, so its own fold is
+    the one the adapter reads.
+    """
+
+    if settled is not None:
+        request_kwargs[MEDIA_HISTORY_KEY] = settled
+    return request_kwargs
 
 
 def _rejected_answer(completion: ModelCompletion) -> ModelCompletion:

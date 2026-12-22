@@ -58,8 +58,8 @@ from perdura.infra.runtime.execution.live_step_context import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
@@ -174,8 +174,8 @@ class DirectVfsSyscallExecutorFactory:
     security_config: SecurityConfig
     task_egress_upstream_proxy: TaskEgressUpstreamProxy | None
     package_mcp_server_resolver_factory: RunPackageMcpServerResolverFactory
-    run_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    run_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     )
 
     def __call__(
@@ -192,7 +192,7 @@ class DirectVfsSyscallExecutorFactory:
         projection = filesystem
         if (projection.context_id, projection.run_id) != (context_id, run_id):
             raise ValueError("VFS filesystem belongs to another Run")
-        routes = self.run_session_network_route_resolver(activation=activation)
+        routes = self.run_session_network_route_resolver(context_id=context_id)
         process_boundary = resolve_boundary_for_mode(
             self.process_boundary,
             activation.sandbox,

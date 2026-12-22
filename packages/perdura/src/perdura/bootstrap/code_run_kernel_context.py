@@ -239,6 +239,11 @@ async def code_run_kernel_context(
         deadline=deadline,
         tool_docs_snapshot=code_run_tool_docs(selected.registry, configuration),
         network_egress=network,
+        # The endpoints the Host routes for this Context reach its Task
+        # sessions as they reach a Run's: only after ordinary authorization.
+        task_session_controlled_routes=runtime.session_network_route_resolver(
+            context_id=context_id
+        ).controlled,
         active_model_metadata=None
         if model_id is None
         else runtime.active_model_metadata(model_id),
