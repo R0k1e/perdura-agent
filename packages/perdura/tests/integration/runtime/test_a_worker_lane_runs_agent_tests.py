@@ -15,7 +15,6 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
-from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import (
     LANE_UNSTREAMED_MODEL_ID,
     LaneHost,
@@ -90,9 +89,9 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         )
         assert streamed.status is RunOutcomeStatus.RETURNED, streamed.error
         assert streamed.output == "streamed"
-        assert inference.request_count == 1 + int(native_execution())
+        assert inference.request_count == 2
         assert [_asked_to_stream(p) for p in inference.received_payloads] == [True] * (
-            1 + int(native_execution())
+            2
         )
     finally:
         await lane.finish_test()
@@ -105,11 +104,9 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         )
         assert unstreamed.status is RunOutcomeStatus.RETURNED, unstreamed.error
         assert unstreamed.output == "unstreamed"
-        assert inference.request_count == 1 + int(native_execution()), (
-            "each test counts its own script"
-        )
+        assert inference.request_count == 2, "each test counts its own script"
         assert [_asked_to_stream(p) for p in inference.received_payloads] == [False] * (
-            1 + int(native_execution())
+            2
         )
         # The provider is written before a Host starts, under the exclusive
         # Instance lock; one Host serving both tests is one provider write.

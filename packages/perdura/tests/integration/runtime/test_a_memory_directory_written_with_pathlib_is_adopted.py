@@ -14,7 +14,11 @@ import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId, RunId
@@ -39,7 +43,7 @@ _SEARCH = execute_python_turn(
 (me.userdir / "found.txt").write_text(",".join(hit["path"] for hit in found))""",
 )
 
-_RETURN = execute_python_turn("Done.", "return")
+_RETURN = execute_python_turn("Done.", return_expression())
 
 
 @pytest.mark.anyio

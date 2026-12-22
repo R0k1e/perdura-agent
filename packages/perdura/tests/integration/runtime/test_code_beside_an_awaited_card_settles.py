@@ -23,7 +23,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 async def test_a_sibling_settles_while_the_card_is_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

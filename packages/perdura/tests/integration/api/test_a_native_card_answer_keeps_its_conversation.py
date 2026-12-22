@@ -144,7 +144,6 @@ def _deliveries(message: dict[str, object]) -> list[dict[str, object]]:
 async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with QueuedInferenceServer(["Noted."] * 40) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         answers: list[str] = []
@@ -260,7 +259,6 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
     monkeypatch: pytest.MonkeyPatch,
     kind: str | None,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with HoldingInference(
         code_tool_turn("Ask for the file.", _asking_program(kind), background=True),
         HELD_TURN,

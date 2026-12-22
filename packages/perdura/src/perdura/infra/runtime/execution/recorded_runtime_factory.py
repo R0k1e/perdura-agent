@@ -34,16 +34,14 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     SandboxSyscallExecutor,
     step_operation_origin,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxStepAdapter,
-    SandboxStepProcess,
-)
+from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxStepAdapter
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     NativeExecutionContextBuilder,
 )
+from perdura.infra.runtime.sandbox.process_contract import SandboxStepProcess
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext

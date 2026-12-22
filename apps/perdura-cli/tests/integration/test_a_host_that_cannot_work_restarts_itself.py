@@ -31,6 +31,7 @@ from helpers.queued_inference import (
     ScriptedModel,
     execute_python_turn,
     reserve_local_port,
+    return_expression,
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -76,7 +77,6 @@ _SPIN_TURN = execute_python_turn(
     "while True:\n"
     "    spins += 1\n",
 )
-_FINISH_TURN = execute_python_turn("Finishing the Run.", "return True\n")
 
 
 def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, str]:
@@ -84,6 +84,7 @@ def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, s
         HOME=str(home),
         PERDURA_INSTANCE_DIR=str(instance_dir),
         TMPDIR=str(temporary),
+        PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
         OPENAI_API_KEY=SCRIPTED_PROVIDER_API_KEY,
     )
 
@@ -202,7 +203,9 @@ async def _release(process: anyio.abc.Process | None) -> None:
 @pytest.mark.anyio
 async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     home = tmp_path / "home"
     home.mkdir()
     instance_dir = tmp_path / "instance"
@@ -225,7 +228,8 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
     port = reserve_local_port()
     supervisor: anyio.abc.Process | None = None
     run: anyio.abc.Process | None = None
-    with QueuedInferenceServer((_SPIN_TURN, _FINISH_TURN, _FINISH_TURN)) as inference:
+    finish_turn = execute_python_turn("Finishing the Run.", return_expression("True"))
+    with QueuedInferenceServer((_SPIN_TURN, finish_turn, finish_turn)) as inference:
         await write_scripted_models(instance_dir, inference.port, (ScriptedModel(),))
         supervisor = await anyio.open_process(
             _perdura(instance_dir, "start", "--no-open", "--port", str(port)),

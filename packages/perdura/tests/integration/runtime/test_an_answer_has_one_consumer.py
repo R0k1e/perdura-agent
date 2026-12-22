@@ -155,7 +155,6 @@ async def _held(inference: HoldingInference) -> None:
 async def test_an_answer_taken_by_code_starts_no_model_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_flight: bool, waits_first: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with HoldingInference(
         code_tool_turn(
             "Ask.",
@@ -209,7 +208,6 @@ async def test_an_answer_taken_by_code_starts_no_model_call(
 async def test_two_waiting_codes_each_take_their_own_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     ask = code_tool_turn("Ask.", _ASK_AND_WAIT, background=True)
     with HoldingInference(
         ask, "First asked.", ask, HELD_TURN, *(["Noted."] * 6)
@@ -262,7 +260,6 @@ async def test_two_waiting_codes_each_take_their_own_card(
 async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with HoldingInference(
         code_tool_turn("Ask.", _ASK_AND_WAIT, background=True),
         "Asked.",
@@ -326,7 +323,6 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
 async def test_an_answer_no_code_takes_wakes_the_model_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_flight: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with HoldingInference(
         code_tool_turn("Ask.", _ASK_AND_LEAVE),
         HELD_TURN,

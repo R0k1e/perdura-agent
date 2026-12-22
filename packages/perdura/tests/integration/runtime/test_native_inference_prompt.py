@@ -48,7 +48,6 @@ def _sent_by_agent(state: ContextState) -> list[str]:
 async def test_a_later_inference_sees_the_names_an_earlier_code_run_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -86,7 +85,6 @@ async def test_a_later_inference_sees_the_names_an_earlier_code_run_wrote(
 async def test_model_text_stays_with_the_agent_and_reaches_no_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     thought = "The invoice batch looks incomplete."
     async with scripted_inference(
         tmp_path, monkeypatch, (thought, "Still thinking.")
@@ -122,7 +120,6 @@ def _reply_program(channel_id: str, question_id: str) -> str:
 async def test_a_reply_sent_from_code_reaches_the_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         inference.hold_first_response()
         async with open_lane_host(tmp_path) as host:
