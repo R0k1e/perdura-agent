@@ -2,13 +2,13 @@
 
 Each history is committed through a real `ContextActor` on SQLite, with the
 same commands the Host submits. A read cycle fires a timer event, admits the
-execution it wakes, and lets one Step read it and return. A failing cycle
-fires an event and admits its execution, which then fails before reading
-anything, so every Message still unread waits for the next execution. The
-probe then times, on the aged Context, one subscription's registration, its
-event's admission into the inbox, the release of input assigned to ended
-executions that every reduced Message runs, the next wake's scan of pending
-input, that wake's admission and its failure.
+native Inference it wakes, and lets it read the event and reply. A failing
+cycle fires an event and admits its Inference, which then fails before reading
+anything, so its input stays held for that Inference's retry. The probe then
+times, on the aged Context, one subscription's registration, its event's
+admission into the inbox, the release of input assigned to ended executions
+that every reduced Message runs, the next wake's scan of pending input, that
+wake's admission and its failure.
 From the repository root, run:
 PYTHONPATH=.:packages/perdura/tests mise exec -- uv run --no-sync python \
     tools/perdura_development/scripts/benchmarks/profile_inbox_aging.py
@@ -74,10 +74,9 @@ async def _measure(root: Path, read_cycles: int, failing_cycles: int) -> dict:
             start = perf_counter()
             pending_context_wake_deliveries(context.state, context.definitions)
             samples["wake_scan_ms"].append((perf_counter() - start) * 1000)
-            run_id, elapsed = await context.admit(label, fired)
+            inference_id, elapsed = await context.admit(label, fired)
             samples["wake_admission_ms"].append(elapsed)
-            await context.start(label, run_id)
-            samples["failure_ms"].append(await context.fail(label, run_id))
+            samples["failure_ms"].append(await context.fail(label, inference_id))
         inbox = context.state.inbox
         return {
             "read_cycles": read_cycles,
