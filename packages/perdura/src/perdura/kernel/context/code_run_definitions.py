@@ -602,7 +602,38 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
     for answer in _answers_read_with(state, origin):
         inbox = inbox.with_message_deliveries_consumed(answer)
+    for carried in _inputs_claimed_with(state, origin):
+        inbox = inbox.with_message_deliveries_consumed(carried)
     return state.with_execution(settled).model_copy(update={"inbox": inbox})
+
+
+def _inputs_claimed_with(
+    state: ContextState, origin: ContextInferenceOrigin
+) -> tuple[MessageId, ...]:
+    """The pending inputs an inference claimed beside the one it answers.
+
+    An inference claims every input pending when it begins; one whose
+    inference failed is still pending and was carried into this one. Each
+    reaches this execution before its own input, so it ends with it. An input
+    that arrived while it ran is left for the next inference.
+    """
+
+    own = state.inbox_id(origin.input_message_id)
+    begun = next(
+        (
+            delivery.position
+            for delivery in state.inbox.pending(origin.run_id)
+            if delivery.message_id == own
+        ),
+        None,
+    )
+    if begun is None:
+        return ()
+    return tuple(
+        delivery.message_id
+        for delivery in state.inbox.pending(origin.run_id)
+        if delivery.position < begun
+    )
 
 
 def continued_inference(
