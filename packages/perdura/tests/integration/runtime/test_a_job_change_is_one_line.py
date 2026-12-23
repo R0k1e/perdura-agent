@@ -345,7 +345,7 @@ async def test_canonical_work_facts_reach_no_run_without_their_change_line(
 
     assert all(len(messages) == 1 for messages in canonical_facts.values())
     assert all(
-        definitions.has_presentation(name) is False
+        definitions.has_visibility(name) is False
         for name in (
             WORK_CREATED,
             WORK_STARTED,
@@ -433,7 +433,7 @@ async def test_a_title_change_is_recorded_without_agent_delivery_or_waking(
     assert tuple(message.meta.id for _, _, message in canonical_metadata) == (
         message_id,
     )
-    assert definitions.has_presentation(CONTEXT_METADATA_CHANGED) is True
+    assert definitions.has_visibility(CONTEXT_METADATA_CHANGED) is True
     assert state.record.title == "Renamed Context"
     assert state.record.instructions == current.instructions
     assert state.record.revision == current.revision + 1

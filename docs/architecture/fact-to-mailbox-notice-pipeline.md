@@ -1,11 +1,12 @@
 # Message-to-Inbox pipeline
 
 The canonical input is `perdura.abi.notice.message.Message`. Each exact Message
-name either has one registered `MessagePresentation` or keeps the Message
+name either has one registered `MessageVisibility` or keeps the Message
 internal; `perdura.abi.notice.message_definition.MessageDefinition` carries no
-transform reference itself. A presentation answers how a Message is rendered.
-Whether a committed fact needs a consumer, and which one takes it, is decided
-by the Inbox claim below, never by the presentation.
+visibility itself. A visibility answers which Context input a committed fact
+becomes when the Context state is folded, and for a Step-era fact which Run
+inbox it entered. Whether a committed fact needs a consumer, and which one
+takes it, is decided by the Inbox claim below.
 
 ## The Inbox
 
@@ -80,25 +81,11 @@ when the send returns.
 
 ## Presentation
 
-```text
-Message
-  → validate
-  → owner project(data only)
-  → common meta/timestamp normalization
-  → owner guide
-  → zero or one AgentVisibleMessage
-  → automatic memory recall (once, when the entry joins the tail)
-  → context tail entry
-```
-
-Project owns visible payload data, redaction, media, handles, and bounded reply
-previews. It never returns a second envelope or routing identity. Guide derives
-ordered action guidance only when the current fact determines one exact next
-operation; otherwise it returns an empty tuple. The common pipeline owns the
-canonical Message envelope and converts `MessageMeta.at` to the final
-agent-visible timestamp once. A presented fact becomes one entry of the
-context tail snapshot when it commits; the prompt renders that snapshot and
-never re-projects raw records.
+A committed input becomes one entry of the context tail snapshot when it
+commits, with automatic memory recall attached once at that point. The context
+tail owns how each kind of input reads; the prompt renders that snapshot and
+never re-projects raw records. An entry carries the canonical Message envelope,
+its agent-visible timestamp, and one data object.
 
 An automatic approval for a configured model carries Host-derived disclosure
 provenance alongside its canonical request. The operator reads the complete
@@ -111,11 +98,11 @@ receives only the current input Messages' delivery-to-model bindings, derived
 from their actual delivery records and canonical requests; provider error text
 cannot reintroduce the private card into an Agent observation.
 
-The exact Context's core guide registrations and the admitted Plugin
-registrations compose through the existing `MessageGuideContributionRegistry`
-rules. Plugin owner exclusions follow the Context's effective configuration.
-Disabling all guides excludes both core and Plugin owners. An entry keeps the
-guides it was rendered with; a later registry change does not rewrite it.
+A Plugin package still declares a presentation and message guides for its
+Messages. Admission stores them with the package and the Dashboard lists the
+guides; the registration that reaches the Context keeps only the declared
+visibility, and no prompt runs a declared presentation or guide.
+
 `AgentVisibleMessage.meta.message_id` is the sole traceability key back to the
 original durable Message.
 

@@ -105,9 +105,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.definitions import (
     ResourceCommandDependencies,
@@ -756,7 +753,6 @@ class NativeArtifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
             commands=commands,
             message_definitions=definitions,
             publication_loader=NativePublications(),

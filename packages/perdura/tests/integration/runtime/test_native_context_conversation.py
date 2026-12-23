@@ -214,7 +214,6 @@ class _Artifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=messages.guides,
             commands=commands,
             message_definitions=definitions,
             publication_loader=messages.publication_loader,

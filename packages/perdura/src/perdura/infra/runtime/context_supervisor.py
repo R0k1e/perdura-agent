@@ -147,9 +147,6 @@ from perdura.kernel.messaging.message_log import (
     MessageTimeKey,
     PositionedMessage,
 )
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
@@ -177,7 +174,6 @@ from returns.result import Failure
 @dataclass(frozen=True)
 class ContextActorArtifacts:
     commands: CommandDefinitionRegistry
-    guides: MessageGuideContributionRegistry
     message_definitions: EffectiveMessageDefinitionRegistry
     publication_loader: StartupMessageDefinitionLoader
     publication_installer: CommittedMessageDefinitionInstaller
@@ -896,6 +892,11 @@ class ContextSupervisor:
     def artifacts_for(self, context_id: ContextId) -> ContextActorArtifacts:
         self.resident_state(context_id)
         return self._owner_artifacts[context_id]
+
+    def message_definitions(
+        self, context_id: ContextId
+    ) -> EffectiveMessageDefinitionRegistry:
+        return self.artifacts_for(context_id).message_definitions
 
     async def request_close_reconciliation(self, context_id: ContextId) -> None:
         state = await self.snapshot(context_id)

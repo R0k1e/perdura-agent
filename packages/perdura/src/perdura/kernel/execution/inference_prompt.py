@@ -45,8 +45,10 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
     CodeRunOutcome,
     CodeRunSettlement,
+    CodeRunStillRunning,
     ContextInferenceOrigin,
     InferenceContextFull,
     InferenceExecution,
@@ -577,11 +579,41 @@ def _maintenance_input(state: ContextState, sources: tuple[ChangedSource, ...]) 
     return json.dumps(body, ensure_ascii=False)
 
 
+def blocked_loop_note(reminder: CodeRunStillRunning) -> str | None:
+    """What the model reads when a CodeRun's synchronous code holds the loop."""
+
+    if reminder.blocked_loop_seconds is None:
+        return None
+    stopped = reminder.stopped_at
+    where = (
+        "at an unknown line"
+        if stopped is None or stopped.line is None
+        else f"at line {stopped.line}"
+        + ("" if not stopped.text else f" ({stopped.text.strip()})")
+    )
+    return (
+        f"CodeRun {reminder.code_run_id} has held this Agent's event loop for "
+        f"{round(reminder.blocked_loop_seconds)}s with synchronous code {where}. "
+        "Every other CodeRun and Handle of this Agent waits until it yields. "
+        "Run blocking work with await asyncio.to_thread(...), or cancel this "
+        f"CodeRun by listing {reminder.code_run_id} in a code call's cancel."
+    )
+
+
 def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
     """One Inbox frame as the model reads it: its kind and committed body."""
 
     frame = input_frame(state, message_id)
     body = frame.payload
+    if frame.meta.name == CODE_RUN_STILL_RUNNING:
+        note = blocked_loop_note(CodeRunStillRunning.model_validate(body))
+        if note is not None:
+            return {
+                "kind": str(frame.meta.name),
+                "message_id": str(message_id),
+                "body": body,
+                "note": note,
+            }
     if frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
         payload_type = (
             DeliverySucceeded
@@ -765,5 +797,6 @@ __all__ = [
     "ChangedSource",
     "InferenceFacts",
     "RenderedInference",
+    "blocked_loop_note",
     "render_inference_prompt",
 ]

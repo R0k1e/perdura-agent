@@ -91,7 +91,15 @@ function CodeRunOutcome({ detail }: { detail: DashboardCodeRunDetailViewOutput }
       </Grid>
     );
   }
-  if (status === "interrupted") return <Text as="p" role="supporting">{t(startedAt === null ? "workbench.codeRun.interruptedBeforeCode" : "workbench.codeRun.interruptedWhileRunning")}</Text>;
+  if (status === "interrupted") {
+    const cause = detail.error?.summary;
+    return (
+      <>
+        <Text as="p" role="supporting">{t(startedAt === null ? "workbench.codeRun.interruptedBeforeCode" : "workbench.codeRun.interruptedWhileRunning")}</Text>
+        {cause == null || cause === "" || cause === status ? null : <Text as="p" role="supporting">{t("workbench.codeRun.interruptedCause", { cause })}</Text>}
+      </>
+    );
+  }
   if (status === "needs_decision") return <Text as="p" role="supporting">{detail.decision_reason == null ? t("workbench.codeRun.needsDecision") : t("workbench.codeRun.needsDecisionReason", { reason: detail.decision_reason })}</Text>;
   return null;
 }

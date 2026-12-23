@@ -112,7 +112,6 @@ from perdura.kernel.execution.execution_identity import derive_run_runtime_ident
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
-    HandleReadyPresentation,
 )
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
@@ -1015,47 +1014,6 @@ def test_malformed_readiness_payload_is_rejected() -> None:
         }
     )
     assert (valid.context_id, valid.owner_run_id) == (_OWNER_CONTEXT, _OWNER_RUN)
-
-
-def test_handle_ready_projection_is_owner_fact_without_result_or_internal_identity() -> (
-    None
-):
-    message = Message(
-        meta=MessageMeta(
-            id=MessageId("handle-ready-1"),
-            name=HANDLE_READY,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("handle-behavior-test"),
-            ),
-            at=OccurredAt(5.0),
-        ),
-        data=HandleReady(
-            operation_id=OperationId("operation-1"),
-            context_id=_OWNER_CONTEXT,
-            owner_run_id=_OWNER_RUN,
-            identity=ShellInvocationIdentity(
-                invocation_id="job-1",
-                session_id="session-1",
-                command=("printf", "done"),
-            ),
-            operation="shell.invocation",
-            status=OperationOutcome.SUCCEEDED,
-        ),
-    )
-    transform = HandleReadyPresentation()
-    projected = transform(message, AgentViewContext())
-
-    assert projected.data == {
-        "operation_id": "operation-1",
-        "status": "succeeded",
-        "error_sentence": None,
-        "handle_type": "ShellInvocationHandle",
-        "call": None,
-        "step": None,
-        "line": None,
-    }
 
 
 @pytest.mark.anyio

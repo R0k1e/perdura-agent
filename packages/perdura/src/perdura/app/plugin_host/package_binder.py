@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import (
     MessageGuideContribution,
 )
@@ -21,10 +20,6 @@ from perdura.app.plugin_host.registry_contracts import (
     PluginPackageRegistration,
 )
 from perdura.app.plugin_host.version_order import version_sort_key
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.messaging.presentation_registry import (
-    RegisteredMessageGuideContribution,
-)
 from perdura.primitive.identities import PluginName
 
 if TYPE_CHECKING:
@@ -72,56 +67,6 @@ def register_tool_result_source_name(
             f"received={normalized!r}"
         )
     self._tool_result_source_names_by_owner[owner] = normalized
-
-
-def resolve_message_guide_contributions(
-    self: PluginRegistry,
-    target: MessageName,
-    *,
-    excluded_owners: frozenset[str] = frozenset(),
-) -> tuple[RegisteredMessageGuideContribution, ...]:
-    return self.message_guide_registry.resolve(
-        target,
-        excluded_owners=excluded_owners,
-    )
-
-
-def excluded_message_guide_owners(
-    self: PluginRegistry, *, configuration: ResolvedContext
-) -> frozenset[str]:
-    return frozenset(
-        entry.owner
-        for entry in self.message_guide_registry.registrations()
-        if not entry.owner.startswith("core.")
-        and not self._is_message_guide_owner_effective(
-            owner=entry.owner, configuration=configuration
-        )
-    )
-
-
-def _is_message_guide_owner_effective(
-    self: PluginRegistry, *, owner: str, configuration: ResolvedContext
-) -> bool:
-    key = self._message_guide_instance_keys_by_owner.get(owner)
-    if key is None:
-        return any(
-            item.binding is not None and item.name == owner
-            for item in configuration.plugins
-        )
-    if key.owner_kind is not OwnerScopeKind.CONTEXT:
-        return False
-    selected = next(
-        (item for item in configuration.plugins if item.name == key.name), None
-    )
-    if selected is None or selected.binding is None:
-        return False
-    package = self.plugin_package(key.name, key.plugin_version)
-    return (
-        selected.origin.context_id == key.owner_id
-        and str(selected.binding.version) == key.plugin_version
-        and package is not None
-        and package.content_digest == selected.binding.content_digest
-    )
 
 
 def record_plugin_package(

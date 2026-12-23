@@ -342,7 +342,11 @@ capability boundary.
   that names an Operation, the flat dict includes its recorded `outcome`,
   `elapsed_seconds`, `deadline_seconds` and `read` (whether the Context read
   the terminal result). The same Operation projection supplies the retained
-  historical Handle rows.
+  historical Handle rows. An AgentHandle or a WorkItemHandle, the Agent's own
+  or one it delegated, reads its committed state through the Host's `me.get`
+  before projecting. Where the authority that owns such an object cannot
+  answer, the dict says `current=False` and holds the fields the Handle last
+  received.
 
 **Forbids:**
 

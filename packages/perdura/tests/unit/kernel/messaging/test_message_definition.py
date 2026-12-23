@@ -21,7 +21,6 @@ from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     NoRunAudience,
     WakeAlways,
@@ -174,72 +173,6 @@ def _presentation(name: MessageName) -> MessagePresentationRegistration:
 
 
 @pytest.mark.parametrize("current", [False, True])
-@pytest.mark.parametrize("with_presentation", [False, True])
-def test_republished_definitions_replace_their_presentation_atomically(
-    current: bool, with_presentation: bool
-) -> None:
-    first = _v1_definition()
-    unrelated = _v1_definition(parse_message_name("plugin.other.notice"))
-    original = _presentation(first.name)
-    retained = _presentation(unrelated.name)
-    bootstrap = MessageDefinitionRegistry()
-    for definition, registration in ((first, original), (unrelated, retained)):
-        bootstrap.register(definition)
-        bootstrap.register_presentation(
-            registration.target,
-            registration.presentation,
-            owner=str(registration.target),
-            visibility=registration.visibility,
-        )
-    bootstrap.close()
-    resolver, installer = compose_effective_message_definition_registry(bootstrap)
-    replacement = _presentation(first.name).model_copy(
-        update={
-            "visibility": MessageVisibility(
-                audience=ContextBroadcastAudience(), wake=WakeAlways()
-            )
-        }
-    )
-    second = _v2_definition()
-    presentations = (replacement,) if with_presentation else ()
-    publication = _ValidatedPublication(
-        message=_publication_message(),
-        definitions=(second,),
-        presentations=presentations,
-    )
-    installer.validate(publication)
-    assert resolver.resolve_current(first.name) is first
-    assert resolver.resolve_visibility(first.name) == original.visibility
-    if current:
-        installer.install_current(definitions=(second,), presentations=presentations)
-        installer.install_current(definitions=(second,), presentations=presentations)
-    else:
-        installer.install(committed_position=LogPosition(1), publication=publication)
-        with pytest.raises(DefinitionInstallationError, match="already installed"):
-            installer.install(
-                committed_position=LogPosition(2), publication=publication
-            )
-        with pytest.raises(DefinitionInstallationError, match="monotonic"):
-            installer.install(
-                committed_position=LogPosition(1),
-                publication=_ValidatedPublication(
-                    message=_publication_message("publication-2"),
-                    definitions=(second,),
-                    presentations=presentations,
-                ),
-            )
-    assert resolver.resolve_current(first.name) is second
-    assert resolver.has_presentation(first.name) == with_presentation
-    if with_presentation:
-        assert resolver.resolve_visibility(first.name) == replacement.visibility
-    assert resolver.resolve_current(unrelated.name) is unrelated
-    assert resolver.resolve_presentation(unrelated.name) is retained.presentation
-    assert resolver.resolve_visibility(unrelated.name) == retained.visibility
-    assert bootstrap.resolve_current(first.name) is first
-    assert bootstrap.resolve_visibility(first.name) == original.visibility
-
-
-@pytest.mark.parametrize("current", [False, True])
 def test_duplicate_published_presentations_leave_the_snapshot_unchanged(
     current: bool,
 ) -> None:
@@ -248,7 +181,7 @@ def test_duplicate_published_presentations_leave_the_snapshot_unchanged(
         _bootstrap((first,))
     )
     registration = _presentation(first.name)
-    with pytest.raises(ValueError, match="one presentation per Message"):
+    with pytest.raises(ValueError, match="one visibility per Message"):
         if current:
             installer.install_current(
                 definitions=(_v2_definition(),),
@@ -263,7 +196,7 @@ def test_duplicate_published_presentations_leave_the_snapshot_unchanged(
                 )
             )
     assert resolver.resolve_current(first.name) is first
-    assert not resolver.has_presentation(first.name)
+    assert not resolver.has_visibility(first.name)
 
 
 def test_bootstrap_rejects_two_definitions_sharing_one_name() -> None:

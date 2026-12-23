@@ -31,7 +31,6 @@ from perdura.abi.execution.verification import (
 )
 from perdura.abi.notice.message import require_closed_frozen_model_instance
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.execution.agent_prompt_mailbox_fold import mailbox_gist_characters
 from perdura.kernel.execution.step_check_receipt import (
     CHECK_RECEIPT_LINE_CHARACTERS,
     MAX_CHECK_RECEIPT_LINES,
@@ -41,9 +40,6 @@ from perdura.kernel.execution.step_check_receipt import (
 from perdura.kernel.execution.step_check_receipt_assembly import (
     step_check_receipt_messages,
 )
-from perdura.kernel.execution.step_check_receipt_transform import (
-    agent_visible_check_receipt,
-)
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.run.commands import (
     RecordStepExit,
@@ -52,7 +48,7 @@ from perdura.kernel.run.commands import (
 from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
-from perdura.primitive.text import CELL_MARK, MAILBOX_ITEM_TEXT_CHAR_LIMIT
+from perdura.primitive.text import CELL_MARK
 
 
 def _pass_row(key: str, *, label: str) -> ToolCallRecord:
@@ -232,26 +228,3 @@ def test_a_step_that_only_checked_and_parked_still_settles_idle() -> None:
         message for message in observations(batch) if message.meta.name == STEP_REPORT
     )
     assert reports == ()
-
-
-def test_a_maximal_check_receipt_fits_one_mailbox_item() -> None:
-    """AUTHORED-003: the line and count bounds keep the receipt inside the item's.
-
-    Every line is at its ceiling and made of the printable character the
-    rendering doubles, with the largest count it could state beside them.
-    """
-
-    receipt = StepCheckReceipt(
-        context_id=CONTEXT_ID,
-        run_id=RUN_ID,
-        step_id=STEP_ID,
-        lines=tuple(
-            "\\" * CHECK_RECEIPT_LINE_CHARACTERS for _ in range(MAX_CHECK_RECEIPT_LINES)
-        ),
-        checks_not_listed=10**9,
-    )
-
-    assert (
-        mailbox_gist_characters(agent_visible_check_receipt(receipt))
-        <= MAILBOX_ITEM_TEXT_CHAR_LIMIT
-    )

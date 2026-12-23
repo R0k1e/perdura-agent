@@ -18,6 +18,8 @@ from perdura.kernel.context.context_editing import (
 )
 from perdura.kernel.context.context_sections import (
     ENTRY_READ_LIMIT,
+    ENTRY_SOURCE_LIMIT,
+    ENTRY_TEXT_CHARS,
     CitedReads,
     ContextEdit,
     ContextEditEntry,
@@ -116,6 +118,38 @@ def test_a_tail_edit_prunes_rewrites_and_adds_by_id() -> None:
     ]
     assert sections.tail[2].id.startswith("e_")
     assert sections.head.version == 1
+
+
+def test_an_entry_over_a_limit_is_refused_alone() -> None:
+    kept, cited = _entry("kept", "Hello"), _entry("cited", "A dump")
+    state = _state(ContextSections(tail=(kept, cited)))
+    edit = _tail_edit(
+        0,
+        (kept, cited),
+        (
+            ContextEditEntry(id=kept.id, text="x" * (ENTRY_TEXT_CHARS + 1)),
+            ContextEditEntry(
+                id=cited.id,
+                text="Dump: 3 rows",
+                sources=tuple(f"e_{index}" for index in range(ENTRY_SOURCE_LIMIT + 1)),
+            ),
+            ContextEditEntry(
+                kind="note",
+                text="Cites too much.",
+                sources=tuple(f"e_{index}" for index in range(ENTRY_SOURCE_LIMIT + 1)),
+            ),
+            ContextEditEntry(kind="note", text="Checked the rows."),
+        ),
+    )
+    sections, notes = apply_context_edit(
+        state, edit, author="m_claim", maintenance_run=None, now=OccurredAt(1)
+    )
+    assert [entry.text for entry in sections.tail] == [
+        "Hello",
+        "A dump",
+        "Checked the rows.",
+    ]
+    assert len(notes) == 3
 
 
 def test_entries_appended_after_the_read_stay() -> None:

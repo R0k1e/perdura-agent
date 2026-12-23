@@ -658,16 +658,6 @@ def event_task_argument(source: EventSourceValue) -> JsonObject:
     return _FIRING_JSON.validate_python(source.model_dump(mode="json"))
 
 
-def event_firing_facts(source: EventSourceValue) -> JsonObject:
-    """One firing as its owner's `event.fired` item states it.
-
-    The same facts the action receives, so the two cannot name one fact
-    differently.
-    """
-
-    return event_task_argument(source)
-
-
 class RegisterEventSubscription(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -794,7 +784,6 @@ __all__ = [
     "WorkItemEventPhase",
     "WorkItemEventSource",
     "WorkItemEventValue",
-    "event_firing_facts",
     "event_task_argument",
     "registered_subscription_id",
     "watched_patterns",

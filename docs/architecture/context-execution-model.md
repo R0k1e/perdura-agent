@@ -229,8 +229,9 @@ The `code` tool submits one CodeRun with `title` (one sentence naming what
 the code does), `notify`, `wait`, `background` and `progress_reminder`. It
 waits for settlement and returns it as the tool result, so the model
 continues in the same inference; past the wait window (30 seconds by
-default) it returns "still running" and the code continues in the
-background, never interrupted or rerun. `background=True` returns at once.
+default), or earlier once new input that would wake the Agent arrives, it
+returns "still running" and the code continues in the background, never
+interrupted or rerun. `background=True` returns at once.
 
 The code a CodeRun executes is derived from the call's `code` argument by
 `perdura.abi.execution.canonical_code`, the one place submitted source is
@@ -369,7 +370,12 @@ fails with the provider's error.
 The code tool behaves like a shell command. It waits for the CodeRun up to a
 window (30 seconds by default, `wait=` up to 600, `background=True` for none).
 A result inside the window is the tool result; its settlement records
-`claimed_inline` and wakes nobody. When the window ends the inference commits
+`claimed_inline` and wakes nobody. New input that would wake the Agent (a
+message from someone else, or a waking event or delivery) arriving after the
+call ends the window early, and the tool result lists it in `inputs_waiting`;
+the next inference claims and answers it. A Maintenance inference's window
+never ends early: what arrives during it waits for the full inference after
+it. When the window ends the inference commits
 `code_run.released` and the CodeRun runs on; nothing is interrupted. If the
 waiting inference ended first, the settlement wakes as a background one would.
 `notify=` decides which background settlements wake the model, `title=` names

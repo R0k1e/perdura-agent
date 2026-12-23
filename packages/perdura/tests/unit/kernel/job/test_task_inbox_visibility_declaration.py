@@ -98,13 +98,12 @@ def test_a_registration_cannot_be_built_without_a_visibility_declaration() -> No
     assert missing_fields == {"visibility"}
 
 
-def test_a_presentation_cannot_be_registered_without_a_visibility_declaration() -> None:
+def test_a_visibility_cannot_be_registered_without_its_declaration() -> None:
     registry = MessageDefinitionRegistry()
 
     with pytest.raises(TypeError, match="visibility"):
-        registry.register_presentation(  # ty: ignore[missing-argument]
+        registry.register_visibility(  # ty: ignore[missing-argument]
             _UNDECLARED_NAME,
-            MessagePresentation(projector=_UndeclaredPresentation()),
             owner="test.undeclared-kind",
         )
 
@@ -127,9 +126,8 @@ def test_a_declaration_naming_a_field_the_payload_lacks_is_refused_at_close() ->
             reducer=_no_state_authority,
         )
     )
-    registry.register_presentation(
+    registry.register_visibility(
         _UNDECLARED_NAME,
-        MessagePresentation(projector=_UndeclaredPresentation()),
         owner="test.undeclared-kind",
         visibility=MessageVisibility(
             audience=OwnRunAudience(field="task_id"),
@@ -187,7 +185,7 @@ def test_a_context_change_is_visible_to_the_context_run() -> None:
         definitions.resolve_visibility(CONTEXT_CHANGED).audience,
         ContextBroadcastAudience,
     )
-    assert definitions.has_presentation(CONTEXT_CHANGED)
+    assert definitions.has_visibility(CONTEXT_CHANGED)
 
 
 def test_a_work_item_lifecycle_fact_is_not_eligible_for_another_context() -> None:
@@ -216,4 +214,4 @@ def test_a_work_item_lifecycle_fact_is_not_eligible_for_another_context() -> Non
 
     assert eligible is False
     # Work lifecycle facts reach the Run through the native Context change.
-    assert not definitions.has_presentation(WORK_CREATED)
+    assert not definitions.has_visibility(WORK_CREATED)

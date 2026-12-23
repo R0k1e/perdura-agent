@@ -17,6 +17,8 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
+    ENTRY_SOURCE_LIMIT,
+    ENTRY_TEXT_CHARS,
     INSTRUCTIONS_KIND,
     NO_EDIT_SOURCES,
     ContextEdit,
@@ -233,6 +235,11 @@ def _apply_segment(
                 )
                 listed.append(present)
                 continue
+            limit = _over_limit(item.text, item.sources)
+            if limit is not None:
+                notes.append(f"Your edit of {item.id} did not apply: {limit}")
+                listed.append(present)
+                continue
             listed.append(
                 present.model_copy(
                     update={
@@ -252,6 +259,10 @@ def _apply_segment(
                 f"An entry without text in {segment.value} was skipped; give new "
                 "entries their text."
             )
+            continue
+        limit = _over_limit(item.text, item.sources)
+        if limit is not None:
+            notes.append(f"A new entry in {segment.value} did not apply: {limit}")
             continue
         listed.append(
             ContextEntry(
@@ -289,6 +300,26 @@ def _apply_segment(
         )
         final.insert(at, entry)
     return (*final, *later)
+
+
+def _over_limit(text: str | None, sources: tuple[str, ...] | None) -> str | None:
+    """Why an entry's text or sources exceed what an entry holds, if they do.
+
+    The edit is refused for that entry alone, so the rest of the code's
+    edits still apply and the CodeRun settles as its code ended.
+    """
+
+    if sources is not None and len(sources) > ENTRY_SOURCE_LIMIT:
+        return (
+            f"it cites {len(sources)} sources and an entry holds at most "
+            f"{ENTRY_SOURCE_LIMIT}; cite fewer."
+        )
+    if text is not None and len(text) > ENTRY_TEXT_CHARS:
+        return (
+            f"its text has {len(text)} characters and an entry holds at most "
+            f"{ENTRY_TEXT_CHARS}; shorten it."
+        )
+    return None
 
 
 def _strip_instructions(
@@ -354,6 +385,11 @@ def _apply_state(
                 f"{read.id} changed after you read it, so your edit of it did not apply."
             )
             continue
+        if item is not None and item.text is not None:
+            limit = _over_limit(item.text, None)
+            if limit is not None:
+                notes.append(f"Your edit of {read.id} did not apply: {limit}")
+                continue
         existing = overrides.get(read.id)
         if existing is not None and existing.version > base_version:
             notes.append(

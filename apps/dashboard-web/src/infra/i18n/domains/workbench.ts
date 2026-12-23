@@ -32,6 +32,7 @@ export const workbench = {
     cutShort: "The model's response was cut short ({reason}).",
     interruptedBeforeCode: "Perdura stopped before this code ran. Nothing ran.",
     interruptedWhileRunning: "Perdura stopped while this code was running. What it finished before then is kept.",
+    interruptedCause: "Cause: {cause}",
     needsDecision: "This code asked the model to decide what comes next.",
     needsDecisionReason: "This code asked the model to decide what comes next: {reason}",
     atLine: "Line {line}",
