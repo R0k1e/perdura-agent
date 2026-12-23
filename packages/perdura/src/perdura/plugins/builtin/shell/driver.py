@@ -109,6 +109,7 @@ from perdura.abi.json import JsonObject, JsonValue, is_string_object_dict
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.capability import AccessScope
 from perdura.abi.plugin.host_ports import (
+    ContextExecutionRegistrarSource,
     KernelOperationRegistration,
     KernelPreparationBinding,
     PreparedEffect,
@@ -2879,6 +2880,12 @@ class ShellDriver(ResourceDriver):
         else:
             request = PreparedShellResource.model_validate(arguments)
         session = self._sessions.get(request.session_id)
+        if session is None and ctx.run_id is None:
+            holder = self._session_holder(request.session_id, ctx, operation)
+            if holder is not None:
+                return await holder._prepare_resource(
+                    arguments, ctx, operation=operation
+                )
         record_identity = None
         history_proof = None
         if invocation_call:
@@ -3024,6 +3031,36 @@ class ShellDriver(ResourceDriver):
             _execute=execute,
             requirements=(requirement,),
             ownership=(requirement,),
+        )
+
+    def _session_holder(
+        self, session_id: str, ctx: StepKernelCtx, operation: str
+    ) -> "ShellDriver | None":
+        """The driver an earlier view of this Context opened the session on.
+
+        A CodeRun's call reads the Context's current configuration, so a
+        session an earlier call opened may belong to the driver of a view built
+        before that configuration changed.
+        """
+
+        operations = require_run_owned_operations(ctx)
+        if not session_id or not isinstance(
+            operations, ContextExecutionRegistrarSource
+        ):
+            return None
+        return next(
+            (
+                registrar
+                for registrar in operations.acquired_execution_registrars(
+                    f"shell.{operation}"
+                )
+                if isinstance(registrar, ShellDriver)
+                and registrar is not self
+                and registrar.shell_session_is_owned(
+                    context_id=ctx.context_id, session_id=session_id
+                )
+            ),
+            None,
         )
 
     async def prepare_invocation_cancel(

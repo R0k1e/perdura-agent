@@ -1878,12 +1878,17 @@ class ContextRunLoop:
             nonlocal settled
             if settlement.claim != claim:
                 raise ValueError("Code executor returned another claim")
+            interrupted = settlement.outcome is CodeRunOutcome.INTERRUPTED
             if (
-                settlement.outcome is CodeRunOutcome.CANCELLED
-                and active.cancellation_detail is not None
-            ):
+                settlement.outcome is CodeRunOutcome.CANCELLED or interrupted
+            ) and active.cancellation_detail is not None:
+                # A cancelling CodeRun settles cancelled, even when its
+                # process died before the cancellation reached its end.
                 settlement = settlement.model_copy(
-                    update={"detail": active.cancellation_detail}
+                    update={
+                        "outcome": CodeRunOutcome.CANCELLED,
+                        "detail": active.cancellation_detail,
+                    }
                 )
             if self._execute_inference is None:
                 # Steps own the Agent's namespace on this Host, and one may be
@@ -1891,7 +1896,7 @@ class ContextRunLoop:
                 # process starts from the namespace the Steps left.
                 settlement = settlement.model_copy(update={"namespace_commit": None})
                 self._code_residency_broken = True
-            if settlement.outcome is CodeRunOutcome.INTERRUPTED:
+            if interrupted:
                 # The process that ran this code stopped: the next CodeRun
                 # starts a new one from the committed namespace.
                 self._code_residency_broken = True
@@ -1906,8 +1911,7 @@ class ContextRunLoop:
                         claim,
                         # Code that failed or was cancelled leaves its process
                         # running, and with it the Handles it started.
-                        process_lives=settlement.outcome
-                        is not CodeRunOutcome.INTERRUPTED,
+                        process_lives=not interrupted,
                     )
                 await self._settle_code_run(settlement, namespace=namespace)
             settled = True
