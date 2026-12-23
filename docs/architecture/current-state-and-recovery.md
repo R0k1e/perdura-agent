@@ -110,9 +110,14 @@ every open interaction request, each Message a live Message handle counts
 together with all its replies, and, to a fixed point, the reply parents of
 what it holds and the interaction response of each interaction request it
 holds. Opening asks that selection of
-the store through a partial index of Message records by Channel and order
-(`idx_actor_state_message_channel`), so Message records rest as JSON text and
-the 5->6 upgrade unpacks and indexes them. `ContextState.current_view()` asks
+the store through `message_index`
+(`perdura.infra.persistence.message_log.message_index`): one row per Message
+record, keyed by its ordinal and record key and unique by Message identity,
+with the Channel, kind, reply parent, request fields and the ordinal of the
+first response that answers it. The commit that writes a Message record writes
+its row, so open requests are one indexed lookup over the Channels asked.
+Message records rest packed like every other record; the table is derived and
+the 5->6 upgrade rebuilds it from the records. `ContextState.current_view()` asks
 the same selection of the complete Messages, so the two views are equal. A
 Message's order is its stored ordinal and its position among all Messages;
 read cursors are kept by that order. The view knows every stored Message id:
