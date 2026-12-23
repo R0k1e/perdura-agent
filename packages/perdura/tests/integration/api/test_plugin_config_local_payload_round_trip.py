@@ -123,7 +123,7 @@ async def _read_config(
     result = response.json()
     config = result["config"]
     assert result["context_id"] == str(context_id)
-    assert result["run_id"] is None
+    assert result["inference_id"] is None
     assert config["owner_kind"] == "context"
     return result
 
