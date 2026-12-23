@@ -32,11 +32,11 @@ from perdura.app.webhook_ingress_saga import (
 )
 from perdura.app.workspace_reclaim import WorkspaceReclaim
 from perdura.bootstrap.context_execution_observers import ContextExecutionObservers
-from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
+from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
+from perdura.infra.inbox.scheduler import ContextScheduler
 from perdura.infra.persistence.context.layout import context_environment_root
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
-from perdura.infra.runtime.context_execution import ContextExecutionSupervisor
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
@@ -146,7 +146,7 @@ def compose_context_lifecycle_services(
     runtime: InstanceLifecycle,
     execution_authorities: ContextExecutionAuthorities,
     context_admission: ContextAdmissionCoordinator,
-    execution: ContextExecutionSupervisor,
+    execution: ContextScheduler,
     execution_deadline: Callable[[], LocalDeadline],
     execution_clock: Callable[[], OccurredAt],
     package_roots: PluginPackageRootStore,

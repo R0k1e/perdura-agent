@@ -45,11 +45,11 @@ from perdura.infra.runtime.execution.context_network_admission import (
     CallNetworkAdmission,
     ContextNetworkAdmission,
 )
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.infra.runtime.execution.run_communication_operations import (
     channel_history_page,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.kernel.communication.interaction_commands import (

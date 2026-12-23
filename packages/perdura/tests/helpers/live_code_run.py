@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.context.code_run_state import (

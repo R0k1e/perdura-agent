@@ -23,22 +23,20 @@ from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.workspace_result_delivery import WorkspaceResultDelivery
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
-from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
+from perdura.bootstrap.code_page_versions import page_reader
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
-from perdura.bootstrap.context_run_completion import CompleteContextRun
+from perdura.bootstrap.context_run_completion import CompleteRetiredRuns
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
+from perdura.infra.coderun.host_services import CodeHostServices
+from perdura.infra.inbox.scheduler import AdmissionHold, ContextScheduler
 from perdura.infra.persistence.context.layout import context_plugin_data_root
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.runtime.context_execution import (
-    AdmissionHold,
-    ContextExecutionSupervisor,
-)
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
@@ -105,7 +103,7 @@ def compose_context_python_runtime(
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     completion_capture: BindableLocalTraceCapture,
 ) -> tuple[
-    ContextPythonRuntimeFactory,
+    CodeHostServices,
     Callable[[], OccurredAt],
     Callable[[], LocalDeadline],
 ]:
@@ -131,7 +129,7 @@ def compose_context_python_runtime(
         )
         / sha256(str(name).encode()).hexdigest(),
     )
-    python_runtime = ContextPythonRuntimeFactory(
+    python_runtime = CodeHostServices(
         approval_grants=approval_grants,
         storage_available=runtime.root_lease.available,
         instance_root=config.instance_dir,
@@ -172,6 +170,7 @@ def compose_context_python_runtime(
         capture=completion_capture,
         clock=execution_clock,
         deadline=execution_deadline,
+        page_reader=page_reader,
     )
     return (
         python_runtime,
@@ -180,11 +179,11 @@ def compose_context_python_runtime(
     )
 
 
-def compose_context_execution_supervisor(
+def compose_context_scheduler(
     *,
     context_actors: ContextSupervisor,
     context_configurations: ContextRuntimeQueries,
-    python_runtime: ContextPythonRuntimeFactory,
+    python_runtime: CodeHostServices,
     execution_authorities: ContextExecutionAuthorities,
     context_admission: ContextAdmissionCoordinator,
     execution_deadline: Callable[[], LocalDeadline],
@@ -195,9 +194,9 @@ def compose_context_execution_supervisor(
     directory: Callable[[], ContextDirectory],
     code_runtime_factory: ContextCodeRuntimeFactory,
     admission: AdmissionHold | None = None,
-) -> ContextExecutionSupervisor:
+) -> ContextScheduler:
     code_windows = CodeWindows()
-    execution = ContextExecutionSupervisor(
+    return ContextScheduler(
         contexts=context_actors,
         code_windows=code_windows,
         admission=admission,
@@ -222,7 +221,7 @@ def compose_context_execution_supervisor(
             state_access=context_actors,
             code_windows=code_windows,
         ),
-        complete_run=CompleteContextRun(
+        complete_retired_runs=CompleteRetiredRuns(
             context_configurations,
             WorkspaceResultDelivery(
                 contexts=context_actors,
@@ -238,4 +237,3 @@ def compose_context_execution_supervisor(
         residency_config=bootstrap.runtime.residency,
         diagnostics=runtime_diagnostic_sink,
     )
-    return execution

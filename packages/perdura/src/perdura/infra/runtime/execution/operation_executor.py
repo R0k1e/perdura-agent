@@ -312,7 +312,6 @@ from perdura.kernel.operation.records import (
     NativeOperationState,
     project_operation_result,
 )
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
@@ -623,16 +622,22 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         self.coordinator.require_held()
         if self.origin_run_id is not None:
-            return (await self._read_run(state, self.origin_run_id)).configuration
+            return await self._run_configuration(state, self.origin_run_id)
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("A CodeRun's call requires current configuration")
         return await queries.configuration_for_held(state)
 
-    async def _read_run(self, state: ContextState, run_id: RunId) -> RunRecord:
+    async def _run_configuration(
+        self, state: ContextState, run_id: RunId
+    ) -> ResolvedContext:
+        """The configuration a retired Run was admitted with."""
+
         run = run_by_id(state, run_id)
         queries = self.services.configurations
-        return run if queries is None else await queries.run_with_configuration(run)
+        if queries is None:
+            return run.configuration
+        return (await queries.run_with_configuration(run)).configuration
 
     def _resident_configuration(
         self, configurations: ContextRuntimeQueries
@@ -3508,14 +3513,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             )
             # A Step's setup keeps the configuration its Run started with; code
             # reads the Context's current one, which it was just checked under.
-            source_run = (
+            source_configuration = (
                 None
                 if self.origin_run_id is None
-                else await self._read_run(state, self.origin_run_id)
+                else await self._run_configuration(state, self.origin_run_id)
             )
-            if source_run is not None and _permission_basis(
+            if source_configuration is not None and _permission_basis(
                 configuration
-            ) != _permission_basis(source_run.configuration):
+            ) != _permission_basis(source_configuration):
                 raise ContextAccessDenied(
                     "IM setup admission permissions changed during its source Run"
                 )
@@ -3548,10 +3553,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             run_bindings = (
                 provider_bindings
-                if source_run is None
+                if source_configuration is None
                 else tuple(
                     item.binding
-                    for item in source_run.configuration.plugins
+                    for item in source_configuration.plugins
                     if item.name == provider_bindings[0].name
                 )
             )

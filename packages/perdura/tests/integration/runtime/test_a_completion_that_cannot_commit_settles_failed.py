@@ -56,7 +56,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.runtime_settings import (
     MCPServerConfig as NativeMCPServerConfig,
 )
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID

@@ -13,7 +13,7 @@ add a supervisor for every ancestry edge.
 | `InstanceActor` | Administration, Catalog and Context provisioning directory | Serializes Instance Commands |
 | `ContextActor` | Declarations, communication, Inferences, CodeRuns, Operations, WorkItems, Subscriptions, the Inbox partition, references and results | Serializes one Context's Commands; the only writer of its raw records and snapshots |
 | `ContextSupervisor` | None | Opens Context writers lazily, quarantines unavailable owners and retires a deleting Context's owner |
-| `ContextExecutionSupervisor` | None | Owns one execution subsystem per started Context: the scheduler, the code host and operation dispatch |
+| `ContextScheduler` | None | Runs one task per started Context in one Host task group, holding that Context's scheduler lanes, code host and operation dispatch |
 | Scheduler | None | Keeps the two lanes per Context, applies the wake table and grants atomic Inbox claims |
 | Code host | None | Owns the Agent's resident process, its event loop and namespace commits |
 | Operation dispatch | None | Admits, authorizes and settles each controlled effect |
@@ -337,7 +337,7 @@ CodeRun's value, shown to the model only.
   processes and namespaces and exchange data only through messages, WorkItems
   and files.
 
-A `ContextExecutionSupervisor` shares `ResidencyConfig.max_resident_tasks`
+A `ContextScheduler` shares `ResidencyConfig.max_resident_tasks`
 across every Context it owns. A process is created when a Context first needs
 to run code and restores the newest committed namespace. A process is idle
 when no CodeRun is running; a coroutine awaiting something is running. An
@@ -511,11 +511,14 @@ Paths are relative to `packages/perdura/src/perdura/`:
 - `kernel/context/actor.py`: Context writer.
 - `infra/runtime/instance_lifecycle.py`: administration lifetime.
 - `infra/runtime/context_supervisor.py`: opening and quarantine.
-- `infra/runtime/context_execution.py`: execution supervisor, scheduler and code host.
+- `infra/inbox/scheduler.py`: the scheduler: one task per Context with an
+  inference lane and a code lane.
+- `infra/coderun/`: the code host: the resident process, its effects and
+  calls.
+- `infra/runtime/execution/operation_executor.py`: Operation dispatch.
+- `kernel/legacy/closure.py`: the one closure of retired Runs at Context open.
 - `infra/runtime/context_execution_access.py`: recorded caller validation and
   coordinated Context writes.
-- `bootstrap/context_execution_services.py`: execution authority composition.
-- `bootstrap/context_python_execution.py`: Python execution composition.
 - `bootstrap/application_host.py`: final composition and lifetime order.
 - `bootstrap/context_services.py`: Context package, owner and read composition.
 - `bootstrap/context_execution_composition.py`: Python execution, continuation,
@@ -541,7 +544,7 @@ Behavior evidence includes these paths relative to `packages/perdura/`:
 - `tests/integration/runtime/test_context_owner_fault_containment.py`
 - `tests/unit/infra/runtime/test_context_run_execution.py`
 - `tests/integration/runtime/test_context_lifecycle_transitions.py`
-- `tests/unit/infra/runtime/test_context_execution.py`
+- `tests/unit/infra/runtime/test_context_scheduler.py`
 - `tests/unit/infra/runtime/test_context_residency.py`
 
 Their presence is not a passing receipt. Readiness and delivery require the

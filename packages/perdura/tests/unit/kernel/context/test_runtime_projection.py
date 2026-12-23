@@ -48,10 +48,8 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.run_rebind import run_rebind_authority
 from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.runtime_projection import (
-    run_rebind_authority,
-)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,

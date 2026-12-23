@@ -31,7 +31,7 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.app.context_delegation import ContextDelegations
-from perdura.bootstrap.context_code_residency import ContextCodeEffects
+from perdura.infra.coderun.code_residency import ContextCodeEffects
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_supervisor import ContextSupervisor

@@ -1,4 +1,4 @@
-"""Closed process-local directives crossing the ContextActor and PythonRuntimeActor boundary."""
+"""Closed process-local directives a retired Run's execution crossed."""
 
 from __future__ import annotations
 

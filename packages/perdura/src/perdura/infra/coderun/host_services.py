@@ -1,4 +1,4 @@
-"""Acquire one Run's effective transport and Python execution residency."""
+"""What the resident code host of every Context uses from the Host."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -23,7 +23,7 @@ from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.prepared_communication_targets import CurrentRequesterApprovalTargets
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
+from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
 from perdura.infra.plugin.run_bound_capabilities import (
     RunBoundCapabilities,
 )
@@ -57,13 +57,14 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     ScopedIMRuntimeSupervisor,
 )
 from perdura.infra.runtime.instance_cache import CacheArea
+from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
+from perdura.infra.runtime.source_reconciliation import ReadPage
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.profile_config import (
     SystemRuntimeConfig,
 )
@@ -71,7 +72,9 @@ from perdura.primitive.identities import ContextId, OccurredAt
 
 
 @dataclass(frozen=True)
-class ContextPythonRuntimeFactory:
+class CodeHostServices:
+    """The Host services a Context's code process, effects and calls are built from."""
+
     approval_grants: HostApprovalGrants
     instance_root: Path
     contexts: ContextSupervisor
@@ -109,6 +112,7 @@ class ContextPythonRuntimeFactory:
     clock: Callable[[], OccurredAt]
     deadline: Callable[[], LocalDeadline]
     storage_available: Callable[[], bool]
+    page_reader: Callable[[TaskEgressAuthority], ReadPage]
     spare_processes: SpareSandboxProcesses | None = None
 
     async def im_operations(self, context_id: ContextId) -> IMOperationPort:
@@ -134,9 +138,8 @@ class ContextPythonRuntimeFactory:
         *,
         im: IMOperationPort,
         im_admission: RunIMAdmission,
-        activation: RunActivation | None,
     ) -> NativeRunOwnedOperationBuilderFactory:
-        """What builds the Host operations of a Run's calls, or of code's calls."""
+        """What builds the Host operations of code's calls."""
 
         return NativeRunOwnedOperationBuilderFactory(
             live_permissions_factory=RunLivePermissionFactory(
@@ -152,7 +155,7 @@ class ContextPythonRuntimeFactory:
                 secret_backend=self.secret_backend,
             ),
             context_messages=self.authorities.operations,
-            activation=activation,
+            activation=None,
             contexts=self.contexts,
             access=self.authorities.access,
             commands=self.authorities.commands,

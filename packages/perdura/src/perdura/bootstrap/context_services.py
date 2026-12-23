@@ -64,7 +64,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.setup_config_binding import SetupPluginConfigs
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
-from perdura.bootstrap.context_execution_services import (
+from perdura.infra.coderun.execution_authorities import (
     ContextExecutionAuthorities,
     compose_context_execution_authorities,
 )
