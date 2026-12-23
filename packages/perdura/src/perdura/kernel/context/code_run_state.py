@@ -976,6 +976,24 @@ class CodeRunState(BaseModel):
             (replacement,) if lifecycle.phase is InferencePhase.QUEUED else ()
         )
 
+    def with_inference_configuration_ref(
+        self, inference_id: OperationId, reference: RunConfigurationRef
+    ) -> CodeRunState:
+        """The active Inference goes on with another stored configuration."""
+
+        current = self.active_inference()
+        if current is None or current.origin.operation_id != inference_id:
+            raise ValueError("Configuration change requires the active Inference")
+        replacement = current.model_copy(update={"configuration_ref": reference})
+        copied = self.model_copy(
+            update={
+                "admissions": tuple(
+                    replacement if item is current else item for item in self.admissions
+                )
+            }
+        )
+        return copied._remember_active((replacement,))
+
     def with_inference_skills(
         self, inference_id: OperationId, pins: tuple[ExecutionSkillPin, ...]
     ) -> CodeRunState:

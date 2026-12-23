@@ -3,6 +3,7 @@
 import pytest
 from helpers.context_definitions import context_commands
 from helpers.declared_waker_fixtures import state_with_active_step
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -16,11 +17,18 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.config import ExecutionConfig
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import (
     context_message_definitions,
@@ -35,8 +43,10 @@ from perdura.kernel.context.plugin_commands import (
     ConfigureContextPlugin,
     ContextBuiltinPluginUpgrade,
     DisableContextPlugin,
+    InferenceBuiltinPluginUpgrade,
     ReleaseContextPlugin,
     ReleaseContextPluginConfiguration,
+    RunBuiltinReplacement,
     UpgradeContextBuiltinPlugins,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -52,6 +62,7 @@ from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -930,3 +941,107 @@ def test_stale_plugin_revision_cannot_commit_prepared_credentials():
         command.decision(stale, state)
     assert state.record.declarations.disabled_secrets == (SecretName("api-token"),)
     assert state.record.revision == 0
+
+
+def _with_unfinished_inference(state: ContextState, dropped: PluginBinding):
+    root = state.record.model_copy(
+        update={
+            "declarations": state.record.declarations.model_copy(
+                update={
+                    "plugin_bindings": (
+                        *state.record.declarations.plugin_bindings,
+                        dropped,
+                    )
+                }
+            )
+        }
+    )
+    admitted = resolve_context(ContextLineage(nodes=(root,)))
+    admission = InferenceAdmission(
+        context_id=state.record.context_id,
+        origin=ContextInferenceOrigin(
+            operation_id=OperationId("unfinished"),
+            input_message_id=MessageId("input"),
+        ),
+        admission_message_id=MessageId("admitted"),
+        admitted_at=OccurredAt(5),
+        request_message_id=MessageId("input"),
+        configuration_ref=configuration_ref(admitted),
+        request_flags=RequestFlags(),
+        permission_goal_epoch=0,
+        goal_revision=0,
+        responsible_endpoint_id=context_endpoint_id(state.record.context_id),
+        lifecycle=InferenceLifecycle(phase=InferencePhase.QUEUED),
+    )
+    state = state.with_inference_configuration(admitted)
+    return state.model_copy(
+        update={"code_runs": state.code_runs.with_inference_admission(admission)}
+    ), admitted
+
+
+def test_builtin_upgrade_moves_the_unfinished_inference_to_the_shipped_builtins():
+    state, request = _builtin_upgrade_case()
+    dropped = PluginBinding(
+        name=PluginName("weixin"),
+        version=PluginVersion("0.1.0"),
+        content_digest=PluginContentDigest("c" * 64),
+        binding_message_id=MessageId("old-binding"),
+    )
+    state, admitted = _with_unfinished_inference(state, dropped)
+    (upgrade,) = request.upgrades
+    request = request.model_copy(
+        update={
+            "inference": InferenceBuiltinPluginUpgrade(
+                inference_id=OperationId("unfinished"),
+                upgrades=(
+                    RunBuiltinReplacement(
+                        old_binding=upgrade.old_binding,
+                        new_binding=upgrade.new_binding,
+                    ),
+                ),
+                releases=(dropped,),
+            )
+        }
+    )
+    command = _upgrade_definition()
+    (fact,) = command.decision(request, state)
+    definition = next(
+        item for item in context_message_definitions() if item.name == fact.meta.name
+    )
+    updated = definition.reducer(state, fact)
+    assert isinstance(updated, ContextState)
+    active = updated.code_runs.active_inference()
+    assert active is not None
+    assert active.admission_message_id == MessageId("admitted")
+    configuration = updated.inference_configuration(active.configuration_ref.sha256)
+    assert {item.name: item.binding for item in configuration.plugins} == {
+        upgrade.new_binding.name: upgrade.new_binding,
+        dropped.name: None,
+    }
+    # History reads the admitted configuration back as it was written.
+    assert (
+        updated.inference_configuration(configuration_ref(admitted).sha256) == admitted
+    )
+
+
+def test_builtin_upgrade_refuses_an_inference_that_holds_other_bindings():
+    state, request = _builtin_upgrade_case()
+    dropped = PluginBinding(
+        name=PluginName("weixin"),
+        version=PluginVersion("0.1.0"),
+        content_digest=PluginContentDigest("c" * 64),
+        binding_message_id=MessageId("old-binding"),
+    )
+    state, _ = _with_unfinished_inference(state, dropped)
+    request = request.model_copy(
+        update={
+            "inference": InferenceBuiltinPluginUpgrade(
+                inference_id=OperationId("unfinished"),
+                releases=(
+                    dropped.model_copy(update={"version": PluginVersion("9.0.0")}),
+                ),
+            )
+        }
+    )
+    with pytest.raises(ContextCommandRefused, match="exact bindings"):
+        _upgrade_definition().decision(request, state)

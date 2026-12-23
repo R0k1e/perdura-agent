@@ -155,9 +155,10 @@ configuration with unchanged values, removals and credential admissions,
 including their verified secret revisions. A closing or closed Context keeps
 its close-cascade revision. History, Messages, settled executions,
 permissions and Context identity are unchanged. The Command also gives each
-unfinished Run the Builtins this Host ships, in its saved configuration, and
-releases one the Host no longer ships unless an active Skill of the Run needs
-it; third-party Plugins of the Run keep their exact pin. The configuration a
+unfinished Run and the unfinished Inference the Builtins this Host ships, in
+its saved configuration, and releases one the Host no longer ships unless an
+active Skill of it needs it; its third-party Plugins keep their exact pin. The
+Inference then names the new stored configuration. The configuration a
 recorded fact names stays stored, so history reads back as it was written. It
 needs no quiescence: nothing is resident yet, and each claimed CodeRun executes
 the configuration it was claimed with. A configuration the shipped Builtin does
