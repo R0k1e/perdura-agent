@@ -35,6 +35,7 @@ from perdura.abi.execution.context_operations import (
     ContextHostOperation,
 )
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
@@ -1966,7 +1967,15 @@ async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
             for item in personal.conversation_inputs
             if item.source_message_id == follow_up
         )
-        # Personal keeps the follow-up as its own input; the Inference it has
-        # waiting reads every input nobody claimed yet.
-        assert not pending.claimed
-        assert personal.code_runs.active_inference() is not None
+        # Personal keeps the follow-up as its own input: no Workspace gets it,
+        # and the Inference Personal admits claims it beside the request.
+        active = personal.code_runs.active_inference()
+        assert active is not None
+        assert pending.assigned_run_id is None
+        assert pending.claimed_by == InputClaim(
+            kind=InputClaimKind.INFERENCE, consumer_id=str(active.origin.operation_id)
+        )
+        assert pending.message_id in {
+            active.origin.input_message_id,
+            *active.additional_input_ids,
+        }
