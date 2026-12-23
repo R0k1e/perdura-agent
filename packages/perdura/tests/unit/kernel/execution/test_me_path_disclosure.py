@@ -7,47 +7,20 @@ Agent that types the printed left-hand path still reaches the capability.
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 import pytest
 from helpers.long_context_history import long_context
-from helpers.runtime_context import runtime_context
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.agent_context import (
-    AgentDataPlane,
-    AgentDataPlaneContext,
-    AgentDataPlaneFilesystem,
     AgentDataPlaneNamespaceObservation,
-    TimezonePolicy,
-)
-from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.visible_handles import ChannelHandle
-from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
-    build_data_plane_sections,
-    render_data_plane_sections,
-)
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.handle_registry import HandleClassRegistry
-from perdura.kernel.execution.namespace_state import (
-    StepRuntimePreparation,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.primitive.identities import OccurredAt
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
-_HOST_WORKDIR = "/tmp/host-secret/job/workdir"
-_HOST_SHARED = "/tmp/host-secret/job/shared"
 _RUN_NAME = "Disclose excerpts"
 _RUN_DESCRIPTION = "Name filesystem roots without Host paths."
 _STARTED_AT = OccurredAt(100.0)
-
-# Same left-hand grammar PATH-ROUNDTRIP-001 reads from `_render_me_section`.
-_ME_PATH_LINE = re.compile(r"^(me(?:\.[A-Za-z_][A-Za-z0-9_]*)+) = ")
 
 
 def _run() -> RunRecord:
@@ -69,17 +42,6 @@ def _run() -> RunRecord:
     )
 
 
-def _context_plane() -> AgentDataPlaneContext:
-    record = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=0,
-    ).state.record
-    return AgentDataPlaneContext(
-        context_id=record.context_id, instructions=record.instructions
-    )
-
-
 def _namespace() -> AgentDataPlaneNamespaceObservation:
     return AgentDataPlaneNamespaceObservation(
         functions=(),
@@ -87,120 +49,3 @@ def _namespace() -> AgentDataPlaneNamespaceObservation:
         variables=(),
         variable_memory_total_bytes=0,
     )
-
-
-def _extract_printed_me_paths(me_section: str) -> set[str]:
-    return {
-        match.group(1)
-        for line in me_section.splitlines()
-        if (match := _ME_PATH_LINE.match(line)) is not None
-    }
-
-
-def _resolves(binding: object, path: str) -> bool:
-    value: object = binding
-    for attribute in path.split(".")[1:]:
-        try:
-            value = getattr(value, attribute)
-        except AttributeError:
-            return False
-    return True
-
-
-def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    handle_classes = HandleClassRegistry()
-    handle_classes.register_class(AgentHandle)
-    handle_classes.register_class(ChannelHandle)
-    handle_classes.register_class(PackagesHandle)
-    monkeypatch.setattr(
-        "perdura.kernel.execution.handle_registry.HANDLE_CLASS_REGISTRY", handle_classes
-    )
-    me_section = render_data_plane_sections(
-        build_data_plane_sections(
-            plane=AgentDataPlane(
-                context=_context_plane(),
-                filesystem=AgentDataPlaneFilesystem(
-                    user_root=_HOST_WORKDIR,
-                    workdir=_HOST_WORKDIR,
-                    shared=_HOST_SHARED,
-                ),
-                skills=(),
-                contributions=(),
-                code_history=None,
-                timezone_policy=TimezonePolicy(),
-            ),
-            namespace=_namespace(),
-        )
-    )
-    printed_paths = _extract_printed_me_paths(me_section)
-    workdir = Path(_HOST_WORKDIR)
-    shared = Path(_HOST_SHARED)
-    run = _run()
-    context_id = run.invocation.context_id
-    run_id = run.invocation.run_id
-    portable = runtime_context(
-        context_id=context_id, run_id=run_id, step_id=run.step_ids[-1]
-    ).decode()
-    portable = portable.model_copy(
-        update={
-            "started_at": _STARTED_AT,
-            "context": portable.context.model_copy(
-                update={"instructions": _context_plane().instructions}
-            ),
-        }
-    )
-    ctx = SandboxProcessContext(
-        patch={},
-        workdir=_HOST_WORKDIR,
-        context_id=context_id,
-        run_id=run_id,
-        runtime_identity=derive_run_runtime_identity(context_id, run_id, run.attempt),
-    )
-    runtime_namespace = TaskExecutionNamespace(
-        ctx,
-        kernel_ns={"__builtins__": __builtins__},
-    )
-    preparation = StepRuntimePreparation.from_context(
-        portable,
-        user_root=workdir,
-        workdir=workdir,
-        shared=shared,
-    )
-    me_binding = runtime_namespace.prepare_step_runtime(preparation)
-    resolved_paths = {path for path in printed_paths if _resolves(me_binding, path)}
-
-    assert printed_paths >= {
-        "me.workspace",
-        "me.agentdir",
-    }
-    assert resolved_paths == printed_paths
-    assert isinstance(me_binding.context, AgentHandle)
-    assert me_binding.context.instructions == _context_plane().instructions
-    assert me_binding.workspace == workdir
-    assert me_binding.agentdir == shared
-    assert me_binding.userdir == workdir
-    assert isinstance(me_binding.workspace, Path)
-    assert isinstance(me_binding.agentdir, Path)
-    with pytest.raises(AttributeError):
-        _ = me_binding.workdir
-    with pytest.raises(AttributeError):
-        _ = me_binding.private
-    with pytest.raises(AttributeError):
-        _ = me_binding.shared
-
-
-def test_agent_data_plane_filesystem_keeps_host_field_names() -> None:
-    filesystem = AgentDataPlaneFilesystem.model_validate(
-        {"workdir": "/w", "shared": "/s"}
-    )
-
-    assert filesystem.workdir == "/w"
-    assert filesystem.shared == "/s"
-    filled = AgentDataPlaneFilesystem(
-        user_root="/w",
-        workdir="/w",
-        shared="/s",
-    )
-    assert filled.user_root == "/w"

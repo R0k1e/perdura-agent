@@ -202,7 +202,6 @@ from perdura.kernel.context.code_run_state import CodeRunId, CodeRunStopPoint
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import (
-    HandleStateAssignment,
     HeldNamespaceBuffer,
     NamespaceGraphBuffer,
     NamespacePayloadChecksum,
@@ -211,7 +210,6 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     CodeRuntimePreparation,
-    StepRuntimePreparation,
 )
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
@@ -3173,66 +3171,6 @@ class SandboxProcess:
             ok_type="observe_data_plane_namespace_ok",
         )
         return _validate_namespace_observation(normalized.get("observation"))
-
-    async def prepare_step_runtime(
-        self,
-        preparation: StepRuntimePreparation,
-    ) -> AgentDataPlaneNamespaceObservation:
-        """Install typed me and return the matching namespace observation."""
-
-        started_at = time.perf_counter()
-        logger.debug(
-            "SandboxProcess stage=prepare_step_runtime operation=send task_id={}",
-            self._runtime_identity,
-        )
-        payload = dump_namespace({"preparation": preparation})
-        preparation_shm_uid = self._namespace_ipc_store.put(payload)
-        try:
-            msg = await self._send_and_wait(
-                "prepare_step_runtime",
-                {
-                    "type": "prepare_step_runtime",
-                    "preparation_shm_uid": preparation_shm_uid,
-                },
-            )
-            normalized = _unwrap_control_response(
-                task_id=self._runtime_identity,
-                operation="prepare_step_runtime",
-                message=msg,
-                ok_type="prepare_step_runtime_ok",
-            )
-            observation = _validate_namespace_observation(normalized.get("observation"))
-            logger.debug(
-                "SandboxProcess stage=prepare_step_runtime outcome=ok task_id={} "
-                "elapsed_ms={:.1f}",
-                self._runtime_identity,
-                (time.perf_counter() - started_at) * 1000,
-            )
-            return observation
-        finally:
-            self._namespace_ipc_store.delete(preparation_shm_uid)
-
-    async def apply_handle_states(
-        self,
-        assignments: tuple[HandleStateAssignment, ...],
-    ) -> None:
-        """Set host-resolved states on every bound Handle each assignment names."""
-
-        msg = await self._send_and_wait(
-            "apply_handle_states",
-            {
-                "type": "apply_handle_states",
-                "assignments": [
-                    assignment.model_dump(mode="json") for assignment in assignments
-                ],
-            },
-        )
-        _unwrap_control_response(
-            task_id=self._runtime_identity,
-            operation="apply_handle_states",
-            message=msg,
-            ok_type="apply_handle_states_ok",
-        )
 
     def track_sandbox_blob(
         self,

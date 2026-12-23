@@ -6,7 +6,6 @@ from typing import ClassVar
 
 from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
-    get_sandbox_ctx_optional,
 )
 from perdura.abi.execution.work_claim import claim_clauses
 from perdura.abi.json import JsonObject, validate_json_object_projection
@@ -264,22 +263,12 @@ class WorkItemHandle(BaseHandle):
 
     @property
     def refs(self) -> tuple[object, ...]:
-        """The items this WorkItem cites, in the order ``[Handles]`` shows them.
+        """The Messages this WorkItem cites, in the order ``[Handles]`` shows them."""
 
-        Each is the ``me.mailbox`` item its recorded coordinate reads,
-        so its full content is one attribute away. A ref no bound view holds is an
-        ``UnlocatedWorkRef`` in its place.
-        """
-
-        ctx = get_sandbox_ctx_optional()
-        resolved: list[object] = []
-        for record in self.ref_records:
-            message_id = str(record.get("message_id") or "")
-            item = None if ctx is None else ctx.visible_message(message_id)
-            resolved.append(
-                item if item is not None else UnlocatedWorkRef(message_id=message_id)
-            )
-        return tuple(resolved)
+        return tuple(
+            UnlocatedWorkRef(message_id=str(record.get("message_id") or ""))
+            for record in self.ref_records
+        )
 
     def _command_payload(self, **fields: object) -> JsonObject:
         return validate_json_object_projection(

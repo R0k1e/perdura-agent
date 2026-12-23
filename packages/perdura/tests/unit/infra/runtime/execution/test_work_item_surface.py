@@ -22,7 +22,6 @@ from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
 )
-from perdura.abi.context import ContextRevision
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -37,30 +36,16 @@ from perdura.abi.execution.tool_outcome import ToolOutcomeReport, ToolReturned
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
-from perdura.abi.notice.message_transform import (
-    MESSAGE_POSTED,
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-)
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import project_local_handle_state
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
-from perdura.abi.tool.visible_handles import (
-    ChannelHandle,
-)
-from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
     invoke_visible_tool_async,
     tool_contract_payload,
 )
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
@@ -84,14 +69,6 @@ from perdura.kernel.context.work.models import (
     WorkPhase,
     WorkState,
 )
-from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
-from perdura.kernel.execution.namespace_state import (
-    RuntimeMailboxItem,
-    StepContextBinding,
-    StepDashboardBinding,
-    StepRuntimeMailboxHandleBinding,
-    StepRuntimePreparation,
-)
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -108,20 +85,16 @@ from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
 )
-from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.plugins.builtin.work.execution_provider import WorkExecutionProvider
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.plugins.builtin.work.tools.work_tool_defs import WorkCreateTool
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
     StepId,
-    StepSeq,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -383,32 +356,10 @@ def _bound_work_item(access: _Access) -> tuple[WorkItemHandle, _Sandbox]:
     return handle, sandbox
 
 
-def _mailbox_item(message_id: MessageId = _MAILBOX_MESSAGE_ID) -> RuntimeMailboxItem:
-    """Build the real runtime mailbox item shape Agent code actually holds.
+def _mailbox_item(message_id: MessageId = _MAILBOX_MESSAGE_ID) -> str:
+    """The Message id Agent code cites as a Work ref."""
 
-    Every Work ref an Agent supplies (``reply_to=``, an output ref, a
-    ``resolve`` argument) comes from ``me.mailbox[step][index]``, which
-    `_bind_runtime_mailbox_messages` (bootstrap.py) always wraps into a
-    `_RuntimeMailboxItem` before Agent code can see it -- a bare
-    `AgentVisibleMessage` never crosses that boundary in production, so this
-    fixture wraps it the same way instead of imitating the wrapper's shape.
-    """
-
-    visible = AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=message_id,
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:work-item-surface"),
-            ),
-            authority=MessageAuthority.RUNTIME,
-            at="1970-01-01T00:00:01+00:00",
-        ),
-        data={},
-    )
-    return _prepared_mailbox_item(visible)
+    return str(message_id)
 
 
 def _committed_cancellation(access: _Access) -> WorkCancelled:
@@ -855,61 +806,3 @@ async def test_a_null_work_receiver_selects_the_current_context(tmp_path):
         "work.cancel", {"context_id": None, "work_item_id": _WORK_ITEM_ID}
     )
     assert access.state.work.require(_WORK_ITEM_ID).phase is WorkPhase.CANCELLED
-
-
-def _prepared_mailbox_item(visible: AgentVisibleMessage) -> RuntimeMailboxItem:
-    for handle_class in (
-        ChannelHandle,
-        PackagesHandle,
-        AgentHandle,
-    ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
-    namespace = TaskExecutionNamespace(
-        SandboxProcessContext(
-            patch={},
-            workdir="/sandbox",
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            runtime_identity="mailbox-test",
-        )
-    )
-    communication = visible.meta.name == MESSAGE_POSTED
-    binding = namespace.prepare_step_runtime(
-        StepRuntimePreparation(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("mailbox-step"),
-            endpoint_id=context_endpoint_id(_CONTEXT_ID),
-            step=StepSeq(0),
-            workdir=Path("/sandbox"),
-            shared=Path("/sandbox/shared"),
-            user_root=Path("/sandbox"),
-            started_at=OccurredAt(1),
-            context=StepContextBinding(
-                revision=ContextRevision(context_id=_CONTEXT_ID, revision=0),
-                instructions="Observe work",
-            ),
-            mailbox=(visible,),
-            mailbox_handle_bindings=(
-                StepRuntimeMailboxHandleBinding(
-                    step=StepSeq(0),
-                    message_id=visible.meta.message_id,
-                    person_present=False,
-                    channel_id=ChannelId("channel"),
-                    owner_context_id=_CONTEXT_ID,
-                    reply_to_message_id=visible.meta.message_id,
-                ),
-            )
-            if communication
-            else (),
-            dashboard=StepDashboardBinding(
-                session_id="test",
-                channel_id="channel",
-                context_id=_CONTEXT_ID,
-                owner_context_id=_CONTEXT_ID,
-                status="open",
-                display_name="Test",
-            ),
-        )
-    )
-    return binding.mailbox[0][0]
