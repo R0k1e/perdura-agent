@@ -28,6 +28,7 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSettingsState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import ContextId, RunId
@@ -98,7 +99,9 @@ class _CurrentPolicy(ContextRuntimeQueries):
         self, state: ContextState, run_id: RunId | None = None
     ) -> ResolvedContext:
         self.coordinator.require_held()
-        return (state.runs[-1] if run_id is None else state.run(run_id)).configuration
+        return (
+            state.runs[-1] if run_id is None else run_by_id(state, run_id)
+        ).configuration
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None:
         # The fixture's storage compiler derives its profile without Plugins.
@@ -120,7 +123,7 @@ class _CurrentFilesystem(CurrentRunFilesystem):
     async def projection_held(self, run: RunRecord) -> ContextFilesystemProjection:
         self.coordinator.require_held()
         state = await self.runtime.snapshot(run.invocation.context_id)
-        if state.run(run.invocation.run_id) != run:
+        if run_by_id(state, run.invocation.run_id) != run:
             raise PermissionError("Watch fixture requires its actual Run")
         return self._roots(run.invocation.context_id, run.invocation.run_id)
 

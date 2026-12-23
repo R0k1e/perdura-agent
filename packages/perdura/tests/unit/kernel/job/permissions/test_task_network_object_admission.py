@@ -61,6 +61,7 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
@@ -124,7 +125,7 @@ def _policy(
     network: bool | None = None,
     approval: ApprovalPolicy | None = None,
 ) -> None:
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     updates: dict[str, object] = {}
     if network is not None:
         updates["network"] = network
@@ -146,7 +147,7 @@ def _policy(
 
 
 def _suspend_with_operation(context: FamilyContext) -> OperationCommunicationOrigin:
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     step = context.state.step(context.step_id)
     operation = OperationRecord(
         host_handle_source_operation_id=None,
@@ -196,7 +197,7 @@ def _suspend_with_operation(context: FamilyContext) -> OperationCommunicationOri
 def _fixture(root: Path, *, durable=False, non_interactive=False):
     context, communication, _interactions = families(root)
     if non_interactive:
-        run = context.state.run(context.run_id)
+        run = run_by_id(context.state, context.run_id)
         context.state = context.state.with_execution(
             run.model_copy(
                 update={
@@ -213,7 +214,7 @@ def _fixture(root: Path, *, durable=False, non_interactive=False):
             )
         )
     origin = _suspend_with_operation(context) if durable else None
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     coordinator = ContextAdmissionCoordinator()
     ports = NativePorts(context, coordinator)
     admission = RunNetworkAdmission(
@@ -417,7 +418,7 @@ async def _source(root: Path, stop: str):
             assert isinstance(refusal, PendingPermissionRefusal)
             card = _cards(context)[0]
             assert card.origin == admission.operation_origin
-            assert context.state.run(context.run_id).phase is RunPhase.WAITING
+            assert run_by_id(context.state, context.run_id).phase is RunPhase.WAITING
             assert context.state.active_step(context.run_id) is None
         else:
             assert isinstance(refusal, UnavailablePermissionRefusal)

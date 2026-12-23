@@ -24,6 +24,7 @@ from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import run_interaction_mode
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, EndpointId, MessageId, OperationId
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,7 +35,7 @@ def caller_endpoint(state: ContextState, caller: ContextCaller) -> EndpointId:
 
     if caller.run_id is None:
         return context_endpoint_id(caller.context_id)
-    return state.run(caller.run_id).responsible_endpoint_id
+    return run_by_id(state, caller.run_id).responsible_endpoint_id
 
 
 class CodeRunOperationSource(BaseModel):
@@ -271,10 +272,10 @@ def _require_live_code(
     if require_interactive and request is not None:
         admission = queue.inference_admission(request.operation_id)
         interaction_mode = (
-            run_interaction_mode(current.run(request.run_id))
+            run_interaction_mode(run_by_id(current, request.run_id))
             if admission is None
             and request.run_id is not None
-            and current.run_position(request.run_id) is not None
+            and run_position(current, request.run_id) is not None
             else None
             if admission is None
             else admission.interaction_mode
@@ -309,7 +310,7 @@ def _require_live_step(
         raise ContextCommandRefused(
             "Permission request has no exact live originating operation"
         )
-    run = current.run(source.run_id)
+    run = run_by_id(current, source.run_id)
     step = current.step(source.step_id)
     if (
         (step.context_id, step.run_id) != (source.context_id, source.run_id)

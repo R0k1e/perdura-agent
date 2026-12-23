@@ -94,6 +94,7 @@ from perdura.kernel.execution.context_state_elements import (
     overridden,
 )
 from perdura.kernel.execution.conversation_model import previous_conversation_model
+from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from pydantic import BaseModel, ConfigDict
@@ -654,7 +655,7 @@ def _current_input(
             }
         else:
             current = {"message": _inbox_input(state, origin.input_message_id)}
-    elif state.is_opening_input(origin.input_message_id):
+    elif is_opening_input(state, origin.input_message_id):
         # The Context was just opened: its instructions, above, are the input.
         current = {"opening": {"message_id": str(origin.input_message_id)}}
     elif (continued := continued_inference(state, origin.input_message_id)) is not None:
@@ -687,7 +688,7 @@ def _continued_input(
             "message_id": str(original.message_id),
             "channel_id": str(original.channel_id),
         }
-    elif state.is_opening_input(message_id):
+    elif is_opening_input(state, message_id):
         work = {"opening": {"message_id": str(message_id)}}
     elif message_by_id(state.communication, message_id) is not None:
         work = {"message": _inbox_input(state, message_id)}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.execution.operation_history_index import recorded_model_id
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
 
@@ -28,13 +29,15 @@ def previous_conversation_model(state: ContextState) -> str | None:
         # A native Inference has no Run; every retained Step came before it.
         return previous_turn.model_id
     if previous_step is not None:
-        step_position = state.run_position(previous_step.run_id)
-        turn_position = state.run_position(previous_turn.run_id)
+        step_position = run_position(state, previous_step.run_id)
+        turn_position = run_position(state, previous_turn.run_id)
         if step_position is None or turn_position is None:
             raise ValueError("Conversation model evidence names an absent Run")
         if step_position > turn_position:
             return _retained_step_model(state, previous_step)
-    return previous_turn.model_id or _retained_model(state.run(previous_turn.run_id))
+    return previous_turn.model_id or _retained_model(
+        run_by_id(state, previous_turn.run_id)
+    )
 
 
 def _retained_step_model(state: ContextState, step: StepProjection) -> str | None:
@@ -45,7 +48,7 @@ def _retained_step_model(state: ContextState, step: StepProjection) -> str | Non
         model = recorded_model_id(decision)
         if model is not None:
             return model
-    return _retained_model(state.run(step.run_id))
+    return _retained_model(run_by_id(state, step.run_id))
 
 
 def _retained_model(run: RunRecord) -> str | None:

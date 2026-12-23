@@ -15,6 +15,7 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.sandbox_errors import WorkspaceFolderMissing
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import ContextId, RunId
@@ -61,7 +62,7 @@ class CurrentRunFilesystem:
     async def projection_held(self, run: RunRecord) -> ContextFilesystemProjection:
         self._coordinator.require_held()
         state = await self._contexts.current(run.invocation.context_id)
-        actual = state.run(run.invocation.run_id)
+        actual = run_by_id(state, run.invocation.run_id)
         if (
             actual.invocation != run.invocation
             or actual.configuration != run.configuration

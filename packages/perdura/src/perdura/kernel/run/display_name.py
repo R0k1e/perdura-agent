@@ -26,6 +26,8 @@ from perdura.kernel.context.code_run_state import CodeRunId, InferenceAdmission
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.inbox.inputs import inbox_id
+from perdura.kernel.legacy.runs import recorded_name, run_position
 from perdura.kernel.run.models import RunNameRecord, RunRecord
 from perdura.primitive.identities import MessageId
 
@@ -124,7 +126,7 @@ def _request(
     position = (
         len(state.runs) - 1
         if state.runs and state.runs[-1].invocation.run_id == run_id
-        else state.run_position(run_id)
+        else run_position(state, run_id)
     )
     if position is None:
         raise ValueError(f"Run is absent: {run_id}")
@@ -160,7 +162,7 @@ def _single_display(
 
     excerpt, followed = _request(state, run)
     followed_record = (
-        None if followed is None else state.recorded_name(followed.invocation.run_id)
+        None if followed is None else recorded_name(state, followed.invocation.run_id)
     )
     return _named_by_its_code_run(
         state,
@@ -175,7 +177,7 @@ def _single_display(
 
 
 def run_display(state: ContextState, run: RunRecord) -> RunDisplay:
-    return _single_display(state, run, state.recorded_name(run.invocation.run_id))
+    return _single_display(state, run, recorded_name(state, run.invocation.run_id))
 
 
 def run_displays(state: ContextState) -> Iterator[tuple[RunRecord, RunDisplay]]:
@@ -215,12 +217,12 @@ def inference_displays(
             continue
         origin = admission.communication_origin
         own = _input_text(
-            state, state.inbox_id(admission.origin.input_message_id), origin
+            state, inbox_id(state, admission.origin.input_message_id), origin
         )
         recorded = (
             None
             if admission.origin.run_id is None
-            else state.recorded_name(admission.origin.run_id)
+            else recorded_name(state, admission.origin.run_id)
         )
         follows = (
             own is None and origin is None and state.record.layer is AgentRole.PERSONAL
@@ -237,7 +239,7 @@ def inference_displays(
         if own is not None:
             earlier = display
         title = _answered_code_run_title(
-            state, state.inbox_id(admission.origin.input_message_id)
+            state, inbox_id(state, admission.origin.input_message_id)
         )
         if recorded is None and title is not None:
             display = replace(display, name=title)

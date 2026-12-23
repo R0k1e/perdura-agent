@@ -226,11 +226,13 @@ from perdura.kernel.execution.usage import (
     job_spend,
     summarize_spend,
 )
+from perdura.kernel.inbox.inputs import conversation_input
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.dashboard_seen import InstanceDashboardSeenState
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import (
@@ -2461,7 +2463,7 @@ class ContextDashboardQueries:
                     if native is not None
                     else None
                     if first.inference_id is None
-                    else state.run(RunId(str(first.inference_id))).admitted_at
+                    else run_by_id(state, RunId(str(first.inference_id))).admitted_at
                 )
                 started = admitted or first.submitted_at
             settled = terminal_at.get(item_id) if item.phase.is_terminal else None
@@ -2517,7 +2519,7 @@ class ContextDashboardQueries:
             run = (
                 None
                 if run_id is None or lifecycle is not None
-                else state.run(RunId(str(run_id)))
+                else run_by_id(state, RunId(str(run_id)))
             )
             settled_at = (
                 lifecycle.settled_at
@@ -2751,7 +2753,7 @@ class ContextDashboardQueries:
             run = (
                 None
                 if native is not None and native.lifecycle is not None
-                else personal.run(source_run_id)
+                else run_by_id(personal, source_run_id)
             )
         origin = (
             native.communication_origin
@@ -2784,7 +2786,7 @@ class ContextDashboardQueries:
                     native.origin.input_message_id,
                     *native.additional_input_ids,
                 )
-                if (entry := personal.conversation_input(input_id)) is not None
+                if (entry := conversation_input(personal, input_id)) is not None
             )
         if run is not None and run.step_ids:
             step_id = run.step_ids[0]
@@ -3088,7 +3090,7 @@ class ContextDashboardQueries:
             inference_id = state.code_runs.canonical_inference_address(inference_id)
         if (
             inference_id is not None
-            and state.run_position(RunId(str(inference_id))) is None
+            and run_position(state, RunId(str(inference_id))) is None
             and state.code_runs.inference_for_public_id(inference_id) is None
         ):
             raise LookupError(
@@ -3163,7 +3165,7 @@ class ContextDashboardQueries:
                 active_code_run_count=sum(not fact.settled for fact in facts),
             )
         try:
-            selected = state.run(RunId(str(inference_id)))
+            selected = run_by_id(state, RunId(str(inference_id)))
         except ValueError as error:
             raise LookupError(
                 f"Inference does not exist in Context {context_id}: {inference_id}"
@@ -3443,7 +3445,7 @@ class ContextDashboardQueries:
         historical = (
             None
             if admission.origin.run_id is None
-            else state.run_position(admission.origin.run_id)
+            else run_position(state, admission.origin.run_id)
         )
         prior = None if historical is None else state.runs[historical]
         cause = _failure_cause(

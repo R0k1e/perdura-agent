@@ -9,6 +9,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt
@@ -56,7 +57,7 @@ def historical_open_runs(state: ContextState) -> tuple[RunRecord, ...]:
     # Only indexed open legacy executions still own their lifecycle.
     return tuple(
         run
-        for run in state.open_runs()
+        for run in open_runs(state)
         if (
             admission := state.code_runs.admission_for_legacy_run(run.invocation.run_id)
         )

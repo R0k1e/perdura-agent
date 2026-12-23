@@ -131,6 +131,8 @@ from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
 )
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -178,7 +180,7 @@ def _controlled_phase(state: ContextState) -> str | None:
     identity = state.record.control_execution_id
     if identity is None:
         return None
-    position = state.run_position(identity)
+    position = run_position(state, identity)
     return None if position is None else state.runs[position].phase.value
 
 
@@ -953,7 +955,7 @@ class ContextConversationDispatcher:
             return None
         if submission.inference_origin is not None:
             candidate = submission.inference_origin.input_message_id
-            received = state.conversation_input(candidate)
+            received = conversation_input(state, candidate)
             candidate = candidate if received is None else received.source_message_id
         else:
             candidate = submission.claimed_message_id

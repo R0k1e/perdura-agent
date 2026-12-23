@@ -25,6 +25,7 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.step_interruption import (
     StepFailureOrigin,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -84,7 +85,7 @@ def _recover_interrupted_step(
     step = context.step(data.step_id)
     if step.terminal is not None:
         raise ValueError("Interrupted Step is already settled")
-    run = context.run(data.run_id)
+    run = run_by_id(context, data.run_id)
     operations = context.operations.submitted_by_step(data.step_id)
     # An effect that may have started still fails the Run. A call that only
     # waited for authorization has no effect to protect, so the same Run stays
@@ -188,7 +189,7 @@ def decide_run_command(
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="run.command.state"
     )
-    context.run(data.run_id)
+    run_by_id(context, data.run_id)
     services = RunDecisionServices(execution_config, pending_lane, message_definitions)
     try:
         for command_type, handler in _COMMAND_HANDLERS.items():

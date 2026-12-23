@@ -30,6 +30,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -132,7 +133,7 @@ await list_item.cancel()
     assert len(list_record.refs) == 1
     # The citation is the opening input the first inference read.
     opening = state.code_runs.admissions[0].origin.input_message_id
-    assert state.is_opening_input(opening)
+    assert is_opening_input(state, opening)
     assert list_record.refs[0].message_id == opening
 
 

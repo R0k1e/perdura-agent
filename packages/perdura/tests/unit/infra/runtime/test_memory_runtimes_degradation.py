@@ -35,6 +35,7 @@ from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -57,7 +58,7 @@ def _operator_runtime(
     if principal is None:
         raise ValueError("The component operator must be authenticated")
     return manager.operator_runtime_for(
-        snapshots.states[owner].run(MEMORY_RUN).configuration, principal
+        run_by_id(snapshots.states[owner], MEMORY_RUN).configuration, principal
     )
 
 
@@ -115,7 +116,9 @@ async def test_failed_owner_degrades_run_memory_and_preserves_other_owner(
     )
     record = await _seed(directories, MEMORY_OTHER)
     async with manager:
-        bound = await manager.binding(snapshots.states[MEMORY_OWNER].run(MEMORY_RUN))
+        bound = await manager.binding(
+            run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
+        )
         if bound is None:
             raise ValueError("Metadata binding must retain the selected provider")
         broken = bound.runtimes[MEMORY_OWNER]
@@ -163,14 +166,16 @@ async def test_failed_owner_degrades_run_memory_and_preserves_other_owner(
                 await opened.contexts.snapshot(context_id)
             ).record.declarations.settings.default_model_id == "writer-still-available"
         healthy_bound = await manager.binding(
-            snapshots.states[MEMORY_OTHER].run(MEMORY_RUN)
+            run_by_id(snapshots.states[MEMORY_OTHER], MEMORY_RUN)
         )
         if healthy_bound is None:
             raise ValueError("The healthy owner lost its selected provider")
         store = healthy_bound.runtimes[MEMORY_OTHER]
         await store.upsert(record)
         assert (await store.get(record.path)).content == record.content
-        rebound = await manager.binding(snapshots.states[MEMORY_OWNER].run(MEMORY_RUN))
+        rebound = await manager.binding(
+            run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
+        )
         if rebound is None:
             raise ValueError("A failed read must not erase the resource binding")
         with pytest.raises(NotADirectoryError):
@@ -227,7 +232,9 @@ async def test_context_release_closes_only_its_actual_provider_and_host_exit_doe
     record = await _seed(directories, MEMORY_OTHER)
     async with manager:
         for owner in (MEMORY_OWNER, MEMORY_OTHER):
-            await manager.ensure(snapshots.states[owner].run(MEMORY_RUN).configuration)
+            await manager.ensure(
+                run_by_id(snapshots.states[owner], MEMORY_RUN).configuration
+            )
         second = _operator_runtime(manager, snapshots, MEMORY_OTHER)
         if second is None:
             raise ValueError("The selected owner has no operator view")
@@ -264,7 +271,9 @@ async def test_failed_context_provider_release_remains_retryable(
     )
     record = await _seed(directories, MEMORY_OWNER)
     async with manager:
-        configuration = snapshots.states[MEMORY_OWNER].run(MEMORY_RUN).configuration
+        configuration = run_by_id(
+            snapshots.states[MEMORY_OWNER], MEMORY_RUN
+        ).configuration
         await manager.ensure(configuration)
         with pytest.raises(ExceptionGroup) as failed:
             await manager.release_context(MEMORY_OWNER)

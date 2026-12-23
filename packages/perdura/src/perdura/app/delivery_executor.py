@@ -90,6 +90,7 @@ from perdura.kernel.delivery.models import (
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -814,7 +815,7 @@ async def _filled_delivery_content(
     else:
         if origin.context_id != context_id:
             raise RuntimeError("Secret delivery cannot substitute its source Context")
-        run = state.run(origin.run_id)
+        run = run_by_id(state, origin.run_id)
         step = state.step(origin.step_id)
         if step.run_id != run.invocation.run_id or step.context_id != context_id:
             raise RuntimeError(

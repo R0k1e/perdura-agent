@@ -48,6 +48,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, InstanceId, MessageId, OccurredAt
 
 _FILE = PermissionRequirement(
@@ -111,7 +112,7 @@ def test_task_approval_does_not_grant_file_network_or_plugin_authority():
     assert decision.missing == (_PLUGIN,)
     assert decision.asks[0].kind is EscalationKind.PLUGIN_CHANGE
     assert decision.denied == ()
-    assert result.after.run(RUN_ID) == result.before.run(RUN_ID)
+    assert run_by_id(result.after, RUN_ID) == run_by_id(result.before, RUN_ID)
     later = _decide(ContextLineage(nodes=(owner,)))
     assert later.allowed == (_FILE, _NETWORK)
     child = _child_of(owner)

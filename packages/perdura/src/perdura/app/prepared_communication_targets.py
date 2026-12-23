@@ -44,6 +44,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -321,7 +322,7 @@ def requester_approval_source(
             return None
     elif isinstance(asker, ContextInferenceOrigin):
         run_id = asker.run_id
-        if run_id is None or state.run_position(run_id) is None:
+        if run_id is None or run_position(state, run_id) is None:
             return None
         # A retained execution may predate explicit Inference admission.
         answering = context_endpoint_id(context_id)
@@ -332,7 +333,7 @@ def requester_approval_source(
         )
     else:
         run_id = asker
-        run = state.run(run_id)
+        run = run_by_id(state, run_id)
         origin = run.invocation.communication_origin
         if origin is None or origin.source_context_id != context_id:
             return None

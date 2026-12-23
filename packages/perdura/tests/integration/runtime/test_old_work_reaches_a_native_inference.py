@@ -34,6 +34,7 @@ from perdura.abi.json import is_string_object_dict
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import original_invocation
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.run.final_failure import awaits_system_recovery
@@ -219,7 +220,7 @@ def _answer_of_the_failed_run(state: ContextState) -> InferenceAdmission:
     # It answers what the Run was started for.
     assert (
         answer.origin.input_message_id
-        == state.original_invocation(failed).input_message_id
+        == original_invocation(state, failed).input_message_id
     )
     return answer
 

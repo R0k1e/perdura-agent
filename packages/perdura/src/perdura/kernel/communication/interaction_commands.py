@@ -103,6 +103,7 @@ from perdura.kernel.context.workspace_grants import (
     workspace_grant_fact,
 )
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -180,7 +181,7 @@ def _require_request(
         raise LookupError("Interaction request does not exist in this Context")
     if command.run_id is not None:
         try:
-            state.run(command.run_id)
+            run_by_id(state, command.run_id)
         except ValueError as error:
             raise ContextCommandRefused(
                 "Interaction owning Run is unavailable"
@@ -601,7 +602,7 @@ def decide_admit_permission_approval(
         )
     from_code = content.from_code
     if content.run_id is not None:
-        current.run(content.run_id)
+        run_by_id(current, content.run_id)
     elif from_code:
         _require_code_call(command, content.request, current)
     else:
@@ -972,7 +973,7 @@ def _approval_source_refusal(
     if not lasting_only and record.paused:
         return "Approval belongs to a task that is no longer current"
     try:
-        run = state.run(run_id)
+        run = run_by_id(state, run_id)
     except ValueError:
         return "Interaction owning Run is unavailable"
     if run.permission_goal_epoch != record.permission_goal_epoch:

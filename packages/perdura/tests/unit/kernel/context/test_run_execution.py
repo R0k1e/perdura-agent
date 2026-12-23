@@ -86,6 +86,7 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
@@ -289,8 +290,8 @@ def _step(state: ContextState, mode: StepMode = StepMode.NORMAL) -> ContextState
 def test_step_is_owned_once_and_requires_the_exact_attempt() -> None:
     running = _running()
     opened = _step(running)
-    assert opened.run(RunId("first")).phase is RunPhase.RUNNING
-    assert opened.run(RunId("first")).step_ids == (StepId("step"),)
+    assert run_by_id(opened, RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(opened, RunId("first")).step_ids == (StepId("step"),)
     assert opened.step(StepId("step")).context_id == ContextId("research")
     assert opened.step(StepId("step")).run_id == RunId("first")
     with pytest.raises(ValueError, match="active Step"):
@@ -327,7 +328,7 @@ def test_settled_step_continues_without_closing_context_or_creating_results() ->
         ),
     )
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.COMPLETED
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
     assert tuple(head for item in settled.work.items for head in item.results) == tuple(
         item.results for item in opened.work.items
     )
@@ -367,10 +368,10 @@ def test_system_failure_names_and_closes_the_exact_open_step() -> None:
     assert batch[0].data.terminal.error.developer == command.error.developer
     assert batch[1].data.run.error == command.error
     settled = _apply(opened, "run.fail", actual)
-    assert settled.run(RunId("first")).phase is RunPhase.FAILED
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.FAILED
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.ERROR
     assert (
-        settled.run(RunId("first")).failure_claim_origin
+        run_by_id(settled, RunId("first")).failure_claim_origin
         is RunFailureClaimOrigin.SYSTEM_TERMINAL
     )
 
@@ -457,11 +458,11 @@ def test_runtime_replacement_requires_closed_step_and_commits_a_new_attempt() ->
     )
     replaced = _fresh_execution(recovered)
     previous, current = (
-        recovered.run(RunId("first")),
-        replaced.run(RunId("replacement")),
+        run_by_id(recovered, RunId("first")),
+        run_by_id(replaced, RunId("replacement")),
     )
     assert previous.phase is RunPhase.FAILED
-    assert replaced.run(RunId("first")) == previous
+    assert run_by_id(replaced, RunId("first")) == previous
     assert current.attempt == 1
     assert current.system_recovery_restarts == 1
     assert current.invocation.run_id != previous.invocation.run_id
@@ -474,7 +475,7 @@ def test_a_step_interrupted_before_its_code_began_continues_its_run() -> None:
         opened, recovered_by=SOURCE.component_id, occurred_at=OccurredAt(3)
     )
     recovered = _apply(opened, str(command.name), command.data)
-    run = recovered.run(RunId("first"))
+    run = run_by_id(recovered, RunId("first"))
     assert run.phase is RunPhase.RUNNING
     assert run.error is None
     assert recovered.active_step(RunId("first")) is None
@@ -543,7 +544,7 @@ def test_a_recovery_planned_before_a_stop_preserves_the_later_request(
         code_began=False, outcome_unknown_operation_ids=()
     )
     assert terminal.progress is None
-    assert stopped.run(RunId("first")).phase is RunPhase.CANCELLED
+    assert run_by_id(stopped, RunId("first")).phase is RunPhase.CANCELLED
 
 
 def test_hard_cancel_settles_exact_open_step_with_execution_evidence() -> None:
@@ -561,7 +562,7 @@ def test_hard_cancel_settles_exact_open_step_with_execution_evidence() -> None:
             source=SOURCE,
         ),
     )
-    run = cancelled.run(RunId("first"))
+    run = run_by_id(cancelled, RunId("first"))
     terminal = cancelled.step(StepId("step")).terminal
     assert run.phase is RunPhase.CANCELLED
     assert terminal is not None and terminal.kind is StepTerminalKind.CANCELLED
@@ -766,12 +767,12 @@ def test_system_failure_refuses_a_settled_step_without_failing_its_running_run()
     None
 ):
     settled = _apply(_step(_running()), "run.record_step_exit", _ordinary_exit())
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
     with pytest.raises(ValueError, match="no longer open"):
         _execution_decision(
             "run.fail", _system_failure(open_step_id=StepId("step")), settled
         )
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
 
 
 @pytest.mark.parametrize(
@@ -799,7 +800,7 @@ def test_system_failure_refuses_a_settled_run_before_looking_up_the_named_step(
                 }
             ),
         )
-    assert ended.run(RunId("first")).phase is phase
+    assert run_by_id(ended, RunId("first")).phase is phase
     before = ended.model_dump()
     with pytest.raises(ValueError, match="already settled"):
         _execution_decision(
@@ -844,7 +845,7 @@ def test_runtime_failure_records_its_exact_origin_in_the_fact_and_run(
     assert isinstance(fact.data, RunChanged)
     assert fact.data.run.failure_claim_origin is origin
     assert fact.data.run.error == command.error
-    failed = _apply(state, "run.fail", command).run(RunId("first"))
+    failed = run_by_id(_apply(state, "run.fail", command), RunId("first"))
     assert failed.phase is RunPhase.FAILED
     assert failed.failure_claim_origin is origin
     assert failed.error == command.error
@@ -852,12 +853,12 @@ def test_runtime_failure_records_its_exact_origin_in_the_fact_and_run(
 
 def test_replacement_clears_the_failed_attempts_error_and_origin() -> None:
     failed = _apply(_running(), "run.fail", _system_failure())
-    restarted = _fresh_execution(failed).run(RunId("replacement"))
+    restarted = run_by_id(_fresh_execution(failed), RunId("replacement"))
     assert restarted.phase is RunPhase.RUNNING
     assert restarted.error is None
     assert restarted.failure_claim_origin is None
     assert restarted.attempt == 1
-    assert failed.run(RunId("first")).phase is RunPhase.FAILED
+    assert run_by_id(failed, RunId("first")).phase is RunPhase.FAILED
 
 
 def test_recovery_preserves_historical_skill_pins_without_reusing_unavailable_skills() -> (
@@ -898,7 +899,7 @@ def test_recovery_preserves_historical_skill_pins_without_reusing_unavailable_sk
     assert activation_command.authorizer(activation, state)
     (fact,) = activation_command.decision(activation, state)
     state = skill_messages[fact.meta.name].reducer(state, fact)
-    previous = state.run(RunId("first")).execution_skills
+    previous = run_by_id(state, RunId("first")).execution_skills
 
     opened = _step(_running(state))
     interrupted = _apply(
@@ -935,8 +936,8 @@ def test_recovery_preserves_historical_skill_pins_without_reusing_unavailable_sk
             activation_message_id=MessageId("skill-activated"),
         ),
     )
-    assert recovered.run(RunId("first")).execution_skills == previous
-    assert recovered.run(RunId("replacement")).execution_skills == ()
+    assert run_by_id(recovered, RunId("first")).execution_skills == previous
+    assert run_by_id(recovered, RunId("replacement")).execution_skills == ()
 
 
 def _authorization_operation(
@@ -1019,7 +1020,7 @@ def test_an_interrupted_pre_effect_authorization_keeps_its_run() -> None:
         )
     )
 
-    run = recovered.run(RunId("first"))
+    run = run_by_id(recovered, RunId("first"))
     assert run.phase is RunPhase.RUNNING
     assert run.error is None
     assert len(recovered.runs) == 1
@@ -1078,7 +1079,7 @@ def test_an_empty_later_step_preserves_only_a_safe_earlier_authorization(started
     recovered = _recover(
         later, step_id=later_id, code_began=started_later, unknown=unknown
     )
-    assert recovered.run(RunId("first")).phase is (
+    assert run_by_id(recovered, RunId("first")).phase is (
         RunPhase.FAILED if started_later else RunPhase.RUNNING
     )
     assert len(recovered.runs) == 1
@@ -1095,11 +1096,13 @@ def test_an_interrupted_started_effect_still_fails_its_run() -> None:
         unknown=(OperationId("authorization-wait"),),
     )
 
-    assert recovered.run(RunId("first")).phase is RunPhase.FAILED
+    assert run_by_id(recovered, RunId("first")).phase is RunPhase.FAILED
 
 
 def test_recorded_failure_without_an_origin_does_not_invent_one() -> None:
-    failed = _apply(_running(), "run.fail", _system_failure()).run(RunId("first"))
+    failed = run_by_id(
+        _apply(_running(), "run.fail", _system_failure()), RunId("first")
+    )
     historical = failed.model_dump(mode="json")
     historical.pop("failure_claim_origin")
     decoded = RunRecord.model_validate(historical)
@@ -1180,7 +1183,7 @@ def test_errored_step_terminalizes_its_run_in_the_same_command_batch(
         assert exit_fact.data.transition.origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
     settled = _apply(opened, "run.record_step_exit", command)
     assert settled.active_step(RunId("first")) is None
-    assert settled.run(RunId("first")).phase is (
+    assert run_by_id(settled, RunId("first")).phase is (
         RunPhase.CANCELLED if cancelling else RunPhase.FAILED
     )
 
@@ -1194,7 +1197,7 @@ def test_pre_step_system_failure_preserves_an_existing_cancellation() -> None:
     assert batch[0].data.terminal.kind is StepTerminalKind.CANCELLED
     settled = _apply(cancelling, "run.fail", _system_failure())
     assert settled.active_step(RunId("first")) is None
-    run = settled.run(RunId("first"))
+    run = run_by_id(settled, RunId("first"))
     assert run.phase is RunPhase.CANCELLED
     assert run.error is None and run.failure_claim_origin is None
 
@@ -1216,7 +1219,7 @@ def test_an_agent_failure_claim_is_recorded_only_through_its_step_exit() -> None
     )
     settled = _apply(opened, "run.record_step_exit", command)
     assert (
-        settled.run(RunId("first")).failure_claim_origin
+        run_by_id(settled, RunId("first")).failure_claim_origin
         is RunFailureClaimOrigin.AGENT_CLAIMED
     )
 
@@ -1230,7 +1233,7 @@ def test_cancellation_without_an_open_step_commits_its_requested_mode(
     assert isinstance(fact.data, RunChanged)
     assert fact.data.run.cancellation_mode is mode
     assert fact.data.run.cancellation_reason is CancellationReason.USER_REQUESTED
-    settled = _apply(_running(), "run.cancel", command).run(RunId("first"))
+    settled = run_by_id(_apply(_running(), "run.cancel", command), RunId("first"))
     assert settled.phase is RunPhase.CANCELLED
     assert settled.cancellation_mode is mode
 
@@ -1241,14 +1244,14 @@ def test_graceful_cancellation_keeps_the_active_step_open_until_settlement() -> 
     (fact,) = _execution_decision("run.cancel", command, opened)
     assert isinstance(fact.data, RunChanged)
     cancelled = _apply(opened, "run.cancel", command)
-    run = cancelled.run(RunId("first"))
+    run = run_by_id(cancelled, RunId("first"))
     assert run.phase is RunPhase.CANCELLING
     assert run.settled_at is None
     assert run.cancellation_mode is CancellationMode.GRACEFUL
     assert cancelled.active_step(RunId("first")) == opened.active_step(RunId("first"))
     settled = _apply(cancelled, "run.record_step_exit", _ordinary_exit())
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.COMPLETED
-    assert settled.run(RunId("first")).phase is RunPhase.CANCELLED
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.CANCELLED
 
 
 def test_failed_step_preserves_execution_for_the_running_runs_correction() -> None:
@@ -1303,7 +1306,7 @@ def test_failed_step_preserves_execution_for_the_running_runs_correction() -> No
     assert sum(fact.meta.name == STEP_REPORT for fact in observations(batch)) == 1
     settled = _apply(opened, "run.record_step_exit", command)
     assert settled.step(StepId("step")).terminal.kind is StepTerminalKind.FAILED
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.RUNNING
 
 
 def test_maintenance_request_commits_only_actual_step_evidence_without_work() -> None:
@@ -1371,7 +1374,7 @@ def test_hard_cancel_records_unsettled_operation_evidence_before_the_run_termina
     assert terminal.cancellation_mode_origin is CancellationModeOrigin.REQUESTED
     settled = _apply(executing, "run.cancel", command)
     assert settled.step(StepId("step")).terminal == terminal
-    assert settled.run(RunId("first")).phase is RunPhase.CANCELLED
+    assert run_by_id(settled, RunId("first")).phase is RunPhase.CANCELLED
 
 
 def test_a_late_weaker_cancellation_cannot_downgrade_hard_settlement() -> None:
@@ -1381,7 +1384,7 @@ def test_a_late_weaker_cancellation_cannot_downgrade_hard_settlement() -> None:
     for mode in CancellationMode:
         with pytest.raises(ValueError, match="already settled"):
             _execution_decision("run.cancel", _cancel_command(mode), hard)
-    assert hard.run(RunId("first")).cancellation_mode is CancellationMode.HARD
+    assert run_by_id(hard, RunId("first")).cancellation_mode is CancellationMode.HARD
 
 
 def _recovery_run(
@@ -1389,7 +1392,7 @@ def _recovery_run(
 ) -> RunRecord:
     return RunRecord.model_validate(
         {
-            **_state().run(RunId("first")).model_dump(mode="python"),
+            **run_by_id(_state(), RunId("first")).model_dump(mode="python"),
             "phase": phase,
             "error": (
                 None
@@ -1489,7 +1492,7 @@ def test_special_step_preserves_a_system_failure_instead_of_hiding_it(
     settled = _apply(opened, "run.record_step_exit", command)
     terminal = settled.step(StepId("step")).terminal
     assert terminal is not None and terminal.kind is terminal_kind
-    run = settled.run(RunId("first"))
+    run = run_by_id(settled, RunId("first"))
     assert run.phase is RunPhase.FAILED
     assert run.error == failure
     assert run.failure_claim_origin is origin

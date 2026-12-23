@@ -37,6 +37,7 @@ from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     EndpointId,
@@ -237,7 +238,7 @@ def receipt_outcome(
             if native.lifecycle.phase is InferencePhase.QUEUED
             else DashboardReceiptOutcome.NOT_FINISHED
         )
-    run = None if inference_id is None else state.run(RunId(str(inference_id)))
+    run = None if inference_id is None else run_by_id(state, RunId(str(inference_id)))
     if run is not None and run.phase in _WORKING_PHASES:
         return DashboardReceiptOutcome.RUNNING
     if run is not None and run.phase is RunPhase.WAITING:
@@ -249,7 +250,7 @@ def _wake_id(state: ContextState, inference_id: InferenceAddress) -> MessageId |
     native = state.code_runs.inference_for_public_id(inference_id)
     if native is not None:
         return native.origin.input_message_id
-    return state.run(RunId(str(inference_id))).invocation.wake_message_id
+    return run_by_id(state, RunId(str(inference_id))).invocation.wake_message_id
 
 
 @dataclass(frozen=True)

@@ -79,6 +79,7 @@ from perdura.kernel.context.inference_reading import (
     inference_read_facts,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import inbox_id
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
@@ -2140,7 +2141,7 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             def receiver_settled(snapshot: ContextState) -> bool:
                 return _idle(snapshot) and any(
                     snapshot.code_runs.admissions_reading(
-                        snapshot.inbox_id(response_id)
+                        inbox_id(snapshot, response_id)
                     )
                 )
 
@@ -2504,7 +2505,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
         return tuple(
             str(inference_public_id(admission.origin))
             for admission in snapshot.code_runs.admissions_reading(
-                snapshot.inbox_id(answer_id)
+                inbox_id(snapshot, answer_id)
             )
         )
 

@@ -123,6 +123,7 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.runtime_projection import limit_sentence
@@ -1034,8 +1035,8 @@ class RunInteractionOperations:
         """
 
         if not self.communication.from_code:
-            return state.run(
-                self.context.run_id
+            return run_by_id(
+                state, self.context.run_id
             ).configuration.settings.interaction_mode
         origin = self.communication.operation_origin
         if not isinstance(origin, CodeRunOperationSource):
@@ -1162,7 +1163,7 @@ class RunInteractionOperations:
             communication=state.communication,
             delivery=state.delivery,
             request_message_id=message_id,
-            owning_run_phase=None if owner is None else state.run(owner).phase,
+            owning_run_phase=None if owner is None else run_by_id(state, owner).phase,
             owned_without_run=owner is None,
         )
         agent_lifecycle = agent_interaction_request_lifecycle(

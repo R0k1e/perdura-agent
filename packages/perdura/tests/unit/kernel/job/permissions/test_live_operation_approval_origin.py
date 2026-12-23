@@ -72,6 +72,7 @@ from perdura.kernel.context.definitions import (
 )
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import (
@@ -100,7 +101,7 @@ def anyio_backend() -> str:
 
 def _suspended_effect(tmp_path):
     context, communication, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     step = context.state.step(context.step_id)
     operation = OperationRecord(
         host_handle_source_operation_id=None,
@@ -171,7 +172,7 @@ def _in_sandbox():
 
 
 def _approval(context, approval: ApprovalPolicy) -> None:
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -203,7 +204,7 @@ async def test_waiting_run_and_terminal_step_retain_exact_live_operation_admissi
     assert isinstance(card.origin, OperationCommunicationOrigin)
     assert card.origin.operation_id == operation.operation_id
     assert card.origin.step_id == context.step_id
-    assert context.state.run(context.run_id).phase is RunPhase.WAITING
+    assert run_by_id(context.state, context.run_id).phase is RunPhase.WAITING
     assert context.state.active_step(context.run_id) is None
     held = context.state.operations.require(operation.operation_id)
     assert held.phase is OperationPhase.EXECUTING
@@ -258,7 +259,7 @@ async def test_non_interactive_in_sandbox_effect_does_not_need_card_admission(
     tmp_path,
 ):
     context, interactions, _operation = _suspended_effect(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -404,7 +405,7 @@ def _put(context, operation: OperationRecord) -> None:
 
 
 def _aim(context, interactions, operation: OperationRecord):
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     origin = OperationCommunicationOrigin(
         context_id=context.context_id,
         run_id=context.run_id,
@@ -670,7 +671,7 @@ async def test_distinct_linked_operations_run_once_and_a_duplicate_does_not(tmp_
     assert isinstance(duplicate.outcome, RecordedSyscallOutcomeUnknown)
     assert effect.calls == []
     await _answer(context, card_id)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(update={"phase": RunPhase.RUNNING})
     )
@@ -724,7 +725,7 @@ async def test_a_recorded_denial_settles_as_its_own_termination(
         decision=ApprovalDecision.DENY,
         termination=termination,
     )
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(update={"phase": RunPhase.RUNNING})
     )
@@ -768,7 +769,9 @@ def test_recovered_communication_requires_a_granted_executing_original_operation
     )
     command = PostCommunicationMessage(
         channel_id=ChannelId("existing-channel"),
-        sender_endpoint_id=context.state.run(context.run_id).responsible_endpoint_id,
+        sender_endpoint_id=run_by_id(
+            context.state, context.run_id
+        ).responsible_endpoint_id,
         content=TextMessageContent(
             kind=MessageContentKind.TEXT, text="One recorded effect"
         ),

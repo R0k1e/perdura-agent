@@ -31,6 +31,8 @@ from perdura.kernel.context.unread_configuration import (
     run_interaction_mode,
 )
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
+from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -87,7 +89,9 @@ def inputs_left_by_failed_inferences(
     """
 
     continued = continued_inference(state, input_id)
-    work = state.inbox_id(input_id if continued is None else continued.input_message_id)
+    work = inbox_id(
+        state, input_id if continued is None else continued.input_message_id
+    )
     left: list[MessageId] = []
     for entry in state.conversation_inputs:
         if entry.message_id == work:
@@ -154,7 +158,7 @@ def native_admission_fact(
         )
     original: InferenceInvocation | RunInvocation = invocation
     if invocation.recovery_of is not None:
-        original = state.original_invocation(state.run(invocation.recovery_of))
+        original = original_invocation(state, run_by_id(state, invocation.recovery_of))
     previous = None
     if (
         invocation.communication_origin is None
@@ -183,12 +187,12 @@ def native_admission_fact(
                 raise ContextCommandRefused(
                     "Inference continuation requires its retained predecessor"
                 )
-            retained = state.run(retained_id)
+            retained = run_by_id(state, retained_id)
             if retained.phase.value != expected.value:
                 raise ContextCommandRefused(
                     "Retained execution continuation requires its exact terminal predecessor"
                 )
-            original = state.original_invocation(retained)
+            original = original_invocation(state, retained)
     input_id = (
         original.input_message_id
         if previous is None
@@ -217,7 +221,7 @@ def native_admission_fact(
                 *(
                     answer
                     for answer in answers
-                    if (entry := state.conversation_input(answer)) is not None
+                    if (entry := conversation_input(state, answer)) is not None
                     and entry.unowned
                 ),
                 *(
@@ -382,7 +386,7 @@ def admitted_inference_fact(
     """Freeze the authority of the actual input as part of its admission."""
 
     invocation = run.invocation
-    original = state.original_invocation(run)
+    original = original_invocation(state, run)
     if original.input_message_id is None or invocation.input_message_id is None:
         # Old fixture admissions can describe a Run without an Inference input.
         # The native dispatcher never starts one as a model request.
@@ -466,18 +470,18 @@ def project_inference_admission(
     position = (
         None
         if admission.origin.run_id is None
-        else state.run_position(admission.origin.run_id)
+        else run_position(state, admission.origin.run_id)
     )
     if position is None and admission.legacy_proof_message_id is None:
         if configuration is None or isinstance(configuration, UnreadRunConfiguration):
             raise ValueError(
                 "A native Inference requires its admitted configuration body"
             )
-        input_id = state.inbox_id(admission.origin.input_message_id)
-        primary = state.conversation_input(input_id)
+        input_id = inbox_id(state, admission.origin.input_message_id)
+        primary = conversation_input(state, input_id)
         if primary is None and not (
             admission.maintenance
-            or state.is_opening_input(input_id)
+            or is_opening_input(state, input_id)
             or state.inbox.has_frame(input_id)
             or admission.request_message_id == state.record.control_message_id
         ):
@@ -525,7 +529,7 @@ def project_inference_admission(
             )
             for entry in selected
         ) or any(
-            state.conversation_input(extra) is None
+            conversation_input(state, extra) is None
             for extra in admission.additional_input_ids
         ):
             raise ContextCommandRefused(
@@ -607,7 +611,7 @@ def retained_inference_admission(
 
     if state.code_runs.inference_admission(inference_id) is not None:
         return state
-    position = state.run_position(run_id)
+    position = run_position(state, run_id)
     if position is None:
         return state
     run = state.runs[position]
@@ -619,7 +623,7 @@ def retained_inference_admission(
         return state
     admission = historical_admission_record(
         run,
-        original=state.original_invocation(run),
+        original=original_invocation(state, run),
         configuration=reference,
         inference_id=inference_id,
         model_id=model_id,

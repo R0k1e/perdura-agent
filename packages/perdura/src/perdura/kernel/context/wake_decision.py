@@ -26,6 +26,8 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.execution.step_report_body import STEP_REPORT
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -61,7 +63,7 @@ def context_input_wakes(
     Context receives input. No answer is retained in a delivery.
     """
 
-    claimed = state.conversation_input(message_id)
+    claimed = conversation_input(state, message_id)
     if claimed is not None and claimed.claimed:
         # A coroutine, a subscription or the router took it before the model.
         return False
@@ -86,7 +88,7 @@ def context_input_wakes(
         # failed or was cancelled has none, and what replaces it answers the
         # Run's own input.
         delivery = state.inbox.first_delivery(message_id)
-        if delivery is not None and state.run(delivery.run_id).phase in (
+        if delivery is not None and run_by_id(state, delivery.run_id).phase in (
             RunPhase.FAILED,
             RunPhase.CANCELLED,
         ):
@@ -98,7 +100,7 @@ def context_input_wakes(
         _, change = frame.framed_message(definitions)
         if (
             not isinstance(change.data, RunSkillActivated | RunSkillDeactivated)
-            or not state.run(change.data.run_id).step_ids
+            or not run_by_id(state, change.data.run_id).step_ids
         ):
             return False
     if name == CODE_RUN_SETTLED:
@@ -151,8 +153,8 @@ def context_input_wakes(
             or (
                 addressed_run_id is not None
                 and (
-                    state.run_position(addressed_run_id) is None
-                    or not state.run(addressed_run_id).step_ids
+                    run_position(state, addressed_run_id) is None
+                    or not run_by_id(state, addressed_run_id).step_ids
                 )
             )
         )

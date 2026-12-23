@@ -35,6 +35,7 @@ from perdura.kernel.context.code_run_state import (
     inference_public_id,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import conversation_input
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -251,7 +252,7 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                 )
                 assert child_inference is not None
                 assert child_inference.origin.input_message_id == child_request_id
-                incoming = child_state.conversation_input(child_request_id)
+                incoming = conversation_input(child_state, child_request_id)
                 assert incoming is not None
                 assert incoming.source_context_id == ContextId(child_id)
                 assert incoming.source_message_id == child_request_id

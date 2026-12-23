@@ -67,6 +67,7 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import FailRun, RecordStepExit, RunReturn
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunInvocation
@@ -184,7 +185,9 @@ def _watching() -> ContextState:
     state = _with_grant(_admitted(state, RunId("tick-1")), RunId("tick-1"), "first")
     # The first tick read its price and ended; the watch goes on.
     state = state.with_execution(
-        state.run(RunId("tick-1")).model_copy(update={"phase": RunPhase.SUCCEEDED})
+        run_by_id(state, RunId("tick-1")).model_copy(
+            update={"phase": RunPhase.SUCCEEDED}
+        )
     )
     state = _admitted(state, RunId("tick-2"))
     state = _apply(
@@ -314,7 +317,7 @@ def test_a_settled_goal_keeps_the_grants_of_the_context() -> None:
             source=_SOURCE,
         ),
     )
-    assert settled.run(RunId("tick-2")).phase is RunPhase.SUCCEEDED
+    assert run_by_id(settled, RunId("tick-2")).phase is RunPhase.SUCCEEDED
     assert settled.record.permission_goal_epoch == epoch
     assert any(
         rule.lifetime is PermissionRuleLifetime.TASK

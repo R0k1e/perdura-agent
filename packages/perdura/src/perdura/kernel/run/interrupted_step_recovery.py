@@ -33,6 +33,7 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
     derive_step_execution_evidence,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.run.commands import RecoverInterruptedStep
 from perdura.kernel.run.definitions import RECOVER_INTERRUPTED_STEP
@@ -207,7 +208,7 @@ def _is_active_interrupted_step(
 ) -> bool:
     if step.terminal is not None:
         return False
-    task = state.run(step.run_id)
+    task = run_by_id(state, step.run_id)
     return (
         task.phase in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
         and task.attempt == step.attempt

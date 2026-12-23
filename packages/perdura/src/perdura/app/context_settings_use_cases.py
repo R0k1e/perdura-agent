@@ -86,6 +86,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -486,7 +487,9 @@ class ContextSettingsUseCases:
                     if inference_id is None
                     else admission.permission_goal_epoch
                     if admission is not None
-                    else state.run(RunId(str(inference_id))).permission_goal_epoch
+                    else run_by_id(
+                        state, RunId(str(inference_id))
+                    ).permission_goal_epoch
                 )
                 read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN

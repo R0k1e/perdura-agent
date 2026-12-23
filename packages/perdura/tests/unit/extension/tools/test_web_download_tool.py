@@ -94,6 +94,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.sandbox.network_egress import (
     host_configured_egress,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.web.driver import (
     PreparedWebSearch,
     SearchProviderConfig,
@@ -644,7 +645,7 @@ async def test_web_download_reconnect_reuses_its_context_across_executions(
         )
         assert successor.run_id != original_ctx.run_id
         assert (
-            peer.boundary.state.run(successor.run_id).invocation.context_id
+            run_by_id(peer.boundary.state, successor.run_id).invocation.context_id
             == original_ctx.context_id
         )
         reopened = await peer.driver.open(

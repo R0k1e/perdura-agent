@@ -66,6 +66,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
@@ -251,13 +252,13 @@ def test_a_readiness_is_news_until_its_context_read_that_result(
 
     deliverable_ids = tuple(
         delivery.message_id
-        for delivery in deliverable_pending(state, state.run(RUN_ID))
+        for delivery in deliverable_pending(state, run_by_id(state, RUN_ID))
     )
 
     assert (message.meta.id in deliverable_ids) is news
     assert (
         deliverable_wake_message_ids(
-            state, state.run(RUN_ID), context_message_registry()
+            state, run_by_id(state, RUN_ID), context_message_registry()
         )
         == deliverable_ids
     )
@@ -274,7 +275,7 @@ def test_a_readiness_is_admitted_while_its_step_still_runs(
 
     assert message_is_inbox_eligible(
         state,
-        state.run(RUN_ID),
+        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         message,
         context_message_registry(),
@@ -482,7 +483,8 @@ def test_a_read_is_news_until_its_task_was_given_that_result(
     )
 
     deliverable_ids = tuple(
-        pending.message_id for pending in deliverable_pending(state, state.run(RUN_ID))
+        pending.message_id
+        for pending in deliverable_pending(state, run_by_id(state, RUN_ID))
     )
 
     assert (read.meta.id in deliverable_ids) is news
@@ -505,7 +507,8 @@ def test_an_answer_counts_as_given_whichever_version_posted_it(
     )
 
     deliverable_ids = tuple(
-        pending.message_id for pending in deliverable_pending(state, state.run(RUN_ID))
+        pending.message_id
+        for pending in deliverable_pending(state, run_by_id(state, RUN_ID))
     )
 
     payload = _answer_message().data.model_dump(mode="json")

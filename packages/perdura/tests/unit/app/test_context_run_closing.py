@@ -38,6 +38,7 @@ from perdura.kernel.execution.models import (
     CancellationMode,
     ErrorCategory,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -168,10 +169,12 @@ async def test_close_gracefully_cancels_each_nonterminal_own_run_once(
         await closing(owner)
         settled = await opened.contexts.snapshot(owner)
         for identity in ("running", "queued"):
-            run = settled.run(RunId(identity))
+            run = run_by_id(settled, RunId(identity))
             assert run.phase is RunPhase.CANCELLED
             assert run.cancellation_mode is CancellationMode.GRACEFUL
-        assert settled.run(RunId("settled")) == before.run(RunId("settled"))
+        assert run_by_id(settled, RunId("settled")) == run_by_id(
+            before, RunId("settled")
+        )
         await closing(owner)
         retried = await opened.contexts.snapshot(owner)
         assert retried.log_position == settled.log_position

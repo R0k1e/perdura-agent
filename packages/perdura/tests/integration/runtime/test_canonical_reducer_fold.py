@@ -81,6 +81,7 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.usage import job_spend
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -243,7 +244,7 @@ def _start_step(
     state: ContextState,
     log: list[Message],
 ) -> ContextState:
-    run = state.run(_RUN_ID)
+    run = run_by_id(state, _RUN_ID)
     if run.attempt is None:
         raise AssertionError("Started Run must have an attempt")
     index = state.next_step_seq()
@@ -371,7 +372,7 @@ def test_run_step_accumulation_matches_reference_arithmetic(step_count: int) -> 
         state = _start_step(harness, state, log)
         state = _exit_step(harness, state, log, transition="continue")
 
-    run = state.run(_RUN_ID)
+    run = run_by_id(state, _RUN_ID)
     owned_steps = state.steps_of(_RUN_ID)
     assert len(owned_steps) == step_count
     assert state.next_step_seq() == StepSeq(step_count)
@@ -395,7 +396,7 @@ def test_a_wait_retains_its_committed_reason_at_execution_settlement(
         )
         states.append(state)
     assert states[0] == states[1]
-    stopped = states[0].run(_RUN_ID)
+    stopped = run_by_id(states[0], _RUN_ID)
     assert stopped.phase is RunPhase.WAITING
     assert stopped.settled_at is not None
     assert stopped.wait_reason == RunWaitReason(kind=kind)
@@ -408,19 +409,19 @@ def test_run_lifecycle_follows_committed_transitions(
     harness = _run_fold_harness()
     state = _start_run(harness, _initial_run_state(), [])
     log: list[Message] = []
-    assert state.run(_RUN_ID).phase is RunPhase.RUNNING
+    assert run_by_id(state, _RUN_ID).phase is RunPhase.RUNNING
 
     for index in range(continuing_steps):
         state = _start_step(harness, state, log)
         state = _exit_step(harness, state, log, transition="continue")
-        assert state.run(_RUN_ID).phase is RunPhase.RUNNING
+        assert run_by_id(state, _RUN_ID).phase is RunPhase.RUNNING
         assert state.next_step_seq() == StepSeq(index + 1)
 
     state = _start_step(harness, state, log)
     state = _exit_step(harness, state, log, transition="return")
-    assert state.run(_RUN_ID).phase is RunPhase.SUCCEEDED
+    assert run_by_id(state, _RUN_ID).phase is RunPhase.SUCCEEDED
     assert len(state.steps_of(_RUN_ID)) == continuing_steps + 1
-    assert state.run(_RUN_ID).step_ids == tuple(
+    assert run_by_id(state, _RUN_ID).step_ids == tuple(
         step.step_id for step in state.steps_of(_RUN_ID)
     )
 
@@ -450,7 +451,7 @@ def test_online_command_emission_equals_offline_run_fold() -> None:
     offline = functools.reduce(reduce_run_message, log, initial)
 
     assert offline == online
-    assert online.run(_RUN_ID).phase is RunPhase.SUCCEEDED
+    assert run_by_id(online, _RUN_ID).phase is RunPhase.SUCCEEDED
 
 
 @given(cut=st.integers(min_value=0, max_value=32))

@@ -49,6 +49,7 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RecordStepExit, RunContinue
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -237,7 +238,7 @@ def _start_next(
     mode: StepMode = StepMode.NORMAL,
     plan: CodeHistoryCompactionPlan | None = None,
 ) -> ContextState:
-    run = state.run(RUN_ID)
+    run = run_by_id(state, RUN_ID)
     index = state.next_step_seq()
     lane = pending_lane_from(context_message_registry())
     return _apply(

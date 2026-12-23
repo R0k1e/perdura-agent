@@ -108,6 +108,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -793,7 +794,7 @@ class _ScopedFacts:
         if admission is not None:
             return admission.origin.input_message_id
         try:
-            return self.state.run(RunId(str(run_id))).invocation.wake_message_id
+            return run_by_id(self.state, RunId(str(run_id))).invocation.wake_message_id
         except ValueError:
             return None
 
@@ -857,7 +858,7 @@ class _ScopedFacts:
                 if admission is not None and admission.lifecycle is not None
                 else None
                 if run_id is None
-                else self.state.run(RunId(str(run_id))).phase
+                else run_by_id(self.state, RunId(str(run_id))).phase
             )
         except (LookupError, ValueError):
             phase = None
@@ -999,10 +1000,10 @@ class _ScopedFacts:
         if admission is not None and admission.lifecycle is not None:
             return admission
         path = []
-        origin = self.state.run(RunId(str(run_id))).invocation
+        origin = run_by_id(self.state, RunId(str(run_id))).invocation
         while origin.recovery_of is not None and origin.run_id not in self.original:
             path.append(origin.run_id)
-            origin = self.state.run(origin.recovery_of).invocation
+            origin = run_by_id(self.state, origin.recovery_of).invocation
         original = self.original.get(origin.run_id, origin)
         for identity in path:
             self.original[identity] = original

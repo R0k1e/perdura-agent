@@ -54,6 +54,7 @@ from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.syscall.commands import RECORD_SYSCALL_AUTHORIZATION
@@ -164,7 +165,9 @@ class LocalContextExecutionAccess:
         if recorded is None:
             raise ContextAccessDenied("Context operation is absent")
         configuration = (
-            await self._configurations.run_configuration(state.run(caller.run_id))
+            await self._configurations.run_configuration(
+                run_by_id(state, caller.run_id)
+            )
             if caller.run_id is not None
             else self._configurations.resident_configuration(caller.context_id)
         )
@@ -285,7 +288,7 @@ class LocalContextExecutionAccess:
             state, operation
         ):
             raise ContextAccessDenied("Context call does not own the active Step")
-        if state.run(caller.run_id).phase not in {
+        if run_by_id(state, caller.run_id).phase not in {
             RunPhase.RUNNING,
             RunPhase.PAUSING,
         }:
@@ -386,7 +389,7 @@ class LocalContextExecutionAccess:
             # on with the same goal, after the code ended.
             _require_live_source(state, lifecycle, require_interactive=False)
             return state
-        run = state.run(lifecycle.run_id)
+        run = run_by_id(state, lifecycle.run_id)
         step_id = state.operations.origin_step_id(source)
         step = None if step_id is None else state.find_step(step_id)
         if (
@@ -463,7 +466,7 @@ class LocalContextExecutionAccess:
         if lifecycle.run_id is None:
             # Code reads the Context's configuration as it is now.
             return self._configurations.resident_configuration(context_id)
-        original = state.run(lifecycle.run_id)
+        original = run_by_id(state, lifecycle.run_id)
         if original.invocation.context_id != context_id:
             raise ContextAccessDenied("IM setup replay Run belongs to another Context")
         return (

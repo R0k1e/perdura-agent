@@ -134,6 +134,7 @@ from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
 from perdura.kernel.delivery.models import DeliveryAbandonReason, DeliveryPhase
 from perdura.kernel.delivery.transform import project_delivery_failure
 from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -448,9 +449,9 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
                     channel_id=channel.definition.channel_id,
-                    sender_endpoint_id=host.states[owner]
-                    .run(route.execution.run_id)
-                    .responsible_endpoint_id,
+                    sender_endpoint_id=run_by_id(
+                        host.states[owner], route.execution.run_id
+                    ).responsible_endpoint_id,
                     content=TextMessageContent(
                         kind=MessageContentKind.TEXT, text=message.text
                     ),
@@ -1093,8 +1094,8 @@ async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obe
                         occurred_at=OccurredAt(8),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=before.run(
-                                route.execution.run_id
+                            endpoint_id=run_by_id(
+                                before, route.execution.run_id
                             ).responsible_endpoint_id,
                         ),
                     ),

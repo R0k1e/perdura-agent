@@ -59,6 +59,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.models import RunInvocation
@@ -535,7 +536,7 @@ def test_admitted_name_never_substitutes_a_recreated_binding_lifetime(
     evidence.state = evidence.state.model_copy(
         update={
             "runs": (
-                evidence.state.run(_RUN).model_copy(
+                run_by_id(evidence.state, _RUN).model_copy(
                     update={"configuration": evidence.configuration}
                 ),
             )

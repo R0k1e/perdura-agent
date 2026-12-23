@@ -114,6 +114,8 @@ from perdura.kernel.execution.progress import (
     code_run_state_changed,
     execution_progress,
 )
+from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
+from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -395,7 +397,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             is None
             and (
                 fact.inference_origin.run_id is None
-                or state.run_position(fact.inference_origin.run_id) is None
+                or run_position(state, fact.inference_origin.run_id) is None
             )
         ):
             raise ContextCommandRefused("A model request requires its own execution")
@@ -624,7 +626,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             }
         )
         position = (
-            None if run.origin.run_id is None else state.run_position(run.origin.run_id)
+            None
+            if run.origin.run_id is None
+            else run_position(state, run.origin.run_id)
         )
         # Only existing historical Run records have a legacy projection to
         # advance. Newly admitted native Inferences never create one.
@@ -661,7 +665,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             }
         )
     inbox = state.inbox.with_message_deliveries_consumed(
-        state.inbox_id(origin.input_message_id)
+        inbox_id(state, origin.input_message_id)
     )
     for answer in (
         *_answers_read_with(state, origin),
@@ -738,7 +742,7 @@ def _inputs_claimed_with(
         admission = state.code_runs.inference_admission(origin.operation_id)
         if admission is None:
             return ()
-        work = state.inbox_id(_work_input(state, origin.input_message_id))
+        work = inbox_id(state, _work_input(state, origin.input_message_id))
         earlier: set[MessageId] = set()
         for entry in state.conversation_inputs:
             if entry.message_id == work:
@@ -749,11 +753,11 @@ def _inputs_claimed_with(
             for input_id in admission.additional_input_ids
             if input_id in earlier
         )
-    own = state.inbox_id(origin.input_message_id)
+    own = inbox_id(state, origin.input_message_id)
     if state.inbox.delivery_position(origin.run_id, own) is None:
         return ()
     work = state.inbox.first_delivery(
-        state.inbox_id(_work_input(state, origin.input_message_id))
+        inbox_id(state, _work_input(state, origin.input_message_id))
     )
     if work is None:
         return ()
@@ -833,7 +837,7 @@ def _answers_read_with(
     return tuple(
         answer
         for answer in settled_answers(state, origin.input_message_id)
-        if (item := state.conversation_input(answer)) is not None
+        if (item := conversation_input(state, answer)) is not None
         and not item.claimed
         and item.assigned_run_id == origin.run_id
     )
@@ -1182,7 +1186,7 @@ def _inference_model(state: ContextState, origin: ContextInferenceOrigin) -> str
         return admission.model_id
     if origin.run_id is None:
         raise ContextCommandRefused("Model request requires its admitted Inference")
-    return state.run(origin.run_id).effective_model_id
+    return run_by_id(state, origin.run_id).effective_model_id
 
 
 def _maintenance_inference(state: ContextState, origin: ContextInferenceOrigin) -> bool:
@@ -1191,7 +1195,7 @@ def _maintenance_inference(state: ContextState, origin: ContextInferenceOrigin) 
         return admission.maintenance
     if origin.run_id is None:
         raise ContextCommandRefused("Maintenance requires its admitted Inference")
-    return is_idle_maintenance(state.run(origin.run_id).invocation)
+    return is_idle_maintenance(run_by_id(state, origin.run_id).invocation)
 
 
 def _inference_still_awaits(
@@ -1212,9 +1216,9 @@ def _inference_still_awaits(
             and state.record.lifecycle is ContextLifecycle.OPEN
             and not state.record.paused
         )
-    if origin.run_id is None or state.run_position(origin.run_id) is None:
+    if origin.run_id is None or run_position(state, origin.run_id) is None:
         return False
-    run = state.run(origin.run_id)
+    run = run_by_id(state, origin.run_id)
     return (
         run.phase is RunPhase.QUEUED
         and run.invocation.operation_id == origin.operation_id
@@ -1243,9 +1247,9 @@ def _require_open_inference(
         raise ContextCommandRefused(
             "Inference result requires its exact admitted identity"
         )
-    run = state.run(origin.run_id)
+    run = run_by_id(state, origin.run_id)
     invocation = run.invocation
-    expected_input = state.original_invocation(run).input_message_id
+    expected_input = original_invocation(state, run).input_message_id
     if (
         run.phase is not RunPhase.QUEUED
         or run.step_ids
@@ -1253,8 +1257,8 @@ def _require_open_inference(
         or expected_input != origin.input_message_id
         or (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(state.inbox_id(origin.input_message_id))
-            and not state.is_opening_input(origin.input_message_id)
+            and not state.inbox.has_frame(inbox_id(state, origin.input_message_id))
+            and not is_opening_input(state, origin.input_message_id)
         )
     ):
         raise ContextCommandRefused(

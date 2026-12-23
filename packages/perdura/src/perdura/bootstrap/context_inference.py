@@ -46,6 +46,7 @@ from perdura.kernel.execution.inference_prompt import (
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -169,7 +170,7 @@ class ContextCodeInferenceExecutor:
                 else None
             )
         elif (
-            state.is_opening_input(origin.input_message_id)
+            is_opening_input(state, origin.input_message_id)
             or state.inbox.frame(origin.input_message_id).meta.name != CODE_RUN_SETTLED
         ):
             anchor = None

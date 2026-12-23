@@ -44,6 +44,8 @@ from perdura.kernel.context.received_message import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.models import WorkState
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -149,7 +151,7 @@ def project_run_inbox(
     if message.meta.name in TERMINAL_STEP_MESSAGES:
         inbox = settle_step_input(inbox, message)
 
-    conversation = state.conversation_input(message.meta.id)
+    conversation = conversation_input(state, message.meta.id)
     receiver = _run_delivery(state, schema_version, message, definitions, conversation)
     if receiver is None and conversation is None:
         return inbox
@@ -195,7 +197,7 @@ def resolve_run_delivery(
         schema_version,
         message,
         definitions,
-        state.conversation_input(message.meta.id),
+        conversation_input(state, message.meta.id),
         only_run=run.invocation.run_id,
     )
     return candidate
@@ -212,7 +214,7 @@ def _run_delivery(
 ) -> RunId | None:
     name = message.meta.name
     if only_run is None and any(
-        item.origin.run_id is None or state.run_position(item.origin.run_id) is None
+        item.origin.run_id is None or run_position(state, item.origin.run_id) is None
         for item in state.code_runs.admissions
     ):
         # Native input claims are Context-owned; a retained Run is not its receiver.
@@ -229,7 +231,7 @@ def _run_delivery(
     if (
         run_id is None
         or (only_run is not None and only_run != run_id)
-        or state.run_position(run_id) is None
+        or run_position(state, run_id) is None
         or (
             conversation is not None
             and conversation.channel_id is not None

@@ -88,6 +88,12 @@ from perdura.kernel.execution.run_operation_facts import (
     run_operation_facts,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.legacy.runs import (
+    open_runs,
+    run_by_id,
+    run_for_operation,
+    run_position,
+)
 from perdura.kernel.messaging.actor_state_planning import KeptRecord
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.operation.result_storage import HistoryBlob
@@ -97,9 +103,7 @@ from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
     SETTLED_RUN_PHASES,
-    RunInvocation,
     RunNameEntry,
-    RunNameRecord,
     RunRecord,
 )
 from perdura.kernel.run.progress_history import StepProgressHistory
@@ -203,53 +207,6 @@ class ContextState(BaseModel):
             ),
             None,
         )
-
-    def run_position(self, run_id: RunId) -> int | None:
-        return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
-
-    def inbox_id(self, input_message_id: MessageId) -> MessageId:
-        """The Inbox key of the input a Run answers.
-
-        A message from another Agent's store keeps the id it has there as the
-        input; its frame and deliveries have the id it was received under.
-        """
-
-        if self.inbox.has_frame(input_message_id):
-            return input_message_id
-        return next(
-            (
-                item.message_id
-                for item in reversed(self.conversation_inputs)
-                if item.source_message_id == input_message_id
-            ),
-            input_message_id,
-        )
-
-    def is_opening_input(self, message_id: MessageId) -> bool:
-        """Whether this message opened the Context: its first Run's input.
-
-        The opening has no Inbox frame; the Context's instructions are what
-        the first inference answers.
-        """
-
-        return not self.inbox.has_frame(message_id) and message_id in {
-            self.record.creation_message_id,
-            self.record.opened_message_id,
-        }
-
-    def run(self, run_id: RunId) -> RunRecord:
-        position = self.run_position(run_id)
-        if position is None:
-            raise ValueError(f"Run is absent: {run_id}")
-        return self.runs[position]
-
-    def original_invocation(self, run: RunRecord) -> RunInvocation:
-        """The invocation whose input a Run answers: its own, or what it recovers."""
-
-        invocation = run.invocation
-        while invocation.recovery_of is not None:
-            invocation = self.run(invocation.recovery_of).invocation
-        return invocation
 
     def run_configurations(self) -> tuple[ResolvedContext, ...]:
         """Every configuration a recorded fact of this Context names."""
@@ -376,6 +333,10 @@ class ContextState(BaseModel):
             }
         )
 
+    def execution_index(self) -> ExecutionIndex:
+        """The index of Runs, inputs and Steps derived once per state value."""
+        return _INDEXES.of(self, lambda: _index(self))
+
     def prepare_execution_indexes(self) -> None:
         """Build indexes of recovered state before the Context starts accepting commands."""
         self.run_configurations()
@@ -384,12 +345,6 @@ class ContextState(BaseModel):
         self.operations.prepare_index()
         self.step_prompts.prepare_index()
         run_operation_facts(self.operations)
-
-    def run_for_operation(self, operation_id: OperationId) -> RunRecord | None:
-        position = _INDEXES.of(self, lambda: _index(self)).run_operations.get(
-            operation_id
-        )
-        return None if position is None else self.runs[position]
 
     def unsettled_operations(self) -> tuple[OperationRecord, ...]:
         """The Operations without a terminal outcome, in the order they began."""
@@ -410,67 +365,23 @@ class ContextState(BaseModel):
             item.communication_origin == origin for item in self.code_runs.admissions
         )
 
-    def conversation_origin_run(
-        self, origin: RunCommunicationOrigin
-    ) -> RunRecord | None:
-        """The latest Run admitted to answer this conversation origin."""
-
-        position = _INDEXES.of(self, lambda: _index(self)).run_origins.get(origin)
-        return None if position is None else self.runs[position]
-
-    def open_runs(self) -> tuple[RunRecord, ...]:
-        index = _INDEXES.of(self, lambda: _index(self))
-        return tuple(
-            self.runs[position] for position in sorted(index.open_runs.values())
-        )
-
-    def conversation_input(
-        self, message_id: MessageId
-    ) -> ContextConversationInput | None:
-        position = _INDEXES.of(self, lambda: _index(self)).conversation_inputs.get(
-            message_id
-        )
-        return None if position is None else self.conversation_inputs[position]
-
-    def pending_assigned_inputs(
-        self,
-    ) -> tuple[tuple[ContextConversationInput, RunId], ...]:
-        """Each conversation input its assigned Run still holds pending, with that Run.
-
-        Read from an index carried through each change, so the answer costs
-        the inputs still waiting, not every input or Run the Context had.
-        """
-        index = _INDEXES.of(self, lambda: _index(self))
-        return tuple(
-            (self.conversation_inputs[index.conversation_inputs[message_id]], run_id)
-            for message_id, run_id in index.pending_assignments.items()
-        )
-
     def with_admitted_run(
         self, run: RunRecord, *, definition_pins: tuple[ContextDefinitionPin, ...]
     ) -> ContextState:
         """Append a typed Run and its pins to the existing ownership graph."""
         if (
             run.invocation.context_id != self.record.context_id
-            or self.run_position(run.invocation.run_id) is not None
-            or self.run_for_operation(run.invocation.operation_id) is not None
+            or run_position(self, run.invocation.run_id) is not None
+            or run_for_operation(self, run.invocation.operation_id) is not None
             or run.step_ids
             or (
                 run.phase in MUTATING_RUN_PHASES
-                and any(
-                    other.phase in MUTATING_RUN_PHASES for other in self.open_runs()
-                )
+                and any(other.phase in MUTATING_RUN_PHASES for other in open_runs(self))
             )
         ):
             raise ValueError("Run admission requires a new owned Run with no Steps")
         return self.model_copy(
             update={"runs": (*self.runs, run), "definition_pins": definition_pins}
-        )
-
-    def recorded_name(self, run_id: RunId) -> RunNameRecord | None:
-        return next(
-            (entry.record for entry in self.run_names if entry.run_id == run_id),
-            None,
         )
 
     def find_step(self, step_id: StepId) -> StepProjection | None:
@@ -563,7 +474,7 @@ class ContextState(BaseModel):
 
     def steps_of(self, run_id: RunId) -> tuple[StepProjection, ...]:
         """Read only the exact Step references retained by this Run."""
-        return tuple(self.step(step_id) for step_id in self.run(run_id).step_ids)
+        return tuple(self.step(step_id) for step_id in run_by_id(self, run_id).step_ids)
 
     def prior_history_steps(
         self,
@@ -596,7 +507,7 @@ class ContextState(BaseModel):
         return _INDEXES.of(self, lambda: _index(self)).progress
 
     def active_step(self, run_id: RunId) -> StepProjection | None:
-        run = self.run(run_id)
+        run = run_by_id(self, run_id)
         if not run.step_ids:
             return None
         step = self.step(run.step_ids[-1])
@@ -923,7 +834,7 @@ class ContextState(BaseModel):
                 admitted.work.items[work_span.start : work_span.resulting_stop],
                 admitted.find_step,
             )
-        if sum(run.phase in MUTATING_RUN_PHASES for run in admitted.open_runs()) > 1:
+        if sum(run.phase in MUTATING_RUN_PHASES for run in open_runs(admitted)) > 1:
             raise ValueError("Context admits at most one mutating Run")
         if any(run.invocation.context_id != context_id for run in added_runs):
             raise ValueError("Context Run belongs to another Context")
@@ -937,7 +848,7 @@ class ContextState(BaseModel):
                 raise ValueError("Context Steps must be numbered in conversation order")
         added_references: list[StepId] = []
         for run in changed_runs:
-            former = previous.run_position(run.invocation.run_id)
+            former = run_position(previous, run.invocation.run_id)
             start = 0 if former is None else len(previous.runs[former].step_ids)
             appended = tuple(admitted.step(step_id) for step_id in run.step_ids[start:])
             added_references.extend(step.step_id for step in appended)
@@ -968,7 +879,7 @@ class ContextState(BaseModel):
             step.run_id for step in changed_steps
         }
         for run_id in affected:
-            run = admitted.run(run_id)
+            run = run_by_id(admitted, run_id)
             active = tuple(
                 admitted.step(step_id)
                 for step_id in index.active_steps.get(run_id, frozenset())
@@ -1343,7 +1254,7 @@ class ContextState(BaseModel):
 
 
 @dataclass(frozen=True)
-class _ExecutionIndex:
+class ExecutionIndex:
     runs: Mapping[RunId, int]
     run_operations: Mapping[OperationId, int]
     run_origins: Mapping[RunCommunicationOrigin, int]
@@ -1413,7 +1324,7 @@ def _held_steps(state: ContextState) -> tuple[StepProjection, ...]:
     return state.__dict__["steps"]
 
 
-def _index(state: ContextState) -> _ExecutionIndex:
+def _index(state: ContextState) -> ExecutionIndex:
     held_steps = _held_steps(state)
     active: dict[RunId, frozenset[StepId]] = {}
     for step in held_steps:
@@ -1422,7 +1333,7 @@ def _index(state: ContextState) -> _ExecutionIndex:
     inputs = {
         item.message_id: index for index, item in enumerate(state.conversation_inputs)
     }
-    return _ExecutionIndex(
+    return ExecutionIndex(
         runs={run.invocation.run_id: index for index, run in enumerate(state.runs)},
         run_operations={
             run.invocation.operation_id: index for index, run in enumerate(state.runs)
@@ -1517,7 +1428,7 @@ def _pending_assignments(
     return carried
 
 
-_INDEXES: DerivedIndex[ContextState, _ExecutionIndex] = DerivedIndex()
+_INDEXES: DerivedIndex[ContextState, ExecutionIndex] = DerivedIndex()
 _CONFIGURATIONS_BY_DIGEST: DerivedIndex[ContextState, dict[str, ResolvedContext]] = (
     DerivedIndex()
 )
@@ -1525,7 +1436,7 @@ _CONFIGURATIONS_BY_DIGEST: DerivedIndex[ContextState, dict[str, ResolvedContext]
 
 def _carry_execution_index(
     previous: ContextState, resulting: ContextState
-) -> _ExecutionIndex | None:
+) -> ExecutionIndex | None:
     held = _INDEXES.held(previous)
     if held is None:
         return None
@@ -1758,7 +1669,7 @@ def _carry_execution_index(
             ]
             if _is_unsettled(operation)
         }
-    carried = _ExecutionIndex(
+    carried = ExecutionIndex(
         runs=runs,
         run_operations=run_operations,
         run_origins=run_origins,

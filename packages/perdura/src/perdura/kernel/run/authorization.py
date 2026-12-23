@@ -5,6 +5,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase, OperationRecord
 from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 
 
 def authorization_wait_resumable(
@@ -31,7 +32,7 @@ def authorization_wait_resumable(
     ):
         return False
     try:
-        run = state.run(operation.run_id)
+        run = run_by_id(state, operation.run_id)
     except ValueError:
         return False
     return (

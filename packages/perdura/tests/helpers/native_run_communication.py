@@ -26,6 +26,7 @@ from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.run.commands import RecordStepExit
@@ -201,7 +202,7 @@ def families(tmp_path: Path):
     )
     context.state = context.state.model_copy(update={"record": record})
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(
+        run_by_id(context.state, context.run_id).model_copy(
             update={"configuration": resolve_context(ContextLineage(nodes=(record,)))}
         )
     )

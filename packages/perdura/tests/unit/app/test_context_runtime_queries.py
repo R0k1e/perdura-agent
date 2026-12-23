@@ -35,6 +35,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsState,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
@@ -290,7 +291,7 @@ async def test_frozen_execution_configuration_ignores_later_context_controls_and
 
     configuration = await queries.configuration_for(previous, RunId("one"))
 
-    assert configuration == previous.run(RunId("one")).configuration
+    assert configuration == run_by_id(previous, RunId("one")).configuration
     assert configuration.settings.user_timezone == "UTC"
     assert materializer.configurations == [configuration]
 
@@ -309,7 +310,7 @@ async def test_held_configuration_query_uses_the_existing_coordinator_once():
     state = port.states[ContextId("child")]
     async with coordinator.hold():
         resolved = await queries.configuration_for_held(state, RunId("one"))
-    assert resolved == state.run(RunId("one")).configuration
+    assert resolved == run_by_id(state, RunId("one")).configuration
     assert materializer.configurations == [resolved]
 
 

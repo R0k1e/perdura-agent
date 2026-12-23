@@ -33,6 +33,7 @@ from perdura.kernel.execution.step_write_receipt import (
     WriteReceiptObservationSource,
     WriteReceiptProjection,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.inbox_projection import (
     resolve_run_delivery,
@@ -89,7 +90,7 @@ def test_the_receipt_owner_is_eligible(receipt_message: Message) -> None:
     message = receipt_message
     assert (
         message_is_inbox_eligible(
-            state, state.run(RUN_ID), SchemaVersion(1), message, definitions
+            state, run_by_id(state, RUN_ID), SchemaVersion(1), message, definitions
         )
         is True
     )
@@ -104,7 +105,7 @@ def test_another_run_is_not_eligible(receipt_message: Message) -> None:
     assert (
         message_is_inbox_eligible(
             state,
-            state.run(_OTHER_RUN),
+            run_by_id(state, _OTHER_RUN),
             SchemaVersion(1),
             receipt_message,
             context_message_registry(),
@@ -118,22 +119,22 @@ def test_a_parked_owner_is_not_woken_by_its_own_receipt(
 ) -> None:
     state = _state()
     parked = project_context_batch(state, recorded_step_batch(exit_command(), state))
-    assert parked.run(RUN_ID).phase is RunPhase.WAITING
+    assert run_by_id(parked, RUN_ID).phase is RunPhase.WAITING
     definitions = context_message_registry()
     message = receipt_message
     admission = resolve_run_delivery(
-        parked, parked.run(RUN_ID), SchemaVersion(1), message, definitions
+        parked, run_by_id(parked, RUN_ID), SchemaVersion(1), message, definitions
     )
     assert admission is not None
     projected = project_context_batch(parked, (message,))
-    assert projected.run(RUN_ID).phase is RunPhase.WAITING
+    assert run_by_id(projected, RUN_ID).phase is RunPhase.WAITING
     assert tuple(row.message_id for row in projected.inbox.pending(RUN_ID)) == (
         message.meta.id,
     )
     assert (
         next_step_wake_message_ids(
             projected,
-            projected.run(RUN_ID),
+            run_by_id(projected, RUN_ID),
             pending_lane_from(definitions),
             definitions,
         )

@@ -162,6 +162,7 @@ from perdura.kernel.instance.webhooks import (
     decide_register_webhook_endpoint,
     reduce_webhook_message,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -587,7 +588,7 @@ def _context_state(
         system_recovery_ceiling=3,
     )
     # An approval card belongs to a Run that is executing, not one still queued.
-    running = admitted.run(_RUN).model_copy(update={"phase": RunPhase.RUNNING})
+    running = run_by_id(admitted, _RUN).model_copy(update={"phase": RunPhase.RUNNING})
     started = admitted.with_execution(running)
     assert isinstance(started, ContextState)
     return started

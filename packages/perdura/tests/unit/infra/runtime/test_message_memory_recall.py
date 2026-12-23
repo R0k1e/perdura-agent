@@ -65,6 +65,7 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -214,7 +215,7 @@ async def _reading(instance_root: Path, *, started_at: float = 5):
     registry = _registry()
     state = _active_state(registry, started_at)
     owner = state.record.context_id
-    run = state.run(RunId("recall-run"))
+    run = run_by_id(state, RunId("recall-run"))
     memory_root = context_memory_root(instance_root, owner)
     copytree(instance_root / "seed", memory_root, dirs_exist_ok=True)
     snapshots = _Snapshots(state)

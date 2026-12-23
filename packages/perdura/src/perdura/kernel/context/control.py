@@ -28,6 +28,7 @@ from perdura.kernel.context.run_attention import (
     latest_inference,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -174,7 +175,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             return (_controlled(request, context, inference_id=inference_id),)
         previous_id = context.record.control_execution_id
         if previous_id is not None:
-            previous = context.run(previous_id)
+            previous = run_by_id(context, previous_id)
             if previous.phase is RunPhase.PAUSED:
                 current = previous
     return (

@@ -104,6 +104,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
@@ -335,7 +336,7 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
     )
     return resolver(
         activation=RunActivation(
-            run=state.run(run_id),
+            run=run_by_id(state, run_id),
             attempt=AttemptOrdinal(1),
             # full-access releases the filesystem boundary. The protected-read
             # denial is proved under workspace-write.

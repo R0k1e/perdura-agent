@@ -176,7 +176,9 @@ from perdura.kernel.context.state import (
     ContextState,
 )
 from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.inbox.inputs import conversation_input, inbox_id
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -264,7 +266,7 @@ def _source_messages(
     return {
         item.source_message_id
         for identity in inputs
-        if (item := state.conversation_input(identity)) is not None
+        if (item := conversation_input(state, identity)) is not None
     }
 
 
@@ -570,7 +572,7 @@ def _inference_in_flight_at_arrival(
     """
 
     arrived = message.occurred_at
-    input_id = state.inbox_id(message.message_id)
+    input_id = inbox_id(state, message.message_id)
     for admission in state.code_runs.admissions:
         lifecycle = admission.lifecycle
         if (
@@ -579,7 +581,7 @@ def _inference_in_flight_at_arrival(
             or (lifecycle.settled_at is not None and lifecycle.settled_at < arrived)
             or input_id
             in {
-                state.inbox_id(admission.origin.input_message_id),
+                inbox_id(state, admission.origin.input_message_id),
                 *admission.additional_input_ids,
             }
         ):
@@ -615,7 +617,7 @@ def _reading_inference(
             ):
                 return inference_public_id(admission.origin)
             continue
-        run = state.run(delivery.run_id)
+        run = run_by_id(state, delivery.run_id)
         invocation = run.invocation
         incoming = invocation.communication_origin
         input_id = (
@@ -711,7 +713,7 @@ def channel_message_view(
         raise ValueError("Unsupported communication content")
     recorded = state.inbox.deliveries_of_message(message.message_id)
     reading = _reading_inference(state, recorded)
-    received = state.conversation_input(state.inbox_id(message.message_id))
+    received = conversation_input(state, inbox_id(state, message.message_id))
     claimed_by = None if received is None else received.claimed_by
     deliveries = []
     for delivery in recorded:
@@ -719,7 +721,7 @@ def channel_message_view(
         inference_failed = (
             admission.lifecycle.phase is InferencePhase.FAILED
             if admission is not None and admission.lifecycle is not None
-            else run_finally_failed(state.run(delivery.run_id))
+            else run_finally_failed(run_by_id(state, delivery.run_id))
         )
         # A claim consumes the Message without an Inference, so the delivery one
         # ended without reading stays recorded as pending.
@@ -768,7 +770,7 @@ def channel_message_view(
     # Every Inference that read the Message: the one it started, each one it
     # was handed on to after an Inference failed, and the one holding it now.
     readers = list(
-        state.code_runs.admissions_reading(state.inbox_id(message.message_id))
+        state.code_runs.admissions_reading(inbox_id(state, message.message_id))
     )
     if holder is not None and holder not in readers:
         readers.append(holder)

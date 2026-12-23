@@ -63,6 +63,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -373,7 +374,7 @@ class _Agent:
         ):
             raise PermissionError("The admitted fixture caller is required")
         state = self.runtime.states[caller.context_id]
-        state.run(caller.run_id)
+        run_by_id(state, caller.run_id)
         return state
 
     async def target(self, caller, context_id, access):

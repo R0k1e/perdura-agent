@@ -53,6 +53,7 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -150,7 +151,7 @@ class RunNetworkAdmission:
 
     def _source(self, current: ContextState) -> CommunicationSource:
         invocation = self.activation.run.invocation
-        run = current.run(invocation.run_id)
+        run = run_by_id(current, invocation.run_id)
         if (
             current.record.context_id != invocation.context_id
             or current.record.lifecycle is not ContextLifecycle.OPEN

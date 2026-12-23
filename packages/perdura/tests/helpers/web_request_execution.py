@@ -75,6 +75,7 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
@@ -307,7 +308,7 @@ class WebRequestExecution:
             component_id=RuntimeComponentId("test:web-next-call"),
         )
         if successor:
-            run = self.boundary.state.run(run_id)
+            run = run_by_id(self.boundary.state, run_id)
             await self.boundary.family.submit(
                 Command(
                     command_id=CommandId("web-fixture-finish-step"),
@@ -343,7 +344,7 @@ class WebRequestExecution:
                     ),
                 )
             )
-            assert self.boundary.state.run(run_id).phase in SETTLED_RUN_PHASES
+            assert run_by_id(self.boundary.state, run_id).phase in SETTLED_RUN_PHASES
             state = self.boundary.state
             lineage = ContextLineage(nodes=(state.record,))
             run_id = RunId(f"{run_id}:successor")
@@ -379,7 +380,7 @@ class WebRequestExecution:
                 )
             )
             state = self.boundary.state
-            run = state.run(run_id)
+            run = run_by_id(state, run_id)
             step_id = StepId(f"{run_id}:step")
             await self.boundary.family.submit(
                 Command(
@@ -637,7 +638,7 @@ async def web_request_execution(
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=None,
-            settings=boundary.state.run(executor.run_id).configuration.settings,
+            settings=run_by_id(boundary.state, executor.run_id).configuration.settings,
             effective_sandbox_profile=executor.services.sandbox_profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),

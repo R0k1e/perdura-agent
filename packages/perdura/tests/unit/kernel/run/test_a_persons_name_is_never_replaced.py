@@ -22,6 +22,7 @@ from perdura.kernel.context.metadata_commands import (
     metadata_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import recorded_name
 from perdura.kernel.run.models import RunNameRecord
 from perdura.kernel.run.naming_commands import (
     RUN_NAMED,
@@ -74,7 +75,7 @@ def test_historical_run_name_decoding_never_replaces_a_recorded_name() -> None:
 
     with pytest.raises(ContextCommandRefused):
         _named(state, _AUTO.model_copy(update={"name": "Another"}), "second")
-    assert state.recorded_name(run_id) == _AUTO
+    assert recorded_name(state, run_id) == _AUTO
 
 
 def _retitled(

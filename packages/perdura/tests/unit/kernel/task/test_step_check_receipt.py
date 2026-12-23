@@ -41,6 +41,7 @@ from perdura.kernel.execution.step_check_receipt_assembly import (
     step_check_receipt_messages,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunWait,
@@ -139,8 +140,11 @@ def test_a_step_that_ends_its_task_mints_no_receipt() -> None:
     )
 
     assert minted == ()
-    assert state.run(RUN_ID).phase is RunPhase.CANCELLING
-    assert project_context_batch(state, batch).run(RUN_ID).phase is RunPhase.CANCELLED
+    assert run_by_id(state, RUN_ID).phase is RunPhase.CANCELLING
+    assert (
+        run_by_id(project_context_batch(state, batch), RUN_ID).phase
+        is RunPhase.CANCELLED
+    )
 
 
 def test_more_passing_calls_than_fit_state_how_many_were_left_out() -> None:
@@ -212,11 +216,11 @@ def test_a_step_that_only_checked_and_parked_still_settles_idle() -> None:
 
     assert STEP_CHECK_RECEIPT in names
     settled = project_context_batch(state, batch)
-    assert settled.run(RUN_ID).phase is RunPhase.WAITING
+    assert run_by_id(settled, RUN_ID).phase is RunPhase.WAITING
     assert (
         next_step_wake_message_ids(
             settled,
-            settled.run(RUN_ID),
+            run_by_id(settled, RUN_ID),
             pending_lane_from(context_message_registry()),
             context_message_registry(),
         )

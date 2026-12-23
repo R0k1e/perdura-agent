@@ -79,6 +79,7 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
@@ -247,13 +248,13 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                         attempt=1,
                         inbox_message_ids=pending_inbox_ids_for_mode(
                             actor.state,
-                            actor.state.run(run_id),
+                            run_by_id(actor.state, run_id),
                             StepMode.NORMAL,
                             pending_lane_from(definitions),
                         ),
                         wake_message_ids=next_step_wake_message_ids(
                             actor.state,
-                            actor.state.run(run_id),
+                            run_by_id(actor.state, run_id),
                             pending_lane_from(definitions),
                             definitions,
                         ),
@@ -308,13 +309,13 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                     attempt=1,
                     inbox_message_ids=pending_inbox_ids_for_mode(
                         actor.state,
-                        actor.state.run(run_id),
+                        run_by_id(actor.state, run_id),
                         mode,
                         pending_lane_from(definitions),
                     ),
                     wake_message_ids=next_step_wake_message_ids(
                         actor.state,
-                        actor.state.run(run_id),
+                        run_by_id(actor.state, run_id),
                         pending_lane_from(definitions),
                         definitions,
                     ),
@@ -426,7 +427,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             assert (
                 next_step_wake_message_ids(
                     actor.state,
-                    actor.state.run(run_id),
+                    run_by_id(actor.state, run_id),
                     pending_lane_from(definitions),
                     definitions,
                 )
@@ -437,7 +438,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             if mode is StepMode.NORMAL
             else RunPhase.RUNNING
         )
-        assert actor.state.run(run_id).phase is expected_phase
+        assert run_by_id(actor.state, run_id).phase is expected_phase
         assert actor.state.record.instructions == initial.record.instructions
         assert actor.state.record.instructions == initial.record.instructions
         assert tuple(
@@ -504,8 +505,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                 ),
                 deadline=create_local_deadline(5),
             )
-            assert actor.state.run(run_id).phase is RunPhase.WAITING
-            assert actor.state.run(later_id).phase is RunPhase.QUEUED
+            assert run_by_id(actor.state, run_id).phase is RunPhase.WAITING
+            assert run_by_id(actor.state, later_id).phase is RunPhase.QUEUED
             assert actor.state.inbox.delivery_position(later_id, fire_id) is not None
             assert (
                 await log.read_by_name(
@@ -542,7 +543,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
         recovered_execution = recovered.step(step_id).execution
         assert recovered_execution is not None
         assert recovered_execution.assert_executed is (finish == "stdout_wait")
-        assert recovered.run(run_id).step_ids == (
+        assert run_by_id(recovered, run_id).step_ids == (
             (StepId("prior-step"), step_id)
             if mode is StepMode.COMPRESSION
             else (step_id,)

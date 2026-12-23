@@ -38,6 +38,7 @@ from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
     ChannelId,
@@ -127,7 +128,7 @@ def _asker(state, run_id, origin):
 
     if origin == "run":
         return run_id
-    source = state.run(run_id).invocation.communication_origin
+    source = run_by_id(state, run_id).invocation.communication_origin
     return ContextInferenceOrigin(
         run_id=run_id,
         operation_id=OperationId("inference"),
@@ -153,7 +154,7 @@ def test_the_recorded_im_source_is_one_exact_destination(asker):
 )
 def test_unproven_requester_routes_do_not_select_an_im_destination(change, asker):
     state, run_id, endpoint, channel = _source()
-    run = state.run(run_id)
+    run = run_by_id(state, run_id)
     if change == "no-origin":
         state = state.with_execution(
             run.model_copy(
@@ -235,7 +236,7 @@ def test_native_requester_uses_only_its_exact_inference_claims(
     continued: bool, foreign_claimed: bool
 ) -> None:
     state, old_id, endpoint, channel = _source()
-    old = state.run(old_id)
+    old = run_by_id(state, old_id)
     communication_origin = old.invocation.communication_origin
     assert communication_origin is not None
     owner = state.record.context_id

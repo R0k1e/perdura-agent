@@ -40,6 +40,7 @@ from perdura.kernel.execution.step_prompt_record import (
     recorded_state_for_prompt,
 )
 from perdura.kernel.execution.transcript_presentation import present_sections
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.transcript import run_generation_turns
 from perdura.primitive.identities import RunId, StepId, StepSeq
@@ -115,7 +116,7 @@ def recorded_run_history(
     """
 
     history = state.conversation.code_history
-    run = state.run(run_id)
+    run = run_by_id(state, run_id)
     through = (
         StepSeq(0)
         if not run.step_ids

@@ -180,6 +180,7 @@ from perdura.kernel.instance.context_provisioning import (
     acknowledge_context_ready,
     admit_context_intent,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
     ValidatedMessageDefinitionPublication,
@@ -442,7 +443,7 @@ async def _admit(
                     wake_message_id=(
                         state.record.opened_message_id
                         if recovery_of is None
-                        else state.run(recovery_of).transition_message_id
+                        else run_by_id(state, recovery_of).transition_message_id
                     ),
                 ),
                 lineage=ContextLineage(nodes=(state.record,)),
@@ -739,7 +740,7 @@ async def test_current_state_prunes_real_generations_after_coalesced_step_histor
         references = []
         for index in range(5):
             state = await contexts.snapshot(_OWNER)
-            run = state.run(RunId("run"))
+            run = run_by_id(state, RunId("run"))
             lane = pending_lane_from(contexts.artifacts_for(_OWNER).message_definitions)
             started = MessageId(f"generation-step-{index}-started")
             step_id = StepId(f"generation-step-{index}")

@@ -35,6 +35,7 @@ from perdura.kernel.execution.grounded_write_gate import (
     operation_grounded_write_versions,
 )
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
 from perdura.kernel.syscall.messages import (
@@ -281,7 +282,7 @@ def syscall_origin_is_active(
         raise TypeError("Unregistered operation origin")
     if command.run_id is None:
         return False
-    run = context.run(command.run_id)
+    run = run_by_id(context, command.run_id)
     step = context.find_step(origin.step_id)
     return (
         step is not None
@@ -297,7 +298,7 @@ def plugin_is_visible(name: PluginName, run_id: RunId, state: BaseModel) -> bool
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.plugin"
     )
-    run = context.run(run_id)
+    run = run_by_id(context, run_id)
     return any(
         item.name == name and item.binding is not None
         for item in run.configuration.plugins

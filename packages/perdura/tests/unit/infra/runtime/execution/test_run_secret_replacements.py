@@ -8,6 +8,7 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import CommandId, SecretName
 
@@ -88,7 +89,7 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
         }
     )
     configuration = resolve_context(ContextLineage(nodes=(record,)))
-    run = ports.state.run(executor.run_id).model_copy(
+    run = run_by_id(ports.state, executor.run_id).model_copy(
         update={"configuration": configuration}
     )
     ports.state = ports.state.model_copy(update={"runs": (run,)})

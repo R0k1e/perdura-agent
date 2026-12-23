@@ -21,6 +21,7 @@ from helpers.streaming_origin import StreamingOrigin
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import inbox_id
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -119,10 +120,10 @@ async def test_a_delegated_result_is_answered_when_it_arrives_during_an_inferenc
                     admission.lifecycle is not None
                     and admission.lifecycle.phase is not InferencePhase.QUEUED
                     and state.inbox.has_frame(
-                        state.inbox_id(admission.request_message_id)
+                        inbox_id(state, admission.request_message_id)
                     )
                     and state.inbox.frame(
-                        state.inbox_id(admission.request_message_id)
+                        inbox_id(state, admission.request_message_id)
                     ).meta.name
                     == DELEGATION_SETTLED
                     for admission in state.code_runs.admissions

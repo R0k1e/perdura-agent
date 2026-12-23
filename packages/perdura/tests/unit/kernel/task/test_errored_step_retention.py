@@ -48,6 +48,7 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -312,7 +313,7 @@ def test_a_succeeded_execution_cannot_be_settled_again() -> None:
         }
     )
     succeeded = _reduce_batch(state, _decide(command, state))
-    assert succeeded.run(_RUN_ID).phase is RunPhase.SUCCEEDED
+    assert run_by_id(succeeded, _RUN_ID).phase is RunPhase.SUCCEEDED
 
     assert succeeded.step(_STEP_ID).terminal is not None
     with pytest.raises(ValueError, match="active Step"):
@@ -353,7 +354,7 @@ def test_run_failure_interrupting_an_open_step_carries_neither_fact() -> None:
     assert retained is not None
     assert retained.execution_result is None
     assert retained.namespace_manifest_sha256 is None
-    assert reduced.run(_RUN_ID).phase is RunPhase.FAILED
+    assert run_by_id(reduced, _RUN_ID).phase is RunPhase.FAILED
     assert reduced.namespace_head is None
 
 

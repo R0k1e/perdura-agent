@@ -183,6 +183,7 @@ from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBin
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.commands import (
@@ -1879,7 +1880,7 @@ class RecordedSandboxSyscallDispatcher:
         if self._run_id is None:
             raise EffectBarrierRefused("Effect start requires Run authority")
         try:
-            run = state.run(self._run_id)
+            run = run_by_id(state, self._run_id)
         except ValueError:
             return
         if (

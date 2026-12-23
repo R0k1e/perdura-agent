@@ -55,6 +55,7 @@ from perdura.kernel.context.resource_access import context_resource_access
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.runtime_projection import with_run_security
 from perdura.primitive.identities import ContextId
@@ -112,7 +113,7 @@ class LocalContextMemoryAccess:
         if state.record.permission_goal_epoch != run.permission_goal_epoch:
             raise ContextAccessDenied("Memory caller belongs to another goal")
         if isinstance(run, RunRecord):
-            current = state.run(run.invocation.run_id)
+            current = run_by_id(state, run.invocation.run_id)
             if (
                 current.invocation != run.invocation
                 or current.configuration != run.configuration
@@ -393,8 +394,8 @@ class LocalContextMemoryAccess:
                     raise ContextAccessDenied(
                         "Memory writes require a live CodeRun call"
                     )
-            elif not caller.code_runs.running and caller.run(
-                run.invocation.run_id
+            elif not caller.code_runs.running and run_by_id(
+                caller, run.invocation.run_id
             ).phase not in {RunPhase.RUNNING, RunPhase.PAUSING}:
                 raise ContextAccessDenied(
                     "Memory writes require the caller's running Run"

@@ -19,6 +19,7 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, PluginName
 from pydantic import BaseModel
 
@@ -70,7 +71,7 @@ class ContextTransportPreparation:
             if target.route.execution.context_id != state.record.context_id:
                 raise ValueError("Email delivery belongs to another Context")
             if target.route.execution.run_id is not None:
-                state.run(target.route.execution.run_id)
+                run_by_id(state, target.route.execution.run_id)
             return target.route.owner
         raise ValueError("Unknown canonical delivery target")
 
@@ -82,7 +83,7 @@ class ContextTransportPreparation:
         run_id = target.route.execution.run_id
         if run_id is None:
             return self._configurations.resident_configuration(state.record.context_id)
-        return self._configurations.resident_run_configuration(state.run(run_id))
+        return self._configurations.resident_run_configuration(run_by_id(state, run_id))
 
     async def prepare_held(self, state: ContextState, target: ProviderTarget) -> None:
         self._coordinator.require_held()
@@ -92,7 +93,9 @@ class ContextTransportPreparation:
             configuration = (
                 self._configurations.resident_configuration(state.record.context_id)
                 if run_id is None
-                else await self._configurations.run_configuration(state.run(run_id))
+                else await self._configurations.run_configuration(
+                    run_by_id(state, run_id)
+                )
             )
             await self._configurations.prepare_configuration(configuration)
             return

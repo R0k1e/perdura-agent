@@ -20,6 +20,7 @@ from helpers.queued_inference import (
 )
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import conversation_input, inbox_id
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -74,7 +75,7 @@ async def test_the_next_inference_claims_the_input_a_failed_one_left(
             state = await server.services.runtime.context_snapshot(
                 ContextId(context_id)
             )
-    input_id = state.inbox_id(failed_input)
+    input_id = inbox_id(state, failed_input)
     later = state.code_runs.admissions[-1]
     assert later.lifecycle is not None
     assert later.lifecycle.phase is InferencePhase.SUCCEEDED
@@ -84,6 +85,6 @@ async def test_the_next_inference_claims_the_input_a_failed_one_left(
         admission.origin.operation_id
         for admission in state.code_runs.admissions_reading(input_id)
     ] == [failed_inference, later.origin.operation_id]
-    received = state.conversation_input(input_id)
+    received = conversation_input(state, input_id)
     assert received is not None and received.claimed_by is not None
     assert received.claimed_by.consumer_id == str(later.origin.operation_id)

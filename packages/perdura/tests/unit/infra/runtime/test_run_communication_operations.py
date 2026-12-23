@@ -50,6 +50,7 @@ from perdura.infra.runtime.execution.run_communication_operations import (
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import ImEndpointDescriptor
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ChannelId, ContextId, RunId
 
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
@@ -234,7 +235,7 @@ async def test_send_history_reply_thread_and_exact_origin(tmp_path) -> None:
     assert posted.origin == communication.origin
     assert (
         posted.sender_endpoint_id
-        == context.state.run(context.run_id).responsible_endpoint_id
+        == run_by_id(context.state, context.run_id).responsible_endpoint_id
     )
     history = await _channel(
         communication, ChannelOperation.MESSAGES, {"channel_id": channel_id, "limit": 1}
