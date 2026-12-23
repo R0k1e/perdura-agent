@@ -102,6 +102,24 @@ already sees the receipt. After a Host restart, settled results and
 delegation records are redelivered, deduplicated by delegation identity and
 final phase.
 
+An owner can be lost while its delegated item is open: its Agent is closed, is
+deleted, or is quarantined because its owner cannot open. The delegator's
+ledger then takes one input, `work.delegation_owner_lost`, with the item id,
+the reason and the last progress the owner recorded; the progress is absent
+when the owner's state cannot be read. Each close is reported once, and a
+deletion or quarantine only when no loss of that delegation was. `await item`
+raises with the reason instead of waiting. The item keeps its phase, because
+only its owner ends it: reopening a closed Agent lets it go on. A close is
+reported as soon as it commits, and again is read from the current state at
+Host start, so a crash in between loses nothing.
+
+Reconciliation treats each delegation on its own. A delegator or owner that is
+refused, deleted or unable to serve leaves that delegation for a later advance
+and does not hold back the Context's other delegations, routing or admission.
+A reply routed to a lost owner is recorded as refused with the cause. A
+settled delegation reads its owner again while that owner is open, or after its
+metadata changed, to record a later end of a reopened item.
+
 When an Agent is idle -- no running code, no pending input, no declared
 wait -- while its own WorkItems are open, the Runtime reminds it once and
 lists them.

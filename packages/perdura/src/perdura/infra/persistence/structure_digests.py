@@ -38,6 +38,9 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     MessageName("work.delegation_settled"): PersistedStructure(
         digest="40cc15070b996338b767c654676e937c712f5659279eaed66d4f6e569fcd526c"  # pragma: allowlist secret
     ),
+    MessageName("work.delegation_owner_lost"): PersistedStructure(
+        digest="73289ca5f5868f064671b1c47849a9ba2ac8d206b9a38e7f3d6c5c72fab9500e"  # pragma: allowlist secret
+    ),
     MessageName("work.cancel_requested"): PersistedStructure(
         digest="68509364f57f2727276668c6fb22d81fff6554eedc82d34bd143e7c50f8d2f83"  # pragma: allowlist secret
     ),

@@ -123,6 +123,7 @@ async def close_context(
         deadline=lambda: create_local_deadline(5),
         clock=opened.instance.command_time,
         begin_settlement=_no_run_settlement,
+        closed=_no_run_settlement,
     ).finalize(owner, closing.revision)
     closed = await opened.contexts.snapshot(owner)
     assert closed.record.lifecycle is ContextLifecycle.CLOSED

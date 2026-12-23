@@ -35,9 +35,11 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
 )
 from perdura.kernel.context.delegation import (
+    DELEGATION_OWNER_LOST,
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
+    DelegationOwnerLost,
     DelegationSettled,
     WorkCancelRequested,
     WorkIdleReminded,
@@ -466,9 +468,8 @@ def _plugin_fact(state: ContextState, frame: RunInboxFrame) -> _Sources:
     return _call(state, state.operations.get(OperationId(str(payload["operation_id"]))))
 
 
-def _delegation(state: ContextState, frame: RunInboxFrame) -> _Sources:
-    settled = DelegationSettled.model_validate(frame.payload)
-    delegation = state.delegation(settled.delegation_id)
+def _delegated(state: ContextState, delegation_id: MessageId) -> _Sources:
+    delegation = state.delegation(delegation_id)
     return () if delegation is None else _code(state, delegation.code_run_id)
 
 
@@ -489,7 +490,12 @@ INPUT_FLAGS: Mapping[
     WORK_CANCEL_REQUESTED: lambda state, frame: _work(
         state, WorkCancelRequested.model_validate(frame.payload).work_item_id
     ),
-    DELEGATION_SETTLED: _delegation,
+    DELEGATION_SETTLED: lambda state, frame: _delegated(
+        state, DelegationSettled.model_validate(frame.payload).delegation_id
+    ),
+    DELEGATION_OWNER_LOST: lambda state, frame: _delegated(
+        state, DelegationOwnerLost.model_validate(frame.payload).delegation_id
+    ),
     EVENT_FIRED: lambda state, frame: _subscription(
         state, EventFired.model_validate(frame.payload).subscription_id
     ),

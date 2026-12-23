@@ -1028,7 +1028,12 @@ async def test_context_close_is_durable_and_original_receipt_replays(
         closing_state = await contexts.snapshot(context_id)
         assert closing_state.record.lifecycle is closing.lifecycle
         assert closing_state.communication == initial.communication
+
+        async def read_no_close(_context_id: ContextId) -> None:
+            return None
+
         completion = ContextCloseCompletion(
+            closed=read_no_close,
             contexts=contexts,
             directory=lambda: directory,
             commands=runtime,

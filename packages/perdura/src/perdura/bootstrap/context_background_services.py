@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 from anyio import to_thread
+from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.module_reference import package_module_reference
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.communication_catch_up import CommunicationCatchUp
 from perdura.app.config.service import ConfigService
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_applications import ContextOwnedApplications
 from perdura.app.context_close_completion import ContextCloseCompletion
@@ -39,6 +42,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ContextObserverSupervisor,
     ObserverQuarantine,
+    PendingConversationDispatcher,
 )
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
@@ -61,8 +65,17 @@ from perdura.infra.runtime.webhook_delivery_supervisor import (
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
+    ContextDirectory,
+)
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.primitive.identities import OccurredAt, OperationId, PluginName
+from perdura.primitive.identities import (
+    ContextId,
+    OccurredAt,
+    OperationId,
+    PluginName,
+)
 
 
 def compose_context_observers(
@@ -102,6 +115,27 @@ def compose_context_observers(
         ),
     )
     return context_observers
+
+
+async def _reconcile_delegator(
+    context_id: ContextId,
+    *,
+    directory: Callable[[], ContextDirectory],
+    conversations: PendingConversationDispatcher,
+) -> None:
+    """Let the parent, which alone may have delegated to it, read a close."""
+
+    entry = directory().entry(context_id)
+    parent_id = None if entry is None else entry.intent.parent_context_id
+    if parent_id is None:
+        return
+    try:
+        await conversations.dispatch_pending_context_conversation(parent_id)
+    except (ContextDeletedError, ContextRuntimeUnavailableError) as error:
+        # A parent that cannot serve now reads the close when it next opens.
+        logger.debug(
+            "Context {} did not read a close: {}", parent_id, type(error).__name__
+        )
 
 
 def compose_context_lifecycle_services(
@@ -153,6 +187,11 @@ def compose_context_lifecycle_services(
         deadline=execution_deadline,
         clock=execution_clock,
         begin_settlement=run_closing,
+        closed=partial(
+            _reconcile_delegator,
+            directory=lambda: runtime.state.contexts,
+            conversations=plugin_library_runtime.conversations,
+        ),
     )
 
     async def reclaim_package_roots() -> None:

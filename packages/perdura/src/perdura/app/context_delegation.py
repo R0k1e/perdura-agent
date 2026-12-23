@@ -17,6 +17,7 @@ after a retry or a Host restart, repeats nothing:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from time import time
 from typing import Protocol
 
 from loguru import logger
@@ -40,7 +41,11 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextAccessDenied, ContextNotFoundError
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextNotFoundError,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_command_admission import (
     ContextCommandActorPort,
     ContextCommandAdmission,
@@ -62,17 +67,21 @@ from perdura.kernel.context.code_run_state import CodeRunId, InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation import (
+    DELEGATION_OWNER_LOST,
     RECEIVE_DELEGATION,
     RECORD_DELEGATION,
     REMIND_IDLE_WORK,
+    REPORT_OWNER_LOST,
     REQUEST_WORK_CANCEL,
     SETTLE_DELEGATION,
     WORK_IDLE_REMINDED,
+    DelegationOwnerLost,
     DelegationSent,
     DelegationSettled,
     ReceiveDelegation,
     RecordDelegation,
     RemindIdleWork,
+    ReportOwnerLost,
     RequestWorkCancel,
     SettleDelegation,
     WorkCancelRequested,
@@ -83,6 +92,8 @@ from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
     DelegationRecord,
 )
+from perdura.kernel.context.lifecycle_commands import close_open_revision
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
@@ -105,6 +116,7 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
@@ -128,6 +140,24 @@ _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("context-delegation"),
+)
+
+OWNER_CLOSED_REASON = (
+    "The Agent that owns this WorkItem was closed before ending it. The WorkItem "
+    "is still open: reopen() the Agent to let it go on."
+)
+_OWNER_DELETED_REASON = (
+    "The Agent that owns this WorkItem was deleted before ending it; nothing "
+    "will end the WorkItem."
+)
+# A delegation whose other side cannot take part now: refused, gone or unable
+# to serve. One of them never ends the reconciliation of the rest.
+_COUNTERPART_UNAVAILABLE = (
+    ContextAccessDenied,
+    ContextNotFoundError,
+    ContextDeletedError,
+    ContextRuntimeUnavailableError,
+    ContextCommandRefused,
 )
 
 Attach = Callable[[CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]]
@@ -308,6 +338,8 @@ class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
         self, context_id: ContextId, message_id: MessageId
     ) -> PostedCommunicationMessage | None: ...
 
+    async def read_routing_metadata(self, context_id: ContextId) -> ContextMetadata: ...
+
     async def first_work_terminal_after(
         self,
         context_id: ContextId,
@@ -342,6 +374,9 @@ class ContextDelegations:
         self._configurations = configurations
         self._deadline = deadline
         self._resources = resources
+        # Settled delegations of an owner that is not open with no later end to
+        # record: such an owner commits none until its metadata changes.
+        self._drained: set[tuple[MessageId, MessageId, int]] = set()
 
     # -- delegation -------------------------------------------------------
 
@@ -499,10 +534,13 @@ class ContextDelegations:
         for record in state.delegations:
             try:
                 await self._reconcile_sent(state, record)
-            except (ContextAccessDenied, ContextNotFoundError, ContextCommandRefused):
+            except _COUNTERPART_UNAVAILABLE as error:
                 logger.debug(
-                    "Delegation {} is not reconciled now", record.delegation_id
+                    "Delegation {} is not reconciled now: {}",
+                    record.delegation_id,
+                    type(error).__name__,
                 )
+                await self._report_unreadable_owner(state, record, error)
         for item in state.work.items:
             delegation = item.delegation
             if delegation is None or delegation.delegator_context_id is None:
@@ -514,15 +552,29 @@ class ContextDelegations:
                 record = delegator.delegation(delegation.delegation_id)
                 if record is not None:
                     await self._settle(delegator, record, state, item)
-            except (ContextAccessDenied, ContextNotFoundError, ContextCommandRefused):
+            except _COUNTERPART_UNAVAILABLE as error:
                 logger.debug(
-                    "Delegation {} result is not delivered now",
+                    "Delegation {} result is not delivered now: {}",
                     delegation.delegation_id,
+                    type(error).__name__,
                 )
 
     async def _reconcile_sent(
         self, delegator: ContextState, record: DelegationRecord
     ) -> None:
+        drained = None
+        if record.outcome is not None:
+            metadata = await self._contexts.read_routing_metadata(
+                record.receiver_context_id
+            )
+            if metadata.lifecycle is not ContextLifecycle.OPEN:
+                drained = (
+                    record.delegation_id,
+                    record.outcome.terminal_message_id,
+                    metadata.revision,
+                )
+                if drained in self._drained:
+                    return
         receiver = await self._contexts.current(record.receiver_context_id)
         item = receiver.work.get(record.work_item_id)
         if item is None:
@@ -536,7 +588,22 @@ class ContextDelegations:
             ):
                 await self._deliver_held(sent, positioned[2].meta.at)
             return
-        await self._settle(delegator, record, receiver, item)
+        ended = await self._settle(delegator, record, receiver, item)
+        if not ended and drained is not None:
+            self._drained.add(drained)
+        open_revision = close_open_revision(receiver.record)
+        if (
+            receiver.record.lifecycle is ContextLifecycle.CLOSED
+            and not item.phase.is_terminal
+        ):
+            await self._report_owner_lost(
+                delegator.record.context_id,
+                record,
+                OWNER_CLOSED_REASON,
+                episode=f"closed:{open_revision}",
+                last_progress=item.progress,
+            )
+            return
         parent = record.parent
         if parent is None or item.phase.is_terminal:
             return
@@ -570,7 +637,9 @@ class ContextDelegations:
         record: DelegationRecord,
         receiver: ContextState,
         item: WorkItemRecord,
-    ) -> None:
+    ) -> bool:
+        """Record the next end the delegator has not seen; say whether there was one."""
+
         delegation = item.delegation
         if delegation is None or (
             delegation.delegation_id != record.delegation_id
@@ -607,7 +676,7 @@ class ContextDelegations:
                 raise ValueError(
                     "Current delegated WorkItem has no committed owner terminal"
                 )
-            return
+            return False
         # Each source settlement advances its ledger and schedules the next
         # reconciliation. Reopened items cannot skip an earlier terminal.
         outcome = DelegationOutcome(
@@ -644,6 +713,92 @@ class ContextDelegations:
             ),
             deadline=self._deadline(),
         )
+        return True
+
+    async def _report_unreadable_owner(
+        self, delegator: ContextState, record: DelegationRecord, error: Exception
+    ) -> None:
+        """Tell the delegator an owner it waits for was deleted or is quarantined."""
+
+        if record.outcome is not None:
+            return
+        if isinstance(error, ContextDeletedError):
+            reason = _OWNER_DELETED_REASON
+        elif (
+            isinstance(error, ContextRuntimeUnavailableError)
+            # Without a cause the owner may serve again at once.
+            and error.cause is not None
+            and error.context_id != delegator.record.context_id
+        ):
+            reason = error.agent_sentence
+        else:
+            return
+        await self._report_owner_lost(
+            delegator.record.context_id,
+            record,
+            reason,
+            episode=None,
+            last_progress=None,
+        )
+
+    async def _report_owner_lost(
+        self,
+        delegator_id: ContextId,
+        record: DelegationRecord,
+        reason: str,
+        *,
+        episode: str | None,
+        last_progress: str | None,
+    ) -> None:
+        """Give the delegator one input per loss of an open delegation's owner.
+
+        `episode` names one close of the owner. A deletion or a quarantine has
+        none and is reported only when no loss of this delegation was.
+        """
+
+        delegator = await self._contexts.current(delegator_id)
+        if delegator.record.lifecycle is not ContextLifecycle.OPEN:
+            return
+        command_id = CommandId(
+            derive_intent_digest(
+                "work.report_owner_lost",
+                str(record.delegation_id),
+                episode or "unreadable",
+            )
+        )
+        message_id = derive_message_id(command_id, 0)
+        if delegator.inbox.has_frame(message_id) or (
+            episode is None
+            and any(
+                DelegationOwnerLost.model_validate(frame.payload).delegation_id
+                == record.delegation_id
+                for frame in delegator.inbox.frames_named(DELEGATION_OWNER_LOST)
+            )
+        ):
+            return
+        try:
+            await self._commands.submit_held(
+                delegator_id,
+                Command(
+                    command_id=command_id,
+                    name=REPORT_OWNER_LOST,
+                    data=ReportOwnerLost(
+                        lost=DelegationOwnerLost(
+                            delegation_id=record.delegation_id,
+                            receiver_context_id=record.receiver_context_id,
+                            work_item_id=record.work_item_id,
+                            reason=reason,
+                            last_progress=last_progress,
+                        ),
+                        message_id=message_id,
+                        occurred_at=OccurredAt(time()),
+                        source=_SOURCE,
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
+        except ContextCommandRefused:
+            logger.debug("Delegation {} loss was not recorded", record.delegation_id)
 
     async def _post_receipt(
         self,
@@ -828,6 +983,10 @@ class ContextDelegations:
             receiver = await self._contexts.current(receiver_id)
         except (ContextAccessDenied, ContextNotFoundError):
             return "The Agent that owns this request is no longer reachable"
+        except ContextDeletedError:
+            return "The Agent that owns this request was deleted"
+        except ContextRuntimeUnavailableError:
+            return "The Agent that owns this request is unavailable"
         if receiver.record.lifecycle is not ContextLifecycle.OPEN:
             return "The Agent that owns this request is closed"
         item = receiver.work.get(record.work_item_id)
@@ -1019,6 +1178,7 @@ class ContextDelegations:
 
 
 __all__ = [
+    "OWNER_CLOSED_REASON",
     "Attach",
     "ContextDelegations",
     "DelegationRefused",

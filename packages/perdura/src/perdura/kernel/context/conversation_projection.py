@@ -46,6 +46,7 @@ from perdura.kernel.context.conversation import (
 )
 from perdura.kernel.context.delegation import (
     AWAIT_WORK_COMPLETION,
+    DELEGATION_OWNER_LOST,
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
@@ -84,10 +85,11 @@ from perdura.kernel.syscall.messages import (
 )
 from perdura.primitive.identities import LogPosition, MessageId, OperationId, RunId
 
-# A delegated result, a cancel request, an idle reminder and an inference that
+# A delegated result or its lost owner, a cancel request, an idle reminder and an inference that
 # ran full reach this Agent as inputs.
 OWN_INPUTS = frozenset(
     {
+        DELEGATION_OWNER_LOST,
         DELEGATION_SETTLED,
         WORK_CANCEL_REQUESTED,
         WORK_IDLE_REMINDED,
