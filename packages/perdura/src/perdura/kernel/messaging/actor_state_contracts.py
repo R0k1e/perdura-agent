@@ -446,6 +446,25 @@ def singleton_partition_contract[ModelT: BaseModel](
     )
 
 
+class PartitionKindDeclaration(Protocol):
+    """One kind of record of a partition that holds several, by what it declares."""
+
+    @property
+    def kind(self) -> str | None: ...
+
+    @property
+    def partition(self) -> ActorStatePartition: ...
+
+    @property
+    def payload_annotation(self) -> object: ...
+
+    def current_structure_digest(self) -> str: ...
+
+    def owns_key(self, key: ActorStateRecordKey) -> bool: ...
+
+    def decode_record(self, record: ActorStateStoredRecord) -> BaseModel: ...
+
+
 class PartitionKind(Protocol):
     """One kind of record of a partition, whatever its payload type."""
 
@@ -488,7 +507,7 @@ class KindedPartitionDeclaration:
     def __init__(
         self,
         partition: ActorStatePartition,
-        kinds: tuple[PartitionKind, ...],
+        kinds: tuple[PartitionKindDeclaration, ...],
     ) -> None:
         names = tuple(contract.kind for contract in kinds)
         if (
@@ -517,7 +536,7 @@ class KindedPartitionDeclaration:
         )
         return sha256(material.encode("utf-8")).hexdigest()
 
-    def kind_of(self, key: ActorStateRecordKey) -> PartitionKind:
+    def kind_of(self, key: ActorStateRecordKey) -> PartitionKindDeclaration:
         for contract in self.kinds:
             if contract.owns_key(key):
                 return contract
@@ -553,6 +572,7 @@ __all__ = [
     "DecodedPartitionRecords",
     "KindedPartitionDeclaration",
     "PartitionKind",
+    "PartitionKindDeclaration",
     "adapted_partition_contract",
     "as_partition_kind",
     "contextual_partition_contract",

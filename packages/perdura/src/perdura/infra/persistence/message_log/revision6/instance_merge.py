@@ -79,7 +79,7 @@ def _stage(connection: sqlite3.Connection, target: InstanceObjectPartition) -> N
     offset = 0
     changed = 0
     for kind in target.kinds:
-        source = RETIRED_INSTANCE_PARTITIONS[(target.partition.value, kind.kind)]
+        source = RETIRED_INSTANCE_PARTITIONS[(target.partition.value, str(kind.kind))]
         descriptor = connection.execute(
             "SELECT record_count, last_changed_position FROM actor_state_partition "
             "WHERE partition = ?",

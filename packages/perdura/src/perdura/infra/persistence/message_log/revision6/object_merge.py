@@ -29,7 +29,16 @@ def kinds_of(
     declaration: object,
 ) -> tuple[PartitionKind, ...]:
     if isinstance(declaration, KindedPartitionDeclaration):
-        return declaration.kinds
+        kinds = tuple(
+            as_partition_kind(kind)
+            for kind in declaration.kinds
+            if isinstance(kind, ActorStatePartitionContract)
+        )
+        if len(kinds) != len(declaration.kinds):
+            raise TypeError(
+                f"A Context kind is not a partition contract: {declaration!r}"
+            )
+        return kinds
     if isinstance(declaration, ActorStatePartitionContract):
         return (as_partition_kind(declaration),)
     raise TypeError(f"Unknown partition declaration: {declaration!r}")
