@@ -46,7 +46,7 @@ rows[0]"""
 def _cards(state: ContextState) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
     ]
 

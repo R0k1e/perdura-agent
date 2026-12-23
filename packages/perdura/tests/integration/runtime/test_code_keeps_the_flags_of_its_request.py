@@ -566,7 +566,7 @@ await me.parent.send("The ledger changed")"""
             )
             (folder / "release").touch()
             told = await _requests(host, context_id, asked + 2)
-            assert told.communication.messages[-1].request_flags is not None
+            assert told.communication.all_messages()[-1].request_flags is not None
             assert _sandbox(told, _inferences(told)[-1]) is SandboxMode.READ_ONLY
 
 

@@ -117,9 +117,10 @@ async def test_a_retained_native_inference_recovers_its_authority(
             assert [str(turn.message_id) for turn in state.code_runs.turns] == identity[
                 "turn_message_ids"
             ]
-            assert any(
-                str(message.message_id) == identity["answer_message_id"]
-                for message in state.communication.messages
+            # The owner opens with its current view: the answer is stored,
+            # whether or not that view holds its body.
+            assert state.communication.stores_message(
+                MessageId(identity["answer_message_id"])
             )
             assert any(
                 note.text == identity["private_note"] for note in state.code_runs.notes

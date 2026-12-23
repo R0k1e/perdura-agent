@@ -88,7 +88,7 @@ await me.dashboard.send("Answered.", reply_to=question["message_id"])""",
             assert str(note.input_message_id) == asked
             (sent,) = [
                 message
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
                 if str(message.reply_to) == asked
             ]
             assert getattr(sent.content, "text", None) == "Answered."

@@ -195,7 +195,7 @@ async def _run(
             assert not any(
                 isinstance(message.content, TextMessageContent)
                 and message.content.text == discovery.text
-                for message in before_authorization.communication.messages
+                for message in before_authorization.communication.all_messages()
             )
         counterpart = MessagingCounterpartPermissionObject(
             instance_id=account.instance_id,
@@ -236,7 +236,7 @@ async def _run(
                 sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == discovery.text
-                    for message in committed.communication.messages
+                    for message in committed.communication.all_messages()
                 )
                 == 1
             )
@@ -407,7 +407,7 @@ async def _run(
             assert verification.provider_receipt.refused_recipients == ()
             (greeting,) = [
                 message
-                for message in verified.communication.messages
+                for message in verified.communication.all_messages()
                 if message.message_id == verification_message_id
             ]
             assert isinstance(greeting.content, TextMessageContent)
@@ -458,7 +458,7 @@ async def _run(
         )
         received = [
             message
-            for message in settled.communication.messages
+            for message in settled.communication.all_messages()
             if isinstance(message.content, TextMessageContent)
             and message.content.text == incoming.text
         ]
@@ -477,7 +477,7 @@ async def _run(
         assert received[0].sender_endpoint_id == destination.endpoint_id
         discovered_messages = [
             message
-            for message in settled.communication.messages
+            for message in settled.communication.all_messages()
             if isinstance(message.content, TextMessageContent)
             and message.content.text == discovery.text
         ]

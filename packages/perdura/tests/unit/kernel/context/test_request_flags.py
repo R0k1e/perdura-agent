@@ -1,6 +1,7 @@
 """Every input that continues work carries the flags of the request behind it."""
 
 import pytest
+from helpers.communication_state import with_messages
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import bind_responsible
 from perdura.abi.execution.context import ExecutionSettings
@@ -384,11 +385,7 @@ def _with_messages(
     state: ContextState, *messages: PostedCommunicationMessage
 ) -> ContextState:
     return state.model_copy(
-        update={
-            "communication": state.communication.model_copy(
-                update={"messages": messages}
-            )
-        }
+        update={"communication": with_messages(state.communication, messages)}
     )
 
 

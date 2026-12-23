@@ -60,7 +60,7 @@ _ASK_AND_LEAVE = _CARD + "await me.dashboard.send('Ready?')"
 def _cards(state: ContextState) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
     ]
 
@@ -69,7 +69,7 @@ def _question(state: ContextState) -> str | None:
     return next(
         (
             str(message.message_id)
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if getattr(message.content, "text", None) == "Ready?"
         ),
         None,

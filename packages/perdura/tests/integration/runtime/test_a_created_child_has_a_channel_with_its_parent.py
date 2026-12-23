@@ -222,7 +222,7 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     assert isinstance(reply_id, str) and reply_id
     (posted,) = (
         message
-        for message in child.state.communication.messages
+        for message in child.state.communication.all_messages()
         if message.message_id == MessageId(reply_id)
     )
     assert str(posted.channel_id) == child.output["channel_id"]
@@ -258,7 +258,7 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         for state in (child.state, parent_state):
             assert {
                 message.message_id
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
                 if message.channel_id == activation.channel_id
             } == expected_messages
             assert state.work.items == ()

@@ -327,16 +327,18 @@ async def test_network_follows_the_switch_and_a_stored_none_does_not(tmp_path: P
             "network.transport", {}, operation_id=OperationId("network-revocation")
         ),
     )
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     assert await authority.authorize(_DESTINATION, level=PermissionLevel.READ) is None
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
     _network_never(boundary)
     with pytest.raises(NetworkEgressDenied) as refused:
         await authority.authorize(_DESTINATION, level=PermissionLevel.READ)
     assert refused.value.refusal is not None
     assert isinstance(refused.value.refusal.to_exception(), PermissionDeniedError)
     [explanation] = [
-        item for item in boundary.state.communication.messages if item not in before
+        item
+        for item in boundary.state.communication.all_messages()
+        if item not in before
     ]
     assert not explanation.content.request.waits_for_decision
     assert (

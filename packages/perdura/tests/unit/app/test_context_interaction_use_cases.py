@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from helpers.communication_state import with_messages
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
@@ -649,13 +650,12 @@ async def test_interaction_reply_refuses_an_unavailable_exact_request_owner(
         changed = request.model_copy(update={"content": content})
         context.state = context.state.model_copy(
             update={
-                "communication": communication.model_copy(
-                    update={
-                        "messages": tuple(
-                            changed if item.message_id == request_id else item
-                            for item in communication.messages
-                        )
-                    }
+                "communication": with_messages(
+                    communication,
+                    tuple(
+                        changed if item.message_id == request_id else item
+                        for item in communication.all_messages()
+                    ),
                 )
             }
         )

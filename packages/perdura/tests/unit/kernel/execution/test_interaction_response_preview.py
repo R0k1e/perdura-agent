@@ -8,6 +8,7 @@ approval nobody titled is previewed by the reasons the Agent gave.
 
 from __future__ import annotations
 
+from helpers.communication_state import complete_communication
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -32,7 +33,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.primitive.identities import (
     ChannelId,
@@ -94,7 +94,7 @@ def test_an_interaction_response_is_previewed_by_its_request_title() -> None:
 
     assert (
         message_preview_text(
-            response, communication=CommunicationState(messages=(request, response))
+            response, communication=complete_communication(messages=(request, response))
         )
         == _TITLE
     )
@@ -146,13 +146,13 @@ def test_an_untitled_approval_and_its_answer_are_previewed_by_its_reasons() -> N
 
     assert (
         message_preview_text(
-            request, communication=CommunicationState(messages=messages)
+            request, communication=complete_communication(messages=messages)
         )
         == reason
     )
     assert (
         message_preview_text(
-            response, communication=CommunicationState(messages=messages)
+            response, communication=complete_communication(messages=messages)
         )
         == reason
     )

@@ -1823,10 +1823,10 @@ async def test_two_delegations_reach_their_own_requests_across_restart(
     async with native_external_runs(tmp_path, recover=True) as reopened:
         for workspace in (first, second, first, second):
             await reopened.conversation.dispatch_pending_context_conversation(workspace)
-        personal = await reopened.contexts.current(_OWNER)
+        personal = await reopened.contexts.snapshot(_OWNER)
         receipts = tuple(
             item.reply_to
-            for item in personal.communication.messages
+            for item in personal.communication.all_messages()
             if item.sender_endpoint_id == context_endpoint_id(_OWNER)
         )
         assert sorted(receipts) == sorted((_FIRST_ANCHOR, _SECOND_ANCHOR))
@@ -1936,10 +1936,10 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
             deadline=create_local_deadline(2),
         )
         await opened.conversation.dispatch_pending_context_conversation(first)
-        personal = await opened.contexts.current(_OWNER)
+        personal = await opened.contexts.snapshot(_OWNER)
         assert [
             message.content.text
-            for message in personal.communication.messages
+            for message in personal.communication.all_messages()
             if message.reply_to == follow_up
             and isinstance(message.content, TextMessageContent)
         ] == ["Found 3 invoices"]

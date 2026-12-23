@@ -39,7 +39,7 @@ _ASK_AND_AWAIT = (
 def _cards(state: ContextState) -> tuple[str, ...]:
     return tuple(
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
     )
 

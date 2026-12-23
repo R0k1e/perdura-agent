@@ -74,7 +74,7 @@ from perdura.primitive.identities import (
     StepSeq,
 )
 
-from helpers.communication_state import operator_channel_state
+from helpers.communication_state import operator_channel_state, with_messages
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.long_context_history import MODEL_ID, LongContext, long_context
@@ -275,7 +275,7 @@ def dated_workspace(
         (6, 1, 3650),
         (3, 2, 3650),
     ):
-        message = template.communication.messages[message_index]
+        message = template.communication.all_messages()[message_index]
         origin = message.origin
         content = message.content
         if isinstance(content, InteractionRequestContent):
@@ -342,7 +342,7 @@ def dated_workspace(
         runs=tuple(runs),
         steps=tuple(ordered_steps),
         conversation=conversation,
-        communication=channel.model_copy(update={"messages": tuple(messages)}),
+        communication=with_messages(channel, tuple(messages)),
         operations=template.operations.model_copy(
             update={"operations": tuple(operations)}
         ),

@@ -9,6 +9,7 @@ from collections.abc import Callable
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.work_counters import async_executed_lines, executed_lines
 from perdura.abi.execution.deadline import LocalDeadline
@@ -53,7 +54,6 @@ from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.models import (
     DeliveryRetryTarget,
@@ -433,7 +433,7 @@ def _state(
             title="Delivery context",
             instructions="Deliver committed messages",
         ),
-        communication=CommunicationState(messages=(posted,)),
+        communication=complete_communication(messages=(posted,)),
         delivery=DeliveryState(deliveries=(record,)),
         resources=resources,
     )

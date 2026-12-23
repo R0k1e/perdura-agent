@@ -123,7 +123,7 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
             (receipt,) = (
                 message
-                for message in personal.communication.messages
+                for message in personal.communication.all_messages()
                 if str(message.reply_to) == request_id and message.code_run_id is None
             )
             assert isinstance(receipt.content, TextMessageContent)

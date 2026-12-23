@@ -11,6 +11,7 @@ from hashlib import sha256
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import with_messages
 from helpers.context_definitions import context_commands
 from helpers.context_plugin_services import _call
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
@@ -360,8 +361,8 @@ def _requesting(blocks: tuple[AuthorizationBlock, ...]):
         occurred_at=_CLOCK,
         origin=None,
     )
-    communication = state.communication.model_copy(
-        update={"messages": (*state.communication.messages, posted)}
+    communication = with_messages(
+        state.communication, (*state.communication.all_messages(), posted)
     )
     state = state.model_copy(update={"communication": communication})
     return state, request_id, channel_id, run.invocation.run_id, request
@@ -597,7 +598,7 @@ async def test_a_changed_object_with_the_same_rule_id_writes_nothing() -> None:
 async def test_an_expired_goal_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    message = state.communication.messages[-1]
+    message = state.communication.all_messages()[-1]
     request = message.content.request.model_copy(
         update={"goal_epoch": state.record.permission_goal_epoch + 1}
     )
@@ -606,16 +607,12 @@ async def test_an_expired_goal_writes_no_ancestor() -> None:
     )
     messages = tuple(
         replaced if item.message_id == world.request_id else item
-        for item in state.communication.messages
+        for item in state.communication.all_messages()
     )
     _replace_requesting(
         world,
         state.model_copy(
-            update={
-                "communication": state.communication.model_copy(
-                    update={"messages": messages}
-                )
-            }
+            update={"communication": with_messages(state.communication, messages)}
         ),
     )
     result = await _respond(world, "expired-goal")

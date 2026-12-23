@@ -4,9 +4,15 @@ A Channel carries no kind, so who is in it is what makes it a Context's operator
 Channel, an IM session, or a group. A fixture that creates a Channel without its
 memberships describes a state the runtime never produces, and every membership
 query would read it as belonging to nobody.
+
+A Context's complete state holds every Message; its current view holds only
+some (`perdura.kernel.context.held_messages`). A fixture that stands for the
+complete state builds it through `complete_communication` or `with_messages`.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -19,16 +25,55 @@ from perdura.kernel.communication.models import (
     ChannelName,
     CommunicationEndpoint,
     ImEndpointDescriptor,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
     ChannelProjection,
+    ChannelReadCursor,
     CommunicationState,
     EndpointProjection,
 )
 from perdura.primitive.identities import ChannelId, ContextId, EndpointId, OccurredAt
 
 from helpers.context_execution import responsible_descriptor
+
+
+def complete_communication(
+    *,
+    messages: Iterable[PostedCommunicationMessage] = (),
+    endpoints: tuple[EndpointProjection, ...] = (),
+    channels: tuple[ChannelProjection, ...] = (),
+    memberships: tuple[ChannelMembership, ...] = (),
+    channel_read_cursors: tuple[ChannelReadCursor, ...] = (),
+) -> CommunicationState:
+    """A complete communication slice: it holds every Message, each at its order."""
+
+    return CommunicationState(
+        endpoints=endpoints,
+        channels=channels,
+        memberships=memberships,
+        messages=tuple(messages),
+        channel_read_cursors=channel_read_cursors,
+    )
+
+
+def with_messages(
+    communication: CommunicationState,
+    messages: Iterable[PostedCommunicationMessage],
+) -> CommunicationState:
+    """The same complete slice, holding exactly these Messages.
+
+    A current view holds only some Messages, so replacing them would describe
+    a state the runtime never produces; it is refused.
+    """
+
+    if communication.held is not None:
+        raise AssertionError(
+            "with_messages: a current view holds only some Messages; "
+            "build the fixture from a complete state"
+        )
+    return communication.model_copy(update={"messages": tuple(messages)})
 
 
 def context_endpoint(context_id: str, *, at: float = 1.0) -> EndpointProjection:
@@ -121,20 +166,22 @@ def merge_communication_states(*states: CommunicationState) -> CommunicationStat
                 continue
             seen.add(endpoint.endpoint.endpoint_id)
             endpoints.append(endpoint)
-    return CommunicationState(
+    return complete_communication(
         endpoints=tuple(endpoints),
         channels=tuple(channel for state in states for channel in state.channels),
         memberships=tuple(
             membership for state in states for membership in state.memberships
         ),
-        messages=tuple(message for state in states for message in state.messages),
+        messages=tuple(message for state in states for message in state.all_messages()),
     )
 
 
 __all__ = [
     "channel_with_members",
+    "complete_communication",
     "context_endpoint",
     "dashboard_endpoint",
     "merge_communication_states",
     "operator_channel_state",
+    "with_messages",
 ]

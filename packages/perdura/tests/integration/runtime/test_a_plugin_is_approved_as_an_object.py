@@ -46,7 +46,7 @@ async def _held(host: LaneHost, context_id: str) -> ContextState:
         assert not snapshot.code_runs.settled, snapshot.code_runs.settled
         return len(snapshot.code_runs.running) == 1 and any(
             message.content.kind.value == "interaction_request"
-            for message in snapshot.communication.messages
+            for message in snapshot.communication.all_messages()
         )
 
     return await wait_for_context_state(

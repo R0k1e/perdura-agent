@@ -156,7 +156,7 @@ class _Writer(QueuedInferenceServer):
 def _chapters(state: ContextState) -> list[str]:
     return [
         message.content.text
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("Chapter ")
     ]

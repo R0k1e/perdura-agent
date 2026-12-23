@@ -859,7 +859,7 @@ if report["registered"]:
         snapshot = await runtime.context_snapshot(context_id)
         assert [
             item
-            for item in snapshot.communication.messages
+            for item in snapshot.communication.all_messages()
             if isinstance(item.content, InteractionRequestContent)
             and isinstance(item.content.request, ApprovalRequest)
         ] == []
@@ -1075,7 +1075,7 @@ async def test_register_uses_enabled_network_without_an_endpoint_rule(
         assert not any(
             isinstance(item.content, InteractionRequestContent)
             and isinstance(item.content.request, ApprovalRequest)
-            for item in snapshot.communication.messages
+            for item in snapshot.communication.all_messages()
         )
         assert len(generated) == 1
 

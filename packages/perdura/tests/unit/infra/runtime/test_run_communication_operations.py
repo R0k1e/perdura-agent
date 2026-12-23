@@ -365,7 +365,7 @@ async def test_channel_history_refuses_a_nonmember(
         )
     assert any(
         getattr(message.content, "text", None) == "Original"
-        for message in context.state.communication.messages
+        for message in context.state.communication.all_messages()
     )
 
 

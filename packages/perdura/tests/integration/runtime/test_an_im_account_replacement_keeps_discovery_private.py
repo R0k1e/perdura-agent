@@ -305,11 +305,11 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                 assert not any(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == secret_input.text
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 )
                 assert not any(
                     attachment.name == "original.txt"
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                     for attachment in message.attachments
                 )
                 remaining = runtime.state.gateways.im_discoveries

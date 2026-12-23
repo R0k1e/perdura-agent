@@ -314,7 +314,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             assert leaks == []
             messages = [
                 item
-                for item in child.communication.messages
+                for item in child.communication.all_messages()
                 if isinstance(item.content, TextMessageContent)
             ]
             request = next(item for item in messages if item.content.text == "ping")

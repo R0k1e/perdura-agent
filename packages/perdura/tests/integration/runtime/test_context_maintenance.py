@@ -295,7 +295,9 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 during = (await host.sdk.contexts.state(owner)).unwrap()
                 assert during.status is before.status
                 current = runtime.resident_state(context)
-                boundary = current.communication.messages[-1]
+                # Any view holds the newest Message.
+                boundary = current.communication.latest_message()
+                assert boundary is not None
                 late_message = MessageId("maintenance-concurrent-message")
                 await runtime.commands.submit(
                     context,
@@ -850,7 +852,7 @@ async def test_matching_followup_resumes_the_same_code_run(
             assert run.namespace_commit is not None
             followup = next(
                 msg.message_id
-                for msg in settled.communication.messages
+                for msg in settled.communication.all_messages()
                 if msg.reply_to == anchor
                 and msg.sender_endpoint_id
                 == settled.communication.posted_message(anchor).sender_endpoint_id
@@ -863,7 +865,8 @@ async def test_matching_followup_resumes_the_same_code_run(
                 what="ordinary conversation after the CodeRun reply",
             )
             assert not any(
-                msg.reply_to == followup for msg in completed.communication.messages
+                msg.reply_to == followup
+                for msg in completed.communication.all_messages()
             )
 
 
@@ -1100,7 +1103,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             assert run.outcome is CodeRunOutcome.SUCCEEDED
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            messages = runtime.resident_state(recipient).communication.messages
+            messages = runtime.resident_state(recipient).communication.all_messages()
             (invoice, payment) = tuple(
                 message
                 for message in messages
@@ -1163,7 +1166,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 message.reply_to in {first_request, second_request}
                 for message in runtime.resident_state(
                     ContextId(personal)
-                ).communication.messages
+                ).communication.all_messages()
             )
 
             # The person cancels one task under its own request only.
@@ -1270,7 +1273,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 assert child_item.goal == "Check invoice 42"
                 forwarded = next(
                     msg
-                    for msg in workspace_waiting.communication.messages
+                    for msg in workspace_waiting.communication.all_messages()
                     if isinstance(msg.content, TextMessageContent)
                     and msg.content.text == "Check invoice 42"
                 )
@@ -1386,7 +1389,9 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             return
         if context_id == delayed_reply_owner and any(
             getattr(message.content, "text", None) == second_report
-            for message in runtime.resident_state(context_id).communication.messages
+            for message in runtime.resident_state(
+                context_id
+            ).communication.all_messages()
         ):
             return
         await dispatch(dispatcher, context_id)
@@ -1489,7 +1494,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             (delegated_item,) = delegated.work.items
             (handoff,) = tuple(
                 message
-                for message in delegated.communication.messages
+                for message in delegated.communication.all_messages()
                 if getattr(message.content, "text", None) == "Check invoice 42"
             )
             inference.load(
@@ -1520,14 +1525,14 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: noted(snapshot, "I reported the check.")
                 and any(
                     getattr(message.content, "text", None) == "Invoice 42 was checked."
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 ),
                 what="Workspace inference to answer the handoff",
             )
             assert any(
                 message.reply_to == handoff.message_id
                 and getattr(message.content, "text", None) == "Invoice 42 was checked."
-                for message in target.communication.messages
+                for message in target.communication.all_messages()
             )
             assert not target.steps
             (work_from_code,) = target.work.items
@@ -1539,12 +1544,12 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     message.reply_to == anchor
                     and getattr(message.content, "text", None)
                     == "Invoice 42 was checked."
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 )
                 == 1
                 and any(
                     message.reply_to == anchor and message.attachments
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 )
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
@@ -1555,7 +1560,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             )
             (managed_delivery,) = tuple(
                 message
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
                 if message.reply_to == anchor and message.attachments
             )
             (managed_attachment,) = managed_delivery.attachments
@@ -1666,7 +1671,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 message.message_id
                 for message in runtime.resident_state(
                     second_owner
-                ).communication.messages
+                ).communication.all_messages()
                 if getattr(message.content, "text", None) == "Check invoice 42"
             )
             (second_item,) = runtime.resident_state(second_owner).work.items
@@ -1693,7 +1698,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 context_id=str(second_owner),
                 predicate=lambda snapshot: any(
                     getattr(message.content, "text", None) == second_report
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 ),
                 what="the second Workspace to persist its reply",
             )
@@ -1701,7 +1706,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 getattr(message.content, "text", None) == second_report
                 for message in runtime.resident_state(
                     ContextId(personal)
-                ).communication.messages
+                ).communication.all_messages()
             )
             # Its follow-up turn ends before the restart; a host stop would
             # otherwise end that turn without consuming its scripted answer.
@@ -1755,13 +1760,13 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: any(
                     message.reply_to == second_anchor
                     and getattr(message.content, "text", None) == second_report
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 )
                 and any(
                     message.reply_to == anchor
                     and getattr(message.content, "text", None)
                     == "Attached invoice evidence"
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 ),
                 what="the background result on the original Personal request",
             )
@@ -1780,12 +1785,12 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             ):
                 assert [
                     message.reply_to
-                    for message in projected.communication.messages
+                    for message in projected.communication.all_messages()
                     if getattr(message.content, "text", None) == title
                 ] == [expected_anchor]
             evidence_reply = next(
                 message
-                for message in projected.communication.messages
+                for message in projected.communication.all_messages()
                 if getattr(message.content, "text", None) == "Attached invoice evidence"
             )
             (evidence,) = evidence_reply.attachments
@@ -2744,7 +2749,7 @@ async def test_managed_judgment_runs_without_another_user_message(
             assert noted(retained, final_text)
             assert not any(
                 message.reply_to == anchor
-                for message in retained.communication.messages
+                for message in retained.communication.all_messages()
             )
             assert inference.request_count == 3
 

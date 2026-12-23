@@ -139,7 +139,7 @@ def _current(host: LaneHost, context_id: str) -> ContextState:
 def _cards(state: ContextState) -> list[object]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]

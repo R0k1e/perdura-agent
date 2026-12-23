@@ -212,7 +212,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     assert not any(
                         isinstance(message.content, InteractionRequestContent)
                         and isinstance(message.content.request, ApprovalRequest)
-                        for message in admitted.communication.messages
+                        for message in admitted.communication.all_messages()
                     )
                     await _decide_secret(
                         operator, created.context_id, "inherit", "remove-current"
@@ -236,7 +236,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     assert (
                         sum(
                             1
-                            for message in final.communication.messages
+                            for message in final.communication.all_messages()
                             if isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                         )

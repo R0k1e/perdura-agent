@@ -342,7 +342,7 @@ async def test_reply_handle_survives_sandbox_death_and_replies_after_recovery(
     endpoint = context_endpoint_id(ContextId(conversation.context_id))
     replies = [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if message.sender_endpoint_id == endpoint
         and getattr(message.content, "text", None) == _REPLY_AFTER_SANDBOX_DEATH
     ]

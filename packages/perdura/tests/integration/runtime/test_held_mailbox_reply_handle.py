@@ -92,7 +92,7 @@ async def test_a_held_reply_handle_still_replies_one_code_run_later(
             endpoint = context_endpoint_id(ContextId(context))
             replies = [
                 message
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
                 if message.sender_endpoint_id == endpoint
             ]
             assert [getattr(message.content, "text", None) for message in replies] == [
@@ -136,7 +136,7 @@ async def test_the_handle_resolved_from_an_inbound_message_replies(
             assert settled.outcome is CodeRunOutcome.SUCCEEDED
             (reply,) = [
                 message
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
                 if str(message.reply_to) == inbound
             ]
             assert getattr(reply.content, "text", None) == _FIRST_REPLY

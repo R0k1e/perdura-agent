@@ -88,7 +88,7 @@ async def test_archive_lets_waiting_code_finish_its_cancellation_cleanup(
                 and _last_inference_succeeded(state)
                 and any(
                     getattr(message.content, "text", None) == "Waiting for archive."
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 ),
                 what="live code awaiting archive",
             )
@@ -208,5 +208,5 @@ async def test_archive_settles_code_that_has_not_claimed_execution(
             assert not any(
                 getattr(message.content, "text", None)
                 == "This code must never execute."
-                for message in after.communication.messages
+                for message in after.communication.all_messages()
             )

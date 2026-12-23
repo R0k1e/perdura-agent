@@ -763,7 +763,7 @@ async def test_send_rejects_untyped_reply_identity_values(tmp_path: Path) -> Non
     with pytest.raises(ValueError, match="Handle declaring ReplyAnchorProtocol"):
         await channel.send("reply", reply_to={"message_id": "untyped"})
 
-    assert access.state.communication.messages == ()
+    assert access.state.communication.all_messages() == ()
 
 
 @pytest.mark.anyio
@@ -849,7 +849,8 @@ async def test_secret_plaintext_is_never_persisted_in_a_committed_message(
 
     committed = "".join(command.model_dump_json() for command in access.commands)
     persisted = "".join(
-        message.model_dump_json() for message in access.state.communication.messages
+        message.model_dump_json()
+        for message in access.state.communication.all_messages()
     )
 
     with pytest.raises(ValueError):

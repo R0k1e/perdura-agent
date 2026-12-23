@@ -393,7 +393,7 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
     assert "Add up the ledger." in request
     assert request.count("the first part is done") == 2
     # Its own input is what is answered, not the report of its last Step.
-    posted = state.communication.messages[0].message_id
+    posted = state.communication.all_messages()[0].message_id
     assert str(posted) in request.rpartition("[Input]")[2]
 
 

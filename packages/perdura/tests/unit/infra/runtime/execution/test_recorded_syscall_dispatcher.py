@@ -426,7 +426,7 @@ async def _native_network_refusal(tmp_path, *, approval: ApprovalPolicy):
         namespace=NetworkNamespace.TASK,
         level=PermissionLevel.READ,
     )
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     executor = boundary.executor(
         "network.transport", {}, operation_id=OperationId("operation-2")
     )
@@ -438,7 +438,7 @@ async def _native_network_refusal(tmp_path, *, approval: ApprovalPolicy):
     if approval is ApprovalPolicy.NEVER:
         added = [
             message
-            for message in boundary.state.communication.messages
+            for message in boundary.state.communication.all_messages()
             if message not in before
         ]
         assert len(added) == 1
@@ -1304,7 +1304,7 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
     assert askable.expected is True
     assert askable.details["requirements"] == [requirement.model_dump(mode="json")]
     _apply_settings(boundary, approval=ApprovalPolicy.NEVER)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     async with boundary.coordinator.hold():
         with pytest.raises(PermissionDeniedError) as denied:
             await executor.require_permissions(
@@ -1317,7 +1317,7 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
     assert isinstance(closed.details, dict)
     assert closed.details["requirements"] == [requirement.model_dump(mode="json")]
     assert "pending_approvals" not in closed.details
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
 
 
 async def test_a_denied_network_destination_states_the_host_and_port(

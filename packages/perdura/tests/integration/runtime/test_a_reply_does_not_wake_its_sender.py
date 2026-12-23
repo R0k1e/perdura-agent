@@ -76,7 +76,7 @@ await me.dashboard.send("Still Paris", reply_to=question["message_id"])""",
             endpoint = context_endpoint_id(observed.record.context_id)
             own_messages = [
                 message
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
                 if message.sender_endpoint_id == endpoint
             ]
             assert [

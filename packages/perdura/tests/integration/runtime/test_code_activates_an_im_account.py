@@ -194,7 +194,7 @@ async def test_native_activation_finishes_from_its_canonical_greeting(
                     sum(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == "My first message."
-                        for message in final.communication.messages
+                        for message in final.communication.all_messages()
                     )
                     == 1
                 )

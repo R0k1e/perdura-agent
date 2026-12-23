@@ -50,7 +50,7 @@ def project(tmp_path: Path) -> Path:
 def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]

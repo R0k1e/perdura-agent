@@ -103,7 +103,7 @@ def _history() -> LongContext:
             "started_at": OccurredAt(30),
             "execution": None,
             "wake_message_ids": (),
-            "inbox_message_ids": (base.communication.messages[0].message_id,),
+            "inbox_message_ids": (base.communication.all_messages()[0].message_id,),
         }
     )
     execution = StepExecutionRecord(
@@ -135,7 +135,7 @@ def _history() -> LongContext:
     )
     creator = creator.model_copy(update={"execution": None})
     reviser = reviser.model_copy(update={"execution": execution})
-    posted = base.communication.messages[0]
+    posted = base.communication.all_messages()[0]
     endpoints = tuple(
         endpoint.model_copy(
             update={
@@ -279,12 +279,16 @@ async def test_work_detail_resolves_evidence_and_bounds_only_unresolved_display(
     fixture = _history()
     detail = await _queries(fixture).work_item(call_context(), LONG_CONTEXT_ID, WORK_ID)
     resolved, unresolved = detail.evidence
-    assert resolved.message_id == fixture.state.communication.messages[0].message_id
+    assert (
+        resolved.message_id == fixture.state.communication.all_messages()[0].message_id
+    )
     assert resolved.sender == "Ada"
-    content = fixture.state.communication.messages[0].content
+    content = fixture.state.communication.all_messages()[0].content
     assert isinstance(content, TextMessageContent)
     assert resolved.preview == content.text
-    assert resolved.channel_id == fixture.state.communication.messages[0].channel_id
+    assert (
+        resolved.channel_id == fixture.state.communication.all_messages()[0].channel_id
+    )
     assert unresolved.message_id == UNRESOLVED_ID
     assert unresolved.preview is None
     assert unresolved.sender is None
@@ -376,7 +380,7 @@ async def test_failed_unsettled_and_foreign_run_operations_do_not_claim_activity
 @pytest.mark.anyio
 async def test_work_evidence_keeps_creation_citations_in_recorded_order() -> None:
     fixture = _history()
-    messages = fixture.state.communication.messages
+    messages = fixture.state.communication.all_messages()
     refs = (
         WorkRef(message_id=messages[1].message_id),
         WorkRef(message_id=messages[0].message_id),

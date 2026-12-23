@@ -98,7 +98,7 @@ def sends(state: ContextState):
 def delivered(state: ContextState):
     return tuple(
         item
-        for item in state.communication.messages
+        for item in state.communication.all_messages()
         if isinstance(item.content, TextMessageContent) and item.content.text == _MARKER
     )
 
@@ -191,7 +191,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
             assert operation.authorization.state is OperationAuthorizationState.AWAITING
             [card] = [
                 item
-                for item in waiting.communication.messages
+                for item in waiting.communication.all_messages()
                 if isinstance(item.content, InteractionRequestContent)
                 and isinstance(item.content.request, ApprovalRequest)
             ]
@@ -276,7 +276,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
                     or sum(
                         isinstance(item.content, InteractionRequestContent)
                         and isinstance(item.content.request, ApprovalRequest)
-                        for item in state.communication.messages
+                        for item in state.communication.all_messages()
                     )
                     > 1
                 ),
@@ -361,7 +361,7 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                 )
                 cards = [
                     item
-                    for item in snapshot.communication.messages
+                    for item in snapshot.communication.all_messages()
                     if isinstance(item.content, InteractionRequestContent)
                     and isinstance(item.content.request, ApprovalRequest)
                 ]
@@ -431,7 +431,7 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                     sum(
                         isinstance(item.content, InteractionRequestContent)
                         and isinstance(item.content.request, ApprovalRequest)
-                        for item in after.communication.messages
+                        for item in after.communication.all_messages()
                     )
                     == 1
                 )

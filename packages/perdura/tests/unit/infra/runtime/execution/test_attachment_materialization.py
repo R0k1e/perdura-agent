@@ -12,6 +12,7 @@ import pytest
 from helpers.communication_state import (
     channel_with_members,
     merge_communication_states,
+    with_messages,
 )
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -115,7 +116,7 @@ def _state(
             title="Attachments",
             instructions="",
         ),
-        communication=merged.model_copy(update={"messages": messages}),
+        communication=with_messages(merged, messages),
         resources=ResourceState(scope=ResourceScope.CONTEXT, records=records),
     )
 

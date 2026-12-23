@@ -1,5 +1,6 @@
 """Attention respects exact Context/Run ownership and canonical reader membership."""
 
+from helpers.communication_state import complete_communication
 from perdura.abi.plugin.endpoint import context_endpoint_id, im_session_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,
@@ -56,7 +57,7 @@ def test_same_run_text_in_another_context_is_not_an_ended_request() -> None:
         )
         for index, owner in enumerate(("parent", "child"), start=1)
     )
-    state = CommunicationState(
+    state = complete_communication(
         memberships=(ChannelMembership(channel_id=channel, endpoint_id=reader),),
         messages=messages,
     )
@@ -100,7 +101,7 @@ def test_attention_uses_canonical_cursor_and_never_marks_the_readers_own_posts_u
         )
         for index in range(4)
     )
-    state = CommunicationState(
+    state = complete_communication(
         memberships=(ChannelMembership(channel_id=channel, endpoint_id=reader),),
         messages=messages,
         channel_read_cursors=(
@@ -155,7 +156,7 @@ def test_an_alert_needs_the_reader_until_their_cursor_covers_it() -> None:
     )
 
     def read_through(index: int | None) -> CommunicationState:
-        return CommunicationState(
+        return complete_communication(
             memberships=(ChannelMembership(channel_id=channel, endpoint_id=reader),),
             messages=messages,
             channel_read_cursors=()

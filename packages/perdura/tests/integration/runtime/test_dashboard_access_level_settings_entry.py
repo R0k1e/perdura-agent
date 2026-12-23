@@ -107,7 +107,7 @@ async def _patch_then_run(
         or any(
             isinstance(message.content, InteractionRequestContent)
             and isinstance(message.content.request, ApprovalRequest)
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
         )
         or any(
             step.terminal is not None and step.terminal.error is not None
@@ -117,7 +117,7 @@ async def _patch_then_run(
     )
     cards = [
         message.content.request
-        for message in observed.communication.messages
+        for message in observed.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]

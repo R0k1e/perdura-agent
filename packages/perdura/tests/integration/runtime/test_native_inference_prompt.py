@@ -50,7 +50,7 @@ def _sent_by_agent(state: ContextState) -> list[str]:
     endpoint = context_endpoint_id(state.record.context_id)
     return [
         str(getattr(message.content, "text", ""))
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if message.sender_endpoint_id == endpoint
     ]
 
@@ -193,12 +193,12 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             )
             (question,) = [
                 message
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
                 if getattr(message.content, "text", None) == "What is six times seven?"
             ]
             (answer,) = [
                 message
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
                 if message.reply_to == question.message_id
             ]
             assert answer.channel_id == question.channel_id

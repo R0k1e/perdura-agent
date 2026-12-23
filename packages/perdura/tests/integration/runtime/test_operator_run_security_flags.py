@@ -197,7 +197,7 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                     isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                     and message.content.request.waits_for_decision
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 )
                 if outside:
                     assert not external.exists()

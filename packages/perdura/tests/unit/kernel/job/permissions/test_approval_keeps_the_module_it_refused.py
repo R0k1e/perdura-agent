@@ -89,7 +89,7 @@ def test_native_approval_records_the_answer_without_granting_an_endpoint(
     assert granted.denied == (elsewhere,)
     responses = [
         message
-        for message in result.after.communication.messages
+        for message in result.after.communication.all_messages()
         if message.reply_to == "approval-request"
     ]
     assert len(responses) == 1
@@ -108,7 +108,7 @@ def test_a_denial_creates_no_authority() -> None:
     assert result.after.resources == result.before.resources
     responses = [
         message
-        for message in result.after.communication.messages
+        for message in result.after.communication.all_messages()
         if message.reply_to == "approval-request"
     ]
     assert len(responses) == 1

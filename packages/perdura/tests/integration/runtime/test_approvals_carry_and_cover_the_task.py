@@ -178,7 +178,7 @@ _DONE = "Done."
 def _cards(state: ContextState) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
@@ -190,7 +190,7 @@ def _waiting_on_cards(count: int) -> Callable[[ContextState], bool]:
             message.content.kind.value == "interaction_request"
             and interaction_response_for(state.communication, message.message_id)
             is None
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
         )
 
     return waiting
@@ -229,7 +229,7 @@ async def _answer(
 ) -> None:
     card = next(
         message
-        for message in reversed(state.communication.messages)
+        for message in reversed(state.communication.all_messages())
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and interaction_response_for(state.communication, message.message_id) is None
@@ -470,7 +470,7 @@ async def _answer_watch(
 
     card = next(
         message
-        for message in reversed(state.communication.messages)
+        for message in reversed(state.communication.all_messages())
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and interaction_response_for(state.communication, message.message_id) is None

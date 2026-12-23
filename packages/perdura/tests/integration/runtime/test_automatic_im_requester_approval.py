@@ -251,7 +251,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                             predicate=lambda current: any(
                                 isinstance(item.content, TextMessageContent)
                                 and item.content.text == "Discover this conversation"
-                                for item in current.communication.messages
+                                for item in current.communication.all_messages()
                             )
                             and current.code_runs.active_inference() is None
                             and all(
@@ -293,7 +293,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                             predicate=lambda current: any(
                                 isinstance(item.content, InteractionRequestContent)
                                 and isinstance(item.content.request, ApprovalRequest)
-                                for item in current.communication.messages
+                                for item in current.communication.all_messages()
                             )
                             or any(
                                 item.request.name == "file.python_io"
@@ -305,7 +305,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         assert any(
                             isinstance(item.content, InteractionRequestContent)
                             and isinstance(item.content.request, ApprovalRequest)
-                            for item in admitted.communication.messages
+                            for item in admitted.communication.all_messages()
                         ), [
                             item.error.developer.summary
                             for item in admitted.operations.operations
@@ -332,7 +332,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         context_id=owner,
                         predicate=lambda current: any(
                             isinstance(item.content, InteractionRequestContent)
-                            for item in current.communication.messages
+                            for item in current.communication.all_messages()
                         ),
                         what="the exact automatic File request is committed",
                     )
@@ -355,7 +355,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     if isinstance(inference, NativeCommunicationInference):
                         [incoming] = [
                             message
-                            for message in before.communication.messages
+                            for message in before.communication.all_messages()
                             if isinstance(message.content, TextMessageContent)
                             and message.content.text == file_request
                         ]

@@ -449,7 +449,7 @@ def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
                 state = await source.runtime.snapshot(context_id)
                 assert any(
                     message.message_id in receipt.message_ids
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 )
                 assert any(
                     item.header.source_key == record.header.source_key
@@ -715,7 +715,7 @@ async def test_restart_consumes_a_discovery_source_after_its_context_receipt(
                 sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == "Discover this test conversation."
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 )
                 == 1
             )
@@ -808,7 +808,7 @@ async def test_discovery_admission_observes_its_pending_activation(
                 assert sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == "Discover this test conversation."
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 ) == (0 if cancel_before_admission else 1)
                 assert runtime.state.gateways.im_discoveries == (
                     retained_before if cancel_before_admission else ()
@@ -832,7 +832,7 @@ async def test_discovery_admission_observes_its_pending_activation(
                     sum(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == fresh.text
-                        for message in state.communication.messages
+                        for message in state.communication.all_messages()
                     )
                     == 1
                 )

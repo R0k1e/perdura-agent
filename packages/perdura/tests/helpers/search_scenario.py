@@ -60,6 +60,7 @@ from helpers.communication_state import (
     context_endpoint,
     merge_communication_states,
     operator_channel_state,
+    with_messages,
 )
 from helpers.context_execution import responsible_descriptor
 from helpers.dated_receipt_history import dated_workspace
@@ -244,14 +245,17 @@ def search_scenario(root: Path) -> SearchScenario:
             from_person=True,
         ),
     )
-    communication = merge_communication_states(
-        base.communication,
-        channel_with_members(
-            delegation,
-            "Parent conversation",
-            (context_endpoint(WORKSPACE), context_endpoint(PERSONAL)),
+    communication = with_messages(
+        merge_communication_states(
+            base.communication,
+            channel_with_members(
+                delegation,
+                "Parent conversation",
+                (context_endpoint(WORKSPACE), context_endpoint(PERSONAL)),
+            ),
         ),
-    ).model_copy(update={"messages": workspace_messages})
+        workspace_messages,
+    )
     items = (
         _item(WORKSPACE, "build", "Build the Hacker News app", WorkPhase.COMPLETED),
         _item(
@@ -309,18 +313,17 @@ def search_scenario(root: Path) -> SearchScenario:
     )
     personal_state = ContextState(
         record=personal,
-        communication=operator_channel_state(PERSONAL).model_copy(
-            update={
-                "messages": (
-                    _message(
-                        PERSONAL,
-                        "personal-asks",
-                        "Summarise the *Hacker News* threads about agents.",
-                        500,
-                        from_person=True,
-                    ),
-                )
-            }
+        communication=with_messages(
+            operator_channel_state(PERSONAL),
+            (
+                _message(
+                    PERSONAL,
+                    "personal-asks",
+                    "Summarise the *Hacker News* threads about agents.",
+                    500,
+                    from_person=True,
+                ),
+            ),
         ),
     )
 

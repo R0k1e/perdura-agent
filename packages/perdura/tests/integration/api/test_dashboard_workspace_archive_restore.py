@@ -152,7 +152,7 @@ async def test_workspace_archive_and_restore_from_the_directory(
                         and any(
                             getattr(message.content, "text", None)
                             == "Ready for archive."
-                            for message in snapshot.communication.messages
+                            for message in snapshot.communication.all_messages()
                         ),
                         what="live native code waiting for the workspace archive",
                     )

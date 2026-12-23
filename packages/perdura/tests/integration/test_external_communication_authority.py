@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
 from helpers.instance_state import (
     build_empty_instance_settings,
@@ -572,7 +573,7 @@ class _DeliveryRuntime:
                 instructions="",
                 opened_message_id=MessageId("delivery-context-opened"),
             ),
-            communication=CommunicationState(messages=(posted,)),
+            communication=complete_communication(messages=(posted,)),
             delivery=DeliveryState(deliveries=(record,)),
         )
         self.commands: list[Command] = []

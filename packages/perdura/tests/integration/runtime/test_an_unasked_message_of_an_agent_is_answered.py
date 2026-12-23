@@ -32,7 +32,7 @@ _DELEGATES = (
 def _answering(state: ContextState) -> list[InferenceAdmission]:
     told = {
         message.message_id
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if _NEWS in message.content.model_dump_json()
     }
     return [

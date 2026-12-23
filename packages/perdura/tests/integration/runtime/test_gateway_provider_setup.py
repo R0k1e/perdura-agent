@@ -17,6 +17,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.config_service import (
     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS,
     build_test_config_service,
@@ -807,7 +808,7 @@ def _context_delivery_state(
             instructions="",
             opened_message_id=MessageId("context-opened"),
         ),
-        communication=CommunicationState(
+        communication=complete_communication(
             endpoints=(
                 EndpointProjection(
                     endpoint=_agent_endpoint(), registered_at=OccurredAt(0.0)

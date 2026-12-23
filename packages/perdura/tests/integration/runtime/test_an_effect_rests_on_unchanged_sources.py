@@ -197,7 +197,7 @@ def _goals(state: ContextState) -> list[str]:
 def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
     ]
 
@@ -205,7 +205,7 @@ def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
 def _texts(state: ContextState) -> list[str]:
     return [
         message.content.text
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, TextMessageContent)
     ]
 
@@ -757,7 +757,7 @@ async def test_a_file_message_and_a_card_rest_on_their_sources(
             assert "sent" in _value(sent.code_runs.settled[-1])
             (message,) = (
                 posted
-                for posted in sent.communication.messages
+                for posted in sent.communication.all_messages()
                 if getattr(posted.content, "text", None) == "Pay 200"
             )
             assert [item.name for item in message.attachments] == ["letter.txt"]

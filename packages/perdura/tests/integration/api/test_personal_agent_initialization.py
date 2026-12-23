@@ -671,7 +671,7 @@ def _first_approval_pending(state: ContextState) -> bool:
     return any(
         isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
     )
 
 
@@ -696,7 +696,7 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
             isinstance(message.content, InteractionRequestContent)
             and message.content.request.intent.value == "approval"
             and message.message_id not in answered
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
         )
 
     for ordinal in range(8):
@@ -728,7 +728,7 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
             return state
         [card] = [
             message
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if isinstance(message.content, InteractionRequestContent)
             and message.content.request.intent.value == "approval"
             and message.message_id not in answered
@@ -809,7 +809,7 @@ async def _inline_file_approval_case(
             )
             [request] = [
                 message
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
                 if isinstance(message.content, InteractionRequestContent)
                 and message.content.request.intent.value == "approval"
             ]
@@ -1293,7 +1293,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                     context_id=context_id,
                     predicate=lambda snapshot: any(
                         isinstance(message.content, InteractionRequestContent)
-                        for message in snapshot.communication.messages
+                        for message in snapshot.communication.all_messages()
                     ),
                     what="the recorded interaction request",
                 )
@@ -1876,13 +1876,13 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                     predicate=lambda state: any(
                         isinstance(message.content, InteractionRequestContent)
                         and message.content.request.intent.value == "approval"
-                        for message in state.communication.messages
+                        for message in state.communication.all_messages()
                     ),
                     what="the original network call's approval",
                 )
                 [request] = [
                     message
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                     if isinstance(message.content, InteractionRequestContent)
                     and message.content.request.intent.value == "approval"
                 ]

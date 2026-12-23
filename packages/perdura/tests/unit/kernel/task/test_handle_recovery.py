@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.communication_state import complete_communication, with_messages
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import (
@@ -82,7 +83,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.events.models import (
     EventState,
     EventSubscriptionRecord,
@@ -196,7 +196,7 @@ def _work_state(*, phase: WorkPhase, goal: str) -> ContextState:
 def _interaction_state(message_id: MessageId) -> ContextState:
     return _context_state().model_copy(
         update={
-            "communication": CommunicationState(
+            "communication": complete_communication(
                 messages=(
                     PostedCommunicationMessage(
                         message_id=message_id,
@@ -706,8 +706,8 @@ async def test_interaction_request_status_comes_from_response_and_delivery_folds
     )
     answered = state.model_copy(
         update={
-            "communication": state.communication.model_copy(
-                update={"messages": (*state.communication.messages, response)}
+            "communication": with_messages(
+                state.communication, (*state.communication.all_messages(), response)
             )
         }
     )

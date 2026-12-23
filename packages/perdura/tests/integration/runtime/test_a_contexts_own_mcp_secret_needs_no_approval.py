@@ -153,7 +153,7 @@ async def _approval_cards(host: LaneHost, context_id: str) -> int:
     state = await host_server_state(host.app).services.runtime.snapshot(context_id)
     return sum(
         1
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )

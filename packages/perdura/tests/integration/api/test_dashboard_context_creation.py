@@ -204,7 +204,9 @@ else:
             assert rejected.outcome is CodeRunOutcome.SUCCEEDED, rejected.traceback
             after = await state.services.runtime.snapshot(ContextId(owner))
             assert after.record.lifecycle is ContextLifecycle.OPEN
-            assert after.communication.messages == child.communication.messages
+            assert (
+                after.communication.all_messages() == child.communication.all_messages()
+            )
             assert after.work.items == child.work.items
         async with open_lane_host(root) as host:
             recovered = await host.http.get(path)
