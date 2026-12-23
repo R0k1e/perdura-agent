@@ -58,7 +58,9 @@ own files, memory and messages. Workspace and child Agents have no
 `await handle.state()` reads the target's current snapshot and waits for
 nothing. An AgentHandle's state includes its instructions, status, open
 WorkItems, active subscriptions with next fire, and the newest result version
-across its WorkItems. A WorkItem Handle states its phase, progress, what it
+across its WorkItems. It also states `availability`; an unavailable Agent
+adds `unavailable_cause`, `unavailable_failure` and `unavailable_reason`, the
+sentence a call through the Handle is refused with. A WorkItem Handle states its phase, progress, what it
 declared it waits for, and its latest result with version, title, files and
 completion time.
 

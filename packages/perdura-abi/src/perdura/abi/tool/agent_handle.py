@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextAvailability, ContextLifecycle
 from perdura.abi.context_observation import (
     ContextResultObservation,
     ContextSubscriptionObservation,
@@ -18,6 +18,7 @@ from perdura.abi.execution.current_context import (
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_transform import agent_visible_gist
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.tool.availability import (
     AVAILABLE,
     PERSONAL_ONLY,
@@ -172,6 +173,12 @@ class AgentHandle(BaseHandle):
     plan: tuple[ContextWorkObservation, ...] = ()
     active_subscriptions: tuple[ContextSubscriptionObservation, ...] = ()
     latest_result: ContextResultObservation | None = None
+    # Whether its owner serves now. An unavailable Agent states the cause a
+    # call through this Handle would be refused with.
+    availability: ContextAvailability = ContextAvailability.AVAILABLE
+    unavailable_cause: ContextUnavailableCause | None = None
+    unavailable_failure: ContextOwnerFailure | None = None
+    unavailable_reason: str | None = None
     _opened_message_id: MessageId | None = PrivateAttr(default=None)
 
     def __repr__(self) -> str:
@@ -194,7 +201,7 @@ class AgentHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
-        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Native code reads the authorized Context snapshot. A retained Step reads its boundary snapshot.",
+        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available, and availability with its cause and reason when the Agent cannot serve. Native code reads the authorized Context snapshot. A retained Step reads its boundary snapshot.",
         resource_type="context",
         identity_fields=("context_id",),
         tier=HandleDisclosureTier.CHAIN,
@@ -229,6 +236,25 @@ class AgentHandle(BaseHandle):
                         display_key="latest_result",
                         type_text="ContextResultObservationDict | None",
                     ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="availability",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="unavailable_cause",
+                        type_text="str | None",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="unavailable_failure",
+                        type_text="str | None",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="unavailable_reason",
+                        type_text="str | None",
+                    ),
                 )
             ),
             field_descriptions=(
@@ -238,6 +264,22 @@ class AgentHandle(BaseHandle):
                 ("plan", "Recorded Work progress."),
                 ("active_subscriptions", "Active wake-ups and their next fire."),
                 ("latest_result", "Latest recorded deliverable."),
+                (
+                    "availability",
+                    "available, or unavailable when its owner cannot serve now.",
+                ),
+                (
+                    "unavailable_cause",
+                    "Why it is unavailable: definition_pin_unavailable, parent_unavailable or owner_failed; absent when Perdura cannot tell.",
+                ),
+                (
+                    "unavailable_failure",
+                    "What failed for owner_failed: records_invalid, plugin_failed, store_failed or other.",
+                ),
+                (
+                    "unavailable_reason",
+                    "The sentence a call through this Handle is refused with now.",
+                ),
             ),
         ),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,

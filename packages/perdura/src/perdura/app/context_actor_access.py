@@ -5,12 +5,13 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Protocol
 
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextAvailability, ContextLifecycle
 from perdura.abi.context_resources import SharedContextResource
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextMetadata
@@ -153,6 +154,36 @@ class ContextRuntimeUnavailableError(RuntimeError):
             }[self.failure]
             return f"{subject}: {reason}. It stays unavailable until Perdura restarts."
         return f"{subject} right now."
+
+    def agent_handle_fields(self, context_id: ContextId) -> JsonObject:
+        """What an AgentHandle on `context_id` knows while this owner cannot serve.
+
+        It is unavailable, with the sentence a call through it is refused
+        with. When the owner that cannot serve is an ancestor's, the cause is
+        that ancestor. A stated cause keeps it unavailable for this Host
+        lifetime, so the reference is present; without one the owner may
+        serve again and nobody can tell whether it is there.
+        """
+
+        inherited = context_id != self.context_id
+        cause = (
+            ContextUnavailableCause.PARENT_UNAVAILABLE
+            if inherited and self.cause is not None
+            else self.cause
+        )
+        fields: JsonObject = {
+            "context_id": context_id,
+            "availability": ContextAvailability.UNAVAILABLE.value,
+            "unavailable_reason": self.agent_sentence,
+            "reference": (
+                ReferenceState.PRESENT if cause is not None else ReferenceState.UNKNOWN
+            ).value,
+        }
+        if cause is not None:
+            fields["unavailable_cause"] = cause.value
+        if self.failure is not None and not inherited:
+            fields["unavailable_failure"] = self.failure.value
+        return fields
 
 
 def known_context_entry(

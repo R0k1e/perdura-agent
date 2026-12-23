@@ -50,7 +50,7 @@ _HOLD = execute_python_turn(
 _REACH = execute_python_turn(
     "Check on the notes workspace.",
     """import json
-outcomes = {"held": (await ws.state())["reference"]}
+outcomes = {"held": await ws.state()}
 try:
     await ws.send("Are the notes current?")
     outcomes["send"] = None
@@ -59,9 +59,10 @@ except OperationFailed as failure:
         "code": str(failure.error.code),
         "category": failure.error.category.value,
         "details": failure.error.details,
+        "sentence": str(failure),
     }
 listed = await workspace.list()
-outcomes["listed"] = [[h.context_id, (await h.state())["reference"]] for h in listed]
+outcomes["listed"] = [[h.context_id, await h.state()] for h in listed]
 (me.agentdir / "reach.json").write_text(json.dumps(outcomes))
 """
     + return_expression(),
@@ -103,6 +104,12 @@ def _fail_opening(
     monkeypatch.setattr(
         PinnedPluginMessageDefinitionPublicationLoader, "load_current", load_current
     )
+
+
+_UNAVAILABLE = (
+    "Agent {workspace} is unavailable: its stored records failed validation "
+    "when it opened. It stays unavailable until Perdura restarts."
+)
 
 
 def _expected_detail(workspace: str, failure: str) -> dict[str, object]:
@@ -206,9 +213,30 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
                     context_shared_root(root, ContextId(personal)) / "reach.json"
                 ).read_text()
             )
-    assert outcomes["held"] == "unknown"
     assert outcomes["send"]["code"] == "context_unavailable"
     stated = outcomes["send"]["details"]
     expected = _expected_detail(workspace, "records_invalid")
     assert {key: stated[key] for key in expected} == expected
-    assert outcomes["listed"] == [[workspace, "unknown"]]
+    # What is known is stated: the held Handle and the listed one read the
+    # cause and the sentence a call through them is refused with.
+    known = {
+        "reference": "present",
+        "availability": "unavailable",
+        "unavailable_cause": "owner_failed",
+        "unavailable_failure": "records_invalid",
+        "unavailable_reason": _UNAVAILABLE.format(workspace=workspace),
+    }
+    held_state = outcomes["held"]
+    assert {key: held_state.get(key) for key in known} == known, held_state
+    assert known["unavailable_reason"] in outcomes["send"]["sentence"]
+    [[listed_id, listed_state]] = outcomes["listed"]
+    assert listed_id == workspace
+    assert {key: listed_state.get(key) for key in known} == known, listed_state
+    # Personal's Workspace directory keeps the Workspace and says why.
+    asked = next(
+        text
+        for payload in inference.received_payloads
+        if "Are the notes current?" in (text := json.dumps(payload))
+    )
+    assert f'{workspace}  \\"Notes\\"  unavailable' in asked, asked
+    assert known["unavailable_reason"] in asked

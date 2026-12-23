@@ -17,6 +17,14 @@ class ContextLifecycle(StrEnum):
 
 
 @unique
+class ContextAvailability(StrEnum):
+    """Whether a Context's owner serves now; an unavailable one states why."""
+
+    AVAILABLE = "available"
+    UNAVAILABLE = "unavailable"
+
+
+@unique
 class ContextControlAction(StrEnum):
     PAUSE = "pause"
     RESUME = "resume"
