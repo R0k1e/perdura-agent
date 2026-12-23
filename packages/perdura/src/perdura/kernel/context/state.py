@@ -1165,10 +1165,11 @@ class ContextState(BaseModel):
                     )
             elif frame.meta.name == CODE_RUN_SETTLED:
                 settled = CodeRunSettlement.model_validate(frame.payload)
+                # Current state keeps a settlement without its file facts.
                 if (
                     not settled.wakes
                     or settled.claim.context_id != self.record.context_id
-                    or settled not in self.code_runs.settled
+                    or settled.current_projection() not in self.code_runs.settled
                 ):
                     raise ValueError(
                         "Code outcome input requires its owning settlement"
