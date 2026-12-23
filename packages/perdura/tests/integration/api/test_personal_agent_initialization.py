@@ -44,6 +44,7 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import (
@@ -52,6 +53,8 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
+    FilesystemObjectExtent,
+    FilesystemPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionLevel,
     PermissionRequirement,
@@ -745,12 +748,15 @@ async def _inline_file_approval_case(
     responses: tuple[dict[str, object], ...],
     observer_code: str = "",
     expected_output: dict[str, object],
-    deny_requested_object: bool = False,
+    denied_file: Path | None = None,
     observation_turns: tuple[ScriptedTurn, ...] | None = None,
     private_markers: tuple[str, ...] = (),
     verify_task_expiry: bool = False,
 ) -> None:
-    """The actual File call waits, then continues in its original CodeRun."""
+    """The actual File call waits, then continues in its original CodeRun.
+
+    `denied_file` is stored as a NONE rule before the first code runs.
+    """
     store_root = tmp_path / _LATE_ANSWER_STORE
     if observation_turns is not None:
         assert all(hasattr(turn, "code") for turn in observation_turns)
@@ -770,15 +776,31 @@ async def _inline_file_approval_case(
     )
     async with scripted_inference(store_root, monkeypatch, turns) as inference:
         async with open_lane_host(store_root) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    instructions="Use the exact approved file",
-                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
-                ),
-                idempotency_key=IdempotencyKey("inline-file-approval"),
+            denial = (
+                None
+                if denied_file is None
+                else ObjectPermissionRuleDraft(
+                    object=FilesystemPermissionObject(
+                        instance_id=LOCAL_INSTANCE_ID,
+                        namespace=FilesystemNamespace.HOST,
+                        owner_context_id=None,
+                        path=str(denied_file.resolve()),
+                        extent=FilesystemObjectExtent.EXACT,
+                    ),
+                    level=PermissionLevel.NONE,
+                    lifetime=PermissionRuleLifetime.CONTINUING,
+                )
             )
-            assert isinstance(created, Success), created
-            owner = created.unwrap().context_id
+            created = await create_agent_context(
+                host.sdk,
+                "Use the exact approved file",
+                permissions=None
+                if denial is None
+                else PermissionRulesDraft(rules=(denial,)),
+                inference=inference,
+                idempotency_key="inline-file-approval",
+            )
+            owner = created.context_id
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
@@ -800,22 +822,17 @@ async def _inline_file_approval_case(
                 for requirement in permission.requirements
             )
             assert requirements
-            if deny_requested_object:
-                await patch_context_permission_rules(
-                    host.http,
-                    owner,
-                    PermissionRulesDraft(
-                        rules=tuple(
-                            ObjectPermissionRuleDraft(
-                                object=requirement.object,
-                                level=PermissionLevel.NONE,
-                                lifetime=PermissionRuleLifetime.CONTINUING,
-                            )
-                            for requirement in requirements
-                        )
-                    ),
-                    idempotency_key="stored-file-none",
-                )
+            if denial is not None:
+                # The stored rule stands, and the leaving still asks the person.
+                assert any(
+                    rule.object == denial.object and rule.level is PermissionLevel.NONE
+                    for rule in state.record.declarations.permissions.rules
+                ), state.record.declarations.permissions.rules
+                assert any(
+                    requirement.object.kind.value == "filesystem"
+                    and getattr(requirement.object, "path", None) == denial.object.path
+                    for requirement in requirements
+                ), requirements
             assert len(responses) == 1
             final = await _answer_inline_cards(host, owner, request, responses[0])
             assert _returned(final)
@@ -2160,7 +2177,7 @@ await me.dashboard.send("answer-report: " + repr(report))"""
             monkeypatch,
             request_code=request,
             responses=({"intent": "approval", "decision": "approve"},),
-            deny_requested_object=True,
+            denied_file=target,
             observer_code=observer,
             observation_turns=(
                 execute_python_turn(
