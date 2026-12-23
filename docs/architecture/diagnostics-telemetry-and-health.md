@@ -96,7 +96,7 @@ thread dump is emitted. A monitor that was itself delayed, or a heartbeat that
 recovered before an on-time observation, is reported without claiming a
 historical stack location; only an on-time observation of a still-overdue
 heartbeat captures current thread stacks, with the watched loop first. The Host
-log retains a bounded dump and the diagnostics store retains a bounded excerpt.
+log retains a bounded dump and the diagnostics files retain a bounded excerpt.
 When the loop task holding the loop belongs to a Context's writer, the record
 names that Context. A stall the monitor waited out is followed by one recovery
 record whose `stalled_seconds` spans the last heartbeat before the stall to the
@@ -122,7 +122,7 @@ recovery unchanged.
   secret-like environment variables before applying heuristic redaction.
   Credential files are never diagnostic archive members.
 - [`perdura.infra.telemetry`](../../packages/perdura/src/perdura/infra/telemetry/) owns
-  OpenTelemetry capture, the bounded local span file and the runtime diagnostic store.
+  OpenTelemetry capture, the bounded local span file and the diagnostics files.
 - [`perdura.cli.process_logging`](../../apps/perdura-cli/src/perdura/cli/process_logging.py)
   owns Host process logging: admission, sinks, rotation, and correlation.
 - [`perdura.primitive.logging`](../../packages/perdura-abi/src/perdura/primitive/logging.py)
@@ -151,18 +151,32 @@ Context or Run the identity of its trace root. Startup phase timings are also
 written to the Host log (below). Model-call and Operation timings live in the
 Inference and Operation records, not in spans.
 
-The runtime diagnostic store has its own Instance-root database,
-`runtime-diagnostics.db`. An earlier release kept diagnostics and spans together
-in `traces.db`; a current Host never opens, migrates or deletes that file. The
-storage generation gate still admits it, the protected-storage boundary still
-denies Agent code access to it, and an Instance that carries one starts
-and upgrades normally. Its diagnostics and spans are not read.
+Runtime diagnostics are JSON-lines files beside the span file, not a database
+(`perdura.infra.telemetry.runtime_diagnostics`): `_instance/logs/diagnostics.jsonl`
+and its single rotated generation `diagnostics.1.jsonl`. One line is one
+`RuntimeDiagnosticRecord`, which names its Context and, where known, its
+Inference (`inference_id`), CodeRun (`code_run_id`) and Operation. One writer
+thread appends. The active file holds half of the retention bound and replaces
+the rotated generation when full, so the pair holds at most the bound and at
+least half of it once full. There is no schema and no migration; a torn line
+from an interrupted write is skipped. Attention, the observability views,
+diagnosis bundles and `perdura observe` read the pair, so Attention keeps an
+earlier Host run's Context faults and the CLI reads them while no Host runs.
+The provider-retry countdown does not read the files: the running Host keeps
+the newest record of each Inference in memory. A record of an earlier Host run
+never counts down, so that table starts empty.
+
+Earlier releases left `runtime-diagnostics.db`, and before it `traces.db`, in
+the Instance root. A current Host never opens, migrates or deletes either file
+and does not read their records. The storage generation gate still admits them,
+the protected-storage boundary still denies Agent code access to them, and an
+Instance that carries one starts and upgrades normally.
 
 ### Context/execution observation series
 
 CLI `observe usage`, `run-series` and `trace` compose the native diagnostics
 queries over exact-current persisted Context and Instance snapshots. They read
-the runtime diagnostic database and span file read-only, create no execution Host or capture resources,
+the diagnostics files and span file read-only, create no execution Host or capture resources,
 perform no sandbox probes and can read while a resident Host owns the Instance.
 The canonical query computations remain shared with Dashboard observation.
 
@@ -176,8 +190,8 @@ System, Usage, Attention and Traces views.
 Committed Instance settings own `trace_enabled`, `retention_max_diagnostics` and
 `evaluation_preset`. Their defaults and bounds are declared in
 `kernel/instance/settings_models.py`; retention must be positive. `trace_enabled`
-switches the local span file; `retention_max_diagnostics` sizes the runtime diagnostic
-store (twenty records per unit); no other store reads it. A stored setting under its
+switches the local span file; `retention_max_diagnostics` sizes the diagnostics
+file pair (twenty records per unit); nothing else reads it. A stored setting under its
 earlier name `retention_max_traces` loads as `retention_max_diagnostics`. The shared settings declarations mark them Instance-only, operator
 writable and restart-required. The Host freezes these values before acquiring
 capture resources. Saving affects the next Host start. `perdura settings set` uses the settings-only composition to write those values

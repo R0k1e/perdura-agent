@@ -417,12 +417,6 @@ def _request_settled_since(
 ) -> bool:
     """Whether the model request a diagnostic describes has ended."""
 
-    if record.step_id is not None:
-        step = state.active_step(run.invocation.run_id)
-        if step is None or step.step_id != record.step_id:
-            return True
-        decision = state.operations.decision_of(step.step_id)
-        return decision is not None and decision.phase is OperationPhase.SETTLED
     turns = state.code_runs.turns_of(run.invocation.run_id)
     return bool(turns) and turns[-1].completed_at >= record.occurred_at
 

@@ -40,11 +40,14 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     namespace_generation_path,
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
-    SQLiteRuntimeDiagnosticStore,
-    resolve_runtime_diagnostic_database_path,
+    RuntimeDiagnosticFileStore,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_file_path
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+)
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     seed_canonical_context_tree,
     seed_message_log,
@@ -107,9 +110,10 @@ def _seed_runtime_diagnostic(
 ) -> None:
     """Persist one retry/degradation record through the real store writer."""
 
-    database_path = resolve_runtime_diagnostic_database_path(store_root)
+    diagnostic_path = resolve_runtime_diagnostic_file_path(store_root)
+    diagnostic_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(
-        SQLiteRuntimeDiagnosticStore(database_path, retention_max_records=500)
+        RuntimeDiagnosticFileStore(diagnostic_path, retention_max_records=500)
     ) as store:
         store.publish(
             RuntimeDiagnosticDraft(
@@ -118,7 +122,7 @@ def _seed_runtime_diagnostic(
                 occurred_at=1.0,
                 summary=summary,
                 context_id=ContextId(context_id),
-                run_id=None if run_id is None else RunId(run_id),
+                inference_id=None if run_id is None else InferenceAddress(run_id),
                 attempt=attempt,
                 provider=provider,
             )
@@ -447,7 +451,7 @@ def test_run_diagnosis_scopes_retry_and_span_evidence_to_the_selected_run(
 
     diagnostics = _member_jsonl(output, "diagnostics.jsonl")
     assert len(diagnostics) == 1
-    assert diagnostics[0]["run_id"] == RUN_ID
+    assert diagnostics[0]["inference_id"] == RUN_ID
     assert diagnostics[0]["summary"] == "selected retry"
 
     spans = _member_jsonl(output, "spans.jsonl")
@@ -682,7 +686,7 @@ def test_subtree_diagnosis_scopes_trace_evidence_to_selected_contexts(
     context_level = [
         item for item in diagnostics if item["summary"] == "context-level retry"
     ]
-    assert [item["run_id"] for item in context_level] == [None]
+    assert [item["inference_id"] for item in context_level] == [None]
     assert [item["context_id"] for item in context_level] == [tree.root]
     spans = _member_jsonl(output, "spans.jsonl")
     assert {span["name"] for span in spans} == {

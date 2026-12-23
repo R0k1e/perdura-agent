@@ -719,8 +719,8 @@ async def test_transport_retry_publishes_one_diagnostic_per_attempt(
     published = sink.published[0]
     assert published.code is RuntimeDiagnosticCode.INFERENCE_RETRY
     assert published.severity is RuntimeDiagnosticSeverity.WARNING
-    assert published.run_id is None
-    assert published.step_id is None
+    assert published.inference_id is None
+    assert published.code_run_id is None
     assert published.trace_id is not None
 
 
@@ -880,24 +880,24 @@ async def test_usage_scenario_004_retry_exhaustion_carries_step_identity_attempt
     assert retry_diagnostic.provider == "anthropic"
     assert retry_diagnostic.delay_ms == pytest.approx(10.0)
     assert retry_diagnostic.context_id == context_id
-    assert retry_diagnostic.run_id == run_id
-    assert retry_diagnostic.step_id == step_id
+    assert retry_diagnostic.inference_id == run_id
+    assert retry_diagnostic.code_run_id == step_id
 
     assert exhausted_diagnostic.code is RuntimeDiagnosticCode.INFERENCE_RETRY_EXHAUSTED
     assert exhausted_diagnostic.attempt == 2
     assert exhausted_diagnostic.provider == "anthropic"
     assert exhausted_diagnostic.delay_ms is None
     assert exhausted_diagnostic.context_id == context_id
-    assert exhausted_diagnostic.run_id == run_id
-    assert exhausted_diagnostic.step_id == step_id
+    assert exhausted_diagnostic.inference_id == run_id
+    assert exhausted_diagnostic.code_run_id == step_id
 
     assert failed_diagnostic.code is RuntimeDiagnosticCode.INFERENCE_FAILED
     assert failed_diagnostic.provider == "anthropic"
     assert failed_diagnostic.provider_category == ProviderErrorCategory.CAPACITY.value
     assert failed_diagnostic.provider_code == ProviderErrorCode.UNAVAILABLE.value
     assert failed_diagnostic.context_id == context_id
-    assert failed_diagnostic.run_id == run_id
-    assert failed_diagnostic.step_id == step_id
+    assert failed_diagnostic.inference_id == run_id
+    assert failed_diagnostic.code_run_id == step_id
 
 
 @pytest.mark.asyncio
@@ -906,7 +906,7 @@ async def test_usage_scenario_004_smoke_test_call_carries_no_step_identity(
 ) -> None:
     """USAGE-SCENARIO-004 (negative half): a provider smoke-test call under
     the same exhausted-retry condition produces a record with no
-    run_id/step_id, unchanged from today -- it never had a live Step to read
+    Inference or CodeRun, unchanged from today -- it never had a live Step to read
     one from."""
     del recorded_inference_spans
 
@@ -933,8 +933,8 @@ async def test_usage_scenario_004_smoke_test_call_carries_no_step_identity(
 
     assert isinstance(result, Failure)
     for diagnostic in sink.published:
-        assert diagnostic.run_id is None
-        assert diagnostic.step_id is None
+        assert diagnostic.inference_id is None
+        assert diagnostic.code_run_id is None
     assert sink.published[-2].code is RuntimeDiagnosticCode.INFERENCE_RETRY_EXHAUSTED
     assert sink.published[-2].attempt == 2
     assert sink.published[-2].provider == "anthropic"

@@ -32,12 +32,12 @@ from perdura.infra.diagnostics.observability_query import (
 from perdura.infra.diagnostics.runtime_stats import build_runtime_stats_view
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, InferenceAddress, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class ObservabilityRuntime(ContextHistoryPort, InstanceSettingsRuntime, Protocol):
@@ -52,7 +52,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
     settings: SettingsUseCases
     process_boundary: ResolvedProcessBoundary
     span_reader: SpanFileReader | None
-    runtime_diagnostic_store: SQLiteRuntimeDiagnosticStore
+    runtime_diagnostic_store: RuntimeDiagnosticFileReader
     store_usage: StoreUsageReader
     startup: StartupTrace
     host_runtime_id: str
@@ -181,7 +181,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
             partial(
                 self.runtime_diagnostic_store.list_records,
                 context_id=context_id,
-                run_id=None if inference_id is None else RunId(str(inference_id)),
+                inference_id=inference_id,
             )
         )
 

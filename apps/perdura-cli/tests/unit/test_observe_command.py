@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,8 +49,8 @@ from perdura.infra.runtime.instance_lock import (
     instance_lock_path,
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
-    SQLiteRuntimeDiagnosticStore,
-    resolve_runtime_diagnostic_database_path,
+    RuntimeDiagnosticFileStore,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
@@ -78,7 +77,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    StepId,
 )
 from returns.result import Failure
 from typer.testing import CliRunner
@@ -258,9 +256,9 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
     )
     anyio.run(_commit_recorded_context_directory, root, ContextProvisioningPhase.READY)
 
-    database = resolve_runtime_diagnostic_database_path(root)
+    diagnostic_file = resolve_runtime_diagnostic_file_path(root)
     with closing(
-        SQLiteRuntimeDiagnosticStore(database, retention_max_records=10)
+        RuntimeDiagnosticFileStore(diagnostic_file, retention_max_records=10)
     ) as diagnostics:
         diagnostics.publish(
             RuntimeDiagnosticDraft(
@@ -269,19 +267,13 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
                 occurred_at=1,
                 summary="Recorded retry",
                 context_id=ContextId("recorded-context"),
-                run_id=RunId("recorded-run"),
+                inference_id=InferenceAddress("recorded-run"),
             )
         )
-    with (
-        InstanceLock(
-            path=instance_lock_path(root),
-            holder=InstanceLockHolder(
-                pid=os.getpid(), started_at=1, runtime_id="resident"
-            ),
-        ),
-        closing(sqlite3.connect(database)) as telemetry_writer,
+    with InstanceLock(
+        path=instance_lock_path(root),
+        holder=InstanceLockHolder(pid=os.getpid(), started_at=1, runtime_id="resident"),
     ):
-        telemetry_writer.execute("BEGIN IMMEDIATE")
         for command in ("usage", "context", "trace"):
             selector = ["--trace-id", "missing"] if command == "trace" else []
             assert (
@@ -348,7 +340,7 @@ class Reads(LongContextObservabilityReads):
                 occurred_at=1,
                 summary="Inference retry",
                 context_id=LONG_CONTEXT_ID,
-                step_id=StepId("run-0:step-0"),
+                code_run_id="run-0:step-0",
                 provider="anthropic",
                 attempt=1,
                 delay_ms=1000,

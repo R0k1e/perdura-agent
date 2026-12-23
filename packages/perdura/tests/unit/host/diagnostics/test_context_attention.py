@@ -12,7 +12,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.attention import build_attention_view
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 _HOST_RUN = "application-current"
 
@@ -42,8 +42,8 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
         RuntimeDiagnosticRecord(
             diagnostic_id=f"diagnostic-{owner}",
             context_id=ContextId(owner),
-            run_id=RunId("same-run"),
-            step_id=StepId("same-step"),
+            inference_id=InferenceAddress("same-run"),
+            code_run_id="same-step",
             severity=RuntimeDiagnosticSeverity.ERROR,
             code=RuntimeDiagnosticCode.INFERENCE_FAILED,
             occurred_at=1,
@@ -93,7 +93,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         RuntimeDiagnosticRecord(
             diagnostic_id=key,
             context_id=owner,
-            run_id=run,
+            inference_id=None if run is None else InferenceAddress(str(run)),
             severity=RuntimeDiagnosticSeverity.ERROR,
             code=code,
             occurred_at=1,

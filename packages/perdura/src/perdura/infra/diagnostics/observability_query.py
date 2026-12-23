@@ -36,7 +36,7 @@ from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.code_run_views import stated_operations
 from perdura.contracts.dashboard.code_runs import DashboardOperationView
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
@@ -205,36 +205,22 @@ class ObservabilityQueryProvider:
 
 
 def diagnostic_records_for_executions(
-    store: SQLiteRuntimeDiagnosticStore,
+    store: RuntimeDiagnosticFileReader,
     context_id: ContextId,
     inference_ids: tuple[InferenceAddress, ...],
     native_inferences: tuple[ContextInferenceOrigin, ...],
 ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
-    """Use exact native Operation IDs and only recorded historical Run aliases."""
+    """Records naming each Inference, and those of its exact native Operation."""
     native = {inference_public_id(origin): origin for origin in native_inferences}
-    old_ids = tuple(
-        inference_id
-        for inference_id in inference_ids
-        if inference_id not in native or native[inference_id].run_id is not None
-    )
-    historical = (
-        store.list_run_records(
-            context_id, tuple(RunId(str(identity)) for identity in old_ids)
-        )
-        if old_ids
-        else {}
-    )
+    recorded = store.list_inference_records(context_id, inference_ids)
     if not native:
-        return {
-            InferenceAddress(str(identity)): records
-            for identity, records in historical.items()
-        }
+        return recorded
     operations = store.list_operation_records(
         context_id, tuple(origin.operation_id for origin in native.values())
     )
     merged: dict[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]] = {}
     for inference_id in inference_ids:
-        records = historical.get(RunId(str(inference_id)), ())
+        records = recorded.get(inference_id, ())
         if inference_id in native:
             distinct = {
                 record.diagnostic_id: record
@@ -281,7 +267,7 @@ def _inference_view(
                 severity=item.severity,
                 summary=item.summary,
                 occurred_at=item.occurred_at,
-                code_run_id=None if item.step_id is None else str(item.step_id),
+                code_run_id=item.code_run_id,
             )
             for item in diagnostics
         ),
