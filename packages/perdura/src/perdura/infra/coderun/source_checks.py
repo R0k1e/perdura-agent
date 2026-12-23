@@ -2,19 +2,16 @@
 
 import sys
 from dataclasses import dataclass
-from importlib import import_module
 from mimetypes import guess_type
 from pathlib import Path
-from types import ModuleType
 
 from perdura.abi.execution.network import NetworkEgressPort
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
-from perdura.abi.execution.source_version import SourceRead, SourceVersion
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
 from perdura.abi.plugin.resource import MediaType
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
+from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_media_inputs_root,
@@ -48,9 +45,6 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.infra.runtime.source_reconciliation import (
-    PAGE_CHECK_SECONDS,
-    ReadPage,
-    SourceUnavailable,
     changed_sources,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -66,7 +60,7 @@ from perdura.primitive.identities import ContextId, OperationId
 
 
 def context_network_admission(
-    runtime: ContextPythonRuntimeFactory, context_id: ContextId
+    runtime: CodeHostServices, context_id: ContextId
 ) -> ContextNetworkAdmission:
     """What the Context's permissions admit now, without asking anyone."""
 
@@ -85,7 +79,7 @@ def context_network_admission(
 
 
 def call_network(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     context_id: ContextId,
     network: TaskEgressAuthority,
     call: NetworkPermissionAdmission,
@@ -101,7 +95,7 @@ def call_network(
 
 
 def context_task_network(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     *,
     policy: CurrentFilePolicy,
     filesystem: ContextFilesystemProjection,
@@ -130,28 +124,6 @@ def context_task_network(
     )
 
 
-def page_reader(network: TaskEgressAuthority) -> ReadPage:
-    """Ask a page for its version under the Context's permissions.
-
-    It never asks a person: a page the Context may not read now cannot be
-    checked.
-    """
-
-    async def read(source: SourceRead) -> SourceVersion | None:
-        # The Web plugin owns HTTP, and is first needed by a page that was read.
-        pages: ModuleType = import_module("perdura.plugins.builtin.web.source_version")
-        try:
-            return await pages.current_page_version(
-                source, network, timeout_seconds=PAGE_CHECK_SECONDS
-            )
-        except pages.PageVersionUnavailable as error:
-            raise SourceUnavailable(str(error)) from error
-        except PermissionError as error:
-            raise SourceUnavailable("this Agent may not read the page now") from error
-
-    return read
-
-
 @dataclass(frozen=True)
 class HostFileAuthority:
     """What this Context's code may reach, as its calls are checked."""
@@ -165,7 +137,7 @@ class HostFileAuthority:
 
 
 async def host_file_authority_held(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     state: ContextState,
     *,
     security: RequestFlags = NO_REQUEST_FLAGS,
@@ -274,7 +246,7 @@ class HostContextFiles:
 
 
 async def host_context_files(
-    runtime: ContextPythonRuntimeFactory, context_id: ContextId
+    runtime: CodeHostServices, context_id: ContextId
 ) -> HostContextFiles:
     """Open this Context's files and network from the Host, without its process."""
 
@@ -304,7 +276,7 @@ async def host_context_files(
 
 
 async def changed_context_sources(
-    runtime: ContextPythonRuntimeFactory, state: ContextState
+    runtime: CodeHostServices, state: ContextState
 ) -> tuple[ChangedSource, ...]:
     """The sources behind this Context's entries that changed since."""
 
@@ -315,7 +287,9 @@ async def changed_context_sources(
         return ()
     owner = state.record.context_id
     files = await host_context_files(runtime, owner)
-    return await changed_sources(state, files.read_source, page_reader(files.network))
+    return await changed_sources(
+        state, files.read_source, runtime.page_reader(files.network)
+    )
 
 
 __all__ = [
@@ -325,5 +299,4 @@ __all__ = [
     "context_task_network",
     "host_context_files",
     "host_file_authority_held",
-    "page_reader",
 ]

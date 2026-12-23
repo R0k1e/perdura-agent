@@ -43,7 +43,7 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableError,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.communication.interaction_commands import (

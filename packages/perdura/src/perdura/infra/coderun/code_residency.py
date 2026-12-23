@@ -99,19 +99,22 @@ from perdura.app.plugin_host.runtime_config_binding import (
 )
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.app.work_result_files import SubmissionFile
-from perdura.bootstrap.code_context_operations import (
+from perdura.infra.coderun.context_operations import (
     CodeContextOperations,
     require_available_to_code,
 )
-from perdura.bootstrap.code_run_downloads import CodeRunDownloads
-from perdura.bootstrap.code_run_kernel_context import code_run_kernel_context
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
-from perdura.bootstrap.context_source_checks import (
+from perdura.infra.coderun.host_services import CodeHostServices
+from perdura.infra.coderun.kernel_context import code_run_kernel_context
+from perdura.infra.coderun.source_checks import (
     call_network,
     changed_context_sources,
     context_task_network,
     host_context_files,
-    page_reader,
+)
+from perdura.infra.inbox.scheduler import (
+    CodeRunHandleWork,
+    ExecuteCodeRun,
+    SettleCodeRunCallback,
 )
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
@@ -133,10 +136,6 @@ from perdura.infra.plugin.artifact_materializer import (
 from perdura.infra.runtime.context_agent_creation import (
     ContextAgentCreation,
 )
-from perdura.infra.runtime.context_execution import (
-    ExecuteCodeRun,
-    SettleCodeRunCallback,
-)
 from perdura.infra.runtime.context_submission_files import (
     ManagedPublicationFileSource,
     PreparedPublicationFile,
@@ -145,6 +144,9 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
+)
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
@@ -165,9 +167,6 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     RecordedSandboxSyscallDispatcher,
     normalize_vfs_error,
     step_operation_origin,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.execution.run_owned_operation_factory import (
     CodeRunOperations,
@@ -266,6 +265,7 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
+from perdura.kernel.inbox.entries import inbox_entry_named
 from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -362,10 +362,10 @@ def _settled_input(
             or claim.kind is not InputClaimKind.CODE
         ):
             continue
-        frame = state.inbox.frame(item.message_id)
-        if frame.meta.name != DELEGATION_SETTLED:
+        entry = inbox_entry_named(state, item.message_id, DELEGATION_SETTLED)
+        if entry is None:
             continue
-        settled = DelegationSettled.model_validate(frame.payload)
+        settled = DelegationSettled.model_validate(entry.body)
         if (
             settled.delegation_id,
             settled.receiver_context_id,
@@ -541,7 +541,7 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
 
 
 async def workspace_readings(
-    runtime: ContextPythonRuntimeFactory, personal_id: ContextId
+    runtime: CodeHostServices, personal_id: ContextId
 ) -> tuple[WorkspaceReading, ...]:
     """Personal's open Workspaces, each read from its own current state.
 
@@ -659,7 +659,7 @@ class _CallSources:
 
 
 def _mcp_to_connect_ahead(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     configuration: ResolvedContext,
     registry: PluginRegistry,
 ) -> dict[str, str]:
@@ -677,7 +677,7 @@ def _mcp_to_connect_ahead(
 
 @dataclass(frozen=True)
 class ContextCodeEffects:
-    runtime: ContextPythonRuntimeFactory
+    runtime: CodeHostServices
     context_id: ContextId
     publications: PublicationFiles
     conversations: ContextConversationDispatcher
@@ -925,7 +925,7 @@ class ContextCodeEffects:
         """Refuse a call when a page it rests on changed. Asks the pages."""
 
         if self.basis is not None:
-            await self.basis.require_pages(page_reader(self.network))
+            await self.basis.require_pages(self.runtime.page_reader(self.network))
 
     async def _confirm_sources_held(self) -> None:
         """Refuse the effect about to commit when a source it rests on changed."""
@@ -1567,6 +1567,12 @@ class ContextCodeEffects:
             return source_policy
 
 
+class CodeRunDownloads(CodeRunHandleWork, Protocol):
+    """The Host's downloads for CodeRuns, which end with their Context."""
+
+    async def open_context(self, context_id: ContextId) -> IVFSDispatcher: ...
+
+
 class _ResidentCodeRuns:
     """The CodeRuns of one resident process, each committing at its settlement.
 
@@ -1700,7 +1706,7 @@ class _ResidentCodeRuns:
 
 
 def _materialize_plugin_files(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     configuration: ResolvedContext,
     *,
     target_root: Path,
@@ -1760,7 +1766,7 @@ def _started_with(
 
 @dataclass(frozen=True)
 class ContextCodeRuntimeFactory:
-    runtime: ContextPythonRuntimeFactory
+    runtime: CodeHostServices
     conversations: ContextConversationDispatcher
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
@@ -1870,7 +1876,6 @@ class ContextCodeRuntimeFactory:
                 factory=runtime.operations(
                     im=await runtime.im_operations(owner),
                     im_admission=await runtime.im_admission(owner),
-                    activation=None,
                 ),
                 context_id=owner,
                 security=code_call_security(

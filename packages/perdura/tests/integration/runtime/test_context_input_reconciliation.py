@@ -20,8 +20,8 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.infra.inbox.scheduler import ContextLanes
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
@@ -75,7 +75,7 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
 ) -> None:
     root = tmp_path / "queued-pause"
     starting, release = anyio.Event(), anyio.Event()
-    initialize = ContextRunLoop.__init__
+    initialize = ContextLanes.__init__
     held = False
 
     def initialize_loop(loop, *, execute_inference, **arguments):
@@ -89,7 +89,7 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
 
         initialize(loop, execute_inference=hold_first_inference, **arguments)
 
-    monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
+    monkeypatch.setattr(ContextLanes, "__init__", initialize_loop)
     turn = code_tool_turn(
         "Answering the retained input after resume.",
         """page = await me.dashboard.messages()

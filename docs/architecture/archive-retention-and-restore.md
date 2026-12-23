@@ -240,7 +240,7 @@ file read. Unlinking a reference does not delete source data.
   own facts, transitions and reducers.
 - [Context supervisor](../../packages/perdura/src/perdura/infra/runtime/context_supervisor.py)
   owns current-state and retained history access.
-- [Context execution](../../packages/perdura/src/perdura/infra/runtime/context_execution.py)
+- [Context scheduling](../../packages/perdura/src/perdura/infra/inbox/scheduler.py)
   owns live execution settlement before closure.
 - [Context layout](../../packages/perdura/src/perdura/infra/persistence/context/layout.py)
   owns store and content paths.

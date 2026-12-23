@@ -18,7 +18,7 @@ from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.bootstrap.context_run_completion import CompleteContextRun
+from perdura.bootstrap.context_run_completion import CompleteRetiredRuns
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     runtime_environment_root,
@@ -271,7 +271,7 @@ class _PreparedRuntime:
 
 def _completion(
     instance_root: Path, *, fail_release: bool = False
-) -> tuple[CompleteContextRun, RunRecord, Path, _Snapshots, _ReleaseProvider]:
+) -> tuple[CompleteRetiredRuns, RunRecord, Path, _Snapshots, _ReleaseProvider]:
     state = long_context(runs=2, steps_per_run=1, messages_per_run=0).state
     run = state.runs[0]
     runtime_root = context_environment_root(instance_root, run.invocation.context_id)
@@ -302,7 +302,7 @@ def _completion(
     async def told(_run: RunRecord) -> None:
         await anyio.lowlevel.checkpoint()
 
-    callback = CompleteContextRun(queries, told)
+    callback = CompleteRetiredRuns(queries, told)
     return callback, run, runtime_root, snapshots, provider
 
 
@@ -314,7 +314,7 @@ async def test_native_completion_releases_the_runs_drivers_and_keeps_the_environ
     cache.mkdir(parents=True)
     (cache / "marker").write_text("shared", encoding="utf-8")
 
-    await callback(run)
+    await callback(snapshots.state, frozenset({run.invocation.run_id}))
 
     assert provider.released == [(run.invocation.context_id, run.invocation.run_id)]
     assert _clone_is_present(environment_root)
@@ -326,7 +326,7 @@ async def test_unsettled_native_completion_preserves_all_leases(tmp_path: Path) 
     active = snapshots.state.runs[1]
 
     with pytest.raises(ValueError, match="settled Run"):
-        await callback(active)
+        await callback(snapshots.state, frozenset({active.invocation.run_id}))
 
     assert _clone_is_present(environment_root)
     assert provider.released == []
@@ -340,7 +340,7 @@ async def test_failed_driver_release_blocks_completion_and_keeps_the_environment
     )
 
     with pytest.raises(OSError, match="Driver release failed"):
-        await callback(run)
+        await callback(snapshots.state, frozenset({run.invocation.run_id}))
 
     assert provider.released == [(run.invocation.context_id, run.invocation.run_id)]
     assert _clone_is_present(environment_root)
@@ -353,8 +353,8 @@ async def test_failed_driver_release_can_retry_before_completion(
         tmp_path, fail_release=True
     )
     with pytest.raises(OSError, match="Driver release failed"):
-        await callback(run)
+        await callback(snapshots.state, frozenset({run.invocation.run_id}))
     provider.fail = False
-    await callback(run)
+    await callback(snapshots.state, frozenset({run.invocation.run_id}))
     assert provider.released == [(run.invocation.context_id, run.invocation.run_id)] * 2
     assert _clone_is_present(environment_root)

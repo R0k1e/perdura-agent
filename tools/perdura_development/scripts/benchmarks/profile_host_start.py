@@ -200,18 +200,18 @@ async def _start(root: Path, trace: bool) -> dict[str, float]:
         return state
 
     ContextActor.complete_state = counted
-    from perdura.infra.runtime.context_execution import (  # noqa: PLC0415
-        ContextRunLoop,
+    from perdura.infra.inbox.scheduler import (  # noqa: PLC0415
+        ContextLanes,
     )
 
     opened: set[str] = set()
-    run_loop = ContextRunLoop.run
+    run_loop = ContextLanes.run
 
     async def counted_loop(self, *, task_status=anyio.TASK_STATUS_IGNORED):
         opened.add(str(self.context_id))
         return await run_loop(self, task_status=task_status)
 
-    ContextRunLoop.run = counted_loop
+    ContextLanes.run = counted_loop
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     started = perf_counter()
     app = create_test_http_app(root)

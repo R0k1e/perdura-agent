@@ -21,6 +21,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
+from perdura.infra.inbox.scheduler import ContextLanes
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_path,
@@ -28,7 +29,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime import context_deletion as deletion_runtime
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
-from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
@@ -462,7 +462,7 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
     cleanup_failure_reached = anyio.Event()
     deleting = False
     owner: ContextId | None = None
-    initialize = ContextRunLoop.__init__
+    initialize = ContextLanes.__init__
 
     def initialize_loop(loop, *, context_id, contexts, **arguments):
         class Contexts:
@@ -478,7 +478,7 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
 
         initialize(loop, context_id=context_id, contexts=Contexts(), **arguments)
 
-    monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
+    monkeypatch.setattr(ContextLanes, "__init__", initialize_loop)
     parent_turn = execute_python_turn(
         "Create a continuing child",
         'await agents.create("Remain active until stopped")\n' + return_expression(),

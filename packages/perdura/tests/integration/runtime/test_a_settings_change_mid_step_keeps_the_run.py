@@ -36,8 +36,8 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
-from perdura.infra.runtime import context_execution
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox import scheduler
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -197,7 +197,7 @@ async def test_permissions_edited_while_a_step_is_prepared_keep_the_run(
         submission: CodeRunSubmission,
         *,
         file_policy: CurrentFilePolicy,
-    ) -> AsyncIterator[context_execution.ExecuteCodeRun]:
+    ) -> AsyncIterator[scheduler.ExecuteCodeRun]:
         # The process has read and applied its file authority, but the
         # CodeRun has not executed any user code yet.
         async with real_open(factory, submission, file_policy=file_policy) as execute:

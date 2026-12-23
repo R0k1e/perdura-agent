@@ -1,4 +1,4 @@
-"""Shared native Run execution composition over real Context writers and native inference."""
+"""Shared Context scheduling over real Context writers and native inference."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -9,14 +9,14 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.app.code_run_submission import record_inference_end
-from perdura.infra.runtime.context_execution import (
+from perdura.infra.inbox.scheduler import (
     CodeRunRuntimeFactory,
-    ContextExecutionSupervisor,
+    ContextScheduler,
     ExecuteCodeRun,
     ExecuteContextInference,
     ExecutionConfigurations,
     ExecutionContexts,
-    RunCompletion,
+    RetiredRunCompletion,
     SettleCodeRunCallback,
 )
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -43,11 +43,10 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     InterruptedOperationRecovery,
 )
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
 
 NATIVE_EXECUTION_CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=2)
 
@@ -68,8 +67,11 @@ class NativeExecutionConfigurationChecks:
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise PermissionError("Context is closed to new execution")
 
-    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
-        return run
+    async def with_request_configuration(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        del run_id
+        return state
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None:
         """This fixture's runtime loads no Plugin package."""
@@ -155,10 +157,10 @@ class CallbackCodeRuns:
         return None
 
 
-def build_native_execution_supervisor(
+def build_native_scheduler(
     contexts: ExecutionContexts,
     instance_root: Path,
-    complete_run: RunCompletion,
+    complete_retired_runs: RetiredRunCompletion | None = None,
     *,
     owner: ContextId,
     clock: Callable[[], OccurredAt] = _now,
@@ -172,7 +174,7 @@ def build_native_execution_supervisor(
     execute_code: SimpleCodeExecutor | None = None,
     execute_inference: ExecuteContextInference | None = None,
     code_runtime_factory: CodeRunRuntimeFactory | None = None,
-) -> ContextExecutionSupervisor:
+) -> ContextScheduler:
     async def finish_inference(
         state: ContextState, execution: InferenceExecution
     ) -> None:
@@ -200,12 +202,12 @@ def build_native_execution_supervisor(
             raise ValueError("Test code executor does not belong to this Context")
         yield CallbackCodeRuns(execute_code)
 
-    return ContextExecutionSupervisor(
+    return ContextScheduler(
         contexts=contexts,
         configurations=NativeExecutionConfigurationChecks(contexts, owner)
         if configurations is None
         else configurations,
-        complete_run=complete_run,
+        complete_retired_runs=complete_retired_runs,
         instance_root=instance_root,
         clock=clock,
         execution_config=execution_config,

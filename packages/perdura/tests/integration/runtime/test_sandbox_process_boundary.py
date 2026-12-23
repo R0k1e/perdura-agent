@@ -26,7 +26,7 @@ import pytest
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
-    build_native_execution_supervisor,
+    build_native_scheduler,
 )
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.python_values import encoded_python_value
@@ -1552,7 +1552,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     inference_origin=origin,
                 )
 
-            async with build_native_execution_supervisor(
+            async with build_native_scheduler(
                 contexts,
                 root,
                 complete_inference,
