@@ -235,12 +235,12 @@ def read_catalog(self: PluginUseCases, runtime: PluginCatalogRuntime) -> Catalog
     The Host goes on with every other package.
     """
 
-    resources = runtime.instance_resource_service()
     admitted: list[ResolvedCatalogPackage] = []
     unreadable: list[UnreadableCatalogPackage] = []
     for package in runtime.state.plugins.packages:
         try:
-            content = resources.read(package.package_id)
+            # Builtins never read the Instance store; only a stored package does.
+            content = runtime.instance_resource_service().read(package.package_id)
         except ResourceCorrupt as error:
             unreadable.append(UnreadableCatalogPackage(package, str(error)))
             continue
