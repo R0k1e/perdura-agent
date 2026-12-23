@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.attached_im_chat import (
     AttachedChat,
@@ -31,11 +32,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
-from helpers.stored_configurations import (
-    admit_later_runs_under_another_configuration,
-    damage_run_configuration,
-    forget_request_flags,
-)
 from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import (
@@ -65,7 +61,10 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
+    InferenceAdmission,
+    InferencePhase,
 )
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -74,6 +73,7 @@ from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    MessageId,
     OccurredAt,
     RuntimeComponentId,
 )
@@ -163,6 +163,15 @@ def _waiting(state: ContextState):
     )
 
 
+def _reads(inference: InferenceAdmission, message_id: MessageId) -> bool:
+    """Whether an Inference took this message as its input."""
+
+    return message_id in (
+        inference.origin.input_message_id,
+        *inference.additional_input_ids,
+    )
+
+
 def _send_outcomes(settled: CodeRunSettlement) -> tuple[OperationOutcome | None, ...]:
     return tuple(
         operation.outcome
@@ -227,7 +236,10 @@ class _Chat:
         state = await self.wait(
             lambda current: len(current.code_runs.settled) >= _ATTACHING + count
             and not current.code_runs.pending
-            and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+            and all(
+                fact.phase in SETTLED_RUN_PHASES
+                for fact in inference_read_facts(current)
+            ),
             f"CodeRun {count} and its request to end",
         )
         return state.code_runs.settled[_ATTACHING + count - 1]
@@ -279,6 +291,13 @@ class _Chat:
         )
         return message["data"]["lifecycle"]["state"]
 
+    async def card_shown(self, card: PostedCommunicationMessage, state: str) -> None:
+        """Wait until the Dashboard shows this card in `state`."""
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while await self.card_state(card) != state:
+                await anyio.sleep(0.05)
+
     async def call_ended(self) -> OperationRecord:
         """The send once it settled and the model was told of it."""
 
@@ -287,7 +306,10 @@ class _Chat:
         await runtime.contexts.snapshot(ContextId(self.chat.context_id))
         state = await self.wait(
             lambda current: _send_call(current).phase is OperationPhase.SETTLED
-            and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+            and all(
+                fact.phase in SETTLED_RUN_PHASES
+                for fact in inference_read_facts(current)
+            ),
             "the code's call to end",
         )
         return _send_call(state)
@@ -297,16 +319,17 @@ class _Chat:
 
         state = await self.wait(
             lambda current: any(
-                run.invocation.wake_message_id == call.terminal_message_id
-                and run.phase in SETTLED_RUN_PHASES
-                for run in current.runs
+                _reads(item, call.terminal_message_id)
+                and item.lifecycle is not None
+                and item.lifecycle.phase is not InferencePhase.QUEUED
+                for item in current.code_runs.admissions
             ),
             "an inference to read how the call ended",
         )
         assert (
             sum(
-                run.invocation.wake_message_id == call.terminal_message_id
-                for run in state.runs
+                _reads(item, call.terminal_message_id)
+                for item in state.code_runs.admissions
             )
             == 1
         )
@@ -367,7 +390,7 @@ class _Chat:
             if message.reply_to == card.message_id
         }
         assert len(answers) == 1
-        origins = (run.invocation.communication_origin for run in state.runs)
+        origins = (item.communication_origin for item in state.code_runs.admissions)
         assert not any(
             origin is not None and origin.message_id in answers for origin in origins
         )
@@ -580,6 +603,8 @@ async def test_an_approval_does_not_restore_a_withdrawn_account(
         card = await chat.asked()
         if code_ended:
             await chat.settled(1)
+        # The card reaches the chat before the account is withdrawn.
+        await chat.card_shown(card, "awaiting_response")
         await set_rules(
             chat.host,
             chat.chat.context_id,
@@ -629,7 +654,9 @@ async def test_the_person_who_asked_in_the_chat_is_asked_there(
         )
         # An inference that answers two people names no single requester.
         await chat.wait(
-            lambda state: all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+            lambda state: all(
+                fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(state)
+            )
             and all(
                 item.assigned_run_id is not None or item.claimed_by is not None
                 for item in state.conversation_inputs
@@ -882,38 +909,6 @@ async def test_a_restarted_host_waits_on_for_the_same_approval(
             # The store holds the end of the call, so nothing continues it.
             assert (await again.call_ended()).outcome is call.outcome
             assert again.sent() == 0
-
-
-async def test_a_waiting_call_whose_request_lost_its_flags_ends_with_the_cause(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Nothing knows what the call may do, so no approval can let it go on."""
-
-    async with _store(tmp_path, monkeypatch) as store:
-        async with store.opened() as chat:
-            await chat.ask("send-it", _send(chat.chat.channel_id))
-            card = await chat.asked()
-            state = await chat.wait(
-                lambda current: all(
-                    run.phase in SETTLED_RUN_PHASES for run in current.runs
-                ),
-                "the request to wait for its code",
-            )
-            (claim,) = state.code_runs.running
-            submission = state.code_runs.submission(claim.code_run_id)
-            assert submission is not None and submission.inference_origin is not None
-            request = state.run(submission.inference_origin.run_id)
-            await admit_later_runs_under_another_configuration(chat.host)
-        forget_request_flags(store.root, request)
-        damage_run_configuration(store.root, request)
-        async with store.opened(first=False) as reopened:
-            call = await reopened.call_ended()
-            assert call.outcome is OperationOutcome.CANCELLED
-            assert call.error is not None
-            assert "settings of its request" in call.error.agent_sentence
-            await reopened.expect_the_model_was_told(call)
-            assert await reopened.card_state(card) == "unanswerable"
-            assert reopened.sent() == 0
 
 
 async def test_an_unknown_effect_of_the_interrupted_code_ends_its_waiting_call(

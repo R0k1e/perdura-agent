@@ -17,8 +17,11 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import RunPhase
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    InferencePhase,
+    inference_public_id,
+)
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -104,18 +107,22 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
                 host_server_state(host.app),
                 context_id=worker_id,
                 predicate=lambda state: any(
-                    state.original_invocation(run).input_message_id == activation_id
-                    and run.phase is RunPhase.SUCCEEDED
-                    for run in state.runs
+                    item.origin.input_message_id == activation_id
+                    and item.lifecycle is not None
+                    and item.lifecycle.phase is InferencePhase.SUCCEEDED
+                    for item in state.code_runs.admissions
                 ),
                 what="the worker to settle the exact activation Message",
             )
             (activated,) = (
-                run
-                for run in observed.runs
-                if observed.original_invocation(run).input_message_id == activation_id
+                item
+                for item in observed.code_runs.admissions
+                if item.origin.input_message_id == activation_id
+                and item.lifecycle is not None
             )
-            (code,) = observed.code_runs.records_of(activated.invocation.run_id)
+            (code,) = observed.code_runs.records_of(
+                inference_public_id(activated.origin)
+            )
             settlement = observed.code_runs.settlement(code.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback

@@ -68,7 +68,7 @@ pytestmark = [
 _WAIT_FOR_OPERATOR = execute_python_turn(
     "Waiting for an operator message.", "await suspend()"
 )
-_RETURN = execute_python_turn("Returning from the Run.", "return 'done'")
+_RETURN = execute_python_turn("Returning from the Run.", "'done'")
 _REPEATED_AGENT_FAILURE = execute_python_turn(
     "Repeating the same Agent error.",
     'raise ValueError("the same ordinary failure")',
@@ -95,7 +95,7 @@ os.kill(os.getpid(), signal.SIGKILL)""",
 _REPLY_AFTER_SANDBOX_DEATH = "Reply sent from the restored namespace."
 _CANCEL_DEATH_STEP = execute_python_turn(
     "Returning from the turn whose sandbox will be killed after cancellation.",
-    "return True",
+    "True",
 )
 _ESCALATION_MARKER = "native-run-escalation-live-sandbox"
 _UNRESPONSIVE_SANDBOX_STEP = execute_python_turn(
@@ -491,7 +491,7 @@ async def test_reply_handle_survives_sandbox_death_and_replies_after_recovery(
 )
 recovered_reply_handle = recovery_mailbox_item.handle
 receipt = await recovered_reply_handle.reply({_REPLY_AFTER_SANDBOX_DEATH!r})
-return True""",
+True""",
             ),
         ),
     ):

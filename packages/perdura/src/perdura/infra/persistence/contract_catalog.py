@@ -554,8 +554,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_object_permission_store_baseline.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_run_configuration_storage.py",
-                "packages/perdura/tests/integration/runtime/"
-                "test_step_observation_storage.py",
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
                 "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",

@@ -1,4 +1,4 @@
-"""Root and child first Steps receive directly usable everyday call contracts."""
+"""The first requests of an Agent receive directly usable everyday call contracts."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
@@ -44,25 +44,15 @@ def _owner_rows(capabilities: str, owner: str) -> list[str]:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_root_and_child_first_steps_show_everyday_signatures(
+async def test_the_first_requests_show_everyday_signatures(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turns = (
         execute_python_turn(
             "Delegate the value.",
-            'item = await work.create("Receive the child value.", done_when="The child value was read.")\n'
-            "await item.start()\n"
             'child = await agents.create("Tell the parent 7.")\n'
-            "await suspend()",
+            + return_expression("7"),
         ),
-        execute_python_turn(
-            "Tell the parent the value.", 'await me.parent.send("7")\nreturn'
-        ),
-        execute_python_turn(
-            "Read the child value.",
-            "value = 7\nawait item.complete()",
-        ),
-        execute_python_turn("Return the child value.", "return value"),
     )
     async with scripted_agent_host(
         store_root=module_temp_root / "instance",
@@ -71,7 +61,9 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
     ) as (client, inference):
         report = await execute_agent_program(client, "Delegate and return 7.")
         assert report.output == 7
-        first_steps = inference.received_payloads[:2]
+        # The first request and the one after the code; a child given no
+        # work asks the model nothing.
+        first_steps = inference.received_payloads
         assert len(first_steps) == 2
         for payload in first_steps:
             (system,) = (

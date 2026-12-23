@@ -40,7 +40,7 @@ assert {{"type": "text", "text": "42"}} in blocks["content"], blocks
 """,
 )
 
-_FINISH = execute_python_turn("Finish.", "return")
+_FINISH = "Called."
 
 
 def _server() -> FastMCP:

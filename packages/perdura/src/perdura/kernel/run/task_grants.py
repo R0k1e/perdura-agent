@@ -39,8 +39,8 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
 
     A refusal of a CodeRun's card lasts until that code settled and an
     Inference that could read its result has ended: the one that submitted it,
-    or one admitted after it settled. Any other refusal lasts until the Run it
-    answered ended.
+    or one admitted after it settled. A retained Run counts as such an
+    Inference. Any other refusal lasts until the Run it answered ended.
     """
 
     record = (

@@ -19,7 +19,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.phase_inference import PhaseInferenceServer, start_phase_models
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.events import RUNTIME_INSTRUCTION_WATCH_ID_PREFIX
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
@@ -31,6 +31,7 @@ from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
@@ -49,7 +50,7 @@ _TITLE = "Weather desk"
 _SUBSCRIBE = execute_python_turn(
     "Watch hourly.",
     "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-    ")\nreturn",
+    ")\n" + return_expression(),
 )
 
 
@@ -57,7 +58,7 @@ def _report_code(name: str) -> str:
     return (
         "import json\n"
         f'(me.agentdir / "{name}.json").write_text(json.dumps(outcomes))\n'
-        "return"
+        + return_expression()
     )
 
 
@@ -147,7 +148,9 @@ async def _until(host: LaneHost, context_id: str, predicate, what: str) -> Conte
 
 
 def _settled_after(runs: int):
-    return lambda state: len(state.runs) > runs and state.runs[-1].phase.value in {
+    return lambda state: len(
+        inference_read_facts(state)
+    ) > runs and inference_read_facts(state)[-1].phase.value in {
         "succeeded",
         "failed",
     }
@@ -197,10 +200,12 @@ def _named(request: ApprovalRequest) -> list[tuple[str, str]]:
 
 
 async def _phase(host: LaneHost, personal_id: str, text: str) -> None:
-    runs = len(_current(host, personal_id).runs)
+    runs = len(inference_read_facts(_current(host, personal_id)))
     await post_directed_message(host, personal_id, text)
     ended = await _until(host, personal_id, _settled_after(runs), f"Personal: {text}")
-    assert ended.runs[-1].error is None, ended.runs[-1]
+    assert inference_read_facts(ended)[-1].error is None, inference_read_facts(ended)[
+        -1
+    ]
 
 
 @pytest.mark.anyio
@@ -258,7 +263,7 @@ async def test_personal_operates_a_workspace_the_person_created(
                 "Personal closed the reopened workspace",
             )
 
-            runs = len(_current(host, personal_id).runs)
+            runs = len(inference_read_facts(_current(host, personal_id)))
             await post_directed_message(host, personal_id, "PHASE-DENY")
             asked = await _until(
                 host, personal_id, _asking, "Personal asking to delete"
@@ -273,7 +278,7 @@ async def test_personal_operates_a_workspace_the_person_created(
             assert directory.tombstone(ContextId(workspace_id)) is None
             assert context_shared_root(store_root, ContextId(workspace_id)).exists()
 
-            runs = len(_current(host, personal_id).runs)
+            runs = len(inference_read_facts(_current(host, personal_id)))
             await post_directed_message(host, personal_id, "PHASE-DELETE")
             asked = await _until(
                 host, personal_id, _asking, "Personal asking to delete again"
@@ -283,7 +288,9 @@ async def test_personal_operates_a_workspace_the_person_created(
             ended = await _until(
                 host, personal_id, _settled_after(runs), "approved deletion"
             )
-            assert ended.runs[-1].error is None, ended.runs[-1]
+            assert inference_read_facts(ended)[-1].error is None, inference_read_facts(
+                ended
+            )[-1]
             deleted = _report(host, personal_id, "delete")["deleted"]
             assert isinstance(deleted, dict), deleted
             assert workspace_id in deleted["deleted_context_ids"]
@@ -297,13 +304,13 @@ async def test_personal_operates_a_workspace_the_person_created(
 )
 def _sibling_attempts(sibling_id: str) -> str:
     attempts = {
-        "rename": "await sibling.rename('Taken over')",
-        "revise": "await sibling.revise('Other instructions')",
-        "reopen": "await sibling.reopen()",
-        "delete": "await sibling.delete()",
+        "rename": "await sibling().rename('Taken over')",
+        "revise": "await sibling().revise('Other instructions')",
+        "reopen": "await sibling().reopen()",
+        "delete": "await sibling().delete()",
     }
     return (
-        f"sibling = type(me.context)(context_id={sibling_id!r})\n"
+        f"def sibling():\n    return me.get({sibling_id!r})\n"
         "outcomes = {}\n"
         + "".join(
             f"try:\n    {call}\n    outcomes[{name!r}] = 'done'\n"
@@ -345,7 +352,7 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
                 host,
                 intruder_id,
                 lambda state: run_outcome(state).status is not RunOutcomeStatus.PENDING
-                or any(run.error is not None for run in state.runs),
+                or any(run.error is not None for run in inference_read_facts(state)),
                 "the intruder tried",
             )
             outcomes = _report(host, intruder_id, "attempts")

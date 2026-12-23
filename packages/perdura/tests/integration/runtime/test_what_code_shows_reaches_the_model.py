@@ -43,8 +43,8 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from PIL import Image
@@ -130,8 +130,10 @@ async def _all_settled(host: LaneHost, context: str, runs: int) -> ContextState:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda snapshot: len(snapshot.runs) == runs
-        and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+        predicate=lambda snapshot: len(inference_read_facts(snapshot)) == runs
+        and all(
+            fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(snapshot)
+        ),
         what=f"{runs} settled inferences",
     )
 
@@ -239,7 +241,9 @@ async def test_a_restarted_host_shows_the_image_once_from_its_records(
             server = host_server_state(host.app)
             await server.services.runtime.snapshot(ContextId(context))
             state = await _all_settled(host, context, 2 if background else 1)
-        assert all(run.phase is RunPhase.SUCCEEDED for run in state.runs), state.runs
+        assert all(
+            fact.phase is RunPhase.SUCCEEDED for fact in inference_read_facts(state)
+        ), inference_read_facts(state)
         refused, answered = inference.received_payloads[-2:]
         assert _images(refused) == [_PHOTO_DATA]
         assert _images(answered) == [_PHOTO_DATA]
@@ -285,8 +289,9 @@ async def test_images_that_do_not_fit_are_carried_on_after_maintenance(
             context = await personal_context_id(host)
             await post_directed_message(host, context, "Show me the photos")
             state = await _all_settled(host, context, 3)
-    assert {run.phase for run in state.runs} == {RunPhase.SUCCEEDED}, state.runs
-    assert any(is_idle_maintenance(run.invocation) for run in state.runs)
+    facts = inference_read_facts(state)
+    assert {fact.phase for fact in facts} == {RunPhase.SUCCEEDED}, facts
+    assert any(admission.maintenance for admission in state.code_runs.admissions)
     submitted, maintained, continued = inference.received_payloads
     assert _images(submitted) == []
     assert _images(maintained) == []

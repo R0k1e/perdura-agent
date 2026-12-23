@@ -322,10 +322,19 @@ class StepKernelContextFactory(Protocol):
 
 @dataclass(frozen=True)
 class BoundVfsSyscallExecutor:
-    """Bind direct VFS dispatch to the context of one live operation."""
+    """Bind direct VFS dispatch to the context of one live operation.
+
+    A refused argument names the callable as man() documents it: from the
+    recorded dispatcher bound to this executor, or else from
+    ``callable_documentation``, which a caller with no recorded dispatcher of
+    its own gives.
+    """
 
     dispatcher: IVFSDispatcher
     context_factory: StepKernelContextFactory
+    callable_documentation: Callable[[str], CallableDocumentationLike | None] = (
+        no_callable_documentation
+    )
 
     def crosses_effect_barrier(self, name: str) -> bool:
         """VFS checks permissions first, then marks entry, for every call."""
@@ -377,7 +386,7 @@ class BoundVfsSyscallExecutor:
         recorder = getattr(self, "_recorded_dispatcher", None)
         if isinstance(recorder, RecordedSandboxSyscallDispatcher):
             return recorder.failing_tool(request.tool_name)
-        return FailingTool(name=request.tool_name, signature=None)
+        return failing_tool(request.tool_name, self.callable_documentation)
 
     async def _call_effect(
         self,

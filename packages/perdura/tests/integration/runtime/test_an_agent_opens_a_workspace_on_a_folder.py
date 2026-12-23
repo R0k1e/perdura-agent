@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    describe_context_progress,
+    latest_inference_phase,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -23,6 +27,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     write_scripted_models,
 )
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
     WORKSPACE_FOLDER_RESOURCE,
@@ -50,7 +55,8 @@ _REPORT = "report.json"
 class _ByAgentServer(QueuedInferenceServer):
     """Answers Personal and the workspace from their own scripts, by instructions.
 
-    It records the model each Agent's requests named, in order.
+    It records the model each Agent's requests named, in order. A reported
+    return gets the base server's reply that ends the inference.
     """
 
     def __init__(self, scripts: Mapping[str, Sequence[ScriptedTurn]]) -> None:
@@ -68,6 +74,9 @@ class _ByAgentServer(QueuedInferenceServer):
                 if isinstance(request.payload, dict):
                     self.models[marker].append(str(request.payload.get("model")))
                 self.payloads[marker].append(request.payload)
+                ended = super()._answer_outside_the_script(request)
+                if ended is not None:
+                    return ended
                 return turns.popleft() if turns else None
         return None
 
@@ -139,7 +148,7 @@ def _folder_objects(request: ApprovalRequest) -> list[str]:
 
 
 def _turn_ended(state: ContextState) -> bool:
-    return bool(state.runs) and state.runs[-1].phase.value in {"failed", "succeeded"}
+    return latest_inference_phase(state) in {RunPhase.FAILED, RunPhase.SUCCEEDED}
 
 
 def _workspaces(host: LaneHost, personal_id: str) -> list[str]:
@@ -259,11 +268,11 @@ async def test_an_approved_folder_becomes_the_workspace_and_its_model_runs_it(
                 context_id=workspace_id,
                 predicate=lambda current: run_outcome(current).status
                 is not RunOutcomeStatus.PENDING,
-                what="the folder workspace finishing its Run",
+                what="the folder workspace finishing its inference",
             )
-            assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING, [
-                run.error for run in workspace.runs
-            ]
+            assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING, (
+                describe_context_progress(workspace)
+            )
             report = _report(host, workspace_id)
             assert report == {"workspace": resolved, "cwd": resolved, "notes": "kept\n"}
             assert (folder / ".perdura" / "memory" / "folder.md").is_file()
@@ -311,9 +320,9 @@ async def test_a_refused_folder_an_unknown_model_and_a_denied_card_open_nothing(
                 predicate=_turn_ended,
                 what="Personal's turn ending after the denial",
             )
-            assert ended.runs[-1].phase.value == "succeeded", [
-                run.error for run in ended.runs
-            ]
+            assert latest_inference_phase(ended) is RunPhase.SUCCEEDED, (
+                describe_context_progress(ended)
+            )
             outcomes = _report(host, personal_id)
             for name in ("system", "instance", "model", "denied"):
                 assert isinstance(outcomes[name], list), (name, outcomes)

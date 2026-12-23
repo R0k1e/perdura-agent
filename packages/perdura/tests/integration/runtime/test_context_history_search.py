@@ -40,6 +40,7 @@ from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.current_state import plan_context_state_commit
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
@@ -309,7 +310,7 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED,
                 what="native history search and its source read",
             )
             recorded, searched = state.code_runs.settled

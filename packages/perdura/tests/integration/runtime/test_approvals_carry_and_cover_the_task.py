@@ -22,7 +22,11 @@ import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    latest_inference_phase,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -32,7 +36,9 @@ from helpers.queued_inference import (
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
 )
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import EscalationKind
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.events import (
@@ -48,6 +54,7 @@ from perdura.abi.plugin.permission import (
 from perdura.infra.config.paths import instance_runtime_status_path
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -121,9 +128,16 @@ class _ByAgentServer(QueuedInferenceServer):
         super().__init__(())
         self._scripts = {marker: deque(turns) for marker, turns in scripts.items()}
 
+    @property
+    def unserved_script_turns(self) -> int:
+        return sum(len(turns) for turns in self._scripts.values())
+
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
+        ended = super()._answer_outside_the_script(request)
+        if ended is not None:
+            return ended
         asked = json.dumps(request.payload)
         for marker, turns in self._scripts.items():
             if marker in asked:
@@ -157,7 +171,8 @@ def _turn(summary: str, code: str) -> ExecutePythonTurn:
     return execute_python_turn(summary, code)
 
 
-_RETURN = _turn("Done.", "return")
+# A reply that calls no tool ends the inference.
+_DONE = "Done."
 
 
 def _cards(state: ContextState) -> list[str]:
@@ -183,17 +198,24 @@ def _waiting_on_cards(count: int) -> Callable[[ContextState], bool]:
 
 def _settled_or_asking(cards: int) -> Callable[[ContextState], bool]:
     def settled(state: ContextState) -> bool:
-        # A turn ends when its Run returns.
+        # A turn ends when its inference ends.
         return (
             run_outcome(state).status is not RunOutcomeStatus.PENDING
             or len(_cards(state)) > cards
-            or (
-                bool(state.runs)
-                and state.runs[-1].phase.value in {"failed", "succeeded"}
-            )
         )
 
     return settled
+
+
+def _code_run_open(state: ContextState) -> bool:
+    """Whether the latest CodeRun has not settled yet."""
+
+    records = state.code_runs.records
+    return bool(records) and state.code_runs.settlement(records[-1].code_run_id) is None
+
+
+def _failures(state: ContextState) -> list[object]:
+    return [fact.error for fact in inference_read_facts(state) if fact.error]
 
 
 async def _answer(
@@ -257,14 +279,14 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     + "assert status == 200\n"
                     + f"watch = await workspace.open({_WATCH_GOAL!r})",
                 ),
-                _RETURN,
+                _DONE,
             ),
             _WATCH_GOAL: (
                 _turn(
                     "Reading the page in the workspace.",
                     _fetch(origin.base_url, "/workspace") + "assert status == 200",
                 ),
-                _RETURN,
+                _DONE,
             ),
         }
         with _ByAgentServer(scripts) as server:
@@ -281,7 +303,7 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     what="Personal asking for the host",
                 )
                 assert origin.paths == []
-                assert asked.steps[-1].terminal is None
+                assert _code_run_open(asked)
                 await _answer(host, personal_id, asked, _ALWAYS, port=origin.port)
                 personal = await wait_for_context_state(
                     state,
@@ -289,9 +311,9 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     predicate=_settled_or_asking(1),
                     what="Personal opening the workspace",
                 )
-                assert personal.runs[-1].phase.value == "succeeded", [
-                    run.error for run in personal.runs
-                ]
+                assert latest_inference_phase(personal) is RunPhase.SUCCEEDED, (
+                    _failures(personal)
+                )
                 directory = state.services.runtime.state.contexts
                 [workspace_id] = [
                     str(entry.intent.context_id)
@@ -305,9 +327,9 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     what="the workspace reading the page",
                 )
                 assert _cards(workspace) == []
-                assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING, [
-                    run.error for run in workspace.runs
-                ]
+                assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING, (
+                    _failures(workspace)
+                )
                 assert origin.paths == ["/personal", "/personal-again", "/workspace"]
 
 
@@ -327,14 +349,13 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                     "Reading the price, then again when the timer fires.",
                     _fetch(origin.base_url, "/tick-1") + "assert status == 200\n"
                     "await events.subscribe(source=events.source.timer.after(0.5), "
-                    ")\n"
-                    "await suspend()",
+                    ")\n" + return_expression(),
                 ),
                 _turn(
                     "Reading the price on the timer's tick.",
                     _fetch(origin.base_url, "/tick-2") + "assert status == 200",
                 ),
-                _turn("Done.", "return True"),
+                _DONE,
             ),
         }
         with _ByAgentServer(scripts) as server:
@@ -360,21 +381,22 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                     what="the watch asking for the host",
                 )
                 assert origin.paths == []
-                first_step_id = asked.steps[-1].step_id
-                assert asked.steps[-1].terminal is None
+                assert _code_run_open(asked)
+                first_code_run_id = asked.code_runs.records[-1].code_run_id
                 await _answer(host, workspace_id, asked, _FOR_TASK, port=origin.port)
                 finished = await wait_for_context_state(
                     state,
                     context_id=workspace_id,
-                    predicate=_settled_or_asking(1),
+                    predicate=lambda snapshot: len(_cards(snapshot)) > 1
+                    or ("/tick-2" in origin.paths and parked(snapshot)),
                     what="the watch finishing the current goal without another approval",
                 )
                 assert len(_cards(finished)) == 1, origin.paths
-                assert finished.steps[0].step_id == first_step_id
-                assert finished.steps[0].terminal is not None
+                assert finished.code_runs.records[0].code_run_id == first_code_run_id
+                assert finished.code_runs.settlement(first_code_run_id) is not None
                 assert run_outcome(finished).status is not RunOutcomeStatus.PENDING, (
                     origin.paths,
-                    [run.error for run in finished.runs],
+                    _failures(finished),
                 )
                 assert origin.paths == ["/tick-0", "/tick-1", "/tick-2"]
 
@@ -421,16 +443,20 @@ def _watches(state: ContextState) -> list[tuple[str, EventSubscriptionStatus, in
 
 
 def _parked_on_watch(fired: int) -> Callable[[ContextState], bool]:
-    def parked(state: ContextState) -> bool:
+    def parked_on_it(state: ContextState) -> bool:
         watches = _watches(state)
-        return (
-            bool(watches)
-            and watches[-1][2] >= fired
-            and bool(state.runs)
-            and state.runs[-1].phase.value == "waiting"
-        )
+        return bool(watches) and watches[-1][2] >= fired and parked(state)
 
-    return parked
+    return parked_on_it
+
+
+def _watch_ended(state: ContextState) -> bool:
+    watches = _watches(state)
+    return (
+        bool(watches)
+        and watches[-1][1] is EventSubscriptionStatus.CANCELLED
+        and parked(state)
+    )
 
 
 async def _answer_watch(
@@ -494,11 +520,9 @@ _AFTER_TWO_FIRINGS = """fired = [
     for row in await events.list_subscriptions()
     if row["subscription_id"] == watch.subscription_id
 ][0]
-if fired < 2:
-    await suspend()
-await watch.unsubscribe()
-return fired
-"""
+if fired >= 2:
+    await watch.unsubscribe()
+""" + return_expression("fired")
 
 
 @pytest.mark.anyio
@@ -510,14 +534,14 @@ async def test_a_watch_allowed_once_fires_without_asking_and_a_new_watch_asks(
         _AGAIN: (
             _turn(
                 "Watching the folder for the next goal.",
-                _subscribe(protected_folder) + "await suspend()",
+                _subscribe(protected_folder) + return_expression(),
             ),
-            *(_turn("Waiting for the watch.", "await suspend()"),) * 4,
+            *(_turn("Waiting for the watch.", return_expression()),) * 4,
         ),
         _DROPS_GOAL: (
             _turn(
                 "Watching the folder, and asking for what its refusal names.",
-                _subscribe(protected_folder) + "await suspend()",
+                _subscribe(protected_folder) + return_expression(),
             ),
             # Each wake reads the watch; it ends after its second firing.
             *(_turn("Reading the watch.", _AFTER_TWO_FIRINGS),) * 6,
@@ -537,24 +561,25 @@ async def test_a_watch_allowed_once_fires_without_asking_and_a_new_watch_asks(
             assert _watches(asked) == []
             await _answer_watch(host, workspace_id, asked, protected_folder, _ONCE)
             for fired, name in enumerate(("first.txt", "second.txt")):
-                parked = await wait_for_context_state(
+                waiting = await wait_for_context_state(
                     state,
                     context_id=workspace_id,
                     predicate=_parked_on_watch(fired),
                     what=f"the watch parked after {fired} firings",
                 )
-                assert len(_cards(parked)) == 1
+                assert len(_cards(waiting)) == 1
                 (protected_folder / name).write_text("arrived", encoding="utf-8")
             finished = await wait_for_context_state(
                 state,
                 context_id=workspace_id,
-                predicate=_settled_or_asking(1),
+                predicate=lambda snapshot: len(_cards(snapshot)) > 1
+                or _watch_ended(snapshot),
                 what="the watch firing twice without another approval",
             )
             assert len(_cards(finished)) == 1
-            assert run_outcome(finished).status is not RunOutcomeStatus.PENDING, [
-                run.error for run in finished.runs
-            ]
+            assert run_outcome(finished).status is not RunOutcomeStatus.PENDING, (
+                _failures(finished)
+            )
             [(_, status, fire_count)] = _watches(finished)
             assert (status, fire_count) == (EventSubscriptionStatus.CANCELLED, 2)
             # A new watch in the next goal asks again: the grant was its own.
@@ -585,7 +610,7 @@ def _renew(folder: Path) -> str:
         "    renewed = True\n"
         "    await watch.unsubscribe()\n"
         + textwrap.indent(_subscribe(folder), "    ")
-        + "await suspend()"
+        + return_expression()
     )
 
 
@@ -598,7 +623,8 @@ async def test_a_watch_registered_again_after_cancelling_asks_again(
             _turn(
                 "Watching the folder.",
                 _subscribe(protected_folder)
-                + "first_id = watch.subscription_id\nrenewed = False\nawait suspend()",
+                + "first_id = watch.subscription_id\nrenewed = False\n"
+                + return_expression(),
             ),
             # Any later wake parks again.
             *(_turn("Reading the watch.", _renew(protected_folder)),) * 8,
@@ -649,12 +675,12 @@ async def test_an_approval_for_the_task_serves_the_next_request(
                     "Read the approved endpoint again within this goal.",
                     _fetch(origin.base_url, "/first-again"),
                 ),
-                _RETURN,
+                _DONE,
                 _turn(
                     "Reading the page for the next request.",
                     _fetch(origin.base_url, "/second"),
                 ),
-                _RETURN,
+                _DONE,
             ),
         }
         with _ByAgentServer(scripts) as server:
@@ -671,7 +697,7 @@ async def test_an_approval_for_the_task_serves_the_next_request(
                     what="Personal asking for the host",
                 )
                 assert origin.paths == []
-                assert asked.steps[-1].terminal is None
+                assert _code_run_open(asked)
                 await _answer(host, personal_id, asked, _FOR_TASK, port=origin.port)
                 done = await wait_for_context_state(
                     state,
@@ -679,14 +705,15 @@ async def test_an_approval_for_the_task_serves_the_next_request(
                     predicate=_settled_or_asking(1),
                     what="the first request ending",
                 )
-                assert done.runs[-1].phase.value == "succeeded", [
-                    run.error for run in done.runs
-                ]
+                assert latest_inference_phase(done) is RunPhase.SUCCEEDED, _failures(
+                    done
+                )
                 await post_directed_message(host, personal_id, "Read it again.")
                 again = await wait_for_context_state(
                     state,
                     context_id=personal_id,
-                    predicate=lambda snapshot: len(snapshot.runs) > len(done.runs)
+                    predicate=lambda snapshot: len(inference_read_facts(snapshot))
+                    > len(inference_read_facts(done))
                     and _settled_or_asking(1)(snapshot),
                     what="the next request ending",
                 )
@@ -729,15 +756,15 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                     "Start the native command and wait on its original Handle.",
                     "session = await shell.new_session()\n"
                     f"invocation = session.spawn({command!r}, timeout=60)\n"
-                    "await suspend()",
+                    + return_expression(),
                 ),
                 _turn(
                     "Read the approved invocation without spawning another command.",
                     "result = await invocation\n"
                     "assert result['exit_code'] == 0, result\n"
-                    "await session.close()\nawait scenario_work.complete()",
+                    "await session.close()\nawait scenario_work.complete()\n"
+                    + return_expression("result"),
                 ),
-                _turn("Return the approved invocation result.", "return result"),
             ),
         }
         with _ByAgentServer(scripts) as server:
@@ -783,12 +810,13 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 finished = await wait_for_context_state(
                     state,
                     context_id=context_id,
-                    predicate=_settled_or_asking(1),
+                    predicate=lambda snapshot: len(_cards(snapshot)) > 1
+                    or (server.unserved_script_turns == 0 and parked(snapshot)),
                     what="the same approved native invocation to finish without retry",
                 )
                 assert len(_cards(finished)) == 1
                 assert run_outcome(finished).status is not RunOutcomeStatus.PENDING
-                assert all(run.error is None for run in finished.runs)
+                assert _failures(finished) == []
                 (completed,) = tuple(
                     operation
                     for operation in finished.operations.operations

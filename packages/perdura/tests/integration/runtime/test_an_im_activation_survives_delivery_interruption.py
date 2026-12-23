@@ -380,9 +380,16 @@ async def _start_parked_activation(
         for record in pending.delivery.deliveries
         if record.message_id == identity.delivery.message_id
     ]
-    assert delivery.phase is (
-        DeliveryPhase.PENDING if source_held else DeliveryPhase.ATTEMPTING
-    )
+    if source_held:
+        # A provider attempt is a post-commit effect of the greeting's commit
+        # and is not ordered behind the inbound catch-up the test holds. An
+        # observer pass whose inbound step ran before the attach and whose
+        # outbound step reads the greeting starts the attempt; a later pass
+        # waits behind the hold. The held provider completes no attempt.
+        assert delivery.phase in {DeliveryPhase.PENDING, DeliveryPhase.ATTEMPTING}
+        assert delivery.completed_attempts == 0, delivery
+    else:
+        assert delivery.phase is DeliveryPhase.ATTEMPTING, delivery
     return context_id
 
 

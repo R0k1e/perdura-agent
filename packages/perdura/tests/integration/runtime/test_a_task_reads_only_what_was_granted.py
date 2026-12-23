@@ -790,7 +790,8 @@ async def test_file_show_of_an_ungranted_home_path_asks(
             )
             if mode is RunInteractionMode.INTERACTIVE:
                 (card,) = _cards_for_show(observed)
-                assert observed.steps[0].terminal is None
+                # The CodeRun that asked is still running while its card waits.
+                assert observed.code_runs.records[0].settled_message_id is None
                 assert (
                     _DECOY_FILES[_PROTECTED_HOME_READ] not in observed.model_dump_json()
                 )

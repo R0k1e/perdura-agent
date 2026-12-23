@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_execution import read_responsible
 from helpers.historical_step_commands import (
     START_RUN,
     START_STEP,
@@ -48,6 +49,8 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.commands import AdmitRun
+from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     NamespaceGenerationManifest,
@@ -63,11 +66,13 @@ from perdura.kernel.run.inbox_lane import (
     pending_inbox_ids_for_mode,
     pending_lane_from,
 )
+from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -99,10 +104,35 @@ async def _running(
         )
         assert response.status_code == 200, response.text
         context_id = ContextId(response.json()["context_id"])
-        await opened.conversation.dispatch_pending_context_conversation(context_id)
-        state = await opened.contexts.snapshot(context_id)
-        (execution,) = state.runs
-        run_id = execution.invocation.run_id
+        # Native work admits no Run; seed the retained Run whose frozen Step
+        # inputs this file reads back after a restart.
+        run_id = RunId("prompt-run")
+        async with opened.coordinator.hold():
+            state = await opened.contexts.snapshot(context_id)
+            await opened.commands.submit_held(
+                context_id,
+                Command(
+                    command_id=CommandId("prompt-run-admit"),
+                    name=ADMIT_RUN,
+                    data=AdmitRun(
+                        invocation=RunInvocation(
+                            context_id=context_id,
+                            run_id=run_id,
+                            operation_id=OperationId("prompt-run-invocation"),
+                        ),
+                        lineage=await opened.configurations.lineage_for_held(state),
+                        configuration=await opened.configurations.configuration_for_admission_held(
+                            state
+                        ),
+                        responsible=read_responsible(state),
+                        message_id=MessageId("run-admitted"),
+                        occurred_at=OccurredAt(3),
+                        source=_SOURCE,
+                        system_recovery_ceiling=3,
+                    ),
+                ),
+                deadline=actor_test_deadline(),
+            )
         command_id = CommandId("prompt-run-start")
         await opened.commands.submit(
             context_id,

@@ -16,23 +16,20 @@ from helpers.context_completion import (
 )
 from helpers.conversation_runs import post_directed_message
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
-from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
+    NATIVE_REPORT_RETURN_MARKER,
     ExecutePythonTurn,
     QueuedInferenceServer,
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
-    written_report_return,
-)
-from helpers.tool_sandbox_lane_support import (
-    read_written_json_object,
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -43,107 +40,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 _TASK_TEXT = "Extract the title of every PDF in the inbox folder."
-
-_CITE_THE_DESCRIPTION = execute_python_turn(
-    "Creating the WorkItem this Context's instructions call for.",
-    """observation = me.mailbox[0][0]
-cited_description = await work.create(
-    "extract the titles", refs=[me.context], done_when=["the titles are extracted"]
-)
-cited = await work.create(
-    "extract the titles",
-    refs=[me.context, observation],
-    done_when=["the titles are extracted"],
-)
-report = {
-    "description_only_refs_are_the_items": [cited_description.refs[0] is me.context],
-    "displays": list(cited.ref_displays),
-    "step": me.step,
-    "description": me.instructions,
-    "refs_are_the_items": [cited.refs[0] is me.context, cited.refs[1] is observation],
-}""",
-)
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Build fixed Work reference reads, cancellation and the validated JSON report writer; no caller code or process launch is supplied.",
-)
-def _read_refs_later() -> ExecutePythonTurn:
-    return execute_python_turn(
-        "Reading what the WorkItem cites from a later Step.",
-        """report["later_refs_are_the_items"] = [
-    cited.refs[0] is me.context,
-    cited.refs[1] is me.mailbox[0][0],
-]
-report["later_description"] = cited.refs[0].instructions
-report["later_description_only_is_the_item"] = cited_description.refs[0] is me.context
-await cited.cancel()
-await cited_description.cancel()
-"""
-        + written_report_return(),
-    )
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_work_item_cites_its_tasks_description(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
-) -> None:
-    lane_inference.load(
-        (
-            OBSERVE_INPUT_PROGRAM,
-            _CITE_THE_DESCRIPTION,
-            _read_refs_later(),
-        )
-    )
-    created = await host.sdk.contexts.create(
-        ContextCreateRequest(
-            instructions=_TASK_TEXT,
-            spec=ContextCreateSpec(
-                model_id="fake-model",
-                mcp_servers=(),
-            ),
-        ),
-        idempotency_key=IdempotencyKey("run:work-item-cites-description"),
-    )
-    assert isinstance(created, Success), created
-    result = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
-    )
-
-    assert isinstance(result, Success), result
-
-    run = result.unwrap()
-
-    assert run.status is RunOutcomeStatus.RETURNED, run.error
-
-    output = await host.read(
-        read_written_json_object, run.context_id, context="work-item cites description"
-    )
-
-    assert output["description_only_refs_are_the_items"] == [True]
-
-    assert output["later_description_only_is_the_item"] is True
-
-    description = output["description"]
-
-    assert isinstance(description, str) and description
-
-    displays = output["displays"]
-    assert isinstance(displays, list) and len(displays) == 2
-    description_display, observation_display = displays
-    assert isinstance(description_display, str)
-    assert isinstance(observation_display, str)
-
-    assert "me.context" in description_display
-    assert "me.mailbox[0][0]" in observation_display
-
-    assert output["refs_are_the_items"] == [True, True]
-
-    assert output["later_refs_are_the_items"] == [True, True]
-
-    assert output["later_description"] == description
 
 
 @local_launch_effect(
@@ -159,17 +55,16 @@ async def test_work_declarations_refuse_invalid_shapes_without_changing_state(
         (
             execute_python_turn(
                 "Exercise the public Work declaration boundaries.",
-                """ref = me.context
-refused = []
+                """refused = []
 for invalid in (["first result", "second result"], ["first", "second", "third"]):
     try:
-        await work.create("Rejected work", refs=[ref], done_when=invalid)
+        await work.create("Rejected work", refs=[opening_request], done_when=invalid)
     except ValueError:
         refused.append(True)
     else:
         refused.append(False)
-string_item = await work.create("String claim", refs=[ref], done_when="the report exists")
-list_item = await work.create("List claim", refs=[ref], done_when=["the report exists"])
+string_item = await work.create("String claim", refs=[opening_request], done_when="the report exists")
+list_item = await work.create("List claim", refs=[opening_request], done_when=["the report exists"])
 for invalid in (["first result", "second result"], ["first", "second", "third"]):
     try:
         await string_item.update(goal="Rejected revision", done_when=invalid)
@@ -186,8 +81,12 @@ report["string_goal"] = string_item.goal
 await string_item.cancel()
 await list_item.cancel()
 """,
+                opening_reference=True,
             ),
-            execute_python_turn("Return the declaration results.", "return report"),
+            execute_python_turn(
+                "Return the declaration results.",
+                f"report  # {NATIVE_REPORT_RETURN_MARKER}",
+            ),
         )
     )
     created = await host.sdk.contexts.create(
@@ -206,6 +105,12 @@ await list_item.cancel()
     assert isinstance(result, Success), result
     run = result.unwrap()
     assert run.status is RunOutcomeStatus.RETURNED, run.error
+    failed = [
+        item.traceback or item.detail
+        for item in run.state.code_runs.settled
+        if item.outcome is not CodeRunOutcome.SUCCEEDED
+    ]
+    assert not failed, failed
     assert run.output == {
         "refused": [True] * 4,
         "string_claim": ["the report exists"],
@@ -225,7 +130,10 @@ await list_item.cancel()
     assert {item.done_when for item in state.work.items} == {("the report exists",)}
     list_record = next(item for item in state.work.items if item.goal == "List claim")
     assert len(list_record.refs) == 1
-    assert list_record.refs[0].message_id == state.record.opened_message_id
+    # The citation is the opening input the first inference read.
+    opening = state.code_runs.admissions[0].origin.input_message_id
+    assert state.is_opening_input(opening)
+    assert list_record.refs[0].message_id == opening
 
 
 pytestmark = pytest.mark.contract_family("runtime.work")
@@ -281,8 +189,8 @@ async def test_native_work_cites_its_opening_and_operator_message(
             opening = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the Context opening observation to settle",
             )
             assert opening.record.opened_message_id is not None
@@ -305,8 +213,8 @@ await description_only.cancel()""",
             settled = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: len(state.runs) == 2
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: len(inference_read_facts(state)) == 2
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the two native citation CodeRuns to finish",
             )
             assert len(settled.code_runs.settled) == 2

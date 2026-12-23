@@ -9,7 +9,10 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.execution_path import native_execution
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    latest_inference_phase,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -48,7 +51,7 @@ await workspace.settings.configure(
 )
 
 _READ_CONTEXT_SETTING = execute_python_turn(
-    "Read the setting written by the previous Step.",
+    "Read the setting written by the previous CodeRun.",
     "settings = await workspace.settings.read()\n"
     "report = {\n"
     f'    "context_id": str({_CONTEXT_ID_EXPRESSION}),\n'
@@ -85,17 +88,12 @@ async def test_an_agent_statement_is_owned_by_its_context(
         wait_for_context_state,
         state,
         context_id=receipt.context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and (
-            snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-            or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
-            or run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
+        predicate=lambda snapshot: (
+            run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
         ),
-        what="Context execution to reach SUCCEEDED",
+        what="the Context's inference to settle",
     )
-    assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
-        -1
-    ]
+    assert latest_inference_phase(execution_state) is RunPhase.SUCCEEDED
     result = await wait_for_store_completion(
         host.store_root, ContextId(receipt.context_id)
     )

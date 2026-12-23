@@ -15,7 +15,6 @@ from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.payload_bytes import (
@@ -24,6 +23,8 @@ from perdura.infra.persistence.message_log.payload_bytes import (
 )
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.primitive.json import canonical_json
 
@@ -203,13 +204,17 @@ def test_a_stored_package_the_build_rejects_is_refused_and_removable(
     ] == [[(_NAME, _VERSION)]]
 
 
+def _first_settled(state: ContextState) -> bool:
+    admissions = state.code_runs.admissions
+    if not admissions or admissions[0].lifecycle is None:
+        return False
+    return admissions[0].lifecycle.phase is not InferencePhase.QUEUED
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["step", "native"])
-async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
-    asynchronous: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_an_inference_whose_package_the_build_refuses_ends_with_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if asynchronous:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     content = build_canonical_plugin_package(_write_source(tmp_path / "app")).content
     instance = tmp_path / "instance"
     # The first Host may send its request before it stops, and never reads the
@@ -239,10 +244,10 @@ async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
             stopped = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal,
-                predicate=lambda state: bool(state.runs),
-                what="the Run to be admitted",
+                predicate=lambda state: bool(state.code_runs.admissions),
+                what="the inference to be admitted",
             )
-            assert stopped.runs[-1].settled_at is None
+            assert not _first_settled(stopped)
         inference.release_first_response()
         _store_as_an_earlier_build_did(instance)
         sent = inference.request_count
@@ -253,11 +258,12 @@ async def test_a_run_whose_package_the_build_refuses_ends_with_the_cause(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal,
-                predicate=lambda state: state.runs[0].settled_at is not None,
-                what="the Run to end",
+                predicate=_first_settled,
+                what="the inference to end",
             )
     assert inference.request_count == sent
-    run = state.runs[0]
-    assert run.phase is RunPhase.FAILED
-    assert run.error is not None
-    assert _NAME in run.error.developer.summary
+    lifecycle = state.code_runs.admissions[0].lifecycle
+    assert lifecycle is not None
+    assert lifecycle.phase is InferencePhase.FAILED
+    assert lifecycle.failure is not None
+    assert _NAME in lifecycle.failure.developer.summary

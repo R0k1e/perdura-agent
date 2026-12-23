@@ -12,12 +12,18 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.http_sdk_lane_app import open_served_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.contracts.dashboard.contexts import DashboardAttentionView
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -364,9 +370,10 @@ async def test_approval_from_home_wakes_the_requesting_workspace(
         """approval = me.dashboard.request_approval(
     permissions=[{"requirements": [{"object": {
         "kind": "plugin_binding", "instance_id": "local",
-        "context_id": me.context.context_id, "package_name": "email",
+        "context_id": me.context_id, "package_name": "email",
     }, "level": "read_write"}], "reason": "Control the optional connection"}])
-await suspend()""",
+"""
+        + return_expression(),
     )
     with TemporaryDirectory(dir=tmp_path) as isolated:
         instance = Path(isolated) / "instance"
@@ -398,9 +405,9 @@ await suspend()""",
             parked = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.WAITING,
-                what="the approval request's Run to park",
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and snapshot.code_runs.active_inference() is None,
+                what="the approval request's inference to end",
             )
             response = await host.http.get("/ui-api/v1/attention")
             response.raise_for_status()
@@ -414,11 +421,9 @@ await suspend()""",
             inference.enqueue_response(
                 execute_python_turn(
                     "Record that processing continued after the approval.",
-                    "continued_after_approval = True",
+                    "continued_after_approval = True\n"
+                    + return_expression("continued_after_approval"),
                 )
-            )
-            inference.enqueue_response(
-                execute_python_turn("Park the resumed workspace.", "await suspend()")
             )
             await _observe_home(
                 base_url=host.base_url,
@@ -432,11 +437,16 @@ await suspend()""",
             continued = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda snapshot: len(snapshot.steps) > len(parked.steps)
-                and snapshot.steps[len(parked.steps)].terminal is not None,
-                what="the workspace to execute a Step after the browser approval",
+                predicate=lambda snapshot: len(snapshot.code_runs.settled)
+                > len(parked.code_runs.settled)
+                and snapshot.code_runs.active_inference() is None,
+                what="the workspace to run code after the browser approval",
             )
-            assert continued.steps[len(parked.steps)].run_id != parked.steps[-1].run_id
+            resumed = continued.code_runs.settled[len(parked.code_runs.settled)]
+            assert resumed.outcome is CodeRunOutcome.SUCCEEDED, resumed
+            assert len(inference_read_facts(continued)) > len(
+                inference_read_facts(parked)
+            )
 
 
 pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]

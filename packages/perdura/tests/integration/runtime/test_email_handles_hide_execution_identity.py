@@ -6,7 +6,11 @@ import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
 from helpers.scripted_mailbox_run import setup_program
 from helpers.tool_sandbox_lane_support import patch_context_permission_rules
@@ -17,7 +21,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -34,7 +38,9 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 )
 def _configure_program(*, imap_port: int, smtp_port: int):
     setup = setup_program(imap_port=imap_port, smtp_port=smtp_port)
-    return execute_python_turn("Saving the mailbox profile.", setup.code + "\nreturn")
+    return execute_python_turn(
+        "Saving the mailbox profile.", setup.code + "\n" + return_expression()
+    )
 
 
 async def test_email_handles_continue_across_executions_and_refuse_a_replaced_lease(
@@ -52,7 +58,8 @@ async def test_email_handles_continue_across_executions_and_refuse_a_replaced_le
             "for handle in [connecting, account, *messages]:\n"
             "    assert set(handle.model_dump()) & execution_fields == set()\n"
             "    assert set(handle.identity_data()) & execution_fields == set()\n"
-            'assert await account.list_folders() == ["INBOX", "Archive"]\nreturn',
+            'assert await account.list_folders() == ["INBOX", "Archive"]\n'
+            + return_expression(),
         )
         reconnect = execute_python_turn(
             "Reading a retained connection, then explicitly replacing it.",
@@ -70,7 +77,8 @@ async def test_email_handles_continue_across_executions_and_refuse_a_replaced_le
             "except Exception:\n"
             "    refused = True\n"
             'assert refused, "A superseded email lease was admitted"\n'
-            'assert await replacement_account.list_folders() == ["INBOX", "Archive"]\nreturn',
+            'assert await replacement_account.list_folders() == ["INBOX", "Archive"]\n'
+            + return_expression(),
         )
         async with scripted_inference(
             root, monkeypatch, (configure, connect, reconnect)
@@ -86,10 +94,8 @@ async def test_email_handles_continue_across_executions_and_refuse_a_replaced_le
                     state = await host_server_state(host.app).services.runtime.snapshot(
                         ContextId(context_id)
                     )
-                    assert state.steps[-1].terminal is not None
-                    assert (
-                        state.steps[-1].terminal.kind is StepTerminalKind.COMPLETED
-                    ), state.steps[-1].terminal.error
+                    ended = state.code_runs.settled[-1]
+                    assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
                     if message == "Save the mailbox profile":
                         configuration = next(
                             item.config

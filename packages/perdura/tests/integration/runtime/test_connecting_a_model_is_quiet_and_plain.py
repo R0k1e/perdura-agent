@@ -114,18 +114,9 @@ async def test_a_refused_connection_reads_as_unreachable_without_an_http_status(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("native", [False, True], ids=["step", "native"])
-async def test_connection_probes_offer_the_captured_host_runtime_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1" if native else "0")
+async def test_connection_probes_offer_the_code_tool(tmp_path: Path) -> None:
     with QueuedInferenceServer(("provider ready", "saved default ready")) as peer:
         async with open_lane_host(tmp_path / "instance") as host:
-            # The running Host owns one selection. Changes in its caller's
-            # environment after startup must not change the probe's contract.
-            monkeypatch.setenv(
-                "PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "0" if native else "1"
-            )
             entry = {
                 "model_id": "probe-model",
                 "model_name": _ORG_MODEL_NAME,
@@ -162,11 +153,7 @@ async def test_connection_probes_offer_the_captured_host_runtime_tool(
             assert isinstance(payload, dict)
             (tool,) = payload["tools"]
             function = tool["function"]
-            assert function["name"] == ("code" if native else "execute_python")
+            assert function["name"] == "code"
             assert function["parameters"]["required"] == ["code"]
-            if native:
-                assert "title" in function["parameters"]["properties"]
-                assert payload.get("tool_choice") in (None, "auto")
-            else:
-                assert payload["tool_choice"] == "required"
-                assert payload["parallel_tool_calls"] is False
+            assert "title" in function["parameters"]["properties"]
+            assert payload.get("tool_choice") in (None, "auto")

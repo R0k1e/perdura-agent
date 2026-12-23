@@ -12,11 +12,14 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.redirecting_origin import RedirectingOrigin
 from helpers.tool_sandbox_lane_support import create_agent_context
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
@@ -69,28 +72,21 @@ async def _answer(host, context_id, state, *, decision, origin) -> None:
     LaunchEffect.DATA_ONLY,
     reason="Builds fixed provider programs that start one web transfer against local fixture origins; no dependency or launch environment is changed.",
 )
-def _start_transfer(kind: str, url: str):
+def _transfer(kind: str, url: str):
     call = (
-        f"transfer = await web.request('GET', {url!r}).handle()"
+        f"await web.request('GET', {url!r})"
         if kind == "request"
-        else f"transfer = await web.download({url!r}, filename='landed.json').handle()"
+        else f"await web.download({url!r}, filename='landed.json')"
     )
     return execute_python_turn(
-        "Start the transfer.",
-        f"{call}\nawait suspend()",
-    )
-
-
-_COLLECT = execute_python_turn(
-    "Collect the transfer's outcome.",
-    """try:
-    await transfer
+        "Run the transfer and keep its outcome.",
+        f"""try:
+    {call}
     outcome = "reached"
 except BaseException as error:
     outcome = type(error).__name__
-await scenario_work.complete()
-return outcome""",
-)
+{return_expression("outcome")}""",
+    )
 
 
 @pytest.mark.anyio
@@ -101,9 +97,7 @@ async def test_a_redirect_to_an_unadmitted_host_is_refused_before_it_is_reached(
     root = tmp_path / "instance"
     with RedirectingOrigin() as landing:
         with RedirectingOrigin(redirect_to=landing.url("/landed")) as first:
-            turns = grounded_programs(
-                _start_transfer(kind, first.url("/start")), _COLLECT
-            )
+            turns = (_transfer(kind, first.url("/start")),)
             async with scripted_inference(root, monkeypatch, turns):
                 async with open_lane_host(root) as host:
                     configured = await host.http.patch(
@@ -141,12 +135,14 @@ async def test_a_redirect_to_an_unadmitted_host_is_refused_before_it_is_reached(
                         context_id=created.context_id,
                         predicate=lambda current: run_outcome(current).status
                         is not RunOutcomeStatus.PENDING,
-                        what="the Run to report the refused redirect",
+                        what="the inference to report the refused redirect",
                     )
                     assert _pending(ended) == ()
                     assert first.hits("/start") == 1
                     assert landing.hits("/landed") == 0
-                    assert run_outcome(ended).output != "reached"
+                    outcome = run_outcome(ended)
+                    assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
+                    assert outcome.output not in {None, "reached"}, outcome.output
 
 
 @pytest.mark.anyio
@@ -156,7 +152,7 @@ async def test_a_denied_first_destination_is_never_reached(
 ) -> None:
     root = tmp_path / "instance"
     with RedirectingOrigin() as origin:
-        turns = grounded_programs(_start_transfer(kind, origin.url("/start")), _COLLECT)
+        turns = (_transfer(kind, origin.url("/start")),)
         async with scripted_inference(root, monkeypatch, turns):
             async with open_lane_host(root) as host:
                 configured = await host.http.patch(
@@ -177,11 +173,14 @@ async def test_a_denied_first_destination_is_never_reached(
                 await _answer(
                     host, created.context_id, asked, decision="deny", origin=origin
                 )
-                await wait_for_context_state(
+                ended = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
                     predicate=lambda current: run_outcome(current).status
                     is not RunOutcomeStatus.PENDING,
-                    what="the Run to report the refusal",
+                    what="the inference to report the refusal",
                 )
                 assert origin.hits("/start") == 0
+                outcome = run_outcome(ended)
+                assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
+                assert outcome.output not in {None, "reached"}, outcome.output

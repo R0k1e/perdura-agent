@@ -14,12 +14,19 @@ from helpers.builtin_plugins import (
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
-    post_directed_message,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.abi.execution.run_phase import RunPhase
@@ -32,7 +39,8 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
@@ -90,9 +98,9 @@ _CONFIGURED: dict[str, dict[str, object]] = {
 _REFUSAL = "verification_token is required"
 # Reads the subscription the Agent held when the Host stopped.
 _WOKEN = execute_python_turn(
-    "The time has come.", "fired = await tick.state()\nawait suspend()"
+    "The time has come.", f"fired = await tick.state()\n{PARK_PROGRAM}"
 )
-_WAIT = execute_python_turn("Wait for the next request.", "await suspend()")
+_WAIT = "Waiting for the next request."
 
 
 class _Releases:
@@ -189,23 +197,18 @@ async def _receives(releases: _Releases, host: LaneHost, message: str) -> None:
 
 
 async def _answers(host: LaneHost, context_id: str, text: str) -> None:
-    """The waiting Context takes the message and goes on to wait again."""
+    """The parked Context takes the message and parks again."""
 
-    services = host_server_state(host.app)
-    before = await services.services.runtime.snapshot(ContextId(context_id))
-    await post_directed_message(host, context_id, text)
-    after = await wait_for_context_state(
-        services,
-        context_id=context_id,
-        predicate=lambda state: (
-            len(state.steps) > len(before.steps)
-            and state.steps[-1].terminal is not None
-            and state.runs[-1].phase in SETTLED_RUN_PHASES
-        ),
-        what="the Context to take the message",
+    inference = await converse(host, context_id, text)
+    after = await host_server_state(host.app).services.runtime.snapshot(
+        ContextId(context_id)
     )
-    assert after.runs[-1].phase is RunPhase.WAITING, after.runs[-1].error
-    assert after.steps[-1].terminal.error is None
+    (fact,) = (
+        item
+        for item in inference_read_facts(after)
+        if str(item.inference_id) == inference
+    )
+    assert fact.phase is RunPhase.SUCCEEDED, fact.error
 
 
 async def _wakes(host: LaneHost, context_id: str) -> None:
@@ -216,14 +219,11 @@ async def _wakes(host: LaneHost, context_id: str) -> None:
     after = await wait_for_context_state(
         services,
         context_id=context_id,
-        predicate=lambda state: (
-            len(state.steps) == 2 and state.steps[-1].terminal is not None
-        )
-        or state.runs[0].phase in SETTLED_RUN_PHASES - {RunPhase.WAITING},
+        predicate=lambda state: len(state.code_runs.settled) == 2 and parked(state),
         what="the waiting work to go on",
     )
-    assert len(after.steps) == 2, after.runs[0].error
-    assert after.steps[-1].terminal.error is None
+    woken = after.code_runs.settled[-1]
+    assert woken.outcome is CodeRunOutcome.SUCCEEDED, woken.traceback
 
 
 async def _waiting_workspace(host: LaneHost) -> str:
@@ -234,29 +234,31 @@ async def _waiting_workspace(host: LaneHost) -> str:
         for entry in _instance(host).contexts.entries
         if entry.intent.parent_context_id == ContextId(personal)
     ]
-    await wait_for_context_state(
+    state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=workspace_id,
-        predicate=lambda state: (
-            bool(state.runs) and state.runs[-1].phase is RunPhase.WAITING
-        ),
+        predicate=lambda state: bool(state.code_runs.settled) and parked(state),
         what="the workspace to wait for its next request",
     )
+    (subscribed,) = state.code_runs.settled
+    assert subscribed.outcome is CodeRunOutcome.SUCCEEDED, subscribed.traceback
     return workspace_id
 
 
-# A discovered conversation starts a Personal Run too, which takes a spare turn.
+# Personal opens the workspace, whose opening inference subscribes to a timer.
+# A discovered conversation starts a Personal inference too, which takes a
+# spare turn.
 _OPEN_WORKSPACE = (
     execute_python_turn(
         "Give the project its own workspace.",
-        'await workspace.open("Keep this project going.")\nreturn',
+        'await workspace.open("Keep this project going.")\n' + return_expression(),
     ),
     execute_python_turn(
         "Look again in a while.",
-        # Long enough for the first Host to stop before the waiting Run is woken.
+        # Long enough for the first Host to stop before the parked work wakes.
         "tick = await events.subscribe("
         "source=events.source.timer.every(20.0, max_fires=1))\n"
-        "await suspend()",
+        f"{PARK_PROGRAM}",
     ),
 )
 
@@ -437,7 +439,7 @@ async def test_a_context_goes_on_without_a_configuration_the_release_refuses(
         assert written.status_code == 200, written.text
         return written.json()["config"]
 
-    reply = execute_python_turn("Take the message.", "return")
+    reply = "The message is taken."
     async with scripted_inference(store, monkeypatch, (reply,) * 6):
         async with releases.open(store, releases.shipped) as host:
             personal = await permitted_personal_context(host)

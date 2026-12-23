@@ -187,6 +187,7 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
             f"last={[(c.content.request.waits_for_decision, len(c.content.request.blocks)) for c in _cards(resident)]} "
             f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.operations.operations if str(o.request.name).startswith('email')]} "
             f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.operations.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
+            f"code={[(item.outcome.value, item.traceback) for item in resident.code_runs.settled]} "
             f"{describe_context_progress(resident)[:300]}"
         ) from error
 
@@ -357,7 +358,7 @@ def _send(subject: str) -> str:
 )
 def _once_script():
     start = (
-        _START.replace("me.mailbox[0][0]", "me.context")
+        _START.replace("refs=[me.mailbox[0][0]], ", "")
         if native_execution()
         else _START
     )
@@ -475,7 +476,7 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
 )
 def _revocation_script(attempts: str, key: str):
     start = (
-        _START.replace("me.mailbox[0][0]", "me.context")
+        _START.replace("refs=[me.mailbox[0][0]], ", "")
         if native_execution()
         else _START
     )

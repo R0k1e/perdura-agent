@@ -3,8 +3,9 @@
 An acceptance run found workspaces whose work failed listed as idle, a
 workspace whose folder was moved away called an internal error, and a
 workspace retrying an unreachable provider stating only that it worked. The
-reads now carry each fact: the failure attention counts, the missing folder as
-the cause, and the provider retry with its attempts.
+reads now carry each fact: the failure attention counts, the missing folder
+named where the code could not start, and the provider retry with its
+attempts.
 """
 
 from __future__ import annotations
@@ -32,12 +33,14 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.code_run_state import InferencePhase, inference_public_id
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    InferencePhase,
+    inference_public_id,
+)
 from perdura.kernel.context.run_attention import inference_needing_attention
-from perdura.kernel.execution.models import ErrorCategory
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -187,8 +190,8 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
     folder = (tmp_path / "folder-a").resolve()
     folder.mkdir()
     moved = tmp_path / "folder-b"
-    done = execute_python_turn("Done.", "None  # perdura-test: report returned")
-    async with scripted_inference(root, monkeypatch, (done,)):
+    done = execute_python_turn("Done.", PARK_PROGRAM)
+    async with scripted_inference(root, monkeypatch, (done, done)):
         async with open_lane_host(root) as host:
             created = await host.http.post(
                 "/ui-api/v1/contexts",
@@ -201,37 +204,29 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             await post_directed_message(host, context_id, "Are you still there?")
-            failed = await wait_for_context_state(
+            interrupted = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.FAILED,
-                what="the Run to fail on the missing folder",
+                predicate=lambda state: len(state.code_runs.settled) == 1
+                and parked(state),
+                what="the code to stop on the missing folder",
             )
-            # The boundary records what stopped the start as its own category.
-            error = failed.runs[-1].error
-            assert error is not None
-            assert error.category is ErrorCategory.WORKSPACE_FOLDER_MISSING
-            progress = await _progress(host, context_id)
-            runs = progress["inferences"]
-            assert isinstance(runs, list)
-            assert runs[0]["failure_cause"] == "workspace_folder_missing"
-            assert progress["attention_inference_id"] == runs[0]["inference_id"]
-            listed = await _listed(host, context_id)
-            latest = listed["latest_inference"]
-            assert isinstance(latest, dict)
-            assert latest["failure_cause"] == "workspace_folder_missing"
+            # The code could not start, and the Agent is told why.
+            (stopped,) = interrupted.code_runs.settled
+            assert stopped.outcome is CodeRunOutcome.INTERRUPTED, stopped
+            assert "workspace folder is missing" in stopped.detail, stopped.detail
 
-            # Putting the folder back is the remedy: Try again then completes
-            # the work.
+            # Putting the folder back is the remedy: the next code runs there.
             moved.rename(folder)
-            await _retry(host, context_id, "try-again-folder")
-            await wait_for_context_state(
+            await post_directed_message(host, context_id, "It is back.")
+            resumed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: state.runs[-1].phase is RunPhase.SUCCEEDED,
-                what="the retried Run to complete in the restored folder",
+                predicate=lambda state: len(state.code_runs.settled) == 2
+                and parked(state),
+                what="the code to run in the restored folder",
             )
+            assert resumed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
 
 
 async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
@@ -263,7 +258,9 @@ async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
         assert retry["next_attempt_at"] > progress["observed_at"]
         runs = progress["inferences"]
         assert isinstance(runs, list)
-        assert runs[0]["phase"] == "running"
+        # An admitted inference stays queued until it settles; the Dashboard
+        # reads that phase as live.
+        assert runs[0]["phase"] == "queued"
 
 
 async def test_a_paused_workspace_reads_as_paused(

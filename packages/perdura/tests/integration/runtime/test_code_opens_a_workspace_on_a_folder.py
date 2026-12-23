@@ -25,6 +25,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -262,8 +263,11 @@ async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.runs) == 3
-                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                predicate=lambda state: len(inference_read_facts(state)) == 3
+                and all(
+                    fact.phase is RunPhase.SUCCEEDED
+                    for fact in inference_read_facts(state)
+                ),
                 what="the Agent to hear that the approved folder is open",
             )
             (interrupted,) = settled.code_runs.settled
@@ -304,8 +308,11 @@ async def test_a_refused_folder_may_be_asked_again_for_the_next_request(
             await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.runs) == 2
-                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                predicate=lambda state: len(inference_read_facts(state)) == 2
+                and all(
+                    fact.phase is RunPhase.SUCCEEDED
+                    for fact in inference_read_facts(state)
+                ),
                 what="the Agent to answer the refusal",
             )
             await post_directed_message(host, personal_id, "You may use it now")
@@ -316,6 +323,10 @@ async def test_a_refused_folder_may_be_asked_again_for_the_next_request(
                 or len(state.code_runs.settled) == 2,
                 what="the next request to ask for the folder again",
             )
+            assert len(asked.code_runs.settled) == 1, [
+                (run.outcome, run.detail, run.traceback)
+                for run in asked.code_runs.settled
+            ]
             (card,) = _open_cards(asked)
             await _answer(host, personal_id, card, decision="approve")
             settled = await wait_for_context_state(

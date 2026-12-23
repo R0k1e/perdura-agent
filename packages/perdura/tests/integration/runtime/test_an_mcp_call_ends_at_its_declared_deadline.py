@@ -5,7 +5,7 @@ after a time far longer than the call is given, and whose ``echo`` tool answers
 at once. The call's time is the driver's one declared figure, shortened for
 this scenario so nothing waits five minutes.
 
-Driven through a real Agent run that parks on the stalled call, so what is
+Driven through a real Agent inference that parks on the stalled call, so what is
 asserted is what the Agent was given: the readiness that woke it, what
 ``get()`` raised, and what a later call on the same connection returned.
 """
@@ -31,19 +31,20 @@ from helpers.grounded_work_prelude import (
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
     read_test_context_steps,
 )
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import (
     json_object,
     patch_context_permission_rules,
 )
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_stdio_endpoint
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -54,7 +55,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -86,14 +87,15 @@ _WOKEN_STEP = GROUNDED_WORK_PRELUDE_STEPS + 1
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Builds a call to the prepared test MCP server and suspends on its handle; interpolated server name and delay are fixture data, not installation source.",
+    reason="Builds a call to the prepared test MCP server and parks on its handle; interpolated server name and delay are fixture data, not installation source.",
 )
 def _build_start_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Start a call the server will not answer in time and park on it.",
         f"""server = await mcp.connect({_SERVER_NAME!r})
 stalled = server.call("stall")
-await suspend()""",
+"""
+        + return_expression(),
     )
 
 
@@ -121,7 +123,7 @@ deadline_report = {{
 
 _REPORT_PROGRAM = execute_python_turn(
     "Executing the requested step.",
-    """return deadline_report""",
+    return_expression("deadline_report"),
 )
 
 
@@ -211,6 +213,9 @@ async def test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call(
         finally:
             inference.release_first_response()
         assert isinstance(result, Success), result
+        # The first inference parks on the stalled call; the readiness wakes
+        # the next, which spends the rest of the script.
+        await inference.await_script_consumed()
         result = await wait_for_store_completion(
             store_root, RemoteContextId(result.unwrap().context_id)
         )
@@ -218,22 +223,16 @@ async def test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call(
         run = result.unwrap()
         assert run.status is RunOutcomeStatus.RETURNED, run
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-        woken = await read_test_context_step_context(
-            store_root,
-            ContextId(run.context_id),
-            steps[_WOKEN_STEP].step_id,
-        )
-
         report = json_object(run.output, context="MCP call deadline run output")
-        (readiness,) = [
-            item.message.data
-            for item in woken.mailbox_items or ()
-            if str(item.message.meta.name) == "handle.ready"
-            and isinstance(item.message.data, dict)
-            and item.message.data["operation_id"] == report["operation_id"]
-        ]
+        operation_id = report["operation_id"]
+        assert isinstance(operation_id, str)
+        stalled = run.state.operations.require(OperationId(operation_id))
 
-        assert readiness["status"] == "timed_out"
+        # The readiness of the timed-out call woke a later inference, whose
+        # first CodeRun read it.
+        assert stalled.outcome is OperationOutcome.TIMED_OUT
+        assert len(run.state.code_runs.admissions) >= 2
+        assert len(steps) > _WOKEN_STEP
         assert report["outcome"] == {
             "raised": "OperationTimedOut",
             "category": "timeout",

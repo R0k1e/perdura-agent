@@ -76,6 +76,7 @@ from perdura.kernel.actor.log_advance import (
 )
 from perdura.kernel.actor.ref import ActorClosedError
 from perdura.kernel.context.actor import ContextActor
+from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.current_state import (
     assemble_context_state,
@@ -86,6 +87,7 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DEFINITION_PIN,
+    CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_METADATA,
     CONTEXT_OPERATION,
     CONTEXT_PERMISSION_RULE,
@@ -153,7 +155,6 @@ from perdura.kernel.operation.records import NativeOperationRecord, NativeOperat
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import restored_configurations
-from perdura.kernel.run.configuration_storage import StoredRun
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
@@ -692,6 +693,7 @@ class ContextSupervisor:
                     CONTEXT_PLUGIN_DISABLEMENT.partition,
                     CONTEXT_DEFINITION_PIN.partition,
                     CONTEXT_RUN.partition,
+                    CONTEXT_INFERENCE_ADMISSION.partition,
                 ),
             )
         )
@@ -705,6 +707,18 @@ class ContextSupervisor:
             for run in CONTEXT_RUN.payloads(materialization)
             if run.phase not in SETTLED_RUN_PHASES
         )
+        inference = next(
+            (
+                admission
+                for admission in CONTEXT_INFERENCE_ADMISSION.payloads(materialization)
+                if admission.lifecycle is not None
+                and admission.lifecycle.phase is InferencePhase.QUEUED
+            ),
+            None,
+        )
+        configurations = await self._unfinished_configurations(
+            context_id, has_unfinished=bool(unfinished) or inference is not None
+        )
         return ContextBuiltinSnapshot(
             metadata=metadata,
             log_position=root.position,
@@ -715,32 +729,41 @@ class ContextSupervisor:
                 for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
             ),
             definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
-            unfinished_runs=await self._hydrated_runs(context_id, unfinished),
+            unfinished_runs=tuple(
+                run.hydrate(configurations[run.configuration_ref.sha256])
+                for run in unfinished
+            ),
+            unfinished_inference=None
+            if inference is None
+            else InferenceExecution(
+                admission=inference,
+                configuration=configurations[inference.configuration_ref.sha256],
+            ),
         )
 
-    async def _hydrated_runs(
-        self, context_id: ContextId, runs: tuple[StoredRun, ...]
-    ) -> tuple[RunRecord, ...]:
-        if not runs:
-            return ()
+    async def _unfinished_configurations(
+        self, context_id: ContextId, *, has_unfinished: bool
+    ) -> dict[str, ResolvedContext]:
+        if not has_unfinished:
+            return {}
         materialization = await to_thread.run_sync(
             partial(
                 read_current_state_partitions,
                 context_store_path(self._instance_root, context_id),
                 scope=MessageScope.CONTEXT,
+                # The store reads the configurations the unfinished Runs and
+                # the unfinished Inference name, so it reads their records too.
                 partitions=(
                     CONTEXT_RUN.partition,
+                    CONTEXT_INFERENCE_ADMISSION.partition,
                     CONTEXT_RUN_CONFIGURATION.partition,
                     CONTEXT_RUN_CONFIGURATION_PART.partition,
                 ),
             )
         )
-        configurations = restored_configurations(
+        return restored_configurations(
             CONTEXT_RUN_CONFIGURATION.payloads(materialization),
             CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
-        )
-        return tuple(
-            run.hydrate(configurations[run.configuration_ref.sha256]) for run in runs
         )
 
     async def read_stored_permission_rules(

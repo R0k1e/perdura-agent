@@ -13,13 +13,12 @@ from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import personal_context_id, post_directed_message
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -81,7 +80,7 @@ async def _reported(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: len(state.code_runs.settled) == 3
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                and parked(state),
                 what="the three CodeRuns and their Inferences to settle",
             )
             (item,) = state.work.items
@@ -129,10 +128,16 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         assert summary["input_tokens"] > 0
         assert summary["output_tokens"] > 0
         directory = await _read(host, f"contexts/{context}/receipts")
-        listed = {
+        summaries = {
             row["work_item_id"]: row["summary"] for row in _rows(directory["items"])
         }
-        assert listed[item_id] == summary
+        # The read's own position and time are not part of the work.
+        read_at = {"cursor", "observed_at"}
+        assert {
+            key: value
+            for key, value in summaries[item_id].items()
+            if key not in read_at
+        } == {key: value for key, value in summary.items() if key not in read_at}
         (result,) = _rows(item["results"])
         assert [row["name"] for row in _rows(result["resources"])] == ["report.md"]
 
@@ -150,7 +155,7 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         (submission,) = (row for row in activity if row["kind"] == "result_submission")
         assert submission["work_item_id"] == item_id
         # A CodeRun delivered it, so no Inference is named as its source.
-        assert submission["source_run_id"] is None
+        assert submission["source_inference_id"] is None
         assert {
             row["code_run_id"] for row in activity if row["kind"] == "code_run"
         } == {row["code_run_id"] for row in listed}

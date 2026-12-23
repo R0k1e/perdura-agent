@@ -9,10 +9,10 @@ import pytest
 from helpers.context_completion import run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from helpers.recorded_step import RecordedStep
+from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
@@ -33,14 +33,13 @@ _ROUNDING_TOLERANCE_SECONDS = 0.002
 
 
 def _recorded_overlaps(
-    steps: tuple[RecordedStep, ...],
+    records: tuple[CodeRunRecord, ...],
 ) -> tuple[tuple[int, int], ...]:
     return tuple(
-        (earlier.step_seq, later.step_seq)
-        for earlier, later in pairwise(steps)
-        if earlier.code_run.settled_at is not None
-        and earlier.code_run.settled_at
-        > later.code_run.submitted_at + _ROUNDING_TOLERANCE_SECONDS
+        (earlier.seq, later.seq)
+        for earlier, later in pairwise(records)
+        if earlier.settled_at is not None
+        and earlier.settled_at > later.submitted_at + _ROUNDING_TOLERANCE_SECONDS
     )
 
 
@@ -71,7 +70,7 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
                 wait_for_context_state,
                 state,
                 context_id=context_id,
-                predicate=lambda current: bool(current.runs)
+                predicate=lambda current: bool(inference_read_facts(current))
                 and len(current.code_runs.notes) == 1
                 and len(current.code_runs.settled) == 1,
                 what="first code and inference to settle",
@@ -109,11 +108,12 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
             assert report.output == "two"
             assert report.error is None
 
-            steps = tuple(await host.read(read_test_context_steps, context_id))
+            records = completed.code_runs.records
 
-            assert len(steps) == 3
-            assert len({step.run_id for step in steps}) == 3
-            assert _recorded_overlaps(steps) == ()
+            assert len(records) == 3
+            assert all(record.settled_at is not None for record in records)
+            assert len({record.inference_id for record in records}) == 3
+            assert _recorded_overlaps(records) == ()
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

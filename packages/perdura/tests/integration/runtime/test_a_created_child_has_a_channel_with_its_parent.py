@@ -32,8 +32,11 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.context_opening import parent_context_channel_id
-from perdura.kernel.context.code_run_state import CodeRunOrigin
-from perdura.kernel.run.models import RunPhase
+from perdura.kernel.context.code_run_state import (
+    CodeRunOrigin,
+    InferencePhase,
+    inference_public_id,
+)
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     Client,
@@ -170,6 +173,21 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                 )
                 parent_context_id = ContextId(parent_report["parent_context_id"])
                 child_context_id = ContextId(parent_report["child_context_id"])
+                if native_execution():
+                    # The child's opening may end before its activation
+                    # arrives; its result is the activation's inference.
+                    activation = MessageId(str(parent_report["activation_id"]))
+                    await wait_for_context_state(
+                        host_server_state(app),
+                        context_id=str(child_context_id),
+                        predicate=lambda state: any(
+                            admission.request_message_id == activation
+                            and admission.lifecycle is not None
+                            and admission.lifecycle.phase is not InferencePhase.QUEUED
+                            for admission in state.code_runs.admissions
+                        ),
+                        what="the child's inference for its activation to end",
+                    )
                 child_result = await wait_for_store_completion(
                     store_root, SDKContextId(str(child_context_id))
                 )
@@ -182,9 +200,13 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                         host_server_state(app),
                         context_id=str(parent_context_id),
                         predicate=lambda state: any(
-                            state.original_invocation(run).input_message_id == reply
-                            and run.phase is RunPhase.SUCCEEDED
-                            for run in state.runs
+                            (
+                                admission.request_message_id == reply
+                                or reply in admission.additional_input_ids
+                            )
+                            and admission.lifecycle is not None
+                            and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+                            for admission in state.code_runs.admissions
                         ),
                         what="the parent to observe the child's exact greeting",
                     )
@@ -220,9 +242,10 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                 for operation in child.state.operations.of_code_run(record.claim_id)
             )
         )
-        assert executed.run_id is not None
-        invocation = child.state.original_invocation(child.state.run(executed.run_id))
-        assert invocation.input_message_id == MessageId(activation_id)
+        assert executed.inference_id is not None
+        answering = child.state.code_runs.inference_admission(executed.inference_id)
+        assert answering is not None
+        assert answering.request_message_id == MessageId(activation_id)
         incoming = child.state.conversation_input(MessageId(activation_id))
         assert incoming is not None
         assert incoming.source_context_id == child_context_id
@@ -240,10 +263,15 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
             } == expected_messages
             assert state.work.items == ()
         (opening,) = (
-            run for run in child.state.runs if run.invocation.run_id != executed.run_id
+            admission
+            for admission in child.state.code_runs.admissions
+            if admission != answering
         )
-        assert opening.phase is RunPhase.SUCCEEDED
-        assert child.state.code_runs.records_of(opening.invocation.run_id) == ()
+        assert opening.lifecycle is not None
+        assert opening.lifecycle.phase is InferencePhase.SUCCEEDED
+        assert (
+            child.state.code_runs.records_of(inference_public_id(opening.origin)) == ()
+        )
     assert child.output["parent_messages"] == expected_parent_messages
     assert child.output["operator_channel_id"] != child.output["channel_id"]
     operator_messages = child.output["operator_messages"]

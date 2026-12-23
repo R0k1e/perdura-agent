@@ -152,6 +152,7 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
+    WorkspaceFolderMissing,
     error_category,
 )
 from perdura.kernel.execution.step_interruption import (
@@ -239,6 +240,18 @@ _SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("context-execution"),
 )
+
+
+def _start_failure_detail(error: Exception) -> str:
+    """What the Agent is told when its code's process could not start.
+
+    A missing workspace folder is the person's to put back, so the sentence
+    names it; any other cause stays in the log.
+    """
+
+    if isinstance(error, WorkspaceFolderMissing):
+        return f"The CodeRun process could not start. {error}."
+    return "The CodeRun process could not start"
 
 
 class ExecutionContexts(Protocol):
@@ -1435,6 +1448,13 @@ class ContextRunLoop:
             ),
             required_message_id=message_id,
         )
+        if settlement.outcome is CodeRunOutcome.FAILED:
+            logger.warning(
+                "CodeRun failed; context_id={} code_run_id={} cause={}",
+                self.context_id,
+                settlement.claim.code_run_id,
+                " ".join(settlement.detail.split()) or "unstated",
+            )
 
     async def _claim_code_run(
         self, submission: CodeRunSubmission, limit: CodeRunLimit | None
@@ -1762,7 +1782,7 @@ class ContextRunLoop:
                                 self._code_residency_broken = False
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
-                        except Exception:
+                        except Exception as error:
                             logger.exception(
                                 "Code residency could not open for claim: {}",
                                 claim.claim_id,
@@ -1775,7 +1795,7 @@ class ContextRunLoop:
                                 CodeRunSettlement(
                                     claim=claim,
                                     outcome=CodeRunOutcome.INTERRUPTED,
-                                    detail="The CodeRun process could not start",
+                                    detail=_start_failure_detail(error),
                                 )
                             )
                             continue
@@ -2072,7 +2092,15 @@ class ContextRunLoop:
     async def run(
         self, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED
     ) -> None:
-        subscription = self._contexts.subscribe(self.context_id)
+        try:
+            # A Context whose owner cannot open again refuses the subscription;
+            # the loop still ends, so a stop waiting on it returns.
+            subscription = self._contexts.subscribe(self.context_id)
+        except BaseException:
+            # Nothing was acquired, so nothing is left to release.
+            self.resource_release.outcome = Success(None)
+            self._done.set()
+            raise
         try:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
