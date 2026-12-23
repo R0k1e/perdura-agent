@@ -243,6 +243,7 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
 )
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.context_state_elements import (
     WorkspaceReading,
@@ -447,6 +448,31 @@ def _directory_places_below(
     return False
 
 
+def _current_work_item(
+    owner: ContextState, work_item_id: WorkItemId, *, delegated: bool = False
+) -> JsonObject:
+    """A WorkItem's committed fields, as its owner holds them now.
+
+    A delegator reads another Context's item: the citations locate in that
+    owner's mailboxes, whose history a delegator's read does not load.
+    """
+
+    item = owner.work.require(work_item_id)
+    fields = project_work_item_handle_data(
+        owner.work,
+        work_item_id,
+        user_timezone=None,
+        ref_locations={}
+        if delegated
+        else work_ref_locations(
+            owner, (ref.message_id for ref in item.refs if ref.message_id)
+        ),
+        results=owner.results,
+    )
+    fields["progress"] = item.progress
+    return fields
+
+
 def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
     """The Handle of one message, WorkItem, Channel or subscription of this Context."""
 
@@ -477,16 +503,10 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
                 and bool(descriptor.session),
             },
         )
-    item = state.work.get(WorkItemId(object_id))
-    if item is not None:
+    if state.work.get(WorkItemId(object_id)) is not None:
         return ResolvedObject(
             handle_type="WorkItemHandle",
-            fields={
-                "context_id": str(item.context_id),
-                "work_item_id": object_id,
-                "goal": item.goal,
-                "phase": item.phase.value,
-            },
+            fields=_current_work_item(state, WorkItemId(object_id)),
         )
     channel = channel_by_id(state.communication, ChannelId(object_id))
     if channel is not None and state.communication.is_member(ChannelId(object_id), own):
@@ -1271,10 +1291,8 @@ class ContextCodeEffects:
             # The ledger row still names the item; a call through the Handle
             # states why its owner cannot serve.
             return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
-        item = owner.work.get(delegated.work_item_id)
-        if item is not None:
-            fields["goal"] = item.goal
-            fields["phase"] = item.phase.value
+        if owner.work.get(delegated.work_item_id) is not None:
+            fields = _current_work_item(owner, delegated.work_item_id, delegated=True)
         return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
 
     async def _read_context(

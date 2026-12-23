@@ -13,7 +13,6 @@ from perdura.abi.context_observation import (
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
-    get_sandbox_ctx_optional,
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
@@ -29,7 +28,7 @@ from perdura.abi.tool.communication_message import (
     communication_message_handle,
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
-from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
+from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
@@ -388,20 +387,8 @@ class AgentHandle(BaseHandle):
         ),
     )
 
-    class state(BaseHandle.state):
-        async def __call__(self) -> JsonObject:
-            ctx = get_sandbox_ctx_optional()
-            if ctx is not None and ctx.run_id is None:
-                handle = self._handle
-                if not isinstance(handle, AgentHandle):
-                    raise TypeError("Agent state requires an AgentHandle")
-                current = ResolvedObject.model_validate(
-                    await ctx.sys_call(OBJECT_GET, {"object_id": handle.context_id})
-                )
-                if current.handle_type != AgentHandle.contract.handle_type:
-                    raise ValueError("Agent state resolved a different Handle type")
-                self._handle = AgentHandle.model_validate(current.fields)
-            return await super().__call__()
+    async def read_current(self) -> bool | None:
+        return await read_current_fields(self, str(self.context_id))
 
     class cancel(HandleTool):
         async def __call__(self) -> JsonObject:
