@@ -194,8 +194,8 @@ class AgentGenerationTurn(BaseModel):
     observations_media: tuple[MediaRefBlock, ...] = ()
     observation_segments: tuple[PromptContentSegment, ...] = ()
     # True when this Step's recorded observation is the previous Step's call
-    # result (`render_call_result`), which is what lets that call be replayed
-    # right before it. False for a plain observation.
+    # result, which is what let that call be replayed right before it. Only
+    # recorded Step prompts carry True.
     observation_is_call_result: bool = False
     completion: ModelCompletion | None
     # This Step's own recorded state segment (PROMPT-TAIL-010), whatever form

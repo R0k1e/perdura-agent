@@ -802,16 +802,6 @@ class ISandboxCtx(Protocol):
         """
         ...
 
-    def visible_message(self, message_id: str) -> object | None:
-        """The object this Step binds for one committed Message id.
-
-        A Mailbox item under ``me.mailbox``, or ``me.task`` for the Task's own
-        ``task.created`` record; None outside an Agent Step or when no bound
-        view holds the id. It reads what the Step already binds and performs
-        no syscall.
-        """
-        ...
-
 
 @runtime_checkable
 class ToolRuntime(Protocol):

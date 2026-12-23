@@ -48,10 +48,9 @@ from perdura.abi.tool.specification import (
 from perdura.abi.tool.submitted_handle import declared_handle_class
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
     OperationId,
 )
-from pydantic import ConfigDict, Field, PrivateAttr, TypeAdapter
+from pydantic import ConfigDict, Field, TypeAdapter
 from pydantic_core import to_jsonable_python
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
@@ -178,24 +177,12 @@ class AgentHandle(BaseHandle):
     unavailable_cause: ContextUnavailableCause | None = None
     unavailable_failure: ContextOwnerFailure | None = None
     unavailable_reason: str | None = None
-    _opened_message_id: MessageId | None = PrivateAttr(default=None)
 
     def __repr__(self) -> str:
         return (
             f"<AgentHandle instructions={self.instructions!r} "
             f"lifecycle={self.lifecycle.value}>"
         )
-
-    def _bind_opening(self, opened_message_id: MessageId | None) -> None:
-        self._opened_message_id = opened_message_id
-
-    @property
-    def opened_message_id(self) -> MessageId:
-        if self._opened_message_id is None:
-            raise ValueError(
-                "Only the bound current Context carries its opening Message"
-            )
-        return self._opened_message_id
 
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",

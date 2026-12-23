@@ -93,7 +93,6 @@ from perdura.infra.runtime.sandbox.step_verdict import (
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
 )
-from perdura.kernel.execution.namespace_state import StepRuntimeBinding
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -545,15 +544,6 @@ class SandboxCtxBus:
 
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         self._inner.register_grounded_write_grant(path=path, sha256=sha256)
-
-    def visible_message(self, message_id: str) -> object | None:
-        namespace = self._inner.namespace_ref
-        if namespace is None or "me" not in namespace._kernel_ns:
-            return None
-        binding = namespace._kernel_ns["me"]
-        if not isinstance(binding, StepRuntimeBinding):
-            return None
-        return binding.visible_message(message_id)
 
     def tool_scope(
         self,

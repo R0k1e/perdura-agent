@@ -2,7 +2,6 @@
 
 import pytest
 from perdura.abi.context import ContextRevision
-from perdura.kernel.execution.namespace_state import StepRuntimePreparation
 from perdura.kernel.execution.runtime_context import (
     RecordedStepRuntimeContext,
     StepContextBinding,
@@ -22,7 +21,7 @@ from perdura.primitive.identities import (
 from pydantic import ValidationError
 
 
-def test_recorded_step_context_roundtrips_exact_native_origin(tmp_path):
+def test_recorded_step_context_roundtrips_exact_native_origin():
     context_id = ContextId("context/opaque")
     run_id = RunId("invocation/opaque")
     context = StepRuntimeContext(
@@ -52,13 +51,6 @@ def test_recorded_step_context_roundtrips_exact_native_origin(tmp_path):
     assert decoded.context_id == context_id
     assert decoded.run_id == run_id
     assert decoded.step_id == StepId("opaque-step")
-    prepared = StepRuntimePreparation.from_context(
-        decoded,
-        user_root=tmp_path,
-        workdir=tmp_path,
-        shared=tmp_path / "shared",
-    )
-    assert prepared.portable_context() == decoded
     parent_binding = StepParentBinding(
         channel_id=ChannelId("parent-channel"),
         owner_context_id=context_id,
@@ -70,14 +62,6 @@ def test_recorded_step_context_roundtrips_exact_native_origin(tmp_path):
         "channel_id": "parent-channel",
         "owner_context_id": str(context_id),
     }
-    prepared_child = StepRuntimePreparation.from_context(
-        child_recorded.decode(),
-        user_root=tmp_path,
-        workdir=tmp_path,
-        shared=tmp_path / "shared",
-    )
-    assert prepared_child.parent == parent_binding
-    assert prepared_child.portable_context() == child_context
     foreign = context.model_dump(mode="python")
     foreign["context_id"] = ContextId("foreign")
     with pytest.raises(ValidationError, match="another Context or Run"):

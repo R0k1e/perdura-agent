@@ -581,60 +581,6 @@ def absent_name_statement(name: str, instead: str) -> str:
     return f"{name} is not available to code. {instead}"
 
 
-def static_catalog_named_handle_methods(
-    snapshot: ToolDocsSnapshot,
-) -> Mapping[str, frozenset[str]]:
-    """The Handle methods the static catalog names, by Handle type.
-
-    The folded catalog names every available method of every Handle type it
-    states, ambient or under a module, and leaves each signature to
-    ``man()``. Read from projection membership, so a type the catalog does
-    not state names nothing here. The universal ``state`` method is a
-    member.
-    """
-
-    named: dict[str, frozenset[str]] = {}
-    for capability in project_callable_capabilities(snapshot):
-        for owner in _handle_owners(capability):
-            names = frozenset(
-                member.name
-                for member in owner.members
-                if member.kind is AgentCapabilityMemberKind.METHOD
-            )
-            if names:
-                named[owner.name] = names
-    return named
-
-
-def resident_callable_names(snapshot: ToolDocsSnapshot) -> frozenset[str]:
-    """Qualified names whose complete contract the resident block already states.
-
-    Read from :func:`project_callable_capabilities` -- the sole projection the
-    resident capability block renders. The catalog prints the signature of a
-    primitive and of a module Tool its tier signs; any other module Tool is
-    named there and its contract is read with ``man()``, so it is not
-    resident.
-
-    Handle methods are deliberately absent. A Handle method is written in Agent
-    code against a local variable (``invocation.wait()``), so a static walk of
-    that code never produces the ``HandleType.method`` spelling this set would
-    have to carry for a comparison to ever match. Nothing is lost by omitting
-    what cannot be compared.
-    """
-    resident: set[str] = set()
-    for capability in project_callable_capabilities(snapshot):
-        if capability.kind == "primitive" and capability.signature is not None:
-            resident.add(capability.name)
-        elif capability.kind == "module":
-            resident.update(
-                f"{capability.name}.{member.name}"
-                for member in capability.members
-                if member.kind is AgentCapabilityMemberKind.TOOL
-                and member.catalog_signed
-            )
-    return frozenset(resident)
-
-
 def _handle_name_lines(
     owner: AgentCapability | AgentCapabilityMember,
     names_by_type: Mapping[str, tuple[str, ...]],
@@ -1005,7 +951,5 @@ __all__ = [
     "receiver_module_snapshot",
     "render_capability_catalog",
     "render_module_catalog",
-    "resident_callable_names",
     "signature_with_inline_shapes",
-    "static_catalog_named_handle_methods",
 ]

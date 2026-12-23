@@ -29,6 +29,7 @@ import pytest
 from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
     START_RUN,
     START_STEP,
     RunOpeningFacts,
@@ -87,7 +88,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, run_message_definitions
+from perdura.kernel.run.definitions import run_message_definitions
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

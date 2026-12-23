@@ -548,17 +548,6 @@ def agent_visible_gist(data: JsonObject) -> JsonValue:
 
 
 @runtime_checkable
-class ContextGoalReference(Protocol):
-    """The current Context signature anchored to its committed opening Message."""
-
-    @property
-    def context_id(self) -> ContextId: ...
-
-    @property
-    def opened_message_id(self) -> MessageId: ...
-
-
-@runtime_checkable
 class AgentVisibleMessageCarrier(Protocol):
     """A sandbox-visible mailbox item exposing its identity through JSON meta.
 

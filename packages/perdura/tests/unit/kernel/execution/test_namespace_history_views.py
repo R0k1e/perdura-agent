@@ -11,7 +11,6 @@ import builtins
 from pathlib import Path
 
 import pytest
-from helpers.runtime_context import runtime_context
 from perdura.abi.plugin.media import MediaPresentationKind
 from perdura.abi.plugin.media_capabilities import (
     MediaCapability,
@@ -27,11 +26,6 @@ from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
-from perdura.kernel.execution.namespace_state import (
-    StepRuntimePreparation,
-    StepRuntimeWorkItemBinding,
-)
-from perdura.kernel.execution.runtime_context import StepRuntimeContext
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
@@ -63,44 +57,6 @@ def _namespace(workdir: Path) -> TaskExecutionNamespace:
             runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
         ),
         kernel_ns={"__builtins__": builtins},
-    )
-
-
-def _preparation(
-    workdir: Path,
-    *,
-    step: int,
-    work_item_bindings: tuple[StepRuntimeWorkItemBinding, ...] = (),
-) -> StepRuntimePreparation:
-    portable = runtime_context(
-        step_index=step,
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        step_id=StepId(f"step-{step}"),
-    ).decode()
-    assert isinstance(portable, StepRuntimeContext)
-    prepared = StepRuntimePreparation.from_context(
-        portable,
-        user_root=workdir,
-        workdir=workdir,
-        shared=workdir.parent / "shared",
-    )
-    return prepared.model_copy(update={"work_item_bindings": work_item_bindings})
-
-
-def _greet_binding() -> StepRuntimeWorkItemBinding:
-    return StepRuntimeWorkItemBinding(
-        public_name="greet",
-        handle_type="WorkItemHandle",
-        data={
-            "work_item_id": "work:greeting",
-            "context_id": str(_CONTEXT_ID),
-            "goal": "Greet the user.",
-            "done_when": [],
-            "phase": "ready",
-            "availability": "ready",
-            "ref_records": [],
-        },
     )
 
 
@@ -169,28 +125,8 @@ def test_media_plan_preserves_file_and_page_references() -> None:
     assert image_plan.source.filename == "shot.png"
 
 
-def test_ambient_dashboard_projects_as_context_owned_user_channel_handle(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
-
-    observation = namespace.observe_data_plane(
-        step_id=StepId("step-0"),
-        hard_limit_bytes=0,
-        top_n=5,
-        value_limit=200,
-    )
-    view = next(row for row in observation.handles if row.public_path == "me.dashboard")
-
-    assert view.handle_type == "ChannelHandle"
-    assert type(namespace["me"].dashboard) is ChannelHandle
-    assert view.state.identity["owner_context_id"] == str(_CONTEXT_ID)
-
-
 def test_handle_view_exposes_useful_public_identity(tmp_path: Path) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["support_channel"] = IMSessionHandle(
         platform="dashboard",
         name="default",
@@ -220,7 +156,6 @@ def test_handle_view_exposes_useful_public_identity(tmp_path: Path) -> None:
 
 def test_handle_view_hides_store_and_match_internals(tmp_path: Path) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["memory_entry"] = CommunicationMessageHandle(
         message_id="mailbox-view-memory",
     )
@@ -248,7 +183,6 @@ def test_handle_view_hides_store_and_match_internals(tmp_path: Path) -> None:
 
 def test_handle_view_clips_large_structures(tmp_path: Path) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["search_results"] = [
         CommunicationMessageHandle(message_id=f"match-id-{index}")
         for index in range(50)
@@ -272,7 +206,6 @@ def test_handle_view_does_not_flatten_nested_handle_containers(
     tmp_path: Path,
 ) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["download_handles"] = [
         ("mae_v1", CommunicationMessageHandle(message_id="query-mae-v1")),
         ("mae_v2", CommunicationMessageHandle(message_id="query-mae-v2")),
@@ -295,7 +228,6 @@ def test_handle_view_summary_names_types_without_recounting_state(
     tmp_path: Path,
 ) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["search_results"] = [
         CommunicationMessageHandle(message_id=f"query-{index}") for index in range(3)
     ]
@@ -315,47 +247,10 @@ def test_handle_view_summary_names_types_without_recounting_state(
     )
 
 
-def test_consumed_work_handle_disappears_from_the_next_run_step_view(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(
-        _preparation(tmp_path, step=0, work_item_bindings=(_greet_binding(),))
-    )
-    namespace["answer"] = {"value": 42}
-
-    while_open = namespace.observe_data_plane(
-        step_id=StepId("step-0"),
-        hard_limit_bytes=0,
-        top_n=5,
-        value_limit=200,
-    )
-    assert {row.public_path for row in while_open.handles} == {
-        "me.context",
-        "me.dashboard",
-        "greet",
-    }
-
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=1))
-
-    after_consumption = namespace.observe_data_plane(
-        step_id=StepId("step-1"),
-        hard_limit_bytes=0,
-        top_n=5,
-        value_limit=200,
-    )
-    assert tuple(row.public_path for row in after_consumption.handles) == (
-        "me.dashboard",
-        "me.context",
-    )
-    assert {row.public_path for row in after_consumption.variables} == {"answer"}
-
-
 def test_a_gone_handle_stays_visible_and_states_that_it_is_gone(
     tmp_path: Path,
 ) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     pending = WorkItemHandle(
         work_item_id="work:pending",
         context_id=str(_CONTEXT_ID),
@@ -395,7 +290,6 @@ def test_a_gone_handle_stays_visible_and_states_that_it_is_gone(
 
 def test_read_tracking_is_deduplicated_per_run_step(tmp_path: Path) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["document_count"] = 3
     namespace["unread_variable"] = "never subscripted"
 
@@ -425,7 +319,6 @@ def test_read_tracking_is_deduplicated_per_run_step(tmp_path: Path) -> None:
     )
     assert after_flush.read_public_paths == ("document_count",)
 
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=1))
     namespace.flush_memory_accounting(
         hard_limit_bytes=0,
         top_n=5,
@@ -446,7 +339,6 @@ def test_dict_c_level_lookup_bypasses_run_step_read_tracking(
     tmp_path: Path,
 ) -> None:
     namespace = _namespace(tmp_path)
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=0))
     namespace["document_count"] = 3
 
     assert dict.get(namespace, "document_count") == 3

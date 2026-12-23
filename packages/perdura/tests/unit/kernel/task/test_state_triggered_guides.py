@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
@@ -57,9 +57,6 @@ from perdura.kernel.execution.step_report import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,
-)
-from perdura.kernel.execution.step_report_transform import (
-    step_report_guide,
 )
 from perdura.kernel.execution.step_write_receipt import (
     STEP_WRITE_RECEIPT,
@@ -337,27 +334,6 @@ def test_a_partial_write_without_a_checkable_work_fact_offers_only_show(
     )
 
     assert len(guides) == 1
-
-
-def test_a_park_report_names_unread_mail_and_the_declared_waker(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    context = AgentViewContext(tool_docs_snapshot=tool_docs)
-
-    (guide,) = step_report_guide(_report_message(unread_at_park=2), context)
-
-    assert step_report_guide(_report_message(), context) == ()
-
-
-def test_a_silent_report_adds_no_state_triggered_guide(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    assert (
-        step_report_guide(
-            _report_message(), AgentViewContext(tool_docs_snapshot=tool_docs)
-        )
-        == ()
-    )
 
 
 def _binding(*, context_id: ContextId, is_open: bool) -> WorkItemGoalBinding:

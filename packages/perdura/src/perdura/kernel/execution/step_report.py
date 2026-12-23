@@ -7,11 +7,7 @@ already mints this Step's terminal fact, its execution record and its newly
 reachable Handle types from one already-committed state, so it is where the
 merge belongs.
 
-Nothing here recomputes a sibling rule: the Handle-type set is read off the
-Messages this same batch commits, so `perdura.kernel.execution.handle_reachability`
-keeps its one authority.
-
-What this Step wrote is deliberately not merged here either. It is its own
+What this Step wrote is deliberately not merged here. It is its own
 item, `step.write_receipt`, minted by
 `perdura.kernel.execution.step_write_receipt_budget` in this same batch: the
 receipt superseded the per-write `step.write_diff_projected` this report used

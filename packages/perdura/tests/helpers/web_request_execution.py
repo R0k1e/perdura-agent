@@ -79,7 +79,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
 from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunContinue
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
+from perdura.kernel.run.definitions import CANCEL_RUN
 from perdura.kernel.run.inbox_projection import deliverable_pending
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
 from perdura.kernel.syscall.commands import (
@@ -108,6 +108,7 @@ from pydantic import TypeAdapter
 from helpers.builtin_plugins import builtin_implementations, builtin_registry
 from helpers.context_execution import read_responsible
 from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
     START_RUN,
     START_STEP,
     RunOpeningFacts,

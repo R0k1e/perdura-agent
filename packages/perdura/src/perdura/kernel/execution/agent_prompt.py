@@ -115,8 +115,9 @@ class AgentPromptSnapshot(BaseModel):
     observations_content: str = ""
     observations_media: tuple[MediaRefBlock, ...] = ()
     observation_segments: tuple[PromptContentSegment, ...] = ()
-    # True when the observation above is the previous Step's call result
-    # (`render_call_result`) rather than the plain observation form.
+    # True when the observation above was the previous Step's call result
+    # rather than the plain observation form; only recorded Step prompts
+    # carry True.
     observation_is_call_result: bool
     # The Step this prompt was assembled for, which the state segment's own
     # heading states. A display query without a resolved Step has no index.
