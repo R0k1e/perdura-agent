@@ -71,6 +71,7 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
     DELIVERY_SUCCEEDED,
@@ -721,6 +722,7 @@ class ContextState(BaseModel):
                 for run in added_runs
                 for plugin in run.configuration.plugins
                 if plugin.binding is not None
+                and plugin.binding.name not in CORE_PLUGINS
             ):
                 raise ValueError(
                     "Context Plugin bindings require retained admitted definition pins"
@@ -1224,6 +1226,7 @@ class ContextState(BaseModel):
         if any(
             ContextDefinitionPin.from_binding(binding) not in pins
             for binding in required_bindings
+            if binding.name not in CORE_PLUGINS
         ):
             raise ValueError(
                 "Context Plugin bindings require retained admitted definition pins"

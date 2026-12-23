@@ -48,7 +48,14 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _PARK = (execute_python_turn("Park for plugin disablement.", PARK_PROGRAM),)
-CORE = ("primitives", "tool-context", "tool-file", "plugin")
+CORE = (
+    "primitives",
+    "tool-context",
+    "tool-events",
+    "tool-file",
+    "tool-work",
+    "plugin",
+)
 
 
 async def _open_parked_context(host: LaneHost, key: str) -> ContextId:
@@ -188,12 +195,12 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
     first = execute_python_turn(
         "Try to disable every core plugin.",
         "refused = []\n"
-        'for name in ["primitives", "tool-context", "tool-file", "plugin"]:\n'
+        f"for name in {list(CORE)!r}:\n"
         "    try:\n"
         "        await workspace.plugins.disable(name)\n"
         "    except OperationFailed:\n"
         "        refused.append(name)\n"
-        "assert len(refused) == 4\n" + return_expression("{}"),
+        f"assert len(refused) == {len(CORE)}\n" + return_expression("{}"),
     )
     second = execute_python_turn(
         "Continue after the refusals.", return_expression("{}")
