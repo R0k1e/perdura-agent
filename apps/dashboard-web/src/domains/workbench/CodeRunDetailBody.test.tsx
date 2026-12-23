@@ -114,6 +114,12 @@ describe("CodeRunDetailBody", () => {
       expect(host.textContent).toContain(t("workbench.codeRun.interruptedWhileRunning"));
     });
 
+    it("states the recorded cause of an interruption", async () => {
+      const cause = "The Runtime could not record this CodeRun's settlement";
+      await render({ pane: "output", detail: recordedCodeRunDetail({ status: "interrupted" }, { error: { summary: cause } }) });
+      expect(host.textContent).toContain(t("workbench.codeRun.interruptedCause", { cause }));
+    });
+
     it("says why a CodeRun asked the model to decide", async () => {
       await render({ pane: "output", detail: recordedCodeRunDetail({ status: "needs_decision" }, { decision_reason: "two totals disagree" }) });
       expect(host.textContent).toContain(t("workbench.codeRun.needsDecisionReason", { reason: "two totals disagree" }));

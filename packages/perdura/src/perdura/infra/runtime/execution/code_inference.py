@@ -41,6 +41,7 @@ from perdura.app.code_tool_loop import (
     answer_messages,
     await_code_result,
     code_run_name_collisions,
+    inputs_waiting,
     render_code_tool_result,
     render_rejected_answer,
     settled_code_run_shown,
@@ -395,6 +396,11 @@ class RegistryCodeInference:
                     self.state_access, self.context_id, settlement
                 )
             )
+            waiting = (
+                await inputs_waiting(self.state_access, self.context_id, receipt)
+                if settlement is None
+                else ()
+            )
             skill_update = ""
             if settlement is not None and settlement.inference_skill_pins is not None:
                 pins = settlement.inference_skill_pins
@@ -410,6 +416,7 @@ class RegistryCodeInference:
                     calls_not_run(completion),
                     shown,
                     skill_update,
+                    waiting,
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)

@@ -141,7 +141,7 @@ function codeRunLine(item: Extract<ActivityItem, { kind: "code_run" | "code_run_
   const terminal = item.terminal ?? null;
   switch (terminal?.status) {
     case "failed": return { lead: t("personal.activityLine.codeRunFailed", { number }), meta: codeRunFailureReason(terminal.error) };
-    case "interrupted": return { lead: t("personal.activityLine.codeRunInterrupted", { number }) };
+    case "interrupted": return { lead: t("personal.activityLine.codeRunInterrupted", { number }), ...(terminal.error?.summary == null ? {} : { meta: terminal.error.summary }) };
     case "cancelled": return { lead: t("personal.activityLine.codeRunStopped", { number }) };
   }
   const ended = terminal === null ? undefined : terminal.waiting_for_approval ? t("personal.activityLine.codeRunWaitingForApproval") : t("personal.activityLine.codeRunTook", { duration: formatSpan(Math.max(0, terminal.recorded_at - item.recorded_at)) });

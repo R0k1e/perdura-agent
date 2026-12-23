@@ -316,7 +316,7 @@ it("updates a retained CodeRun from a later terminal record without a duplicate 
 });
 
 it("shows a CodeRun a Host stop interrupted as interrupted, in an Inference that did not fail", async () => {
-  const interrupted = { ...codeRun("waiting", "survey", 3, 100, "failed", null), terminal: { message_id: "end-waiting", source_seq: 101, recorded_at: 101, status: "interrupted" } } satisfies Item;
+  const interrupted = { ...codeRun("waiting", "survey", 3, 100, "failed", null), terminal: { message_id: "end-waiting", source_seq: 101, recorded_at: 101, status: "interrupted", error: { summary: "The CodeRun process stopped" } } } satisfies Item;
   const outcome = { ...interrupted, kind: "code_run_outcome", message_id: "end-waiting", source_seq: 101, recorded_at: 101 } satisfies Item;
   const continued = codeRun("fresh", "survey", 4, 200);
   hooks.activity.mockReturnValue(query([continued, outcome, interrupted]));
@@ -326,6 +326,7 @@ it("shows a CodeRun a Host stop interrupted as interrupted, in an Inference that
   expect(rows).toHaveLength(2);
   const row = rows.find(entry => entry.querySelector(".records-row-text")?.textContent?.startsWith(t("personal.activityLine.codeRunInterrupted", { number: 4 })));
   expect(row).toBeDefined();
+  expect(row?.querySelector(".records-row-note")?.textContent).toBe("The CodeRun process stopped");
   const end = row?.querySelector(".records-row-end");
   expect(end?.firstChild?.textContent).toBe(t("workbench.codeRun.status.interrupted"));
   expect(end?.getAttribute("data-tone")).not.toBe("error");

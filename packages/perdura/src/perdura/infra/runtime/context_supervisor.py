@@ -893,6 +893,11 @@ class ContextSupervisor:
         self.resident_state(context_id)
         return self._owner_artifacts[context_id]
 
+    def message_definitions(
+        self, context_id: ContextId
+    ) -> EffectiveMessageDefinitionRegistry:
+        return self.artifacts_for(context_id).message_definitions
+
     async def request_close_reconciliation(self, context_id: ContextId) -> None:
         state = await self.snapshot(context_id)
         self._activity.publish_for_context(context_id, state.log_position).unwrap()
