@@ -41,6 +41,15 @@ def _code_tool() -> dict[str, object]:
                     "enum": ["always", "on_failure", "never"],
                     "description": "When a background result becomes a new input.",
                 },
+                "cancel": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "CodeRun ids (r_...) of this Agent to cancel before this "
+                        "code runs. Each gets CancelledError; the others keep "
+                        "running. When you only cancel, the code can be `None`."
+                    ),
+                },
                 "progress_reminder": {
                     "type": "number",
                     "description": (

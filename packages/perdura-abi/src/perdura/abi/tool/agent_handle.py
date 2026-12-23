@@ -265,8 +265,8 @@ class AgentHandle(BaseHandle):
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
-                "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
-                "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem.",
+                "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None, refs: list[str] | None = None) -> dict[str, object]",
+                "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem. refs= reads the exact records those ids name (messages, CodeRuns, Operations, WorkItems), as me.history(refs=...) does.",
             ),
             context_control_method_contract(
                 "search",
@@ -395,7 +395,17 @@ class AgentHandle(BaseHandle):
             limit: int = 20,
             before: str | None = None,
             work_item_id: str | None = None,
+            refs: list[str] | tuple[str, ...] | None = None,
         ) -> JsonObject:
+            if refs:
+                # The exact records the ids name, read alone as me.history does.
+                return _JSON_OBJECT.validate_python(
+                    await _context_call(
+                        self._handle,
+                        ContextHostOperation.HISTORY,
+                        {"refs": [str(ref) for ref in refs]},
+                    )
+                )
             arguments: JsonObject = {"limit": limit}
             if before is not None:
                 arguments["before"] = before

@@ -43,6 +43,7 @@ from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, Conte
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe, absent_tools
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_FILENAME_PREFIX,
+    CODE_RUN_LOOP_FILE,
     CODE_RUN_POSITIONS_FILE,
     CODE_RUN_RESULT,
     CODE_RUN_STACKS_FILE,
@@ -70,6 +71,7 @@ from perdura.infra.runtime.sandbox.process_state import (
 from perdura.infra.runtime.sandbox.python_value import materialize_python_arguments
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus, write_msg
 from perdura.kernel.context.code_run_state import (
+    CODE_LOOP_BLOCKED_SECONDS,
     OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,
     NeedsDecision,
@@ -91,6 +93,8 @@ from perdura.primitive.text import omission_line, whole_at
 
 STACK_DUMP_SIGNAL = signal.SIGUSR2
 _MONITOR_INTERVAL_SECONDS = 1.0
+# How often the event loop marks that it still turns.
+_LOOP_BEAT_SECONDS = 0.2
 _COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[3])
 
@@ -258,6 +262,9 @@ class CodeRunHost:
     stop_monitor: threading.Event = field(default_factory=threading.Event)
     stacks: IO[str] | None = None
     me: CodeRunMe | None = None
+    # When the event loop last turned, and the thread it turns on.
+    loop_beat: float = field(default_factory=time.monotonic)
+    loop_thread: int | None = None
 
     def install(
         self,
@@ -319,17 +326,56 @@ class CodeRunHost:
         artifacts = Path(self.ctx.runtime_artifacts_root)
         self.stacks = (artifacts / CODE_RUN_STACKS_FILE).open("w", encoding="utf-8")
         faulthandler.register(STACK_DUMP_SIGNAL, file=self.stacks, all_threads=True)
+        self._beat(loop)
         self.monitor = threading.Thread(
             target=self._record_positions,
-            args=(artifacts / CODE_RUN_POSITIONS_FILE,),
+            args=(artifacts / CODE_RUN_POSITIONS_FILE, artifacts / CODE_RUN_LOOP_FILE),
             name="perdura-code-run-monitor",
             daemon=True,
         )
         self.monitor.start()
         self.installed = True
 
-    def _record_positions(self, path: Path) -> None:
+    def _beat(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Mark that the event loop turned; runs on the loop itself."""
+
+        self.loop_beat = time.monotonic()
+        self.loop_thread = threading.get_ident()
+        loop.call_later(_LOOP_BEAT_SECONDS, self._beat, loop)
+
+    def _loop_block(self) -> dict[str, object]:
+        """The CodeRun whose synchronous code holds the loop past the threshold.
+
+        Read from the monitor thread: the loop thread's frames are where it is
+        stuck, and the innermost frame of a CodeRun's own code names the line.
+        """
+
+        blocked = time.monotonic() - self.loop_beat
+        if blocked < CODE_LOOP_BLOCKED_SECONDS or self.loop_thread is None:
+            return {}
+        frame = sys._current_frames().get(self.loop_thread)
+        by_filename = {run.filename: run for run in tuple(self.runs.values())}
+        while frame is not None:
+            run = by_filename.get(frame.f_code.co_filename)
+            if run is not None:
+                line = frame.f_lineno
+                return {
+                    "token": run.token,
+                    "blocked_seconds": round(blocked, 1),
+                    "line": line if line and line > 0 else None,
+                    "text": run.line_text(line or 0),
+                }
+            frame = frame.f_back
+        return {}
+
+    def _record_positions(self, path: Path, loop_path: Path) -> None:
         while not self.stop_monitor.wait(_MONITOR_INTERVAL_SECONDS):
+            try:
+                temporary = loop_path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(self._loop_block()), encoding="utf-8")
+                os.replace(temporary, loop_path)
+            except Exception as error:
+                logger.warning("CodeRun event-loop record failed: {}", error)
             try:
                 positions = {}
                 for run in tuple(self.runs.values()):
