@@ -17,13 +17,14 @@ from helpers.host_context_observation import (
     wait_for_parked,
 )
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.queued_inference import (
     code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
+from perdura.app import context_plugin_use_cases
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
@@ -166,3 +167,59 @@ async def test_an_unfinished_code_run_is_recovered_after_core_source_changed(
         for item in shipped
         if item.manifest.name in CORE_PLUGINS
     }
+
+
+async def _plugin_view(host: LaneHost, context: str) -> dict[str, object]:
+    response = await host.http.get(f"/ui-api/v1/contexts/{context}/plugins")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_stored_disable_of_a_core_plugin_has_no_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    disabled = ("tool-events", "tool-work")
+    async with scripted_inference(store, monkeypatch, ()):
+        with monkeypatch.context() as earlier:
+            # An earlier release let a Context disable these.
+            earlier.setattr(
+                context_plugin_use_cases,
+                "require_context_disable_allowed",
+                lambda *arguments: None,
+            )
+            async with open_lane_host(store) as host:
+                context = await personal_context_id(host)
+                for name in disabled:
+                    view = await _plugin_view(host, context)
+                    response = await host.http.patch(
+                        f"/ui-api/v1/contexts/{context}/plugins/{name}/binding",
+                        json={
+                            "expected_revision": view["revision"],
+                            "decision": "disable",
+                        },
+                        headers=headers(f"disable-{name}", f"disable-{name}-key"),
+                    )
+                    assert response.status_code == 200, response.text
+
+    use = execute_python_turn(
+        "Use work and events.",
+        "await work.create(goal='Report it', done_when='It is reported')\n"
+        "await events.list_subscriptions()",
+    )
+    async with scripted_inference(store, monkeypatch, (use, "Done.")):
+        async with open_lane_host(store) as host:
+            await post_directed_message(host, context, "Track the report")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(state.code_runs.settled) == 1
+                and state.code_runs.active_inference() is None,
+                what="code to use work and events",
+            )
+    (code,) = state.code_runs.settled
+    assert code.outcome is CodeRunOutcome.SUCCEEDED, code.detail
+    assert len(state.work.items) == 1
+    declarations = state.record.declarations
+    assert set(declarations.disabled_plugins) == set(disabled)
+    assert not {item.name for item in declarations.plugin_bindings} & set(disabled)
