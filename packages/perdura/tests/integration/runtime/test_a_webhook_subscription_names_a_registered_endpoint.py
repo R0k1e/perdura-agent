@@ -154,7 +154,6 @@ async def test_only_a_registered_endpoint_this_context_may_use_is_subscribed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(store_root, monkeypatch, (_subscribe_program(),)):
         await register_deliver_only_webhook_endpoint(store_root, _REGISTERED_ENDPOINT)

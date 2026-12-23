@@ -49,7 +49,7 @@ _CLOSE_STATUS = (
     f"or {ControlState.ALREADY_ENDED.value} when it was closed before."
 )
 _FRAME_ROUTE = "reach an iframe with page.frame_locator(selector)"
-_HANDLE_WAIT = "Returns at once. The get method returns a bounded summary."
+_HANDLE_WAIT = "Returns at once. Awaiting the Handle returns a bounded summary."
 
 
 def _state_row(name: str, description: str) -> ClassificationRow:
@@ -217,7 +217,7 @@ PAGE_CLASSIFICATION: tuple[ClassificationRow, ...] = (
     ),
     excluded_row(
         "wait_for_timeout",
-        "sleeps inside the Step; wait for a page or element Handle, or a timer",
+        "sleeps inside one call; await a page or element Handle, or asyncio.sleep",
     ),
     ClassificationRow(
         name="aria_snapshot",
@@ -347,7 +347,7 @@ PAGE_CLASSIFICATION: tuple[ClassificationRow, ...] = (
         description=(
             "Starts a durable wait until expression, run in the page, returns a "
             "truthy value, and returns a BrowserWaitHandle immediately. expression "
-            "is JavaScript source; a function receives arg. The get method returns the "
+            "is JavaScript source; a function receives arg. Awaiting the Handle returns the "
             "value as JSON, so return plain data, not a DOM node.\n\npolling is "
             f"milliseconds (default {PAGE_CONDITION_POLLING_MS}, at least "
             f"{PAGE_CONDITION_MIN_POLLING_MS}) or 'raf'. The wait re-runs after "
@@ -457,12 +457,12 @@ PAGE_CLASSIFICATION: tuple[ClassificationRow, ...] = (
     # Timeouts are bounded per call.
     excluded_row(
         "set_default_timeout",
-        "sets a default that would outlast the Step; an in-Step call waits at "
+        "sets a default that would outlast this code; a direct call waits at "
         f"most {IN_STEP_BOUND_MS} ms, and a longer wait is a durable Handle",
     ),
     excluded_row(
         "set_default_navigation_timeout",
-        "sets a default that would outlast the Step; an in-Step call waits at "
+        "sets a default that would outlast this code; a direct call waits at "
         f"most {IN_STEP_BOUND_MS} ms, and a longer wait is a durable Handle",
     ),
     # Debugging aids.
@@ -591,11 +591,11 @@ SESSION_CLASSIFICATION: tuple[ClassificationRow, ...] = (
     excluded_row("service_workers", LIVE_OBJECT),
     excluded_row(
         "set_default_navigation_timeout",
-        "sets a default that would outlast the Step; every call takes its own timeout",
+        "sets a default that would outlast this code; every call takes its own timeout",
     ),
     excluded_row(
         "set_default_timeout",
-        "sets a default that would outlast the Step; every call takes its own timeout",
+        "sets a default that would outlast this code; every call takes its own timeout",
     ),
     excluded_row(
         "set_extra_http_headers",

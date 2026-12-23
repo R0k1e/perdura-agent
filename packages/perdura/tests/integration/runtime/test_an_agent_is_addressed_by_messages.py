@@ -116,7 +116,6 @@ class _OpeningReportServer(QueuedInferenceServer):
 async def test_dashboard_work_returns_and_answers_a_follow_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "dashboard-work"
     with _OpeningReportServer(ending) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
@@ -176,7 +175,6 @@ async def test_dashboard_work_returns_and_answers_a_follow_up(
 async def test_public_creation_is_an_idempotent_context_with_its_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "public-context"
     turns = (
         code_tool_turn(
@@ -249,7 +247,6 @@ async def test_public_creation_is_an_idempotent_context_with_its_instructions(
 async def test_public_creation_recovers_preparation_before_its_first_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "creation-preparation-recovery"
     turns = (
         code_tool_turn("Observing the result.", "answer = 4\nprint(answer)"),
@@ -330,7 +327,6 @@ await me.get(request["message_id"]).reply({reply!r})"""
 async def test_a_personal_agent_replies_then_returns_in_one_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "reply-return"
     turn = code_tool_turn(
         "Answering the message and ending current work.",
@@ -375,7 +371,6 @@ async def test_a_personal_agent_replies_then_returns_in_one_block(
 async def test_unread_local_output_still_holds_a_valueless_return(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "unread-output"
     turn = code_tool_turn(
         "Replying and observing local output.",
@@ -412,7 +407,6 @@ async def test_unread_local_output_still_holds_a_valueless_return(
 async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "sdk-context"
     turn = code_tool_turn(
         "Answering the queued SDK message.",
@@ -511,7 +505,6 @@ async def test_no_calling_surface_creates_or_returns_an_execution(
 async def test_paused_inputs_queue_through_restart_until_context_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "paused-input"
     turn = code_tool_turn(
         "Answering queued input after resume.",
@@ -635,7 +628,6 @@ async def test_local_creation_recovers_its_secret_preparation_from_the_instance_
 async def test_a_parent_reads_child_setup_and_refreshes_frozen_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "child-observation"
     child_route = "instructions]\\nKeep the field log"
     with GoalRoutedInferenceServer(
@@ -855,7 +847,6 @@ async def test_roles_share_catalog_admission_and_the_workspace_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "role-boundaries"
     workspace_route = "instructions]\\nCoordinate shared-file work"
     worker_route = "instructions]\\nCheck the shared workspace "

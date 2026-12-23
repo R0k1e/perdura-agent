@@ -24,11 +24,11 @@ from perdura.primitive.identities import ContextId
 
 @dataclass(frozen=True)
 class UnavailableContextReadsUnknown:
-    """An AgentHandle whose Context's owner cannot serve reads as unknown.
+    """An AgentHandle whose Context's owner cannot serve reads as unavailable.
 
-    The owner may serve again in a later Host lifetime, so the reference is
-    neither present nor gone; the Run holding it keeps going, and a call
-    through the Handle states which Context is down and why.
+    It states the cause a call through it is refused with. Only without a
+    stated cause is its reference unknown: the owner may serve again. The Run
+    holding it keeps going either way.
     """
 
     authority: DurableControlAuthority
@@ -38,10 +38,15 @@ class UnavailableContextReadsUnknown:
     ) -> DurableControlObservation | None:
         try:
             return await self.authority.observe(identity)
-        except ContextRuntimeUnavailableError:
+        except ContextRuntimeUnavailableError as unavailable:
+            context_id = identity.get("context_id")
+            if not isinstance(context_id, str):
+                raise
+            fields = unavailable.agent_handle_fields(ContextId(context_id))
+            reference = ReferenceState(fields.pop("reference"))
             return DurableControlObservation(
-                data=dict(identity),
-                states=HandleStates(reference=ReferenceState.UNKNOWN),
+                data={**identity, **fields},
+                states=HandleStates(reference=reference),
             )
 
 

@@ -66,7 +66,6 @@ from perdura.abi.tool.communication_message import (
     AWAIT_MESSAGE_REPLY,
     COMMUNICATION_MESSAGE_HANDLE_TYPE,
 )
-from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.object_reference import (
     OBJECT_GET,
     ObjectGetRequest,
@@ -179,7 +178,10 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
-from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CodeRunFileLimit,
+    CodeRunLoopBlock,
+)
 from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
@@ -238,11 +240,13 @@ from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import (
     WorkCancellationOutcome,
     WorkItemRecord,
+    WorkPhase,
 )
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.context_state_elements import (
     WorkspaceReading,
+    WorkspaceStatus,
     workspace_reading,
 )
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
@@ -515,7 +519,10 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
 async def workspace_readings(
     runtime: ContextPythonRuntimeFactory, personal_id: ContextId
 ) -> tuple[WorkspaceReading, ...]:
-    """Personal's open Workspaces, each read from its own current state."""
+    """Personal's open Workspaces, each read from its own current state.
+
+    A Workspace whose owner cannot serve is listed as unavailable, with why.
+    """
 
     readings: list[WorkspaceReading] = []
     for entry in runtime.catalog.state.contexts.entries:
@@ -532,7 +539,18 @@ async def workspace_readings(
             if metadata.lifecycle is not ContextLifecycle.OPEN:
                 continue
             state = await runtime.contexts.current(intent.context_id)
-        except ContextRuntimeUnavailableError:
+        except ContextRuntimeUnavailableError as unavailable:
+            # Its owner cannot serve: Personal reads that, and why, instead
+            # of losing the Workspace from its directory.
+            readings.append(
+                WorkspaceReading(
+                    context_id=intent.context_id,
+                    name=intent.title,
+                    instructions=intent.instructions,
+                    status=WorkspaceStatus.UNAVAILABLE,
+                    unavailable_reason=unavailable.agent_sentence,
+                )
+            )
             continue
         readings.append(workspace_reading(state))
     return tuple(readings)
@@ -1177,6 +1195,20 @@ class ContextCodeEffects:
             local = _local_object(state, object_id)
             if local is not None:
                 return local
+            delegated = next(
+                (
+                    record
+                    for record in state.delegations
+                    if record.work_item_id == object_id
+                ),
+                None,
+            )
+            if delegated is not None:
+                return await self._delegated_object(delegated)
+            if state.is_opening_input(MessageId(object_id)):
+                # The opening is the input that made this Agent: its
+                # instructions are what the first inference answers.
+                object_id = str(self.context_id)
             if not is_short_object_id(object_id) or is_short_object_id(
                 object_id, ObjectKind.AGENT
             ):
@@ -1188,7 +1220,7 @@ class ContextCodeEffects:
                     )
                 except LookupError:
                     target = None
-                except ContextRuntimeUnavailableError:
+                except ContextRuntimeUnavailableError as unavailable:
                     if not _directory_places_below(
                         runtime.catalog.state.contexts,
                         ContextId(object_id),
@@ -1196,14 +1228,11 @@ class ContextCodeEffects:
                     ):
                         raise
                     # A Context this Agent controls whose owner cannot serve
-                    # reads as unknown: it may serve again, and a call through
-                    # the Handle states which Context is down and why.
+                    # reads as unavailable, with the cause a call through the
+                    # Handle is refused with.
                     return ResolvedObject(
                         handle_type="AgentHandle",
-                        fields={
-                            "context_id": object_id,
-                            "reference": ReferenceState.UNKNOWN.value,
-                        },
+                        fields=unavailable.agent_handle_fields(ContextId(object_id)),
                     )
                 if target is not None:
                     require_context_control_access(
@@ -1222,6 +1251,31 @@ class ContextCodeEffects:
                         ),
                     )
         raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
+
+    async def _delegated_object(self, delegated: DelegationRecord) -> ResolvedObject:
+        """A WorkItem this Agent delegated, read from its owner when it serves."""
+
+        fields: JsonObject = {
+            "context_id": str(delegated.receiver_context_id),
+            "work_item_id": str(delegated.work_item_id),
+            "goal": delegated.task,
+            "phase": (
+                WorkPhase.ACTIVE.value
+                if delegated.outcome is None
+                else delegated.outcome.phase.value
+            ),
+        }
+        try:
+            owner = await self.runtime.contexts.current(delegated.receiver_context_id)
+        except (LookupError, ContextRuntimeUnavailableError):
+            # The ledger row still names the item; a call through the Handle
+            # states why its owner cannot serve.
+            return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
+        item = owner.work.get(delegated.work_item_id)
+        if item is not None:
+            fields["goal"] = item.goal
+            fields["phase"] = item.phase.value
+        return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
 
     async def _read_context(
         self, origin: CodeRunOperationOrigin, operation_id: OperationId
@@ -1584,6 +1638,9 @@ class _ResidentCodeRuns:
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return self._process.code_run_positions()
+
+    def loop_block(self) -> CodeRunLoopBlock | None:
+        return self._process.code_run_loop_block()
 
     async def is_current(self, state: ContextState) -> bool:
         return await self._is_current(state)

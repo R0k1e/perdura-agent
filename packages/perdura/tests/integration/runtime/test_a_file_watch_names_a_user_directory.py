@@ -117,7 +117,6 @@ async def _settled(host: LaneHost, context_id: str) -> object:
 async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     home = tmp_path / "home"
     real = home / "volumes" / "inbox" / "exports"
     real.mkdir(parents=True)

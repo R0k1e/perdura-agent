@@ -363,7 +363,6 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turn = "Wait for another request."
     async with scripted_inference(tmp_path, monkeypatch, (turn,)):
         async with open_lane_host(tmp_path) as host:

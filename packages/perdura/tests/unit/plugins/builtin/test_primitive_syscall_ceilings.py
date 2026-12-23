@@ -51,7 +51,6 @@ def test_local_state_primitive_ops_are_bounded_by_the_step(
     assert {registration.ceiling for registration in registrations.values()} == {
         SyscallCeiling.LOCAL
     }
-    assert registrations["run.suspend"].ceiling is SyscallCeiling.LOCAL
     local_operation = _context_registrations()[operation.value]
     assert local_operation.name == operation.value
     assert local_operation.ceiling is SyscallCeiling.LOCAL

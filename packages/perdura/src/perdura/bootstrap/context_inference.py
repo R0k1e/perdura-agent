@@ -16,7 +16,7 @@ from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
-from perdura.infra.runtime.execution.step_decision_provider import (
+from perdura.infra.runtime.execution.model_request import (
     inference_request_failed,
 )
 from perdura.infra.runtime.inference.registry import LLMRegistry

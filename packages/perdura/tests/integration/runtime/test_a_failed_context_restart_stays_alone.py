@@ -51,7 +51,6 @@ async def _row(host: LaneHost, context_id: str) -> dict[str, object]:
 async def test_a_context_whose_restart_fails_stops_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     turns = [code_tool_turn("Wait.", _WAIT_FOR_RELEASE), *(["Noted."] * 4)]
     async with scripted_inference(root, monkeypatch, turns):

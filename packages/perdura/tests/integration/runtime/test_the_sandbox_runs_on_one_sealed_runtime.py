@@ -65,7 +65,6 @@ report = {
 async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_empty_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     reports: list[object] = []
     async with scripted_inference(
@@ -130,7 +129,6 @@ answer = {"warning": installed["warning"], "version": pydantic.VERSION}""",
 async def test_an_installed_runtime_distribution_warns_and_the_runtime_module_stays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,

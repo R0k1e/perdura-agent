@@ -113,7 +113,6 @@ async def test_context_chat_clears_working_across_executions_without_reload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The exact receiver retains chat through execution, wait and settlement."""
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with _SlowAnswerInferenceServer(
         (

@@ -64,7 +64,6 @@ async def _progress(host: LaneHost, context_id: str) -> dict:
 async def test_a_delivered_and_forwarded_handoff_reads_idle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     release = tmp_path / "release"
     waits = f"""import asyncio

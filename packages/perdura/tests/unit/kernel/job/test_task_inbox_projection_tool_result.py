@@ -15,6 +15,7 @@ from helpers.declared_waker_fixtures import (
     state_with_active_step,
     tool_operation,
 )
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
     OperationOrigin,
@@ -57,7 +58,6 @@ from perdura.kernel.operation.records import (
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
-from perdura.kernel.run.inbox_projection import message_is_inbox_eligible
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,

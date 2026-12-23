@@ -210,7 +210,3 @@ def test_a_valid_change_is_installed_and_answers_like_a_rebuilt_inbox() -> None:
         ] == [MessageId("message-8")]
         assert inbox.frame(MessageId("message-8")) == _frame(8)
         assert inbox.frames_naming_operation("operation-8") == (_frame(8),)
-        assert [
-            delivery.message_id
-            for delivery in inbox.deliveries_after(_RUN, LogPosition(7))
-        ] == [MessageId("message-7"), MessageId("message-8")]

@@ -133,7 +133,6 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,

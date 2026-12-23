@@ -780,6 +780,7 @@ class ContextHostOperations:
                     arguments=arguments,
                     before=request.before,
                     work_item_id=request.work_item_id,
+                    refs=request.refs,
                 )
             case _:
                 assert_never(operation)

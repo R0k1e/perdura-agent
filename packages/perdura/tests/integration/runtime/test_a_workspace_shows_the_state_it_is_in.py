@@ -266,7 +266,6 @@ async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
 async def test_a_paused_workspace_reads_as_paused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "paused"
     park = "Wait for the person."
     async with scripted_inference(root, monkeypatch, (park,)):

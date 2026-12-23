@@ -140,7 +140,6 @@ async def _keep_pages(
     pages: int,
     context_window: int | None,
 ) -> ContextState:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     await write_scripted_models(
         root, inference.port, (ScriptedModel(context_window=context_window),)
@@ -267,7 +266,6 @@ _HELD_SOURCE = (
 async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     summary = "The held value remains available in the namespace."
     async with scripted_inference(
         tmp_path,

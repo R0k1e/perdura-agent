@@ -63,7 +63,6 @@ def _work_waits(state: ContextState):
 async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     entered = anyio.Event()
     release = anyio.Event()
     observing = ContextVar("observing_work_terminal", default=False)
@@ -245,7 +244,6 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
 async def test_delegation_refuses_a_missing_committed_owner_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     observing = ContextVar("observe_damaged_work_terminal", default=False)
     reconcile = ContextDelegations.reconcile_held
 

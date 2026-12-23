@@ -36,7 +36,6 @@ async def test_an_inference_a_code_result_opened_shows_the_code_title(
     )
     with QueuedInferenceServer(turns) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with open_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
             await post_directed_message(host, context_id, "What were the sales?")

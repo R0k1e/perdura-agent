@@ -592,7 +592,7 @@ class LocatorHandle(RefusedMembers, ChainCarrier, BaseHandle):
             "returns the saved file's path, not bytes, and wait_for and "
             "wait_for_function return a BrowserWaitHandle at once, before the "
             "page meets them. "
-            "A call made in the Step takes no timeout argument and waits at "
+            "A call that returns no Handle takes no timeout argument and waits at "
             f"most {IN_STEP_BOUND_MS} milliseconds. "
             f"{attributes_sentence(LOCATOR_MEMBERS)}"
         ),

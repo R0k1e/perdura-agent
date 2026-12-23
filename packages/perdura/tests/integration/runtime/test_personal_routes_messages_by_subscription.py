@@ -57,7 +57,6 @@ async def _requests_settle(inference: QueuedInferenceServer) -> int:
 async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_the_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

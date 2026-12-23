@@ -67,7 +67,10 @@ from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.infra.runtime.sandbox.code_run_protocol import read_code_run_positions
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CodeRunLoopBlock,
+    read_code_run_positions,
+)
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -300,6 +303,9 @@ class ExecutionConfigurations(Protocol):
 
 # How long a cancelled CodeRun may take to end before its process is closed.
 _CODE_CANCEL_GRACE_SECONDS = 10.0
+# How often the Host reads whether a CodeRun's synchronous code holds the loop.
+_CODE_LOOP_POLL_SECONDS = 1.0
+_CODE_LOOP_BLOCKED_INTENT = "code_run.loop_blocked"
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 
 
@@ -344,6 +350,10 @@ class ExecuteCodeRun(Protocol):
     async def cancel(self, claim: CodeRunClaim) -> None: ...
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]: ...
+
+    def loop_block(self) -> CodeRunLoopBlock | None:
+        """The CodeRun whose synchronous code holds the process's event loop."""
+        ...
 
     async def is_current(self, state: ContextState) -> bool:
         """Whether a process started now would have the same Tools and time zone."""
@@ -1920,6 +1930,7 @@ class ContextRunLoop:
             async with anyio.create_task_group() as watchers:
                 watchers.start_soon(self._enforce_code_cancellation, active)
                 watchers.start_soon(self._remind_code_progress, active, submission)
+                watchers.start_soon(self._tell_blocked_loop, active, submission)
                 with active.scope:
                     await self._observe_code_cancellation()
                     try:
@@ -2012,6 +2023,65 @@ class ContextRunLoop:
                                 elapsed_seconds=anyio.current_time() - started,
                                 title=submission.title,
                                 stopped_at=stopped_at,
+                            ),
+                        ),
+                    ),
+                    required_message_id=message_id,
+                )
+            except ContextCommandRefused:
+                return
+
+    async def _tell_blocked_loop(
+        self, active: _RunningCode, submission: CodeRunSubmission
+    ) -> None:
+        """Tell the model, once per episode, that this CodeRun blocks the loop.
+
+        The sandbox's monitor names the CodeRun whose synchronous code holds
+        the event loop past the threshold; every other CodeRun in the process
+        is stalled behind it until it yields.
+        """
+
+        claim = active.claim
+        started = anyio.current_time()
+        episode = 0
+        told = False
+        while True:
+            await anyio.sleep(_CODE_LOOP_POLL_SECONDS)
+            try:
+                block = active.execute.loop_block()
+            except Exception:
+                block = None
+            if block is None or block.token != str(claim.claim_id):
+                told = False
+                continue
+            if told:
+                continue
+            told = True
+            episode += 1
+            command_id = CommandId(
+                derive_intent_digest(
+                    _CODE_LOOP_BLOCKED_INTENT, str(claim.claim_id), str(episode)
+                )
+            )
+            message_id = derive_message_id(command_id, 0)
+            try:
+                await self._submit_retry(
+                    Command(
+                        command_id=command_id,
+                        name=REMIND_CODE_RUN,
+                        data=RemindCodeRun(
+                            message_id=message_id,
+                            occurred_at=self._clock(),
+                            source=_SOURCE,
+                            reminder=CodeRunStillRunning(
+                                code_run_id=submission.code_run_id,
+                                context_id=self.context_id,
+                                claim_id=claim.claim_id,
+                                ordinal=episode,
+                                elapsed_seconds=anyio.current_time() - started,
+                                title=submission.title,
+                                stopped_at=block.stopped_at,
+                                blocked_loop_seconds=block.blocked_seconds,
                             ),
                         ),
                     ),

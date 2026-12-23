@@ -40,7 +40,6 @@ print("Tracker child " + "completed its code")"""
 async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with DelegatedWorkInference(
         _HAND_OFF,
         "The app is delegated.",

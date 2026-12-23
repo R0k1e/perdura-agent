@@ -54,11 +54,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 
-@pytest.fixture(autouse=True)
-def _native(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 @pytest.fixture
 def outside_tmp() -> Iterator[Path]:
     """Every mode may write /tmp, which would hide what a mode refuses."""

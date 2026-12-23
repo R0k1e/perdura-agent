@@ -114,7 +114,6 @@ async def test_context_channel_stream_survives_code_completion(
     tmp_path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "context-channel-stream"
     async with scripted_inference(
         store_root,

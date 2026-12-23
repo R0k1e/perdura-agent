@@ -75,6 +75,7 @@
 .personal-search .dialog-head .search-field { width: 100%; border-color: transparent; background: transparent; }
 .personal-search .dialog-head .search-field:focus-within { box-shadow: none; background: var(--paper-2); }
 .personal-search .personal-search-results-region { min-height: 180px; overflow: auto; padding: var(--spacing-normal) var(--spacing-loose); }
+.personal-search-unavailable > p { margin: 0; }
 .personal-product-workarea { position: relative; flex: 1; }
 .personal-agent-window { position: relative; container: personal-conversation / inline-size; flex: 1; background: var(--paper); overflow: hidden; }
 .personal-agent-window:focus { outline: none; }

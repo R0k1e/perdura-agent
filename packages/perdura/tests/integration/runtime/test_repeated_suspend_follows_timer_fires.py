@@ -88,7 +88,6 @@ def _subscriptions(payload: object) -> tuple[str, ...]:
 async def test_each_fired_timer_wakes_an_idle_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     clock = _HeldClock(monkeypatch)
     store_root = tmp_path / "instance"
     read_timer = code_tool_turn(

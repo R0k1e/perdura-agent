@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from hashlib import sha256
 from typing import Protocol
 
@@ -38,6 +39,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
     ContextNotFoundError,
+    ContextRuntimeUnavailableError,
     require_context_control_access,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -93,6 +95,7 @@ from perdura.kernel.context.definitions import (
     ADMIT_INFERENCE,
     ASSIGN_CONVERSATION_INPUT,
 )
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.execution_input import (
     WakeReadinessEvidence,
     holds_input_to_judge,
@@ -241,6 +244,17 @@ class ContextWakeActorPort(ContextDelegationActorPort, Protocol):
         through: LogPosition,
         operation_ids: frozenset[OperationId],
     ) -> NativeOperationState: ...
+
+
+@dataclass(frozen=True)
+class PersonalRequestDelegation:
+    """One delegation made under a Personal request, as Personal can show it."""
+
+    request_id: MessageId
+    record: DelegationRecord
+    # None while the Workspace cannot be read.
+    item: WorkItemRecord | None
+    unavailable: ContextRuntimeUnavailableError | None
 
 
 class ContextConversationDispatcher:
@@ -1012,28 +1026,43 @@ class ContextConversationDispatcher:
         workspace_id: ContextId,
         parent_id: ContextId,
         request_ids: frozenset[MessageId],
-    ) -> tuple[tuple[MessageId, WorkItemRecord], ...]:
-        """The WorkItems of one Workspace that answer the given Personal requests."""
+    ) -> tuple[PersonalRequestDelegation, ...]:
+        """The WorkItems of one Workspace that answer the given Personal requests.
+
+        A Workspace that cannot be read keeps the delegations Personal
+        recorded for it, each carrying why it cannot be read.
+        """
 
         async with self._coordinator.hold():
             try:
-                await self._configurations.require_context_access_held(workspace_id)
                 await self._configurations.require_context_access_held(parent_id)
             except ContextAccessDenied:
                 return ()
             personal = await self._contexts.current(parent_id)
-            workspace = await self._contexts.current(workspace_id)
-            found = []
-            for record in personal.delegations:
-                if (
-                    record.receiver_context_id != workspace_id
-                    or record.anchor_message_id is None
-                    or record.anchor_message_id not in request_ids
-                    or (item := workspace.work.get(record.work_item_id)) is None
-                ):
-                    continue
-                found.append((record.anchor_message_id, item))
-            return tuple(found)
+            sent = [
+                (record.anchor_message_id, record)
+                for record in personal.delegations
+                if record.receiver_context_id == workspace_id
+                and record.anchor_message_id is not None
+                and record.anchor_message_id in request_ids
+            ]
+            if not sent:
+                return ()
+            try:
+                await self._configurations.require_context_access_held(workspace_id)
+                workspace = await self._contexts.current(workspace_id)
+            except ContextAccessDenied:
+                return ()
+            except ContextRuntimeUnavailableError as unavailable:
+                return tuple(
+                    PersonalRequestDelegation(request_id, record, None, unavailable)
+                    for request_id, record in sent
+                )
+            return tuple(
+                PersonalRequestDelegation(request_id, record, item, None)
+                for request_id, record in sent
+                if (item := workspace.work.get(record.work_item_id)) is not None
+            )
 
     async def cancel_workspace_delegation(
         self,

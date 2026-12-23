@@ -39,7 +39,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
     reserve_local_port,
-    return_expression,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -60,14 +60,10 @@ pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 _CONTRACT_RECEIPT_KEYS = frozenset({"context_id", "channel_id", "message_cursor"})
 
 
-# A NORMAL-mode completion with no one-line intent summary beside the
-# native execute_python call is unusable and gets retried forever
-# (INTENT-LINE-002, `_is_step_completion_acceptable` in
-# perdura.infra.runtime.execution.step_decision_provider): the leading
-# "Returning the scripted answer." line is that summary, not decorative text.
+# The scripted model reply: one code call that writes its report and returns.
 _SCRIPTED_AGENT_CODE = execute_python_turn(
     "Returning the scripted answer.",
-    "answer = {'answer': 'hello'}\n" + return_expression("answer"),
+    "report = {'answer': 'hello'}\n" + written_report_return(),
 )
 
 
@@ -175,6 +171,39 @@ def test_a_configured_reasoning_effort_reaches_the_provider(
             )
             for body in inference.received_payloads
         ), inference.received_payloads
+
+
+def test_provider_test_with_no_model_named_tests_the_configured_default(
+    tmp_path: Path,
+) -> None:
+    env = _cli_env(tmp_path / "default-model-instance")
+    with QueuedInferenceServer(("default ready",)) as inference:
+        configured = _run_cli(
+            [
+                "provider",
+                "set",
+                "--model-id",
+                "primary",
+                "--protocol",
+                "openai",
+                "--model",
+                "gpt-5.4",
+                "--api-base",
+                f"http://127.0.0.1:{inference.port}/v1",
+                "--api-key-env",
+                "OPENAI_API_KEY",
+                "--default",
+            ],
+            env=env,
+        )
+        assert configured.returncode == 0, configured.stderr[-4000:]
+        tested = _run_cli(["provider", "test"], env=env)
+        requests = inference.received_payloads
+
+    assert tested.returncode == 0, tested.stdout + tested.stderr[-4000:]
+    payload = json.loads(tested.stdout)
+    assert payload["ok"] is True
+    assert [request["model"] for request in requests] == ["gpt-5.4"]
 
 
 def test_provider_authentication_failure_leaves_one_json_result_on_stdout(

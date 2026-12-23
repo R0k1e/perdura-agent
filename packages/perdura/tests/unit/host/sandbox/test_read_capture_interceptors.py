@@ -6,7 +6,7 @@ read operation named in `_FILE_READ_OPS`. These are behavior tests over the
 real, installed patches (not the private builder functions): each test
 drives the actual patched `open`/`os.open` call an Agent's Python code would
 make, then reads `SandboxProcessContext.resolved_step_file_reads()` -- the
-same accessor `exec_flow.py` calls once per Step, at exec_result time.
+same accessor `code_run_flow.py` calls once per CodeRun, when it reports.
 
 Mirrors `test_write_capture_interceptors.py`'s harness exactly, over the read
 direction.

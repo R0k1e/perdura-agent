@@ -29,7 +29,6 @@ pytestmark = pytest.mark.contract_family("runtime.namespace")
 async def test_native_checkpoint_omits_only_the_oversized_value_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     limit_bytes = 4 * 1024 * 1024
     instance_config_path(tmp_path).write_text(
         yaml.safe_dump({"runtime": {"security": {"rlimit_fsize_mb": 4.0}}}),

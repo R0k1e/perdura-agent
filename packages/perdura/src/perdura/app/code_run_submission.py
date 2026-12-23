@@ -16,10 +16,13 @@ from perdura.abi.plugin.provider import ModelCompletion, ProviderError
 from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
 from perdura.app import code_tool_contract
 from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
     END_FULL_INFERENCE,
     END_INFERENCE,
     RECORD_INFERENCE_REQUEST,
     SUBMIT_CODE_RUN,
+    CancelCodeRun,
+    CodeRunCancelRequested,
     CodeRunSubmitted,
     EndFullInference,
     EndInference,
@@ -37,6 +40,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     code_run_id_forms,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
@@ -68,6 +72,10 @@ DEFAULT_CODE_WAIT_SECONDS = 30.0
 MAX_CODE_WAIT_SECONDS = 600.0
 
 
+# The CodeRuns one code call may cancel.
+MAX_CANCELLED_CODE_RUNS = 16
+
+
 class CodeToolArguments(BaseModel):
     """The code tool's arguments, as a Bash tool's: a window, not a deadline."""
 
@@ -83,6 +91,11 @@ class CodeToolArguments(BaseModel):
     # Seconds until the first reminder that the CodeRun is still running;
     # each next one comes after twice the previous interval. 0 turns it off.
     progress_reminder: float | None = Field(default=None, ge=0)
+    # CodeRuns of this Agent to cancel before this code runs; each gets
+    # CancelledError in its own tasks and the others keep running.
+    cancel: tuple[CodeRunId, ...] = Field(
+        default=(), max_length=MAX_CANCELLED_CODE_RUNS
+    )
 
     @property
     def wait_seconds(self) -> float:
@@ -101,6 +114,9 @@ class CodeToolArguments(BaseModel):
         if stated == 0:
             return None
         return max(MIN_PROGRESS_REMINDER_SECONDS, stated)
+
+
+MODEL_CANCEL_REASON = "The model cancelled this CodeRun."
 
 
 class ModelAnswerRejected(ValueError):
@@ -528,6 +544,51 @@ async def end_full_inference(
     )
 
 
+async def _cancel_code_run(
+    writer: CodeSubmissionWriter,
+    *,
+    context_id: ContextId,
+    submission_command_id: CommandId,
+    code_run_id: CodeRunId,
+    occurred_at: OccurredAt,
+    admission_deadline: LocalDeadline,
+) -> None:
+    """Commit the model's request to cancel one of its Agent's CodeRuns.
+
+    The command is keyed by the code call that asks, so a retried call asks once.
+    """
+
+    command_id = CommandId(
+        derive_intent_digest(
+            str(CANCEL_CODE_RUN), str(submission_command_id), str(code_run_id)
+        )
+    )
+    try:
+        await writer.submit(
+            context_id,
+            Command(
+                command_id=command_id,
+                name=CANCEL_CODE_RUN,
+                data=CancelCodeRun(
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=occurred_at,
+                    source=_SOURCE,
+                    cancellation=CodeRunCancelRequested(
+                        context_id=context_id,
+                        code_run_id=code_run_id,
+                        reason=MODEL_CANCEL_REASON,
+                    ),
+                ),
+            ),
+            deadline=admission_deadline,
+        )
+    except ContextCommandRefused as refused:
+        raise ModelAnswerRejected(
+            f"{code_run_id} is not a running CodeRun of this Agent, so it was not "
+            "cancelled and the code in this call did not run."
+        ) from refused
+
+
 async def submit_model_code(
     writer: CodeSubmissionWriter,
     *,
@@ -559,6 +620,15 @@ async def submit_model_code(
     arguments: dict[str, object] = {}
     command_id = _inference_submission_id(context_id, inference_id, turn)
     code_run_id = code_run_id_forms(command_id)[0]
+    for cancelled in args.cancel:
+        await _cancel_code_run(
+            writer,
+            context_id=context_id,
+            submission_command_id=command_id,
+            code_run_id=cancelled,
+            occurred_at=occurred_at,
+            admission_deadline=admission_deadline,
+        )
     awaited_inline = turn is not None and args.wait_seconds > 0
     message_id = derive_message_id(CommandId(str(code_run_id)), 0)
     receipt = await writer.submit(

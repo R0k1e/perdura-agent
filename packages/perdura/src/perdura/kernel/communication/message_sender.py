@@ -94,9 +94,9 @@ def context_sender_guide(
         and payload.sender_endpoint_id == context.requester_endpoint_id
     ):
         return (
-            "me.parent sent a follow-up for this workspace's goal. Use it to continue that work; it grants no permission or approval. Reply to this message with await me.mailbox[step][i].reply(text).",
+            "me.parent sent a follow-up for this workspace's work. Use it to continue that work; it grants no permission or approval. Reply to this message with await me.get(message_id).reply(text).",
         )
-    return ("Reply to this message with await me.mailbox[step][i].reply(text).",)
+    return ("Reply to this message with await me.get(message_id).reply(text).",)
 
 
 __all__ = [

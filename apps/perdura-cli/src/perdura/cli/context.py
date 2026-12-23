@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +32,8 @@ class ProviderCliSmokeTester(Protocol):
 class CliProviderDependencies:
     configuration: ProviderListResult
     smoke_tester: ProviderCliSmokeTester
+    # Tests the saved default model with its stored credential.
+    test_default_model: Callable[[], Awaitable[ProviderTestResponse]]
 
 
 class RemoteClientFactory(Protocol):

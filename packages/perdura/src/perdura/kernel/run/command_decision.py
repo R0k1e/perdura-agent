@@ -207,7 +207,6 @@ def decide_run_command(
                 context,
                 decision.message,
                 decision.reduced,
-                decision.no_progress_since,
                 services,
             )
         return (decision.message, *decision.trailing_messages)

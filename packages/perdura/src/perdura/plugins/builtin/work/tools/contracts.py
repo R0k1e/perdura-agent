@@ -21,6 +21,6 @@ def _message_id_from_tool_value(value: object) -> str:
         if isinstance(message_id, str) and message_id:
             return message_id
     raise ValueError(
-        "A Work ref must be this Context goal, a message Handle or a message id; "
+        "A Work ref must be a message Handle or a message id; "
         f"received {type(value).__name__}"
     )

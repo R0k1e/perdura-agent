@@ -131,7 +131,9 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_START,
     CodeRunExit,
     CodeRunFileLimit,
+    CodeRunLoopBlock,
     SandboxCodeRunResult,
+    read_code_run_loop_block,
     read_code_run_positions,
 )
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
@@ -162,9 +164,6 @@ from perdura.infra.runtime.sandbox.patches import (
     CPU_CEILING_TERMINATION_RETURNCODES,
     SandboxComputeCeilings,
     resolve_compute_ceilings,
-)
-from perdura.infra.runtime.sandbox.process_contract import (
-    SandboxStepOutcome,
 )
 from perdura.infra.runtime.sandbox.process_env import (
     build_patch_config,
@@ -1055,11 +1054,6 @@ class SandboxProcess:
         # before exporting its view.
         self._bootstrap_script: Path | None = None
         self._write_lock: asyncio.Lock = asyncio.Lock()
-        # Pending exec: resolved when exec_result arrives
-        self._pending_exec: (  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-            asyncio.Future[SandboxStepOutcome] | None
-        ) = None
-        # on_syscall is set by _Runner before exec_step
         self._on_syscall: OnSyscallCallback | None = None
         # Pending one-shot responses keyed by a unique seq string.
         self._pending_responses: dict[
@@ -1069,10 +1063,6 @@ class SandboxProcess:
         # In-flight _handle_syscall tasks — cancelled on close to prevent leaks
         self._syscall_tasks: set[asyncio.Task[None]] = set()
         self._execution_sequence_tasks: dict[int, asyncio.Task[None]] = {}
-        # The sandbox peer does not repeat the Step deadline on its terminal
-        # message.  Keep the host-side deadline available to the IPC reader
-        # while it drains causally earlier execution messages.
-        self._exec_deadline_at: float | None = None
         self._closing: bool = False
         self._close_finished: asyncio.Event = asyncio.Event()
         self._patch_config_path: Path | None = None
@@ -2413,33 +2403,19 @@ class SandboxProcess:
             self._bootstrap.kill()
 
     def abandon_step_for_suspended_authorization(self) -> None:
-        """End the in-flight Step without delivering a syscall result.
+        """Stop the process without delivering a syscall result.
 
         Host stop suspended an authorization wait. The operation stays at its
-        recorded phase. A syscall result would finish that call, so the Step
+        recorded phase. A syscall result would finish that call, so the code
         observes a sandbox stop instead and the Host can release it.
         """
 
-        pending = self._pending_exec
-        if pending is not None and not pending.done():
-            pending.set_exception(
-                SandboxCrashError(
-                    "SandboxProcess: host stop suspended an authorization wait; "
-                    f"task_id={self._runtime_identity!r}"
-                )
-            )
         self.kill_process(reason="authorization_wait_suspended")
 
     def abort_current_step(self, error: SyscallHandlerStepAbort) -> None:
-        """End the in-flight Step with `error` and stop the subprocess.
+        """Stop the subprocess because a syscall handler ended its code."""
 
-        The exception is installed before the kill so the subsequent process
-        teardown, which only fails a pending exec that is still undecided,
-        cannot replace `error` with a generic crash.
-        """
-        pending = self._pending_exec
-        if pending is not None and not pending.done():
-            pending.set_exception(error)
+        del error
         self.kill_process(reason="step_aborted_by_syscall_handler")
 
     async def aclose(self) -> None:
@@ -2701,9 +2677,6 @@ class SandboxProcess:
             if not fut.done():
                 fut.set_exception(crash)
         self._pending_responses.clear()
-        if self._pending_exec is not None and not self._pending_exec.done():
-            self._pending_exec.set_exception(crash)
-        self._pending_exec = None
         self.fail_running_code(crash)
 
     @property
@@ -2865,6 +2838,11 @@ class SandboxProcess:
         """Where each running CodeRun was at the monitor's last record."""
 
         return read_code_run_positions(Path(self._runtime_artifacts_root))
+
+    def code_run_loop_block(self) -> CodeRunLoopBlock | None:
+        """The CodeRun the monitor last saw holding the event loop, if any."""
+
+        return read_code_run_loop_block(Path(self._runtime_artifacts_root))
 
     def fail_running_code(self, crash: BaseException) -> None:
         for future in tuple(self._code_run_futures.values()):
