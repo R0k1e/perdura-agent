@@ -321,12 +321,6 @@ class _Sandbox:
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
 
-    def mark_work_item_started(self, item_id: str) -> None:
-        del item_id
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        del item_id
-
     async def sys_call(self, name: str, arguments: JsonObject) -> JsonValue:
         self.calls.append((name, arguments))
         result = await self._dispatcher.dispatch(

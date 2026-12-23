@@ -35,9 +35,10 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -206,7 +207,7 @@ class ContextAgentReads:
                 caller, ContextHostOperation.HISTORY, arguments
             )
             state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            steps = state.steps
+            steps = legacy_steps.retained_steps(state)
             if work_item_id is not None:
                 steps = tuple(
                     step
@@ -313,7 +314,7 @@ async def _ref_record(
     for note in state.code_runs.notes:
         if str(note.inference_id) == ref:
             return {"ref": ref, "inference_note": note.text}
-    for step in state.steps:
+    for step in legacy_steps.retained_steps(state):
         if str(step.step_id) == ref:
             return {"ref": ref, **_step_history_item(step)}
     item = state.work.get(WorkItemId(ref))
@@ -345,7 +346,11 @@ async def context_execution_history(
                 "History cursor or WorkItem cannot be combined with Step index"
             )
         return ContextHistoryPage(
-            items=[_step_history_item(_history_step(state.steps, step_seq))]
+            items=[
+                _step_history_item(
+                    _history_step(legacy_steps.retained_steps(state), step_seq)
+                )
+            ]
         )
 
     context_id = state.record.context_id
@@ -357,7 +362,7 @@ async def context_execution_history(
         cutoff = found[0]
 
     rows: list[tuple[LogPosition, MessageId, JsonObject]] = []
-    for step in reversed(state.steps):
+    for step in reversed(legacy_steps.retained_steps(state)):
         if work_item_id is not None and not _step_matches_work_item(
             state, step, work_item_id
         ):

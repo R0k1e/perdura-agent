@@ -34,7 +34,7 @@ from perdura.kernel.execution.agent_prompt import (
 )
 from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.execution.agent_provider_message import AgentProviderRole
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
+from perdura.kernel.legacy.step_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
 

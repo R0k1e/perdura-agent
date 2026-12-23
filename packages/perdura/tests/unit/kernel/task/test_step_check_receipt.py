@@ -1,9 +1,8 @@
-"""What one Step's passing checks come back as, and what bounds that receipt.
+"""A Step exit records no check receipt, and a passing check's bound holds.
 
-CHKRCPT-001, CHKRCPT-002, CHKRCPT-004 and CHKRCPT-006 at the minting boundary:
-the receipt is derived from `RecordStepExit.execution.tool_calls` and from
-nothing else, one line per passing call, each line and the line count bounded,
-and a Step whose recorded Run transition ends its Run mints none.
+No Host runs Steps any more; the one Step exit still decided is recovery's,
+which knows nothing of what the lost code checked. The label bound of a
+passing check is declared beside the receipt shape in the ABI.
 """
 
 from __future__ import annotations
@@ -11,11 +10,7 @@ from __future__ import annotations
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import context_message_registry
 from helpers.declared_waker_fixtures import (
-    CONTEXT_ID,
     RUN_ID,
-    STEP_ID,
-    cancelling,
-    continue_exit,
     execution_record,
     exit_command,
     project_context_batch,
@@ -29,23 +24,11 @@ from perdura.abi.execution.verification import (
     CHECK_LABEL_CHARACTERS,
     VerifyPassReceipt,
 )
-from perdura.abi.notice.message import require_closed_frozen_model_instance
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.execution.step_check_receipt import (
-    CHECK_RECEIPT_LINE_CHARACTERS,
-    MAX_CHECK_RECEIPT_LINES,
-    STEP_CHECK_RECEIPT,
-    StepCheckReceipt,
-)
-from perdura.kernel.execution.step_check_receipt_assembly import (
-    step_check_receipt_messages,
-)
+from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunWait,
-)
+from perdura.kernel.run.commands import RunWait
 from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
@@ -62,127 +45,6 @@ def _pass_row(key: str, *, label: str) -> ToolCallRecord:
     )
 
 
-def _receipt(command: RecordStepExit) -> StepCheckReceipt:
-    messages = step_check_receipt_messages(command)
-    assert len(messages) == 1
-    (minted,) = messages
-    assert minted.meta.name == STEP_CHECK_RECEIPT
-    payload = require_closed_frozen_model_instance(
-        minted.data,
-        model_type=StepCheckReceipt,
-        location="test.step_check_receipt",
-    )
-    assert (payload.context_id, payload.run_id) == (CONTEXT_ID, RUN_ID)
-    assert payload.step_id == STEP_ID
-    return payload
-
-
-def test_each_passing_call_becomes_one_line() -> None:
-    """CHKRCPT-001 and CHKRCPT-004: one line per passing call."""
-
-    command = continue_exit(
-        execution=execution_record(
-            tool_calls=(
-                _pass_row("call-1", label="extracted rows"),
-                _pass_row("call-2", label="total"),
-            )
-        )
-    )
-
-    receipt = _receipt(command)
-
-    assert receipt.lines == (
-        "verify ok 'extracted rows'",
-        "verify ok 'total'",
-    )
-    assert receipt.checks_not_listed == 0
-
-
-def test_a_step_with_no_passing_check_mints_nothing() -> None:
-    """CHKRCPT-002: the receipt's only input is the Step's own audit trail."""
-
-    command = continue_exit(
-        execution=execution_record(tool_calls=(tool_call("call-1", "shell.get", None),))
-    )
-
-    assert step_check_receipt_messages(command) == ()
-
-
-def test_a_failed_call_carries_no_line_while_the_passes_survive() -> None:
-    """CHKRCPT-006: a raised check records an error row and no pass receipt."""
-
-    command = continue_exit(
-        failed=True,
-        execution=execution_record(
-            tool_calls=(
-                _pass_row("call-1", label="rows"),
-                tool_call("call-2", "verify", None, error="CheckFailed"),
-            )
-        ),
-    )
-
-    receipt = _receipt(command)
-
-    assert receipt.lines == ("verify ok 'rows'",)
-
-
-def test_a_step_that_ends_its_task_mints_no_receipt() -> None:
-    """CHKRCPT-001: no later Step of that Run would read one."""
-
-    command = continue_exit(
-        execution=execution_record(tool_calls=(_pass_row("call-1", label="rows"),))
-    )
-
-    state = cancelling(state_with_active_step())
-    batch = recorded_step_batch(command, state)
-    minted = tuple(
-        message for message in batch if message.meta.name == STEP_CHECK_RECEIPT
-    )
-
-    assert minted == ()
-    assert run_by_id(state, RUN_ID).phase is RunPhase.CANCELLING
-    assert (
-        run_by_id(project_context_batch(state, batch), RUN_ID).phase
-        is RunPhase.CANCELLED
-    )
-
-
-def test_more_passing_calls_than_fit_state_how_many_were_left_out() -> None:
-    """CHKRCPT-004: a truncated receipt says so rather than reading as a short one."""
-
-    left_out = 3
-    command = continue_exit(
-        execution=execution_record(
-            tool_calls=tuple(
-                _pass_row(f"call-{index}", label=f"batch {index}")
-                for index in range(MAX_CHECK_RECEIPT_LINES + left_out)
-            )
-        )
-    )
-
-    receipt = _receipt(command)
-
-    assert len(receipt.lines) == MAX_CHECK_RECEIPT_LINES
-    assert receipt.checks_not_listed == left_out
-    assert receipt.lines[0] == "verify ok 'batch 0'"
-
-
-def test_a_long_label_is_cut_where_the_bound_says() -> None:
-    """CHKRCPT-004: the label bound is visible, and the line stays inside its ceiling."""
-
-    command = continue_exit(
-        execution=execution_record(tool_calls=(_pass_row("call-1", label="l" * 90),))
-    )
-
-    receipt = _receipt(command)
-
-    (line,) = receipt.lines
-    clipped = f"{'l' * (CHECK_LABEL_CHARACTERS - len(CELL_MARK))}{CELL_MARK}"
-    assert line == f"verify ok '{clipped}'"
-    assert len(line) <= CHECK_RECEIPT_LINE_CHARACTERS
-    assert not line.endswith(CELL_MARK)
-
-
 def test_the_sandbox_receipt_carries_the_label_bound() -> None:
     """CHKRCPT-004: the label bound is declared once, beside the receipt shape."""
 
@@ -193,13 +55,11 @@ def test_the_sandbox_receipt_carries_the_label_bound() -> None:
 
 
 def test_a_step_that_only_checked_and_parked_still_settles_idle() -> None:
-    """CHKRCPT-005: the receipt rides the parking batch and wakes nothing.
+    """A Step whose only output is passing checks parks and wakes nothing.
 
-    A Step whose only output is passing checks followed by `suspend()` commits
-    exactly what it commits without the receipt -- the WAITING Run and
-    `run.idle`, and no `step.report`, because the Step carried nothing else --
-    plus the receipt itself. `run.idle` is the observable proof that nothing
-    in this batch wakes the Run, so no further Step is admitted for it.
+    It commits the WAITING Run and `run.idle`, no `step.report` because the
+    Step carried nothing else, and no check receipt. `run.idle` is the
+    observable proof that nothing in this batch wakes the Run.
     """
 
     state = state_with_active_step()
@@ -214,7 +74,7 @@ def test_a_step_that_only_checked_and_parked_still_settles_idle() -> None:
     batch = recorded_step_batch(command, state)
     names = tuple(message.meta.name for message in observations(batch))
 
-    assert STEP_CHECK_RECEIPT in names
+    assert STEP_CHECK_RECEIPT not in names
     settled = project_context_batch(state, batch)
     assert run_by_id(settled, RUN_ID).phase is RunPhase.WAITING
     assert (

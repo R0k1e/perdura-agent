@@ -21,6 +21,7 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import (
     CancelRun,
@@ -53,7 +54,7 @@ def decide_pause_run(
     run = run_by_id(context, data.run_id)
     if context.record.lifecycle is not ContextLifecycle.OPEN:
         raise ValueError("Only an execution in an open Context can be paused")
-    active = context.active_step(data.run_id)
+    active = legacy_steps.active_step(context, data.run_id)
     if run.phase not in {RunPhase.QUEUED, RunPhase.RUNNING} and not (
         run.phase is RunPhase.PAUSING and active is None
     ):
@@ -80,7 +81,7 @@ def decide_cancel_run(
         raise ValueError(
             "Run is already settled; retry the committed cancellation Command"
         )
-    active = context.active_step(command.run_id)
+    active = legacy_steps.active_step(context, command.run_id)
     messages: tuple[Message, ...] = ()
     if active is not None and command.mode is CancellationMode.HARD:
         submitted = context.operations.submitted_by_step(active.step_id)
@@ -163,7 +164,7 @@ def decide_fail_run(
     run = run_by_id(context, command.run_id)
     if run.phase in SETTLED_RUN_PHASES:
         raise ValueError("Run is already settled")
-    active = context.active_step(command.run_id)
+    active = legacy_steps.active_step(context, command.run_id)
     if command.open_step_id is not None and (
         active is None or active.step_id != command.open_step_id
     ):

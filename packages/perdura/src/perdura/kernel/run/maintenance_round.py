@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated
 
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     ChannelId,
@@ -22,8 +23,10 @@ if TYPE_CHECKING:
 
 def normal_steps_since_maintenance(state: ContextState) -> tuple[StepProjection, ...]:
     return tuple(
-        state.step(step_id)
-        for step_id in state.step_progress_history().normal_since_maintenance
+        legacy_steps.step_by_id(state, step_id)
+        for step_id in legacy_steps.step_progress_history(
+            state
+        ).normal_since_maintenance
     )
 
 

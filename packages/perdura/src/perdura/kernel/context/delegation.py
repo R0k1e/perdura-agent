@@ -60,6 +60,7 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.inbox.entries import inbox_entry
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -593,8 +594,9 @@ def _decide_idle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         valid = bool(
             reminder.after_inference_id is None
             and reminder.after_run_id is not None
-            and context.runs
-            and context.runs[-1].invocation.run_id == reminder.after_run_id
+            and legacy_runs.retained_runs(context)
+            and legacy_runs.retained_runs(context)[-1].invocation.run_id
+            == reminder.after_run_id
         )
     if (
         reminder.context_id != context.record.context_id

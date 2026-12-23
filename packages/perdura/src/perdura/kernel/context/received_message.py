@@ -27,6 +27,7 @@ from perdura.kernel.communication.reducer import (
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -218,7 +219,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     owner = next(
         (
             run
-            for run in reversed(context.runs)
+            for run in reversed(legacy_runs.retained_runs(context))
             if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
         ),
         None,

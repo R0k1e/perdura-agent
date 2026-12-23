@@ -4,6 +4,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+from perdura.abi.execution.syscall import OperationRecord
 from perdura.app.receipt_buckets import (
     BUCKET_SECONDS,
     ReceiptBucket,
@@ -18,8 +19,7 @@ from perdura.kernel.messaging.actor_current_state import (
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.payload_digest import structure_digest
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import LogPosition, StepId
+from perdura.primitive.identities import LogPosition
 
 RECEIPT_WORK_TABLE = "receipt_work"
 RECEIPT_WORK_TABLE_SQL = """
@@ -100,16 +100,19 @@ _NO_BUCKET_CHANGES = ReceiptBucketUpdate()
 def changed_receipt_buckets(
     state: ContextState, plan: ActorStateCommitPlan, kept: ReceiptBuckets
 ) -> ReceiptBucketUpdate:
-    settled: dict[StepId, StepProjection] = {}
+    """The bucket rows one commit changes.
+
+    A CodeRun or a model call outside one adds its own fact. A retired Step
+    changes only when recovery settles what an earlier Host left open; the
+    buckets are then rebuilt once from the whole state, which reads Steps
+    through `perdura.kernel.legacy`.
+    """
+
     recorded: list[ReceiptCodeRunFact] = []
     for delta in plan.partition_deltas:
-        if delta.partition is ActorStatePartition.CONTEXT_STEP:
-            # This partition stores Context Steps in conversation order.
-            for record in delta.upserts:
-                step = state.steps[record.ordinal]
-                if step.terminal_at is not None:
-                    settled[step.step_id] = step
-        elif delta.partition is ActorStatePartition.CONTEXT_CODE_RUN_RECORD:
+        if delta.partition is ActorStatePartition.CONTEXT_STEP and delta.upserts:
+            return rebuild_receipt_buckets(state)
+        if delta.partition is ActorStatePartition.CONTEXT_CODE_RUN_RECORD:
             recorded.extend(
                 ReceiptCodeRunFact.from_record(state, code_run)
                 for record in delta.upserts
@@ -122,31 +125,23 @@ def changed_receipt_buckets(
                 for record in delta.upserts
                 if (turn := state.code_runs.turns[record.ordinal]).code_run_id is None
             )
-        elif delta.partition is ActorStatePartition.CONTEXT_OPERATION:
-            for record in delta.upserts:
-                operation = state.operations.operations[record.ordinal]
-                if (
-                    operation.request.name == MODEL_INFER_SYSCALL
-                    and operation.outcome is not None
-                ):
-                    step_id = state.operations.origin_step_id(operation)
-                    if step_id is not None:
-                        step = state.step(step_id)
-                        if step.terminal_at is not None:
-                            settled[step_id] = step
-    if not settled and not recorded:
+        elif delta.partition is ActorStatePartition.CONTEXT_OPERATION and any(
+            _settles_step_model_call(state, state.operations.operations[record.ordinal])
+            for record in delta.upserts
+        ):
+            # A model call a retired Step made changes that Step's charges.
+            return rebuild_receipt_buckets(state)
+    if not recorded:
         return _NO_BUCKET_CHANGES
-    facts = [
-        ReceiptCodeRunFact.from_step(state, step)
-        for step in sorted(settled.values(), key=lambda step: step.seq)
-    ]
-    if kept.last_number is not None and any(
-        fact.number <= kept.last_number for fact in facts
-    ):
-        # A late operation or Work mutation can revise a settled Step. The
-        # ordinary settlement path appends; a correction replaces the projection.
-        return rebuild_receipt_buckets(state)
-    return ReceiptBucketUpdate(kept.adding((*facts, *recorded)))
+    return ReceiptBucketUpdate(kept.adding(tuple(recorded)))
+
+
+def _settles_step_model_call(state: ContextState, operation: OperationRecord) -> bool:
+    return (
+        operation.request.name == MODEL_INFER_SYSCALL
+        and operation.outcome is not None
+        and state.operations.origin_step_id(operation) is not None
+    )
 
 
 def read_receipt_buckets_on(

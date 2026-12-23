@@ -49,13 +49,14 @@ from perdura.kernel.execution.step_decision import (
     StepCompletionRefused,
     parse_agent_completion,
 )
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
 )
 from perdura.kernel.run.maintenance_round import normal_steps_since_maintenance
-from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
 )
@@ -101,7 +102,7 @@ class CarrySteps(BaseModel):
 def steps_to_carry(state: ContextState) -> int | None:
     """How many Steps the sections must come to hold, None when they do."""
 
-    through = int(state.next_step_seq())
+    through = int(legacy_steps.next_step_seq(state))
     return through if state.context_sections.head.carried_steps < through else None
 
 
@@ -279,11 +280,13 @@ def _with_summary(
 ) -> tuple[ContextEntry, ...]:
     """The work history with the summary that replaced older Steps, if any."""
 
-    compacted = state.conversation.code_history
+    compacted = legacy_steps.conversation_lineage(state).code_history
     through = compacted.compacted_until_step_index
     if through is None:
         return history
-    covered = [step for step in state.steps if step.seq <= through]
+    covered = [
+        step for step in legacy_steps.retained_steps(state) if step.seq <= through
+    ]
     summary = ContextEntry(
         id=context_entry_id("seed", "steps", str(int(through))),
         kind="history",
@@ -295,7 +298,11 @@ def _with_summary(
     if any(entry.id == summary.id for entry in history):
         return history
     maintained = max(
-        (step.seq for step in state.steps if step.mode is StepMode.MAINTENANCE),
+        (
+            step.seq
+            for step in legacy_steps.retained_steps(state)
+            if step.mode is StepMode.MAINTENANCE
+        ),
         default=None,
     )
     if maintained is not None and maintained > through:
@@ -308,7 +315,9 @@ def carried_sections(state: ContextState, through: int) -> ContextSections:
 
     sections = seeded_sections(state)
     first = sections.head.carried_steps
-    compacted = state.conversation.code_history.compacted_until_step_index
+    compacted = legacy_steps.conversation_lineage(
+        state
+    ).code_history.compacted_until_step_index
     carried = [
         timed
         for step in normal_steps_since_maintenance(state)
@@ -349,7 +358,7 @@ def carried_sections(state: ContextState, through: int) -> ContextSections:
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(data, CarrySteps) or not isinstance(state, ContextState):
         raise ValueError("Carrying Steps requires Context state")
-    if state.has_active_step() or steps_to_carry(state) != data.through:
+    if legacy_steps.has_active_step(state) or steps_to_carry(state) != data.through:
         raise ContextCommandRefused("These Steps are not the ones left to carry")
     return (
         Message(

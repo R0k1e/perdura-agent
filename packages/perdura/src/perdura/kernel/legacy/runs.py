@@ -9,7 +9,37 @@ from perdura.primitive.identities import OperationId, RunId
 if TYPE_CHECKING:
     from perdura.kernel.context.conversation import RunCommunicationOrigin
     from perdura.kernel.context.state import ContextState
-    from perdura.kernel.run.models import RunInvocation, RunNameRecord, RunRecord
+    from perdura.kernel.run.models import (
+        RunInvocation,
+        RunNameEntry,
+        RunNameRecord,
+        RunRecord,
+    )
+
+
+def retained_runs(state: ContextState) -> tuple[RunRecord, ...]:
+    """Every retired Run of the Context, in the order it was admitted."""
+
+    return state.runs
+
+
+def latest_run(state: ContextState) -> RunRecord | None:
+    """The Run admitted last, if the Context has any."""
+
+    runs = state.runs
+    return runs[-1] if runs else None
+
+
+def run_at(state: ContextState, position: int) -> RunRecord:
+    """The Run at a position `run_position` answered."""
+
+    return state.runs[position]
+
+
+def run_names(state: ContextState) -> tuple[RunNameEntry, ...]:
+    """Every name recorded for a Run, in the order it was recorded."""
+
+    return state.run_names
 
 
 def run_position(state: ContextState, run_id: RunId) -> int | None:
@@ -62,10 +92,14 @@ def recorded_name(state: ContextState, run_id: RunId) -> RunNameRecord | None:
 
 __all__ = [
     "conversation_origin_run",
+    "latest_run",
     "open_runs",
     "original_invocation",
     "recorded_name",
+    "retained_runs",
+    "run_at",
     "run_by_id",
     "run_for_operation",
+    "run_names",
     "run_position",
 ]

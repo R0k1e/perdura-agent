@@ -50,6 +50,7 @@ from perdura.kernel.context.message_migrations import (
     context_message_version,
 )
 from perdura.kernel.context.message_visibility_state import context_visibility_state
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -267,7 +268,10 @@ def _context_has_started(context: MessageVisibilityContext) -> bool:
     """Suppress opening declarations only before the Context's first Step."""
 
     state = context_visibility_state(context, location="job.job_change.admit")
-    return context.run_id is not None and state.conversation.head is not None
+    return (
+        context.run_id is not None
+        and legacy_steps.conversation_lineage(state).head is not None
+    )
 
 
 CONTEXT_CHANGED_VISIBILITY = MessageVisibility(

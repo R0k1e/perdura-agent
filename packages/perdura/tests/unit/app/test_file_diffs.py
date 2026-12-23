@@ -34,13 +34,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.app.file_diffs import CapturedFileChangeKind, captured_file_changes
-from perdura.kernel.execution.step_write_receipt import (
-    WriteReceiptContent,
-    WriteReceiptCounts,
-    WriteReceiptKindCounts,
-    WriteReceiptProjection,
-)
-from perdura.kernel.execution.step_write_receipt_transform import agent_visible_receipt
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -358,47 +351,6 @@ def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> Non
         monkeypatch.undo()
 
     assert len(projection) == 1
-
-
-def test_agent_visible_receipt_keeps_path_kind_diff_old_text_new_text() -> None:
-    """Mailbox JSON for a captured write stays path/kind/diff/old_text/new_text."""
-
-    visible = agent_visible_receipt(
-        WriteReceiptProjection(
-            counts=WriteReceiptCounts(
-                changed_total=1, by_kind=WriteReceiptKindCounts(text=1)
-            ),
-            content=(
-                WriteReceiptContent(
-                    path="report.txt",
-                    change=CapturedFileChange(
-                        path="report.txt",
-                        kind=CapturedFileChangeKind.DIFF,
-                        diff=WholeFileDiff(
-                            path="report.txt",
-                            new_text="new contents",
-                            old_text="old contents",
-                        ),
-                    ),
-                ),
-            ),
-        )
-    )
-
-    assert visible["content"] == [
-        {
-            "path": "report.txt",
-            "change": {
-                "path": "report.txt",
-                "kind": "diff",
-                "diff": {
-                    "path": "report.txt",
-                    "new_text": "new contents",
-                    "old_text": "old contents",
-                },
-            },
-        }
-    ]
 
 
 def test_retired_acp_type_names_are_not_on_the_public_surface() -> None:

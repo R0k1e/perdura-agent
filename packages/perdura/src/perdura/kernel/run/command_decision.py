@@ -25,7 +25,12 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.step_interruption import (
     StepFailureOrigin,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.step_exit import (
+    decide_record_step_exit,
+    step_exit_messages,
+)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -49,10 +54,6 @@ from perdura.kernel.run.lifecycle_decisions import (
     decide_cancel_run,
     decide_fail_run,
     decide_pause_run,
-)
-from perdura.kernel.run.step_decisions import (
-    decide_record_step_exit,
-    step_exit_messages,
 )
 from pydantic import BaseModel
 
@@ -82,7 +83,7 @@ def _recover_interrupted_step(
     execution_config = services.execution_config
     pending_lane = services.pending_lane
     message_definitions = services.message_definitions
-    step = context.step(data.step_id)
+    step = legacy_steps.step_by_id(context, data.step_id)
     if step.terminal is not None:
         raise ValueError("Interrupted Step is already settled")
     run = run_by_id(context, data.run_id)

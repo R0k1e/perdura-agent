@@ -2,20 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-from helpers.builtin_plugins import register_standard_plugins
-from helpers.compound_context_facts import observations
-from helpers.context_definitions import historical_context_commands as context_commands
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.python_values import python_value_ref
-from helpers.runtime_context import runtime_context
-from perdura.abi.execution.file_write_capture import (
-    FILE_WRITE_OP_OPEN_WRITE,
-    CapturedFileWrite,
-    WriteContentCaptureStatus,
-)
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.notice.message import (
     EndpointMessageSource,
     Message,
@@ -31,11 +18,6 @@ from perdura.abi.notice.message_transform import (
     WorkItemGoalBinding,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.app.plugin_host.context import PluginContext
-from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.communication.messages import (
     MessagePosted,
 )
@@ -43,50 +25,21 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-    StepExecutionRecord,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,
 )
-from perdura.kernel.execution.step_write_receipt import (
-    STEP_WRITE_RECEIPT,
-    StepWriteReceipt,
-    WriteReceiptContent,
-    WriteReceiptCounts,
-    WriteReceiptEntry,
-    WriteReceiptEntryKind,
-    WriteReceiptKindCounts,
-    WriteReceiptObservationSource,
-    WriteReceiptProjection,
-    WriteReceiptSample,
-)
-from perdura.kernel.execution.step_write_receipt_transform import (
-    step_write_receipt_guide,
-)
-from perdura.kernel.run.commands import RecordStepExit, RunContinue
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     EndpointId,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
     StepSeq,
-    WorkItemId,
 )
 
 _CONTEXT = ContextId("context-guided")
@@ -100,21 +53,6 @@ _RUNTIME_SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("actor:context:run"),
 )
-_WORKDIR = "/contexts/long-context/runs/run-0/workdir"
-
-
-@pytest.fixture(scope="module")
-def tool_docs() -> ToolDocsSnapshot:
-    registry = PluginRegistry()
-    register_standard_plugins(
-        PluginContext(
-            plugin_name="builtin",
-            egress=host_configured_egress,
-            registry=registry,
-            driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
-        )
-    )
-    return registry.build_tool_docs_snapshot()
 
 
 def _runtime_message(message_id: str, name, data) -> Message:
@@ -126,119 +64,6 @@ def _runtime_message(message_id: str, name, data) -> Message:
             at=OccurredAt(1.0),
         ),
         data=data,
-    )
-
-
-def _receipt_message(
-    *,
-    sample: WriteReceiptSample,
-) -> Message:
-    entry = WriteReceiptEntry(
-        path="digest.md",
-        kind=WriteReceiptEntryKind.TEXT,
-        observed_by=WriteReceiptObservationSource.CAPTURE,
-    )
-    receipt = WriteReceiptProjection(
-        counts=WriteReceiptCounts(
-            changed_total=1,
-            by_kind=WriteReceiptKindCounts(text=1),
-        ),
-        changed=(entry,),
-        content=(WriteReceiptContent(path="digest.md", sample=sample),),
-    )
-    return _runtime_message(
-        "write-receipt",
-        STEP_WRITE_RECEIPT,
-        StepWriteReceipt(
-            context_id=_CONTEXT,
-            run_id=_RUN,
-            step_id=_STEP,
-            receipt=receipt,
-        ),
-    )
-
-
-def _work_item(
-    work_item_id: str,
-    *,
-    goal: str,
-    done_when: str,
-    phase: WorkPhase,
-) -> WorkItemRecord:
-    return WorkItemRecord(
-        work_item_id=WorkItemId(work_item_id),
-        context_id=LONG_CONTEXT_ID,
-        goal=goal,
-        done_when=(done_when,),
-        phase=phase,
-    )
-
-
-def _write_receipt_exit(work_items: tuple[WorkItemRecord, ...]) -> Message:
-    run_id = RunId("run-0")
-    step_id = StepId("run-0:step-0")
-    output = StepOutput(value=python_value_ref("step-output"))
-    state = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=0,
-    ).state
-    state = ContextState.model_validate(
-        {**state.model_dump(mode="python"), "work": WorkState(items=work_items)}
-    )
-    command = RecordStepExit(
-        context_id=LONG_CONTEXT_ID,
-        run_id=run_id,
-        step_id=step_id,
-        attempt=AttemptOrdinal(1),
-        terminal=StepTerminal(
-            kind=StepTerminalKind.COMPLETED,
-            output=output,
-            error=None,
-        ),
-        execution=StepExecutionRecord(
-            execution_ms=0.0,
-            canonical_code="pass",
-            runtime_context=runtime_context(
-                context_id=LONG_CONTEXT_ID,
-                run_id=run_id,
-                step_id=step_id,
-            ),
-            execution_result=output,
-            text_output="",
-        ),
-        transition=RunContinue(),
-        message_id=MessageId("step-completed"),
-        occurred_at=OccurredAt(9001),
-        source=RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test:receipt-guide"),
-        ),
-        captured_file_writes=(
-            CapturedFileWrite(
-                operation_id=OperationId("write-digest"),
-                op_name=FILE_WRITE_OP_OPEN_WRITE,
-                path=f"{_WORKDIR}/digest.md",
-                before_status=WriteContentCaptureStatus.ABSENT,
-                before_text=None,
-                after_status=WriteContentCaptureStatus.CAPTURED,
-                after_text="\n".join(f"line-{index}" for index in range(200)),
-            ),
-        ),
-        workdir_delta=WorkdirSnapshotDelta(root=_WORKDIR, available=True),
-    )
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == "run.record_step_exit"
-    )
-    return next(
-        message
-        for message in observations(definition.decision(command, state))
-        if message.meta.name == STEP_WRITE_RECEIPT
     )
 
 
@@ -261,79 +86,6 @@ def _report_message(
             unread_at_park=unread_at_park,
         ),
     )
-
-
-def test_a_partial_write_receipt_guides_show_and_names_a_checkable_work_goal(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    receipt = _write_receipt_exit(
-        (
-            _work_item(
-                "matching-active",
-                goal="Write the digest",
-                done_when="digest.md contains the word digest",
-                phase=WorkPhase.ACTIVE,
-            ),
-            _work_item(
-                "unmatched-active",
-                goal="Summarize the project",
-                done_when="the project summary is concise",
-                phase=WorkPhase.ACTIVE,
-            ),
-            _work_item(
-                "matching-ready",
-                goal="Prepare a second digest",
-                done_when="digest.md is complete",
-                phase=WorkPhase.READY,
-            ),
-            _work_item(
-                "matching-completed",
-                goal="Archive the digest",
-                done_when="digest.md is archived",
-                phase=WorkPhase.COMPLETED,
-            ),
-        )
-    )
-    payload = receipt.data
-    assert isinstance(payload, StepWriteReceipt)
-    assert tuple(item.goal for item in payload.checkable_work_items) == (
-        "Write the digest",
-    )
-
-    guides = step_write_receipt_guide(
-        receipt, AgentViewContext(tool_docs_snapshot=tool_docs)
-    )
-
-    assert len(guides) == 2
-
-
-def test_a_complete_write_sample_needs_no_show_guide(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    receipt = _receipt_message(
-        sample=WriteReceiptSample(head=("digest",), lines_total=1)
-    )
-
-    assert (
-        step_write_receipt_guide(
-            receipt, AgentViewContext(tool_docs_snapshot=tool_docs)
-        )
-        == ()
-    )
-
-
-def test_a_partial_write_without_a_checkable_work_fact_offers_only_show(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    receipt = _receipt_message(
-        sample=WriteReceiptSample(head=("line-0",), lines_total=200)
-    )
-
-    guides = step_write_receipt_guide(
-        receipt, AgentViewContext(tool_docs_snapshot=tool_docs)
-    )
-
-    assert len(guides) == 1
 
 
 def _binding(*, context_id: ContextId, is_open: bool) -> WorkItemGoalBinding:

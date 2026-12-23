@@ -51,13 +51,14 @@ from perdura.kernel.execution.usage import (
     operation_duration_ms,
     step_execution_ms,
 )
-from perdura.kernel.run.commands import RunWait
-from perdura.kernel.run.messages import StepExitRecorded
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.recorded_prompt import (
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.step_prompt import (
     assemble_recorded_prompt,
     state_prompt_namespace,
 )
+from perdura.kernel.legacy.steps import StepProjection
+from perdura.kernel.run.commands import RunWait
+from perdura.kernel.run.messages import StepExitRecorded
 from perdura.primitive.identities import (
     InferenceAddress,
     MessageId,
@@ -135,7 +136,7 @@ def step_fact(state: ContextState, step: StepProjection) -> CodeRunFact:
 
 
 def find_step_fact(state: ContextState, code_run_id: str) -> CodeRunFact | None:
-    step = state.find_step(StepId(code_run_id))
+    step = legacy_steps.find_step(state, StepId(code_run_id))
     return None if step is None else step_fact(state, step)
 
 
@@ -149,18 +150,18 @@ def work_item_step_facts(
         for identity in (item.created_from_step_id, *item.activity_step_ids):
             if identity is not None:
                 recorded.setdefault(identity, set()).add(item.work_item_id)
-    if not recorded and not int(state.next_step_seq()):
+    if not recorded and not int(legacy_steps.next_step_seq(state)):
         return {}
     for operation in state.operations.operations:
         if (work_item_id := operation_work_item_id(operation)) is None:
             continue
         step_id = state.operations.origin_step_id(operation)
-        step = None if step_id is None else state.find_step(step_id)
+        step = None if step_id is None else legacy_steps.find_step(state, step_id)
         if step is not None and step.run_id == operation.run_id:
             recorded.setdefault(step.step_id, set()).add(work_item_id)
     served: dict[WorkItemId, list[CodeRunFact]] = {}
     for step_id, identities in recorded.items():
-        fact = step_fact(state, state.step(step_id))
+        fact = step_fact(state, legacy_steps.step_by_id(state, step_id))
         for identity in identities:
             served.setdefault(identity, []).append(fact)
     return served
@@ -305,7 +306,7 @@ def step_turns(
     """The model call behind each Step of one Inference."""
 
     turns = []
-    for index, step in enumerate(state.steps_of(run_id)):
+    for index, step in enumerate(legacy_steps.steps_of(state, run_id)):
         operation = state.operations.decision_of(step.step_id)
         if operation is None:
             continue
@@ -406,7 +407,7 @@ def step_namespace(
 ) -> tuple[CodeRunFact, AgentDataPlaneNamespaceObservation] | None:
     """The newest namespace a Step observed, and that Step."""
 
-    for step in reversed(state.steps):
+    for step in reversed(legacy_steps.retained_steps(state)):
         observation = (
             None if step.execution is None else step.execution.namespace_observation
         )

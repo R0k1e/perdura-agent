@@ -66,6 +66,7 @@ from perdura.kernel.delivery.messages import (
 from perdura.kernel.execution.step_report_body import STEP_REPORT, StepReport
 from perdura.kernel.inbox.entries import InboxEntry, inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input, is_opening_input
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import open_runs, run_by_id, run_position
 from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
 from perdura.kernel.run.runtime_projection import (
@@ -159,7 +160,7 @@ def _sources(
     if recovery_of is not None:
         return _known(state, recovery_of) or (recovery_of,)
     if (
-        not state.runs
+        not legacy_runs.retained_runs(state)
         and not state.code_runs.admissions
         and state.record.layer is not AgentRole.CHILD
     ) or (input_message_id is not None and is_opening_input(state, input_message_id)):
@@ -178,7 +179,7 @@ def _unnamed_sources(state: ContextState) -> _Sources:
     active = state.code_runs.active_inference()
     sources: _Sources = (
         _OWN,
-        *(run.invocation.run_id for run in state.runs[-1:]),
+        *(run.invocation.run_id for run in legacy_runs.retained_runs(state)[-1:]),
         *(run.invocation.run_id for run in open_runs(state)),
         *state.code_runs.admissions[-1:],
         *(() if active is None else (active,)),
@@ -307,7 +308,11 @@ def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
     if ended_inference is not None:
         return (ended_inference,)
     ended = next(
-        (run for run in reversed(state.runs) if run.transition_message_id == input_id),
+        (
+            run
+            for run in reversed(legacy_runs.retained_runs(state))
+            if run.transition_message_id == input_id
+        ),
         None,
     )
     if ended is not None:

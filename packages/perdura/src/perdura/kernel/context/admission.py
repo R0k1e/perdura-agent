@@ -17,6 +17,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_by_id, run_for_operation
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import explicit_run_security
@@ -131,8 +132,8 @@ def admit_run(
     if invocation.recovery_of is not None:
         previous = run_by_id(state, invocation.recovery_of)
         if (
-            not state.runs
-            or previous != state.runs[-1]
+            not legacy_runs.retained_runs(state)
+            or previous != legacy_runs.retained_runs(state)[-1]
             or previous.phase not in SETTLED_RUN_PHASES
         ):
             raise ValueError("Execution recovery requires the latest settled execution")

@@ -18,6 +18,8 @@ from perdura.kernel.inbox.retained import (
 from perdura.kernel.inbox.wakes import (
     context_input_wakes,
 )
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -149,7 +151,9 @@ def pending_context_event_origins(
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[ContextConversationInput, ...]:
     """Event inputs still waiting to admit their one receiving execution."""
-    triggered = {run.invocation.wake_message_id for run in state.runs}
+    triggered = {
+        run.invocation.wake_message_id for run in legacy_runs.retained_runs(state)
+    }
     return tuple(
         item
         for item in state.conversation_inputs
@@ -277,7 +281,7 @@ def release_ended_run_carries(state: ContextState, run_id: RunId) -> ContextStat
         if listed is None:
             listed = {
                 message_id
-                for step in state.steps_of(run_id)
+                for step in legacy_steps.steps_of(state, run_id)
                 for message_id in step.inbox_message_ids
             }
         if delivery.message_id not in listed:

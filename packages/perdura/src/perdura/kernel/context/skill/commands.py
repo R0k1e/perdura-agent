@@ -24,6 +24,7 @@ from perdura.kernel.execution.skill import (
     SkillState,
     SkillTransitionError,
 )
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -247,8 +248,11 @@ class _SkillMutation:
                 run.invocation.run_id == request.run_id
                 # The next Run continues the Skills of the latest one, so code
                 # between two Runs changes them there.
-                and (run.phase not in SETTLED_RUN_PHASES or run is context.runs[-1])
-                for run in context.runs
+                and (
+                    run.phase not in SETTLED_RUN_PHASES
+                    or run is legacy_runs.retained_runs(context)[-1]
+                )
+                for run in legacy_runs.retained_runs(context)
             )
         )
 

@@ -34,6 +34,7 @@ from perdura.kernel.execution.step_report_body import STEP_REPORT
 from perdura.kernel.inbox.entries import require_inbox_entry
 from perdura.kernel.inbox.retained import first_retained_delivery
 from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -142,7 +143,10 @@ def context_input_wakes(
         )
         if restates_a_settlement(ready, entry.meta.caused_by, operations) and (
             state.code_runs.active_inference() is None
-            and (not state.runs or state.runs[-1].phase in _ENDED_EXECUTION_PHASES)
+            and (
+                not legacy_runs.retained_runs(state)
+                or legacy_runs.retained_runs(state)[-1].phase in _ENDED_EXECUTION_PHASES
+            )
         ):
             return False
     if not definitions.has_visibility(name):

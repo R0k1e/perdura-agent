@@ -28,6 +28,8 @@ from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
@@ -336,8 +338,10 @@ class ReceiptPeriodFacts:
             kept = ReceiptBuckets.from_state(state)
         live = (
             *(
-                ReceiptCodeRunFact.from_step(state, state.step(step_id))
-                for step_id in state.active_step_ids()
+                ReceiptCodeRunFact.from_step(
+                    state, legacy_steps.step_by_id(state, step_id)
+                )
+                for step_id in legacy_steps.active_step_ids(state)
             ),
             *(
                 ReceiptCodeRunFact.from_record(state, record)
@@ -357,7 +361,7 @@ class ReceiptPeriodFacts:
         )
 
         named_runs = []
-        for entry in state.run_names:
+        for entry in legacy_runs.run_names(state):
             if entry.record.usage is None:
                 continue
             native = state.code_runs.admission_for_legacy_run(entry.run_id)

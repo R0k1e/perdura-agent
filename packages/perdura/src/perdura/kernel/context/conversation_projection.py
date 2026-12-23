@@ -80,6 +80,7 @@ from perdura.kernel.inbox.retained import (
     retained_delivery_position,
     retained_run_consumed,
 )
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import (
     conversation_origin_run,
     open_runs,
@@ -143,7 +144,10 @@ def conversation_origin_can_be_admitted(
         or wake_message_id is None
         or wake_message_id != record.control_message_id
         or retained_run_consumed(state, inbox_id(state, origin.message_id))
-        or any(run.invocation.wake_message_id == wake_message_id for run in state.runs)
+        or any(
+            run.invocation.wake_message_id == wake_message_id
+            for run in legacy_runs.retained_runs(state)
+        )
     ):
         return False
     paused = run_by_id(state, record.control_execution_id)
@@ -178,7 +182,10 @@ def _execution_succeeded(state: ContextState, identity: RunId) -> bool:
     if admission is not None and admission.lifecycle is not None:
         return admission.lifecycle.phase is InferencePhase.SUCCEEDED
     position = run_position(state, identity)
-    return position is not None and state.runs[position].phase is RunPhase.SUCCEEDED
+    return (
+        position is not None
+        and legacy_runs.run_at(state, position).phase is RunPhase.SUCCEEDED
+    )
 
 
 def _answers_in_kind(
@@ -280,7 +287,10 @@ def _open_to_code(state: ContextState, item: ContextConversationInput) -> bool:
     if item.claimed:
         return False
     if item.channel_id is None:
-        if any(run.invocation.wake_message_id == item.message_id for run in state.runs):
+        if any(
+            run.invocation.wake_message_id == item.message_id
+            for run in legacy_runs.retained_runs(state)
+        ):
             return False
     elif state.has_conversation_origin(
         RunCommunicationOrigin(
@@ -597,7 +607,7 @@ def project_conversation_input(
         # A direct native Context has no Run receiver. Its committed facts are
         # candidates in the Context's own inbox; wake readiness is decided at
         # the scheduling boundary as for every other input.
-        if state.runs and not any(
+        if legacy_runs.retained_runs(state) and not any(
             item.origin.run_id is None
             or run_position(state, item.origin.run_id) is None
             for item in state.code_runs.admissions

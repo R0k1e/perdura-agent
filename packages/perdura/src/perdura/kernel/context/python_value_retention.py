@@ -15,6 +15,7 @@ from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.value_index import StoredValue, ValueKind
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 
 _REF_SHAPES = frozenset(
@@ -36,7 +37,7 @@ def retained_python_value_refs(
     """The Python values a reader of one complete Context state can still ask for."""
 
     retained: set[PythonValueRef] = set(code_run_result_refs(state))
-    for step in state.steps:
+    for step in legacy_steps.retained_steps(state):
         execution = step.execution
         if (
             execution is not None
