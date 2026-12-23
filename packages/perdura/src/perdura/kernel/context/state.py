@@ -1215,17 +1215,6 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Delivery input requires its sender's own terminal send"
                     )
-            elif frame.meta.name == parse_message_name("context.metadata_changed"):
-                # Only a revision of the instructions is the Agent's input;
-                # a title-only change is display metadata.
-                if (
-                    not isinstance(frame.payload, dict)
-                    or frame.payload.get("context_id") != str(self.record.context_id)
-                    or frame.payload.get("previous_instructions") is None
-                ):
-                    raise ValueError(
-                        "Metadata input requires its own revised instructions"
-                    )
             elif frame.meta.name in _DELEGATION_INPUT_NAMES:
                 # A delegation's result, recorded by the delegator, and a
                 # request to stop delegated work, recorded by its owner.
