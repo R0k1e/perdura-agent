@@ -15,17 +15,17 @@ import json
 import sqlite3
 from hashlib import sha256
 
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.kernel.run.models import MUTATING_RUN_PHASES
+from perdura.kernel.legacy.stored_execution import STORED_EXECUTING_RUN_PHASES
 from perdura.primitive.json import canonical_json
 
 from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import delete_partition_records
 from .record_payload import pack_record_payload, unpack_record_payload
+from .retired_partitions import RetiredPartition
 
-_CURRENT_STEP = ActorStatePartition.CONTEXT_CURRENT_STEP.value
-_CURRENT_OPERATION = ActorStatePartition.CONTEXT_CURRENT_OPERATION.value
-_RUN = ActorStatePartition.CONTEXT_RUN.value
+_CURRENT_STEP = RetiredPartition.CURRENT_STEP.value
+_CURRENT_OPERATION = RetiredPartition.CURRENT_OPERATION.value
+_RUN = RetiredPartition.RUN.value
 _BATCH = 2_000
 
 
@@ -46,9 +46,8 @@ def pack_history_and_current_steps(connection: sqlite3.Connection) -> None:
 
 
 def _executing_runs(connection: sqlite3.Connection) -> dict[str, bool]:
-    executing = {phase.value for phase in MUTATING_RUN_PHASES}
     return {
-        run_id: phase in executing
+        run_id: phase in STORED_EXECUTING_RUN_PHASES
         for run_id, phase in connection.execute(
             "SELECT json_extract(payload_json, '$.invocation.run_id'), "
             "json_extract(payload_json, '$.phase') "
