@@ -10,12 +10,12 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.primitive.identities import ContextId
 
@@ -64,12 +64,12 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             opened = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
                 what="Personal's initial inference to finish before the delegated result arrives",
             )
-            assert opened.runs[-1].phase is RunPhase.SUCCEEDED
+            assert inference_read_facts(opened)[-1].phase is RunPhase.SUCCEEDED
             (opening_code,) = opened.code_runs.settled
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
@@ -100,7 +100,10 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
                 context_id=workspace_id,
                 predicate=lambda state: bool(state.results.versions)
                 and not state.code_runs.pending
-                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                and all(
+                    run.phase is RunPhase.SUCCEEDED
+                    for run in inference_read_facts(state)
+                ),
                 what="the workspace to have delivered the file and gone idle",
             )
             assert workspace.record.lifecycle is ContextLifecycle.OPEN
@@ -110,13 +113,13 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             (notice,) = personal.inbox.frames_named(DELEGATION_SETTLED)
             delivered = DelegationSettled.model_validate(notice.payload)
             assert str(delivered.receiver_context_id) == workspace_id
-            assert any(
-                item.phase is RunInboxDeliveryPhase.CONSUMED
-                for item in personal.inbox.deliveries_of_message(notice.message_id)
+            latest = personal.code_runs.admissions[-1]
+            assert notice.message_id in (
+                latest.origin.input_message_id,
+                *latest.additional_input_ids,
             )
-            assert personal.runs[-1].invocation.wake_message_id == notice.message_id
-            assert personal.runs[-1].phase is RunPhase.SUCCEEDED
-            assert len(personal.runs) == 2
+            assert inference_read_facts(personal)[-1].phase is RunPhase.SUCCEEDED
+            assert len(inference_read_facts(personal)) == 2
             assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
             (receipt,) = (
                 message

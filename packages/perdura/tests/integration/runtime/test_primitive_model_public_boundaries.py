@@ -59,14 +59,15 @@ try:
 except TypeError:
     unsupported_scope = "refused before any call"
 lineage = (await me.capabilities())["lineage"]
-foreign = type(me.context)(context_id=lineage[-2]["context_id"])
+from perdura.abi.execution.syscall import OperationFailed
 try:
+    foreign = me.get(lineage[-2]["context_id"])
     await foreign.store_secret("foreign-secret", "foreign-value")
     foreign_owner = {"code": "accepted"}
-except AttributeError:
+except (AttributeError, OperationFailed):
     foreign_owner = {"code": "unavailable"}
 stored = await workspace.secrets.store("scenario-secret", "scenario-value")
-settings_docs = await man(me.context)
+settings_docs = await man(me.get(me.context_id))
 unknown_docs = await man("public-lifecycle-unknown-concept")
 
 epoch = time.time()

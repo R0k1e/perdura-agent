@@ -141,7 +141,8 @@ async def test_a_run_that_does_not_use_web_constructs_no_web_driver(
             context="unused web",
         )
         assert report == {"web_loaded": False, "search_declared": True}
-        assert inference.request_count == 1
+        # The code turn, then the reply that reads its result and ends the inference.
+        assert inference.request_count == 2
 
 
 @runtime_checkable

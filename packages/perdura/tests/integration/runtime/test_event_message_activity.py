@@ -15,6 +15,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -50,11 +51,11 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].settled_at is not None,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].settled_at is not None,
                 what="the subscribing execution to settle",
             )
-            assert finished.runs[-1].phase is RunPhase.SUCCEEDED
+            assert inference_read_facts(finished)[-1].phase is RunPhase.SUCCEEDED
             listed = await host.http.get(f"/api/v1/contexts/{owner}/events")
             assert listed.status_code == 200, listed.text
             (subscription,) = [

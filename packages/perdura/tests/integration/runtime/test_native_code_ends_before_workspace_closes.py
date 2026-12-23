@@ -19,6 +19,8 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.code_run_definitions import CLAIM_CODE_RUN
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId
@@ -34,6 +36,11 @@ from perdura.sdk import ContextLifecycle as PublicContextLifecycle
 from returns.result import Success
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+
+
+def _last_inference_succeeded(state: ContextState) -> bool:
+    facts = inference_read_facts(state)
+    return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
 async def _open_workspace(host: LaneHost) -> str:
@@ -78,7 +85,7 @@ async def test_archive_lets_waiting_code_finish_its_cancellation_cleanup(
                 server,
                 context_id=str(owner),
                 predicate=lambda state: bool(state.code_runs.running)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED
+                and _last_inference_succeeded(state)
                 and any(
                     getattr(message.content, "text", None) == "Waiting for archive."
                     for message in state.communication.messages
@@ -148,7 +155,7 @@ async def test_archive_settles_code_that_has_not_claimed_execution(
                     server,
                     context_id=str(owner),
                     predicate=lambda state: bool(state.code_runs.unclaimed())
-                    and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                    and _last_inference_succeeded(state),
                     what="the submitted code before its claim commits",
                 )
                 (submission,) = queued.code_runs.unclaimed()

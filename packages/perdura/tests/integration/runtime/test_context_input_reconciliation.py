@@ -25,6 +25,7 @@ from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, RunId
@@ -84,13 +85,13 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
             initialize(loop, execute_inference=None, **arguments)
             return
 
-        async def hold_first_inference(state, run, origin):
+        async def hold_first_inference(state, execution):
             nonlocal held
             if not held:
                 held = True
                 starting.set()
                 await release.wait()
-            await execute_inference(state, run, origin)
+            await execute_inference(state, execution)
 
         initialize(loop, execute_inference=hold_first_inference, **arguments)
 
@@ -122,8 +123,8 @@ await me.get(request["message_id"]).reply("retained input handled")""",
             snapshot = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.PAUSED,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase is RunPhase.PAUSED,
                 what="the queued inference paused before its first CodeRun",
             )
             assert snapshot.steps == ()
@@ -144,8 +145,8 @@ await me.get(request["message_id"]).reply("retained input handled")""",
             settled = await wait_for_context_state(
                 host_server_state(restarted.app),
                 context_id=owner,
-                predicate=lambda state: len(state.runs) == 2
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: len(inference_read_facts(state)) == 2
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the fresh execution to consume the released input",
             )
             assert not settled.steps
@@ -154,11 +155,7 @@ await me.get(request["message_id"]).reply("retained input handled")""",
             (note,) = settled.code_runs.notes
             assert note.input_message_id == pending.message_id
             assert inference.request_count == 2
-            assert (
-                settled.inbox.deliveries_of_message(pending.message_id)[-1].phase.value
-                == "consumed"
-            )
-            assert settled.runs[0].phase is RunPhase.PAUSED
+            assert inference_read_facts(settled)[0].phase is RunPhase.PAUSED
 
 
 @pytest.mark.anyio
@@ -183,11 +180,11 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
             snapshot = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the execution that read its Handle result to settle",
             )
-            assert len(snapshot.runs) == 1
+            assert len(inference_read_facts(snapshot)) == 1
             (code,) = snapshot.code_runs.settled
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
         async with open_lane_host(root) as restarted:
@@ -245,7 +242,7 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
                 SubscriptionId(subscription["event_id"])
             ).last_fired_message_id
             assert fire_id is not None
-            assert len(fired.runs) == 1
+            assert len(inference_read_facts(fired)) == 1
             pending = next(
                 item for item in fired.conversation_inputs if item.message_id == fire_id
             )
@@ -261,13 +258,14 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             settled = await wait_for_context_state(
                 host_server_state(restarted.app),
                 context_id=owner,
-                predicate=lambda state: len(state.runs) >= 2
-                and state.runs[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
+                predicate=lambda state: len(inference_read_facts(state)) >= 2
+                and inference_read_facts(state)[-1].phase
+                in {RunPhase.SUCCEEDED, RunPhase.FAILED},
                 what="the fresh event execution to settle",
             )
-            assert settled.runs[-1].phase is RunPhase.SUCCEEDED
-            assert len(settled.runs) == 2
-            assert settled.runs[-1].invocation.wake_message_id == fire_id
+            assert inference_read_facts(settled)[-1].phase is RunPhase.SUCCEEDED
+            assert len(inference_read_facts(settled)) == 2
+            assert settled.code_runs.admissions[-1].origin.input_message_id == fire_id
             assert not settled.steps
             assert settled.code_runs.notes[-1].input_message_id == fire_id
             payload = inference.received_payloads[-1]

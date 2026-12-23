@@ -46,6 +46,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     execute_python_turn,
+    return_expression,
 )
 from helpers.runtime_context import runtime_context
 from hypothesis import given
@@ -121,7 +122,7 @@ _SOURCE = RuntimeMessageSource(
     component_id=RuntimeComponentId("canonical-fold-test"),
 )
 _RUN_PROGRAM = execute_python_turn(
-    "Executing the requested step.", """return {'answer': 42}"""
+    "Executing the requested step.", return_expression("{'answer': 42}")
 )
 
 
@@ -498,10 +499,19 @@ async def test_run_usage_accumulation_matches_reference_arithmetic(
     result = await _execute_run(host.sdk, "account model usage")
 
     steps = await host.read(read_test_context_steps, result.context_id)
-
-    reference_input = sum(step.input_tokens for step in steps)
-
-    reference_output = sum(step.output_tokens for step in steps)
+    turns = result.state.code_runs.turns
+    usages = tuple(usage for turn in turns for usage in turn.usages if usage)
+    reference_input = sum(usage.input_tokens or 0 for usage in usages)
+    reference_output = sum(usage.output_tokens or 0 for usage in usages)
+    # Each CodeRun the Dashboard lists carries the usage of the turn that
+    # submitted it; the closing reply submitted no code.
+    coded = tuple(
+        usage for turn in turns if turn.code_run_id for usage in turn.usages if usage
+    )
+    assert sum(step.input_tokens for step in steps) == sum(
+        usage.input_tokens or 0 for usage in coded
+    )
+    assert len(turns) == lane_inference.request_count
 
     assert reference_input > 0
 
@@ -516,9 +526,6 @@ async def test_run_usage_accumulation_matches_reference_arithmetic(
     assert usage.total_tokens == reference_input + reference_output
 
     assert usage.total_tokens == (usage.input_tokens or 0) + (usage.output_tokens or 0)
-
-    # Setup precondition: the Run really did consume model tokens, and the
-    # per-Step public read API already accounts for them.
 
 
 pytestmark = pytest.mark.contract_family("runtime.storage")

@@ -75,15 +75,15 @@ _MARKER = "one authorized channel effect after writer recovery"
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed Agent sends one synthetic dashboard message and returns, without launching commands.",
+    reason="The fixed Agent sends one synthetic dashboard message and answers, without launching commands.",
 )
 def turns():
     return (
         execute_python_turn(
             "Send the authorized message.",
-            f"await me.dashboard.send({_MARKER!r})\nreturn",
+            f"await me.dashboard.send({_MARKER!r})",
         ),
-        execute_python_turn("Finish after the recorded operation.", "return"),
+        "Finished after the recorded operation.",
     )
 
 

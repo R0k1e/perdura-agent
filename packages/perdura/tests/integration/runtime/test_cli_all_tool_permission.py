@@ -25,6 +25,7 @@ from helpers.queued_inference import (
     ExecutePythonTurn,
     ScriptedTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -119,7 +120,7 @@ def _request_program(url: str) -> ExecutePythonTurn:
         "except OperationFailed as failure:\n"
         "    refusal_report = {'provider_reached': False, 'refusal': failure.error.model_dump(mode='json')}\n"
         "else:\n"
-        "    await suspend()",
+        "    refusal_report = None",
     )
 
 
@@ -127,7 +128,7 @@ _READ_RESPONSE = execute_python_turn(
     "Read the completed response.",
     "response = await requested\n"
     "response_report = {'provider_reached': True, 'status_code': response['status_code']}\n"
-    "return response_report",
+    + return_expression("response_report"),
 )
 
 

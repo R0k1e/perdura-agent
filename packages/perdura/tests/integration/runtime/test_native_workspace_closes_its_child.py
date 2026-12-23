@@ -12,6 +12,8 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -20,6 +22,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.context")
+
+
+def _last_inference_succeeded(state: ContextState) -> bool:
+    facts = inference_read_facts(state)
+    return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
 @local_launch_effect(
@@ -59,8 +66,7 @@ async def test_a_workspace_closes_its_child_using_a_retained_handle(
             parent = await wait_for_context_state(
                 server,
                 context_id=str(parent_id),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=_last_inference_succeeded,
                 what="the Workspace to retain its newly created child Handle",
             )
             (opened,) = parent.code_runs.settled
@@ -69,8 +75,7 @@ async def test_a_workspace_closes_its_child_using_a_retained_handle(
             await wait_for_context_state(
                 server,
                 context_id=str(child_id),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=_last_inference_succeeded,
                 what="the child Agent to finish its opening observation",
             )
             inference.enqueue_for(

@@ -9,7 +9,11 @@ from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import create_agent_context
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.execution.syscall import OperationPhase
@@ -17,6 +21,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import NetworkEndpointPermissionObject
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -48,7 +53,7 @@ async def _answer(host, context_id, state, *, decision, origin):
     assert isinstance(objects[0], NetworkEndpointPermissionObject)
     assert objects[0].host == origin.host
     assert objects[0].port == origin.port
-    assert state.steps[-1].terminal is None
+    assert state.code_runs.running
     answered = await host.http.post(
         f"/api/v1/contexts/{context_id}/channels/messages/respond",
         json={
@@ -91,11 +96,12 @@ async def test_an_approved_network_grant_holds_its_destination_for_later_work(
                 "except OperationFailed as error:\n"
                 "    assert error.error.code == 'object_permission_denied'\n"
                 "else:\n    raise AssertionError('Another target inherited the approval')\n"
-                "await scenario_work.complete()\nreturn True",
+                "await scenario_work.complete()\n" + return_expression("True"),
             ),
             execute_python_turn(
                 "Later work in this workspace uses the same grant.",
-                f"await web.request('GET', {origin.url('/later')!r})\nreturn True",
+                f"await web.request('GET', {origin.url('/later')!r})\n"
+                + return_expression("True"),
             ),
         )
         async with scripted_inference(root, monkeypatch, turns):
@@ -147,7 +153,7 @@ async def test_an_approved_network_grant_holds_its_destination_for_later_work(
                     what="the approved work to finish",
                 )
                 assert ended.record.declarations.permissions.rules == ()
-                assert all(run.error is None for run in ended.runs)
+                assert all(run.error is None for run in inference_read_facts(ended))
                 await post_directed_message(
                     host, created.context_id, "Read the same target again."
                 )
@@ -160,4 +166,4 @@ async def test_an_approved_network_grant_holds_its_destination_for_later_work(
                     what="the later work to use the workspace grant",
                 )
                 assert _pending(finished) == ()
-                assert all(run.error is None for run in finished.runs)
+                assert all(run.error is None for run in inference_read_facts(finished))

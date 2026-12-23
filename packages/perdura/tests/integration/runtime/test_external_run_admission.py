@@ -25,6 +25,7 @@ from perdura.contracts.public.context_creation import (
     ContextCreateSpec,
 )
 from perdura.kernel.communication.models import MessageAddressing
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
@@ -499,7 +500,7 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
         owner, sibling = created
         before_owner = await opened.contexts.snapshot(owner)
         before_sibling = await opened.contexts.snapshot(sibling)
-        (execution,) = before_owner.runs
+        (execution,) = before_owner.code_runs.admissions
         payload = {"expected_revision": before_owner.record.control_revision}
         cancelled = await opened.client.post(
             f"/api/v1/contexts/{owner}:cancel",
@@ -509,8 +510,11 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
         assert cancelled.status_code == 200, cancelled.text
         after = await opened.contexts.snapshot(owner)
         assert after.record.control_action is ContextControlAction.CANCEL
-        assert after.record.control_execution_id == execution.invocation.run_id
-        assert after.runs == before_owner.runs
+        assert after.record.control_inference_id == execution.origin.operation_id
+        (cancelled_inference,) = after.code_runs.admissions
+        assert cancelled_inference.origin == execution.origin
+        assert cancelled_inference.lifecycle is not None
+        assert cancelled_inference.lifecycle.phase is InferencePhase.CANCELLED
         assert after.record.instructions == before_owner.record.instructions
         assert after.communication.messages == before_owner.communication.messages
         assert await opened.contexts.snapshot(sibling) == before_sibling

@@ -18,8 +18,6 @@ from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -30,7 +28,6 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
-from helpers.recorded_step import RecordedStep
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
@@ -56,9 +53,6 @@ from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
-)
-from perdura.primitive.identities import (
-    StepId,
 )
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -212,7 +206,7 @@ report = {
 
 _COMMAND_MAY_FINISH_MARKER = "command_may_finish.marker"
 
-# KEEP: named_wake — wait(pending) then suspend(); the next Provider turn is a new Step.
+# One CodeRun starts the command; the next awaits it in the same inference.
 _SPAWN_PENDING_COMMAND_PROGRAM = execute_python_turn(
     "Starting a command that ends when released and waiting for it.",
     f"""from pathlib import Path
@@ -230,14 +224,13 @@ pending = session.spawn(
     timeout=None)
 pending_work = await work.create(
     goal="wait for the pending command",
-    refs=[me.mailbox[0][0]],
+    refs=[],
     done_when=["the command finished"])
 await pending_work.start()
 None""",
 )
 
-# The one Step the readiness earns. A Step the Task took before the command
-# ended would park again here and leave `observed_stdout` unbound.
+# The CodeRun that awaits the command and reads its result.
 _READ_PENDING_RESULT_PROGRAM = execute_python_turn(
     "Reading the command result the previous Step waited for.",
     """pending_result = await pending
@@ -251,7 +244,7 @@ report = {"stdout": observed_stdout}
 
 _BARE_RELEASE_MARKER = "bare_spawn_may_finish.marker"
 
-# No WorkItem and no wait(): the spawned program's Handle alone wakes the parked Task.
+# No WorkItem: the next CodeRun awaits the spawned program's Handle alone.
 _SPAWN_AND_SUSPEND_PROGRAM = execute_python_turn(
     "Starting a program that exits when released and suspending.",
     f"""from pathlib import Path
@@ -357,10 +350,6 @@ async def _wait_for_confirmation(
                 await subscription.receive()
     finally:
         await subscription.aclose()
-
-
-def _step_id_at_index(steps: list[RecordedStep], step_index: int) -> StepId:
-    return next(step.step_id for step in steps if int(step.step_seq) == step_index)
 
 
 @pytest.mark.anyio
@@ -513,101 +502,91 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 assert len({record.inference_id for record in records}) == 2, records
 
 
+async def _released_and_read(
+    host: LaneHost,
+    lane_inference: QueuedInferenceServer,
+    owner: RuntimeContextId,
+    marker: str,
+) -> None:
+    """Release a command one CodeRun started while the next one awaits it.
+
+    The awaiting CodeRun reads the result once the command ends, in the same
+    inference; the model is asked nothing while the command runs.
+    """
+
+    state = host_server_state(host.app)
+    waiting = await host.on_loop(
+        wait_for_context_state,
+        state,
+        context_id=owner,
+        predicate=lambda current: len(current.code_runs.settled) == 1
+        and bool(current.code_runs.running),
+        what="the next CodeRun to await the running command",
+    )
+    (started,) = waiting.code_runs.settled
+    assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
+    assert lane_inference.request_count == 2
+    release = context_shared_root(host.store_root, owner) / marker
+    release.parent.mkdir(parents=True, exist_ok=True)
+    release.write_text("released", encoding="utf-8")
+    read = await host.on_loop(
+        wait_for_context_state,
+        state,
+        context_id=owner,
+        predicate=lambda current: len(current.code_runs.settled) == 2
+        and bool(inference_read_facts(current))
+        and inference_read_facts(current)[-1].phase is RunPhase.SUCCEEDED,
+        what="the awaiting CodeRun to read the command result",
+    )
+    ended = read.code_runs.settled[-1]
+    assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
+    assert len(inference_read_facts(read)) == 1
+    # The two code turns and the reply after the report.
+    assert lane_inference.request_count == 3
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_pending_command_wait_takes_one_step_per_readiness(
     host: LaneHost, lane_inference: QueuedInferenceServer
 ) -> None:
-    lane_inference.load((_SPAWN_PENDING_COMMAND_PROGRAM, _READ_PENDING_RESULT_PROGRAM))
-    state = host_server_state(host.app)
+    lane_inference.load(
+        (
+            _SPAWN_PENDING_COMMAND_PROGRAM,
+            _READ_PENDING_RESULT_PROGRAM,
+        )
+    )
     result = await host.sdk.contexts.create(
         _creation_request("read a command result that is still pending"),
         idempotency_key=IdempotencyKey("context:pending-get-parks"),
     )
     assert isinstance(result, Success), result
-    created = result.unwrap()
-    owner = RuntimeContextId(created.context_id)
-    parked = await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=owner,
-        predicate=lambda current: bool(current.runs)
-        and current.runs[-1].phase is RunPhase.WAITING,
-        what="the pending command's first Step to park",
-    )
-    assert len(parked.steps) == 1
-    assert parked.runs[-1].wait_reason is not None
-    assert lane_inference.request_count == 1
-    release = context_shared_root(host.store_root, owner) / _COMMAND_MAY_FINISH_MARKER
-    release.parent.mkdir(parents=True, exist_ok=True)
-    release.write_text("released", encoding="utf-8")
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    report = completed.unwrap()
-    assert report.status.value == "returned", report
-    assert report.error is None
+    owner = RuntimeContextId(result.unwrap().context_id)
+    await _released_and_read(host, lane_inference, owner, _COMMAND_MAY_FINISH_MARKER)
     assert await host.read(
         read_written_json_object, owner, context="pending command stdout"
     ) == {"stdout": "released"}
-    steps = await host.read(read_test_context_steps, owner)
-    assert len(steps) == 2, [(step.step_seq, step.status) for step in steps]
-    assert len({step.run_id for step in steps}) == 2
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    assert "handle.ready" in tuple(
-        str(item.message.meta.name) for item in resumed.mailbox_items
-    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_spawned_program_that_exits_wakes_a_suspended_task_once(
     host: LaneHost, lane_inference: QueuedInferenceServer
 ) -> None:
-    lane_inference.load((_SPAWN_AND_SUSPEND_PROGRAM, _READ_SPAWN_RESULT_PROGRAM))
-    state = host_server_state(host.app)
+    lane_inference.load(
+        (
+            _SPAWN_AND_SUSPEND_PROGRAM,
+            _READ_SPAWN_RESULT_PROGRAM,
+        )
+    )
     result = await host.sdk.contexts.create(
         _creation_request("wake on a program's exit"),
         idempotency_key=IdempotencyKey("context:bare-spawn-suspend"),
     )
     assert isinstance(result, Success), result
-    created = result.unwrap()
-    owner = RuntimeContextId(created.context_id)
-    parked = await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=owner,
-        predicate=lambda current: bool(current.runs)
-        and current.runs[-1].phase is RunPhase.WAITING,
-        what="the Step that spawned the program to park",
-    )
-    # The program is still running: the Task is parked and no further Step ran.
-    assert len(parked.steps) == 1
-    assert lane_inference.request_count == 1
-    release = context_shared_root(host.store_root, owner) / _BARE_RELEASE_MARKER
-    release.parent.mkdir(parents=True, exist_ok=True)
-    release.write_text("released", encoding="utf-8")
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().status.value == "returned", completed
+    owner = RuntimeContextId(result.unwrap().context_id)
+    await _released_and_read(host, lane_inference, owner, _BARE_RELEASE_MARKER)
     assert await host.read(
         read_written_json_object, owner, context="spawned program stdout"
     ) == {"stdout": "released"}
-    # One wake: the exit started exactly one more Step.
-    steps = await host.read(read_test_context_steps, owner)
-    assert len(steps) == 2, [(step.step_seq, step.status) for step in steps]
-    assert lane_inference.request_count == 2
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    assert "handle.ready" in tuple(
-        str(item.message.meta.name) for item in resumed.mailbox_items
-    )
 
 
 pytestmark = pytest.mark.contract_family("runtime.handles")

@@ -16,11 +16,9 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -46,8 +44,10 @@ async def _maintain(host: LaneHost, context: str, count: int) -> ContextState:
         host_server_state(host.app),
         context_id=context,
         predicate=lambda snapshot: sum(
-            is_idle_maintenance(run.invocation) and run.phase in SETTLED_RUN_PHASES
-            for run in snapshot.runs
+            item.maintenance
+            and item.lifecycle is not None
+            and item.lifecycle.phase is not InferencePhase.QUEUED
+            for item in snapshot.code_runs.admissions
         )
         >= count,
         what=f"Maintenance {count} to end",

@@ -66,6 +66,7 @@ from perdura.infra.telemetry.span_file import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.current_state import plan_initial_context_state
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
@@ -73,7 +74,7 @@ from perdura.kernel.instance.context_provisioning import ContextProvisioningInte
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.primitive.identities import ContextId, MessageId, OperationId
 from perdura.sdk import (
     ChannelId as SdkChannelId,
 )
@@ -633,10 +634,13 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
             return (
                 expected <= inputs.keys()
                 and all(
-                    inputs[message_id].assigned_run_id is not None
+                    snapshot.code_runs.admissions_reading(MessageId(message_id))
                     for message_id in expected
                 )
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs)
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                )
             )
 
         await host.loop.run(
@@ -644,7 +648,7 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
                 host_server_state(host.app),
                 context_id=driver.context_id,
                 predicate=settled,
-                what="all accepted stress messages assigned and Conversation Runs settled",
+                what="all accepted stress messages read and their Inferences settled",
             )
         )
 
@@ -677,9 +681,12 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
                     "inputs": [
                         {
                             "message_id": str(item.message_id),
-                            "assigned_run_id": None
-                            if item.assigned_run_id is None
-                            else str(item.assigned_run_id),
+                            "read_by": [
+                                str(admission.origin.operation_id)
+                                for admission in snapshot.code_runs.admissions_reading(
+                                    item.message_id
+                                )
+                            ],
                         }
                         for item in snapshot.conversation_inputs
                     ],
