@@ -350,10 +350,11 @@ packed, and the log is again untouched. The fourth
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
 projection as part of store admission and reseals the current-state root without
-rewriting the log. The fifth (`native_runtime_upgrade`, revision 6) derives
-three projections from the retained log on the unpublished copy, in this
-order, and leaves the log as it was. It first
-(`pending_event_firings_upgrade`) materializes outstanding eligible callback
+rewriting the log. The fifth (`revision6`, revision 6) is a directory of
+transforms, one module each, that run on the unpublished copy in one fixed
+order and leave the log as it was; the order also names transforms that change
+nothing yet. It first
+(`pending_event_firings`) materializes outstanding eligible callback
 occurrences from committed fire
 facts, excluding those already admitted as CodeRuns under either retained ID
 form, and those of a subscription registered under other instructions than the
@@ -361,7 +362,7 @@ current ones, which earlier releases never ran. Held occurrences remain
 available for resume. The migration writes the
 keyed current-state projection and reseals the root on the unpublished copy;
 the fire facts keep their original bytes. Dispatch reads the current projection.
-It then (`work_terminal_upgrade`) indexes every retained
+It then (`work_terminal_index`) indexes every retained
 WorkItem terminal fact by its actual owner-local log position and terminal
 Message identity. It also records the actual request position of retained
 native WorkItem waits. New Context commits write the terminal projection in
@@ -374,13 +375,14 @@ Opening the Context does not assemble the historical terminals, and native
 waits and delegation settlement do not page the raw log to locate them.
 The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
-Last (`inference_admission_upgrade`), it
+Next (`inference_admissions`), it
 materializes keyed authority for historical native requests whose original
 Run admission and first non-naming provider request prove their identity,
 configuration reference and explicit request flags. The current lifecycle is
 materialized only from the matching stored execution and its actual terminal
 Message. The original log is unchanged. Incomplete source histories retain
-their original read contract.
+their original read contract. Then (`message_index`) it stores each Message
+record as text and indexes Message records by Channel.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

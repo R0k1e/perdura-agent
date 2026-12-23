@@ -49,10 +49,10 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, TypeAdapter
 
-from .current_state_record import context_goal_revision_on
-from .partition_rewrite import reseal_partition_root
-from .payload_bytes import decode_payload_bytes
-from .record_payload import pack_record_payload, unpack_record_payload
+from ..current_state_record import context_goal_revision_on
+from ..partition_rewrite import reseal_partition_root
+from ..payload_bytes import decode_payload_bytes
+from ..record_payload import pack_record_payload, unpack_record_payload
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
 

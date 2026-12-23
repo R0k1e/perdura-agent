@@ -33,9 +33,9 @@ from perdura.primitive.identities import (
 )
 from pydantic import TypeAdapter
 
-from .payload_bytes import decode_payload_bytes
-from .record_payload import pack_record_payload, unpack_record_payload
-from .work_terminal import (
+from ..payload_bytes import decode_payload_bytes
+from ..record_payload import pack_record_payload, unpack_record_payload
+from ..work_terminal import (
     WORK_TERMINAL_INDEX_SQL,
     WORK_TERMINAL_TABLE_SQL,
     write_work_terminal_on,

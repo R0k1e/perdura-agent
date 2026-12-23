@@ -20,10 +20,12 @@ from perdura.infra.persistence.message_log.held_messages import (
     MESSAGE_CHANNEL_INDEX,
     MESSAGE_CHANNEL_INDEX_SQL,
     MESSAGE_PARTITION,
-    index_context_messages,
 )
 from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
+)
+from perdura.infra.persistence.message_log.revision6.message_index import (
+    index_context_messages,
 )
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
