@@ -49,7 +49,7 @@ from perdura.kernel.execution.agent_prompt_segments import (
     StateSegmentForm,
 )
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
     recorded_definition_segment,
@@ -202,7 +202,7 @@ async def test_found_after_restart_equals_the_search_before_it(tmp_path: Path) -
                         "model_id": "model",
                         "description": "Work",
                     },
-                    "parser_version": PARSER_VERSION,
+                    "parser_version": "execute-python-tool-v1",
                 },
             ),
             retained_input_sha256=digest_retained_input(

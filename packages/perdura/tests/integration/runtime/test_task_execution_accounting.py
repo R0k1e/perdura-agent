@@ -76,7 +76,7 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
     recorded_definition_segment,
@@ -400,7 +400,7 @@ async def _inference(
                 name=MODEL_INFER_SYSCALL,
                 result_authority=MessageAuthority.RUNTIME,
                 arguments={
-                    "parser_version": PARSER_VERSION,
+                    "parser_version": "execute-python-tool-v1",
                     "driver": LlmDriverSpec(
                         model_id=ModelId("model"), description="Account actual call"
                     ).model_dump(mode="json"),

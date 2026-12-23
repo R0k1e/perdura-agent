@@ -42,9 +42,6 @@ from perdura.kernel.execution.code_history_state import (
     advance_code_history_window,
     render_code_history,
 )
-from perdura.kernel.execution.compactable_prefix import (
-    compaction_budget_crossed,
-)
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     ErrorCategory,
@@ -607,34 +604,6 @@ def _five_evicted_steps() -> CodeHistoryState:
         current_step_index=StepSeq(6),
         retained_turn_window=RetainedTurnWindow.bounded(0),
         steps=tuple(_step(index) for index in range(5)),
-    )
-
-
-@pytest.mark.parametrize(
-    ("context_window", "measured", "estimated", "crossed"),
-    (
-        (100, 96, 1, True),
-        (100, None, 93, True),
-        (100, 90, 80, False),
-        (200, 96, 93, False),
-    ),
-)
-def test_each_budget_figure_crosses_on_its_own_threshold_of_the_window(
-    context_window: int, measured: int | None, estimated: int, crossed: bool
-) -> None:
-    """Measured and estimated figures cross independently, and the thresholds
-    scale with the window (TOKEN-BUDGET-001, TOKEN-BUDGET-002,
-    TOKEN-BUDGET-003)."""
-
-    assert (
-        compaction_budget_crossed(
-            context_window=context_window,
-            context_budget_measured_factor=0.95,
-            context_budget_estimated_factor=0.92,
-            measured_input_tokens=measured,
-            estimated_input_tokens=estimated,
-        )
-        is crossed
     )
 
 

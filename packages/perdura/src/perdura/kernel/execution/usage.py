@@ -28,7 +28,6 @@ from perdura.abi.plugin.provider import (
     UsageMetrics,
 )
 from perdura.abi.plugin.provider_pricing import estimate_usage_cost
-from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.operation_history_index import (
@@ -112,40 +111,6 @@ class InferenceUsageRecord:
             else UsageMetrics()
             for usage in usages
         )
-
-
-def settled_inference_usage(
-    operation: OperationRecord, context_id: ContextId
-) -> UsageMetrics | None:
-    """The provider-measured usage of one settled `model.infer`, if it has any."""
-
-    if operation.request.name != MODEL_INFER_SYSCALL or operation.outcome is None:
-        return None
-    if operation.outcome is OperationOutcome.SUCCEEDED:
-        completion = _recorded_completion(operation, context_id)
-        return total_usage(
-            tuple(
-                usage
-                for usage in (
-                    completion.usage,
-                    *(attempt.usage for attempt in completion.prior_attempts),
-                )
-                if usage is not None
-            )
-        )
-    error = operation.error
-    if error is None:
-        return None
-    return total_usage(
-        tuple(
-            usage
-            for usage in (
-                error.usage,
-                *(attempt.usage for attempt in error.prior_attempts),
-            )
-            if usage is not None
-        )
-    )
 
 
 def iter_inference_usage(
@@ -282,15 +247,6 @@ def total_usage(records: tuple[UsageMetrics, ...]) -> UsageMetrics:
         total_cost=(sum(record.total_cost for record in records) if priced else 0.0),
         cost_basis=unified_basis,
     )
-
-
-def run_inference_usage(
-    state: ContextState,
-    context_id: ContextId,
-    run_id: RunId,
-) -> UsageMetrics:
-    """Sum every inference one Task recorded, over all of its Steps."""
-    return run_inference_totals(state, context_id, run_id).usage
 
 
 @dataclass(frozen=True)
@@ -593,20 +549,6 @@ def run_compute_ms(state: ContextState, run_id: InferenceAddress | RunId) -> int
     return sum(measured)
 
 
-def recorded_tool_calls(
-    state: ContextState,
-    *,
-    run_id: RunId | None = None,
-) -> tuple[ToolCallRecord, ...]:
-    """Every Tool call recorded by one Task's Steps, or by the whole Job."""
-    steps = state.steps if run_id is None else state.steps_of(run_id)
-    return tuple(
-        tool_call
-        for step in steps
-        for tool_call in (() if step.execution is None else step.execution.tool_calls)
-    )
-
-
 __all__ = [
     "InferenceTotals",
     "InferenceUsageRecord",
@@ -620,13 +562,10 @@ __all__ = [
     "job_spend",
     "operation_duration_ms",
     "price_recorded_usage",
-    "recorded_tool_calls",
     "run_compute_ms",
     "run_inference_totals",
-    "run_inference_usage",
     "run_naming_spend_usages",
     "run_naming_uses_subscription",
-    "settled_inference_usage",
     "step_execution_ms",
     "step_inference_ms",
     "summarize_spend",

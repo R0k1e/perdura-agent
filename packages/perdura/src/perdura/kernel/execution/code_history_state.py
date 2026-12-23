@@ -184,23 +184,6 @@ def render_code_history(state: CodeHistoryState) -> str | None:
     return "\n\n".join(parts)
 
 
-def render_compacted_transcript(state: CodeHistoryState) -> str | None:
-    """Render the summary that replaced this Task's own conversation prefix.
-
-    Not code: what was compacted here is the Agent's own turns, and
-    rendering it as code would present a conversation summary as an action
-    the Task took.
-    """
-
-    if state.compacted_prefix_mode is not CompactablePrefixMode.RETAINED_TURNS_SUMMARY:
-        return None
-    cursor = state.compacted_until_step_index
-    if cursor is None:
-        return None
-    header = f"# Compacted Steps 0-{int(cursor)} (Agent-authored summary)"
-    return f"{header}\n{state.compacted_text}"
-
-
 def _compacted_section_text(
     *,
     compacted_until_step_index: StepSeq,
