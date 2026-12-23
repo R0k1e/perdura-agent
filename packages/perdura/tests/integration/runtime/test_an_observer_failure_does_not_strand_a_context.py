@@ -17,7 +17,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
@@ -26,7 +26,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import FileEventSource
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -37,7 +36,6 @@ from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPol
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -90,10 +88,6 @@ def _fire_count(snapshot: ContextState) -> int:
     )
 
 
-def _parked(snapshot: ContextState) -> bool:
-    return bool(snapshot.runs) and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-
-
 async def _advance_the_log(
     http: httpx.AsyncClient, snapshot: ContextState, title: str
 ) -> None:
@@ -110,7 +104,6 @@ async def _advance_the_log(
 async def test_a_waiting_context_still_wakes_after_its_observers_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     original = EventSourceBindingRuntime.reconcile
     failing: dict[ContextId, anyio.Event] = {}
 
@@ -144,16 +137,16 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
         assert isinstance(created, Success), created
         context_id = ContextId(created.unwrap().context_id)
         state = host_server_state(host.app)
-        parked = await wait_for_context_state(
+        waiting = await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=_parked,
+            predicate=parked,
             what="the Context to park on its inbox",
         )
 
         failed = anyio.Event()
         failing[context_id] = failed
-        await _advance_the_log(host.http, parked, "an observer fails here")
+        await _advance_the_log(host.http, waiting, "an observer fails here")
         await failed.wait()
 
         inbox = context_workspace_root(root, context_id) / "inbox"
@@ -169,7 +162,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: inference.unserved_turns == 0
-            and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+            and parked(snapshot),
             what="the wake's inference to finish",
         )
         fire_id = next(
@@ -179,7 +172,11 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
             and record.subscription.source.paths == (_WAITED,)
         )
         assert fire_id is not None
-        assert woke.runs[-1].invocation.wake_message_id == fire_id
+        assert any(
+            fire_id
+            in (admission.origin.input_message_id, *admission.additional_input_ids)
+            for admission in woke.code_runs.admissions
+        )
         completed = await wait_for_store_completion(
             host.store_root, SDKContextIdentity(str(context_id))
         )
@@ -192,7 +189,6 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
 async def test_past_the_ceiling_a_context_says_so_and_a_sibling_keeps_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     attempts = 2
     monkeypatch.setattr(
         "perdura.bootstrap.context_background_services.OBSERVER_RESTART_POLICY",

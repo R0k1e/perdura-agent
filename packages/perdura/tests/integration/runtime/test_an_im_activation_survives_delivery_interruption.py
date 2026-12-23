@@ -380,9 +380,13 @@ async def _start_parked_activation(
         for record in pending.delivery.deliveries
         if record.message_id == identity.delivery.message_id
     ]
-    assert delivery.phase is (
-        DeliveryPhase.PENDING if source_held else DeliveryPhase.ATTEMPTING
-    )
+    if source_held:
+        # The delivery observer may start the held send before or after the
+        # held inbound catch-up; either way no attempt has completed.
+        assert delivery.phase in {DeliveryPhase.PENDING, DeliveryPhase.ATTEMPTING}
+        assert delivery.completed_attempts == 0
+    else:
+        assert delivery.phase is DeliveryPhase.ATTEMPTING
     return context_id
 
 
