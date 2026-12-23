@@ -148,7 +148,7 @@ def _page_actions(state: ContextState) -> list[PageAction]:
 
     return [
         permission.action
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         for permission in message.content.request.permissions

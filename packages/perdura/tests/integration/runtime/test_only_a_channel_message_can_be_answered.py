@@ -91,7 +91,7 @@ async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
             endpoint = context_endpoint_id(observed.record.context_id)
             assert not any(
                 message.sender_endpoint_id == endpoint
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
             )
 
 
@@ -136,7 +136,7 @@ async def test_a_user_channel_message_answers_and_anchors_a_wait(
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             (answer,) = [
                 message
-                for message in observed.communication.messages
+                for message in observed.communication.all_messages()
                 if str(message.reply_to) == inbound
             ]
             assert getattr(answer.content, "text", None) == _REPLY_TEXT

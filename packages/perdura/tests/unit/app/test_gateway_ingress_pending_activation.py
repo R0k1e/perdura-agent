@@ -298,7 +298,7 @@ async def test_first_discovery_requires_a_new_explicit_activation_call(
     assert routed is not None and routed.route_count == 1
     landed = [
         message
-        for message in boundary.state.communication.messages
+        for message in boundary.state.communication.all_messages()
         if isinstance(message.content, TextMessageContent)
         and message.content.text == "hello"
     ]

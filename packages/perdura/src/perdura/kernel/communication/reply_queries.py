@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import NamedTuple
+
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import (
     CommunicationQueryError,
@@ -13,6 +16,7 @@ from perdura.kernel.communication.read_index import (
     communication_index,
 )
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.communication.stored_messages import ReplyEdge
 from perdura.primitive.identities import ChannelId, MessageId
 from pydantic import BaseModel, ConfigDict
 
@@ -97,7 +101,7 @@ def reply_descendant_counts(
         return dict(held)
     counts: dict[MessageId, int] = {}
     for position in index.channel_positions(channel_id):
-        message = current.messages[position]
+        message = current.all_messages()[position]
         root = _reply_root(message, index=index, channel_id=channel_id)
         if root.message_id == message.message_id:
             continue
@@ -167,8 +171,98 @@ def _reply_descendants(
     return tuple(descendants)
 
 
+def stored_reply_counts(edges: Iterable[ReplyEdge]) -> dict[MessageId, int]:
+    """`reply_descendant_counts` from one Channel's stored reply edges.
+
+    A Message that is no edge's source replies to nothing: it is a root.
+    """
+
+    replies = tuple(edges)
+    parents = {edge.message_id: edge.reply_to for edge in replies}
+    counts: dict[MessageId, int] = {}
+    for edge in replies:
+        root = _stored_root(edge.message_id, parents)
+        counts[root] = counts.get(root, 0) + 1
+    return counts
+
+
+class StoredReplyThread(NamedTuple):
+    """The identities of one reply-thread page, read from stored reply edges."""
+
+    root: MessageId
+    replies: tuple[MessageId, ...]
+    has_more: bool
+    next_cursor: MessageId | None
+
+
+def stored_reply_thread(
+    edges: Iterable[ReplyEdge],
+    anchor: MessageId,
+    *,
+    limit: int,
+    cursor: MessageId | None = None,
+) -> StoredReplyThread:
+    """`reply_thread_for_channel` over one Channel's stored reply edges.
+
+    The anchor must be a Message of the Channel; its caller checks that.
+    """
+
+    if limit < 1:
+        raise CommunicationQueryError(
+            f"reply_thread_for_channel: limit must be positive; limit={limit}"
+        )
+    replies = tuple(edges)
+    parents = {edge.message_id: edge.reply_to for edge in replies}
+    root = _stored_root(anchor, parents)
+    children: dict[MessageId, list[ReplyEdge]] = {}
+    for edge in replies:
+        children.setdefault(edge.reply_to, []).append(edge)
+    descendants: list[ReplyEdge] = []
+    pending = [root]
+    while pending:
+        for child in children.get(pending.pop(0), ()):
+            descendants.append(child)
+            pending.append(child.message_id)
+    ordered = tuple(edge.message_id for edge in sorted(descendants))
+    start = 0
+    if cursor is not None:
+        if cursor not in ordered:
+            raise CommunicationQueryError(
+                "reply_thread_for_channel: cursor is outside this reply thread; "
+                f"anchor={anchor!r} cursor={cursor!r}"
+            )
+        start = ordered.index(cursor) + 1
+    selected = ordered[start : start + limit]
+    has_more = start + len(selected) < len(ordered)
+    return StoredReplyThread(
+        root=root,
+        replies=selected,
+        has_more=has_more,
+        next_cursor=selected[-1] if has_more else None,
+    )
+
+
+def _stored_root(
+    message_id: MessageId, parents: dict[MessageId, MessageId]
+) -> MessageId:
+    current = message_id
+    visited: set[MessageId] = set()
+    while current in parents:
+        if current in visited:
+            raise CommunicationQueryError(
+                "reply_thread_for_channel: reply ancestry contains a cycle; "
+                f"message_id={current!r}"
+            )
+        visited.add(current)
+        current = parents[current]
+    return current
+
+
 __all__ = [
     "CommunicationReplyThreadPage",
+    "StoredReplyThread",
     "reply_descendant_counts",
     "reply_thread_for_channel",
+    "stored_reply_counts",
+    "stored_reply_thread",
 ]

@@ -155,7 +155,7 @@ async def test_the_same_mail_stays_one_message_after_its_lease_rotates(
                 snapshot = await runtime.snapshot(context_id)
                 observed = [
                     message
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                     if message.content
                     == normalize_email_event(
                         profile, event, occurred_at=OccurredAt(0)
@@ -172,7 +172,7 @@ async def test_the_same_mail_stays_one_message_after_its_lease_rotates(
                 other_snapshot = await runtime.snapshot(other_context)
                 assert [
                     message.message_id
-                    for message in other_snapshot.communication.messages
+                    for message in other_snapshot.communication.all_messages()
                     if message.content == observed[0].content
                 ] == [observed[0].message_id]
                 assert other_context != context_id

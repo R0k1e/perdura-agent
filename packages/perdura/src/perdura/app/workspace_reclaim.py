@@ -37,10 +37,19 @@ from perdura.app.reclaimed_workspace_reopening import (
     WORKSPACE_RECLAIM_COMPONENT,
     reclaim_close_command_id,
 )
+from perdura.app.stored_message_views import (
+    agent_endpoints,
+    read_through,
+    readers_channels,
+)
 from perdura.kernel.communication.attention_queries import (
+    DELIVERY_ENTRY_BOUND,
     delivered_messages_for_reader,
     pending_owned_interaction,
+    stored_delivered_messages,
 )
+from perdura.kernel.communication.models import MessageContentKind
+from perdura.kernel.communication.stored_messages import StoredMessage
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.execution_input import (
     WakeReadinessEvidence,
@@ -233,11 +242,43 @@ def _quiet(
     # A message an Agent sent the person that they have not seen yet is still
     # waiting on them, an alert included, and so is a failed send no execution
     # has read.
-    return not delivered_messages_for_reader(
-        state.communication,
-        reader_endpoints(state),
-        owner=state.record.context_id,
-    ).unread and not unread_failed_sends(state)
+    return not _unread_delivery(state) and not unread_failed_sends(state)
+
+
+_DELIVERED_KINDS = frozenset((MessageContentKind.TEXT, MessageContentKind.MEDIA))
+
+
+def _unread_delivery(state: ContextState) -> bool:
+    """Whether the Agent sent the person a Message they have not seen yet.
+
+    A current view holds every Message after a reader's cursor, so the
+    deliveries it holds answer as the complete state does.
+    """
+
+    readers = reader_endpoints(state)
+    communication = state.communication
+    if communication.is_complete:
+        return bool(
+            delivered_messages_for_reader(
+                communication, readers, owner=state.record.context_id
+            ).unread
+        )
+    channels = readers_channels(state, readers)
+    agents = agent_endpoints(state)
+    sent = tuple(
+        StoredMessage(communication.message_order(message.message_id), message)
+        for message in reversed(communication.messages)
+        if message.channel_id in channels
+        and message.sender_endpoint_id in agents
+        and message.content.kind in _DELIVERED_KINDS
+    )
+    return bool(
+        stored_delivered_messages(
+            sent[: DELIVERY_ENTRY_BOUND + 1],
+            readers,
+            read_through=read_through(state, readers),
+        ).unread
+    )
 
 
 def _binds_inbound(gateways: InstanceGatewayState, members: frozenset[str]) -> bool:
@@ -272,11 +313,16 @@ def _needs_history(
     return False
 
 
+class OwedForwarding(Protocol):
+    async def forward_held(self, context_id: ContextId) -> None: ...
+
+
 class WorkspaceReclaim:
     def __init__(
         self,
         *,
         contexts: ReclaimSnapshots,
+        forwarding: OwedForwarding,
         definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
         directory: Callable[[], ContextDirectory],
         gateways: Callable[[], InstanceGatewayState],
@@ -291,6 +337,7 @@ class WorkspaceReclaim:
         # idle child Agents; on the Step runtime it closes settled workspaces.
         self._layer = layer
         self._contexts = contexts
+        self._forwarding = forwarding
         self._definitions = definitions
         self._directory = directory
         self._gateways = gateways
@@ -315,6 +362,29 @@ class WorkspaceReclaim:
             and delegation.outcome is None
             for delegation in parent.delegations
         )
+
+    async def _forwarded(self, members: list[ContextState]) -> bool:
+        """Hand over what each member still owes other Contexts.
+
+        A member closed while it owes Messages never hands them over, so each
+        forwards first and is judged on the state that leaves. One that could
+        not forward stays for a later pass.
+        """
+
+        for member in members:
+            member_id = member.record.context_id
+            try:
+                await self._forwarding.forward_held(member_id)
+            except Exception as error:
+                logger.warning(
+                    "Reclaim waits for {}: its owed Messages were not handed"
+                    " over ({}: {})",
+                    member_id,
+                    type(error).__name__,
+                    error,
+                )
+                return False
+        return True
 
     async def __call__(self, context_id: ContextId) -> bool:
         """Close a settled, unused Context; return whether a close was requested."""
@@ -349,6 +419,15 @@ class WorkspaceReclaim:
                     ):
                         return False
                     members.append(await self._contexts.current(descendant_id))
+            except ContextRuntimeUnavailableError:
+                return False
+            if not await self._forwarded(members):
+                return False
+            try:
+                members = [
+                    await self._contexts.current(member.record.context_id)
+                    for member in members
+                ]
             except ContextRuntimeUnavailableError:
                 return False
 

@@ -54,6 +54,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_record,
     read_result_read_records,
 )
+from perdura.infra.persistence.message_log.held_messages import read_held_message
 from perdura.infra.persistence.message_log.run_configuration import (
     read_stored_run_configuration,
 )
@@ -66,6 +67,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.stop_budget import unwind_seconds
+from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.domain_command import _process_domain_command
 from perdura.kernel.actor.log_advance import (
@@ -75,6 +77,8 @@ from perdura.kernel.actor.log_advance import (
     LogAdvanceSubscription,
 )
 from perdura.kernel.actor.ref import ActorClosedError
+from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
 from perdura.kernel.context.commands import OpenContext
@@ -473,6 +477,32 @@ class ContextSupervisor:
     async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
         """One Run with its configuration, which an ended Run holds unread."""
         return await (await self._owner(self._entry(context_id))).read_run(run_id)
+
+    async def read_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PostedCommunicationMessage | None:
+        """One Message by identity; a current view reads one it lacks from the store.
+
+        None when the Context has no such Message.
+        """
+        return await (await self._owner(self._entry(context_id))).read_message(
+            message_id
+        )
+
+    async def stored_messages(
+        self, context_id: ContextId, *, through: int
+    ) -> StoredMessageReads:
+        """Paged reads of a Context's stored Messages whose order is below `through`.
+
+        A query over a current view reads the Messages it lacks through these,
+        never by loading the complete state.
+        """
+        await self._owner(self._entry(context_id))
+        return SupervisedStoredMessages(
+            context_store_path(self._instance_root, context_id),
+            context_id=context_id,
+            through=through,
+        )
 
     async def read_inference_configuration(
         self, context_id: ContextId, inference_id: OperationId
@@ -1177,6 +1207,18 @@ class ContextSupervisor:
                 context_resources_root(self._instance_root, context_id)
             )
 
+            async def read_message(
+                message_id: MessageId,
+            ) -> dict[int, PostedCommunicationMessage]:
+                return await to_thread.run_sync(
+                    partial(
+                        read_held_message,
+                        path,
+                        owner_id=str(context_id),
+                        message_id=message_id,
+                    )
+                )
+
             async def read_configuration(digest: str) -> ResolvedContext:
                 return await to_thread.run_sync(
                     read_stored_run_configuration, path, digest
@@ -1223,6 +1265,7 @@ class ContextSupervisor:
                 history_loaded=history_loaded,
                 history_load_slots=self._state_load_slots,
                 read_run_configuration=read_configuration,
+                read_message=read_message,
             )
             async with actor.running():
                 self._actors[context_id] = actor

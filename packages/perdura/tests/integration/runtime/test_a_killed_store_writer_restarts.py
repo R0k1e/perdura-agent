@@ -374,7 +374,7 @@ async def test_a_killed_reply_send_keeps_the_outcome_and_effect(
         assert (
             sum(
                 _REPLY_PROBE_TEXT in message.model_dump_json()
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
             )
             == 1
         )

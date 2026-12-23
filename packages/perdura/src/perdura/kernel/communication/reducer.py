@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Self
+from weakref import WeakValueDictionary
+
 from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
@@ -41,13 +47,23 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     resolve_endpoint_authority,
 )
+from perdura.kernel.context.history_not_loaded import (
+    ContextHistoryNotLoaded,
+    MessageNotLoaded,
+    messages_not_loaded,
+)
 from perdura.kernel.messaging.command_refusal import CommandRefusal
+from perdura.primitive.carried_index import remember_carried
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
+    ContextId,
     EndpointId,
     MessageId,
     OccurredAt,
+    StepId,
 )
+from perdura.primitive.identity_span import identical_prefix_length
 from pydantic import BaseModel, ConfigDict
 
 
@@ -79,11 +95,38 @@ class ChannelReadCursor(BaseModel):
     channel_id: ChannelId
     reader_endpoint_id: EndpointId
     through_message_id: MessageId
+    # The order of the Message the cursor stands on: see `message_order`.
     through_index: int
 
 
+class HeldMessages(BaseModel):
+    """How a current view holds only some of a Context's Messages.
+
+    Every Message has an order: the place it was posted at among all the
+    Context's Messages, which is also its stored ordinal. Messages are never
+    removed, so the order of a Message never changes.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The order of each held Message, parallel to `CommunicationState.messages`.
+    orders: tuple[int, ...]
+    # The identity of every Message the Context holds, held here or not.
+    stored: frozenset[MessageId]
+    # Those read by id after the view was selected; not part of the selection.
+    read: frozenset[MessageId] = frozenset()
+    # Those held with every reply to them, whose reply count the view knows.
+    counted: frozenset[MessageId] = frozenset()
+
+
 class CommunicationState(BaseModel):
-    """Complete materialized communication slice owned by one Job."""
+    """The communication slice owned by one Context.
+
+    The complete state holds every Message, each at its order. A current view
+    sets `held` and holds only the Messages its selection names; a read of one
+    it does not hold refuses with `MessageNotLoaded`, and a walk over all of
+    them, `all_messages()`, refuses with `ContextHistoryNotLoaded`.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -92,6 +135,209 @@ class CommunicationState(BaseModel):
     memberships: tuple[ChannelMembership, ...] = ()
     messages: tuple[PostedCommunicationMessage, ...] = ()
     channel_read_cursors: tuple[ChannelReadCursor, ...] = ()
+    held: HeldMessages | None = None
+
+    def model_copy(
+        self, *, update: Mapping[str, object] | None = None, deep: bool = False
+    ) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        if not deep:
+            _carry_message_index(self, copied)
+        return copied
+
+    def held_channel_messages_after(
+        self, channel_id: ChannelId, order: int
+    ) -> tuple[tuple[int, PostedCommunicationMessage], ...]:
+        """The held Messages of one Channel after an order, with their orders.
+
+        A complete state holds them all. A current view holds those a reader
+        with a cursor at `order` has not read (`held_messages`), and every
+        Message posted since; a caller that needs any other one reads the
+        complete state.
+        """
+
+        positions = message_index(self).channel_positions_after(
+            channel_id, order, None if self.held is None else self.held.orders
+        )
+        return tuple(
+            (self.order_at(position), self.messages[position]) for position in positions
+        )
+
+    def reply_count(self, message_id: MessageId) -> int:
+        """How many Messages reply to one Message, read from the index.
+
+        A current view knows it for the Messages it holds with all their
+        replies (`HeldMessages.counted`) and refuses the others.
+        """
+
+        if not self.is_complete and (
+            self.held is None or message_id not in self.held.counted
+        ):
+            raise MessageNotLoaded(message_id)
+        return message_index(self).reply_count(message_id)
+
+    def interaction_requests(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every interaction request this state holds, in order.
+
+        A current view holds every open request and every approval card of
+        the current permission goal epoch with its answer, which is all an
+        admission asks of the cards.
+        """
+
+        return tuple(
+            self.messages[position]
+            for position in message_index(self).request_positions()
+        )
+
+    def open_requests(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every interaction request no response answers yet, in order.
+
+        A current view holds them all, and the response of each request it
+        holds, so it answers as the complete state does.
+        """
+
+        return tuple(
+            self.messages[position] for position in message_index(self).open_requests()
+        )
+
+    def replies_to(
+        self, message_id: MessageId
+    ) -> tuple[PostedCommunicationMessage, ...]:
+        """Every reply to one Message, in order; a partial view refuses.
+
+        A complete state answers from its index, reading only the replies.
+        """
+
+        if not self.is_complete:
+            raise messages_not_loaded()
+        return tuple(
+            self.messages[position]
+            for position in message_index(self).replies(message_id)
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        """Whether this value holds every Message: a current view may too."""
+
+        return self.held is None or len(self.held.orders) == len(self.held.stored)
+
+    def all_messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every Message in order; a current view that holds only some refuses."""
+
+        if not self.is_complete:
+            raise messages_not_loaded()
+        return self.messages
+
+    def latest_message(self) -> PostedCommunicationMessage | None:
+        """The newest Message; a current view holds each Channel's newest ones."""
+
+        return self.messages[-1] if self.messages else None
+
+    @property
+    def message_count(self) -> int:
+        """How many Messages the Context holds, held here or not."""
+
+        return len(self.messages) if self.held is None else len(self.held.stored)
+
+    def order_at(self, index: int) -> int:
+        """The order of the held Message at `index` of `messages`."""
+
+        return index if self.held is None else self.held.orders[index]
+
+    def message_order(self, message_id: MessageId) -> int:
+        """The order of one held Message."""
+
+        position = message_index(self).position(message_id)
+        if position is None:
+            self._refuse_unheld(message_id)
+            raise CommunicationTransitionError(
+                "CommunicationState.message_order: Message does not exist; "
+                f"message_id={message_id!r}"
+            )
+        return self.order_at(position)
+
+    def find_message(self, message_id: MessageId) -> PostedCommunicationMessage | None:
+        """One Message by identity, None when the Context has none.
+
+        Raises `MessageNotLoaded` for one a current view does not hold.
+        """
+
+        position = message_index(self).position(message_id)
+        if position is None:
+            self._refuse_unheld(message_id)
+            return None
+        return self.messages[position]
+
+    def holds_message(self, message_id: MessageId) -> bool:
+        """Whether this value holds the Message, never refusing."""
+
+        return message_index(self).position(message_id) is not None
+
+    def stores_message(self, message_id: MessageId) -> bool:
+        """Whether the Context has this Message, held here or not."""
+
+        return (
+            message_index(self).position(message_id) is not None
+            if self.held is None
+            else message_id in self.held.stored
+        )
+
+    def _refuse_unheld(self, message_id: MessageId) -> None:
+        if self.held is not None and message_id in self.held.stored:
+            raise MessageNotLoaded(message_id)
+
+    def with_read_message(
+        self, message: PostedCommunicationMessage, order: int
+    ) -> CommunicationState:
+        """This view, also holding one Message read by id; what was read stays read."""
+
+        held = self.held
+        if held is None or self.holds_message(message.message_id):
+            return self
+        if message.message_id not in held.stored:
+            raise CommunicationTransitionError(
+                "CommunicationState.with_read_message: the Context has no such "
+                f"Message; message_id={message.message_id!r}"
+            )
+        place = bisect_left(held.orders, order)
+        return self.model_copy(
+            update={
+                "messages": (
+                    *self.messages[:place],
+                    message,
+                    *self.messages[place:],
+                ),
+                "held": held.model_copy(
+                    update={
+                        "orders": (*held.orders[:place], order, *held.orders[place:]),
+                        "read": held.read | {message.message_id},
+                    }
+                ),
+            }
+        )
+
+    def without_read_messages(self) -> CommunicationState:
+        """This view as it was selected, without the Messages read by id since."""
+
+        held = self.held
+        if held is None or not held.read:
+            return self
+        kept = tuple(
+            index
+            for index, message in enumerate(self.messages)
+            if message.message_id not in held.read
+        )
+        return self.model_copy(
+            update={
+                "messages": tuple(self.messages[index] for index in kept),
+                "held": held.model_copy(
+                    update={
+                        "orders": tuple(held.orders[index] for index in kept),
+                        "read": frozenset(),
+                    }
+                ),
+            }
+        )
 
     def endpoint(self, endpoint_id: EndpointId) -> EndpointProjection:
         endpoint = next(
@@ -164,10 +410,7 @@ class CommunicationState(BaseModel):
         )
 
     def posted_message(self, message_id: MessageId) -> PostedCommunicationMessage:
-        posted = next(
-            (item for item in self.messages if item.message_id == message_id),
-            None,
-        )
+        posted = self.find_message(message_id)
         if posted is None:
             raise CommunicationTransitionError(
                 "CommunicationState.posted_message: reply parent or cursor target "
@@ -179,15 +422,318 @@ class CommunicationState(BaseModel):
         self,
         request_message_id: MessageId,
     ) -> PostedCommunicationMessage | None:
-        return next(
-            (
-                message
-                for message in self.messages
-                if isinstance(message.content, InteractionResponseContent)
-                and message.reply_to == request_message_id
-            ),
-            None,
+        """The response to one request.
+
+        A current view holds the response of every request it holds, so only
+        a request it does not hold refuses.
+        """
+
+        if self.held is not None and not self.holds_message(request_message_id):
+            self._refuse_unheld(request_message_id)
+        position = message_index(self).response(request_message_id)
+        return None if position is None else self.messages[position]
+
+
+class _MessageLedger:
+    """The index of one append-only Message list.
+
+    Messages are only ever appended, so every value that holds a prefix of
+    the newest list (`tip`) shares one ledger and reads it through its own
+    length (`MessageIndex`). A commit that appends to the tip adds only its
+    own Messages, so it costs nothing in the length of the history.
+    """
+
+    __slots__ = (
+        "__weakref__",
+        "channel_positions",
+        "positions",
+        "posting_steps",
+        "replies",
+        "requests",
+        "responses",
+        "tip",
+        "unanswered",
+    )
+
+    def __init__(self) -> None:
+        self.tip: tuple[PostedCommunicationMessage, ...] = ()
+        # The place of each Message, its first by identity.
+        self.positions: dict[MessageId, int] = {}
+        # The places of the replies to each Message, in order.
+        self.replies: dict[MessageId, list[int]] = {}
+        # The place of the first interaction response to each request.
+        self.responses: dict[MessageId, int] = {}
+        # The first place a Message of each (Context, Step) origin was posted.
+        self.posting_steps: dict[tuple[ContextId, StepId], int] = {}
+        # The places of each Channel's Messages, in order.
+        self.channel_positions: dict[ChannelId, list[int]] = {}
+        # The place of every interaction request, answered or not.
+        self.requests: dict[MessageId, int] = {}
+        # The requests of the tip no response answers yet.
+        self.unanswered: dict[MessageId, int] = {}
+
+    def absorb(self, messages: tuple[PostedCommunicationMessage, ...]) -> None:
+        """Index `messages` past the tip; it must hold the tip as its prefix.
+
+        The caller then makes `messages` the tip.
+        """
+
+        for position in range(len(self.tip), len(messages)):
+            message = messages[position]
+            self.positions.setdefault(message.message_id, position)
+            if message.reply_to is not None:
+                self.replies.setdefault(message.reply_to, []).append(position)
+                if isinstance(message.content, InteractionResponseContent):
+                    self.responses.setdefault(message.reply_to, position)
+                    self.unanswered.pop(message.reply_to, None)
+            if isinstance(message.content, InteractionRequestContent):
+                self.requests.setdefault(message.message_id, position)
+                if message.message_id not in self.responses:
+                    self.unanswered.setdefault(message.message_id, position)
+            if message.origin is not None:
+                self.posting_steps.setdefault(
+                    (message.origin.context_id, message.origin.step_id), position
+                )
+            self.channel_positions.setdefault(message.channel_id, []).append(position)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class MessageIndex:
+    """What readers ask of a communication slice's Messages, by key.
+
+    It reads the shared ledger of its list up to its own length: a place at
+    or past `length` belongs to a later value. A value derived by appending
+    Messages carries it forward (`CommunicationState.model_copy`), so a
+    commit reads only the Messages it adds, never the whole list.
+    """
+
+    ledger: _MessageLedger
+    length: int
+
+    def position(self, message_id: MessageId) -> int | None:
+        """The place of one Message, None when this list has none."""
+
+        position = self.ledger.positions.get(message_id)
+        return None if position is None or position >= self.length else position
+
+    def replies(self, message_id: MessageId) -> Sequence[int]:
+        """The places of the replies to one Message, in order."""
+
+        places = self.ledger.replies.get(message_id, ())
+        return places[: bisect_left(places, self.length)]
+
+    def reply_count(self, message_id: MessageId) -> int:
+        return bisect_left(self.ledger.replies.get(message_id, ()), self.length)
+
+    def response(self, request_message_id: MessageId) -> int | None:
+        """The place of the first interaction response to one request."""
+
+        position = self.ledger.responses.get(request_message_id)
+        return None if position is None or position >= self.length else position
+
+    def posting_steps(self) -> Iterator[tuple[ContextId, StepId]]:
+        """The (Context, Step) origins of these Messages."""
+
+        return (
+            origin
+            for origin, position in self.ledger.posting_steps.items()
+            if position < self.length
         )
+
+    def channel_positions_after(
+        self, channel_id: ChannelId, order: int, orders: Sequence[int] | None
+    ) -> Sequence[int]:
+        """The places of one Channel's Messages whose order is past `order`."""
+
+        places = self.ledger.channel_positions.get(channel_id, ())
+        stop = bisect_left(places, self.length)
+        if orders is None:
+            start = bisect_right(places, order, hi=stop)
+        else:
+            start = bisect_right(places, order, hi=stop, key=orders.__getitem__)
+        return places[start:stop]
+
+    def request_positions(self) -> list[int]:
+        """The places of every interaction request, in order."""
+
+        return sorted(
+            position
+            for position in self.ledger.requests.values()
+            if position < self.length
+        )
+
+    def open_requests(self) -> list[int]:
+        """The places of the requests no response answers yet, in order."""
+
+        ledger = self.ledger
+        if self.length == len(ledger.tip):
+            return sorted(ledger.unanswered.values())
+        return sorted(
+            position
+            for request, position in ledger.requests.items()
+            if position < self.length
+            and (ledger.responses.get(request, self.length) >= self.length)
+        )
+
+    def _facts(self) -> tuple[object, ...]:
+        """Everything this index answers, for comparing two of them."""
+
+        ledger = self.ledger
+        return (
+            {
+                key: place
+                for key in ledger.positions
+                if (place := self.position(key)) is not None
+            },
+            {
+                key: tuple(self.replies(key))
+                for key in ledger.replies
+                if self.replies(key)
+            },
+            {
+                key: place
+                for key in ledger.responses
+                if (place := self.response(key)) is not None
+            },
+            frozenset(self.posting_steps()),
+            {
+                channel: tuple(self.channel_positions_after(channel, -1, None))
+                for channel in ledger.channel_positions
+                if self.channel_positions_after(channel, -1, None)
+            },
+            tuple(self.open_requests()),
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MessageIndex):
+            return NotImplemented
+        return self._facts() == other._facts()
+
+
+_MESSAGE_INDEXES: DerivedIndex[CommunicationState, MessageIndex] = DerivedIndex()
+# Each ledger by the identity of the first Message of its tip. Every list of
+# one Context's history begins with that same object, so a value rebuilt
+# around an equal list (a validated copy) or the value a commit started from
+# finds the index already carried; a list found here is checked to begin the
+# tip before it is read through the ledger.
+_LEDGERS: WeakValueDictionary[int, _MessageLedger] = WeakValueDictionary()
+# How many trailing Messages of a found list may be compared by value.
+_COMPARED_BY_VALUE = 64
+
+
+def _built_index(
+    messages: tuple[PostedCommunicationMessage, ...], *, shared: bool = True
+) -> MessageIndex:
+    """A new index of `messages`; `shared` lets later values carry it."""
+
+    ledger = _MessageLedger()
+    ledger.absorb(messages)
+    if shared:
+        _move_tip(ledger, messages)
+    else:
+        ledger.tip = messages
+    return MessageIndex(ledger=ledger, length=len(messages))
+
+
+def message_index(state: CommunicationState) -> MessageIndex:
+    """The index of the Messages this value holds."""
+
+    found = _found_index(state)
+    if found is not None:
+        return found
+    return _MESSAGE_INDEXES.remember(state, _built_index(state.messages))
+
+
+def _found_index(state: CommunicationState) -> MessageIndex | None:
+    """The index this value holds, or the shared one of a list the tip begins with."""
+
+    held = _MESSAGE_INDEXES.held(state)
+    if held is not None:
+        return held
+    messages = state.messages
+    ledger = _LEDGERS.get(id(messages[0])) if messages else None
+    if ledger is None:
+        return None
+    if ledger.tip is not messages and not _begins(ledger.tip, messages):
+        return None
+    return remember_carried(
+        _MESSAGE_INDEXES,
+        state,
+        MessageIndex(ledger=ledger, length=len(messages)),
+        rebuilt=lambda: _built_index(messages, shared=False),
+        name="Communication message index",
+    )
+
+
+def _begins(
+    tip: tuple[PostedCommunicationMessage, ...],
+    messages: tuple[PostedCommunicationMessage, ...],
+) -> bool:
+    """Whether `tip` begins with `messages`.
+
+    Two decisions of one commit append equal Messages as distinct objects,
+    so after the identical prefix the rest is compared by value: the index
+    of equal Messages is the same.
+    """
+
+    if len(messages) > len(tip):
+        return False
+    same = identical_prefix_length(messages, tip)
+    return same == len(messages) or (
+        len(messages) - same <= _COMPARED_BY_VALUE
+        and messages[same:] == tip[same : len(messages)]
+    )
+
+
+def _move_tip(
+    ledger: _MessageLedger, tip: tuple[PostedCommunicationMessage, ...]
+) -> None:
+    """Make `tip` the ledger's list, found from its first Message."""
+
+    ledger.tip = tip
+    if tip:
+        _LEDGERS[id(tip[0])] = ledger
+
+
+def _carry_message_index(
+    previous: CommunicationState, resulting: CommunicationState
+) -> None:
+    """Hand `resulting` the index of `previous`, moved over the Messages it appended."""
+
+    held = _found_index(previous)
+    if held is None:
+        return
+    before = previous.messages
+    after = resulting.messages
+    ledger = held.ledger
+    if after is before:
+        carried = held
+    elif len(after) <= len(before) or (
+        identical_prefix_length(before, after) != len(before)
+    ):
+        return
+    elif ledger.tip is before or (
+        len(ledger.tip) == len(before) and _begins(ledger.tip, before)
+    ):
+        # The tip is `before`, or a list equal to it.
+        ledger.absorb(after)
+        _move_tip(ledger, after)
+        carried = MessageIndex(ledger=ledger, length=len(after))
+    elif len(ledger.tip) == len(after) and _begins(ledger.tip, after):
+        # A second successor that appends what the first one did, as a
+        # decision built again: the index of equal Messages is the same.
+        _move_tip(ledger, after)
+        carried = MessageIndex(ledger=ledger, length=len(after))
+    else:
+        # A list that left the tip: its own index is built when first asked.
+        return
+    remember_carried(
+        _MESSAGE_INDEXES,
+        resulting,
+        carried,
+        rebuilt=lambda: _built_index(resulting.messages, shared=False),
+        name="Communication message index",
+    )
 
 
 def effective_channel_read_cursor_target(
@@ -209,9 +755,9 @@ def effective_channel_read_cursor_target(
             "another channel; "
             f"target_channel_id={target.channel_id!r} channel_id={channel_id!r}"
         )
-    target_index = state.messages.index(target)
+    target_order = state.message_order(target.message_id)
     previous = state.channel_read_cursor(channel_id, reader_endpoint_id)
-    if previous is not None and target_index < previous.through_index:
+    if previous is not None and target_order < previous.through_index:
         return previous.through_message_id
     return through_message_id
 
@@ -224,6 +770,10 @@ def reduce_communication(state: BaseModel, message: Message) -> CommunicationSta
         model_type=CommunicationState,
         location="reduce_communication.state",
     )
+    if current.held is not None:
+        # A fact is reduced into the complete state only: a view that holds
+        # some Messages cannot check one against the others.
+        raise ContextHistoryNotLoaded(None, f"reduce:{message.meta.name}")
     return _reduce_message(current, message)
 
 
@@ -370,7 +920,7 @@ def _reduce_message_posted(
     message: Message,
 ) -> CommunicationState:
     payload = _payload(message, MessagePosted)
-    if any(item.message_id == message.meta.id for item in state.messages):
+    if message_index(state).position(message.meta.id) is not None:
         raise CommunicationTransitionError(
             "reduce_communication: duplicate Message identity; "
             f"message_id={message.meta.id!r}"
@@ -471,13 +1021,11 @@ def _reduce_channel_cursor(
         payload.reader_endpoint_id,
         payload.through_message_id,
     )
-    target = state.posted_message(effective_target_id)
-    target_index = state.messages.index(target)
     cursor = ChannelReadCursor(
         channel_id=payload.channel_id,
         reader_endpoint_id=payload.reader_endpoint_id,
         through_message_id=effective_target_id,
-        through_index=target_index,
+        through_index=state.message_order(effective_target_id),
     )
     remaining = tuple(
         item
@@ -511,6 +1059,9 @@ __all__ = [
     "CommunicationState",
     "CommunicationTransitionError",
     "EndpointProjection",
+    "HeldMessages",
+    "MessageIndex",
     "effective_channel_read_cursor_target",
+    "message_index",
     "reduce_communication",
 ]

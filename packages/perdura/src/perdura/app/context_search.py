@@ -82,7 +82,7 @@ class ContextHistorySearch:
             if limit is not None and len(items) >= limit:
                 break
         if plane is SearchPlane.MAILBOX and (limit is None or len(items) < limit):
-            for posted in state.communication.messages:
+            for posted in state.communication.all_messages():
                 if needle not in message_entry(state, posted).text.casefold():
                     continue
                 items.append(

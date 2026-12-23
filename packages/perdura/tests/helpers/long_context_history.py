@@ -139,6 +139,7 @@ from perdura.primitive.operation_identity import (
 from helpers.communication_state import (
     merge_communication_states,
     operator_channel_state,
+    with_messages,
 )
 from helpers.runtime_context import runtime_context
 
@@ -752,8 +753,9 @@ def long_context(
                     )
                 )
     merged = merge_communication_states(*communication_slices)
-    communication = merged.model_copy(
-        update={"messages": tuple(posted), "channel_read_cursors": tuple(cursors)}
+    communication = with_messages(
+        merged.model_copy(update={"channel_read_cursors": tuple(cursors)}),
+        tuple(posted),
     )
     indexed_runs = tuple(
         run.model_copy(
@@ -793,7 +795,7 @@ def personal_run_naming_history(*, runs: int) -> LongContext:
     """Conversation and action wakes interleaved with long stretches of resumes."""
     fixture = long_context(runs=runs, steps_per_run=1, messages_per_run=4)
     state = fixture.state
-    messages = state.communication.messages
+    messages = state.communication.all_messages()
     frames = tuple(
         RunInboxFrame(
             message_id=message.message_id,

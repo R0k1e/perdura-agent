@@ -158,7 +158,7 @@ async def _blocking_approvals(
     snapshot = await state.services.runtime.snapshot(context_id)
     return [
         message.content.request.blocks
-        for message in snapshot.communication.messages
+        for message in snapshot.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and message.content.request.blocks
@@ -238,7 +238,7 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
                 snapshot = await state.services.runtime.snapshot(workspace)
                 assert not [
                     message
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                     if isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                 ]

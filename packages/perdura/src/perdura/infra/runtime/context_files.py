@@ -19,6 +19,7 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.read_cursor_commands import AdvanceChannelReadCursor
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestContextClose
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -187,6 +188,11 @@ class LocalContextFileRuntime:
         self, call: BoundaryCallContext, state: ContextState
     ) -> tuple[PostedCommunicationMessage, ...]:
         return await self._reads.pending_requests(call, state)
+
+    async def stored_messages(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> StoredMessageReads:
+        return await self._reads.stored_messages(call, state)
 
     async def read_by_name(
         self,

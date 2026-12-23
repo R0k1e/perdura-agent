@@ -59,7 +59,7 @@ def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
 def _receipts(state: ContextState, request: str) -> list[str]:
     return [
         attachment.name
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if str(message.reply_to) == request
         for attachment in message.attachments
     ]

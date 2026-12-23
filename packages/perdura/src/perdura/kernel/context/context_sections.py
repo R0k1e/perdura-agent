@@ -11,12 +11,17 @@ text was last set, which is what a later edit is checked against.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Self
+from weakref import WeakValueDictionary
 
 from perdura.abi.execution.source_version import SourceRead, bounded_reads, latest_reads
+from perdura.primitive.carried_index import remember_carried
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId, RunId
+from perdura.primitive.identity_span import identical_prefix_length
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -198,11 +203,32 @@ class ContextSections(BaseModel):
         raise ValueError("Current state is derived, not stored")
 
     def stored_entries(self) -> tuple[StoredContextEntry, ...]:
-        return tuple(
-            StoredContextEntry(segment=segment, order=order, entry=entry)
-            for segment in STORED_SEGMENTS
-            for order, entry in enumerate(self.segment(segment))
-        )
+        """Every stored entry in its place, the same objects while it stays there.
+
+        A commit that appends to the tail carries the stored entries forward
+        (`model_copy`), so planning it reads only what it appended.
+        """
+
+        derived = _derived(self)
+        if derived.stored is None:
+            derived.stored = _stored_entries(self)
+        return derived.stored
+
+    def tail_ids(self) -> frozenset[str]:
+        """The id of every tail entry."""
+
+        derived = _derived(self)
+        if derived.tail_ids is None:
+            derived.tail_ids = frozenset(entry.id for entry in self.tail)
+        return derived.tail_ids
+
+    def model_copy(
+        self, *, update: Mapping[str, object] | None = None, deep: bool = False
+    ) -> Self:
+        copied = super().model_copy(update=update, deep=deep)
+        if not deep:
+            _carry_sections_index(self, copied)
+        return copied
 
     def bumped(self) -> tuple[ContextSections, int]:
         """This snapshot one version later, and that version."""
@@ -218,7 +244,7 @@ class ContextSections(BaseModel):
     def appended(self, entry: ContextEntry) -> ContextSections:
         """Append one fact to the tail at a new version, once per id."""
 
-        if any(item.id == entry.id for item in self.tail):
+        if entry.id in self.tail_ids():
             return self
         sections, version = self.bumped()
         return sections.model_copy(
@@ -356,6 +382,140 @@ def assemble_sections(
             )
             for segment in STORED_SEGMENTS
         },
+    )
+
+
+class _SectionsDerived:
+    """What one sections value derived, each part built when first asked.
+
+    It holds the lists it was derived from, not the value, so it dies with
+    the last value that holds them.
+    """
+
+    __slots__ = ("__weakref__", "history", "standing", "stored", "tail", "tail_ids")
+
+    def __init__(
+        self,
+        sections: ContextSections,
+        *,
+        stored: tuple[StoredContextEntry, ...] | None = None,
+        tail_ids: frozenset[str] | None = None,
+    ) -> None:
+        self.standing = sections.standing
+        self.history = sections.history
+        self.tail = sections.tail
+        self.stored = stored
+        self.tail_ids = tail_ids
+
+    def derives(self, sections: ContextSections) -> bool:
+        """Whether `sections` holds these lists, or a tail equal to this one."""
+
+        if (
+            self.history is not sections.history
+            or self.standing is not sections.standing
+        ):
+            return False
+        mine, theirs = self.tail, sections.tail
+        if mine is theirs:
+            return True
+        if len(mine) != len(theirs):
+            return False
+        same = identical_prefix_length(mine, theirs)
+        return len(mine) - same <= _COMPARED_BY_VALUE and mine[same:] == theirs[same:]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _SectionsDerived):
+            return NotImplemented
+        return all(
+            mine is None or theirs is None or mine == theirs
+            for mine, theirs in (
+                (self.stored, other.stored),
+                (self.tail_ids, other.tail_ids),
+            )
+        )
+
+
+_DERIVED: DerivedIndex[ContextSections, _SectionsDerived] = DerivedIndex()
+# Each derivation by the identity of the first entry of its tail. A value
+# rebuilt around an equal tail (a validated copy, whose new entries are equal
+# objects) finds what its predecessor carried; it is checked to hold the same
+# standing and history lists and an equal tail before it is used.
+_DERIVED_BY_TAIL: WeakValueDictionary[int, _SectionsDerived] = WeakValueDictionary()
+# How many trailing tail entries of a found value may be compared by value.
+_COMPARED_BY_VALUE = 64
+
+
+def _derived(sections: ContextSections) -> _SectionsDerived:
+    held = _DERIVED.held(sections)
+    if held is not None:
+        return held
+    tail = sections.tail
+    found = _DERIVED_BY_TAIL.get(id(tail[0])) if tail else None
+    if found is None or not found.derives(sections):
+        found = _SectionsDerived(sections)
+        if tail:
+            _DERIVED_BY_TAIL[id(tail[0])] = found
+    return _DERIVED.remember(sections, found)
+
+
+def _stored_entries(sections: ContextSections) -> tuple[StoredContextEntry, ...]:
+    return tuple(
+        StoredContextEntry(segment=segment, order=order, entry=entry)
+        for segment in STORED_SEGMENTS
+        for order, entry in enumerate(sections.segment(segment))
+    )
+
+
+def _carry_sections_index(
+    previous: ContextSections, resulting: ContextSections
+) -> None:
+    """Hand `resulting` what `previous` derived, when only its tail grew."""
+
+    if (
+        resulting.standing is not previous.standing
+        or resulting.history is not previous.history
+    ):
+        return
+    held = _DERIVED.held(previous)
+    if held is None:
+        return
+    before, after = previous.tail, resulting.tail
+    if after is before:
+        carried = held
+    elif len(after) > len(before) and identical_prefix_length(before, after) == len(
+        before
+    ):
+        added = after[len(before) :]
+        carried = _SectionsDerived(
+            resulting,
+            stored=None
+            if held.stored is None
+            else (
+                *held.stored,
+                *(
+                    StoredContextEntry(
+                        segment=ContextSegment.TAIL, order=order, entry=entry
+                    )
+                    for order, entry in enumerate(added, len(before))
+                ),
+            ),
+            tail_ids=None
+            if held.tail_ids is None
+            else held.tail_ids | {entry.id for entry in added},
+        )
+        _DERIVED_BY_TAIL[id(after[0])] = carried
+    else:
+        return
+    remember_carried(
+        _DERIVED,
+        resulting,
+        carried,
+        rebuilt=lambda: _SectionsDerived(
+            resulting,
+            stored=_stored_entries(resulting),
+            tail_ids=frozenset(entry.id for entry in resulting.tail),
+        ),
+        name="Context sections index",
     )
 
 

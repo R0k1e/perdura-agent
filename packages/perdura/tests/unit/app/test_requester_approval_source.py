@@ -1,7 +1,11 @@
 """Automatic approval routing rejects unrelated or ambiguous canonical input."""
 
 import pytest
-from helpers.communication_state import context_endpoint
+from helpers.communication_state import (
+    complete_communication,
+    context_endpoint,
+    with_messages,
+)
 from helpers.long_context_history import long_context
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -21,7 +25,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
     ChannelProjection,
-    CommunicationState,
     EndpointProjection,
 )
 from perdura.kernel.context.code_run_state import (
@@ -77,7 +80,7 @@ def _source():
     )
     state = state.model_copy(
         update={
-            "communication": CommunicationState(
+            "communication": complete_communication(
                 channels=(
                     ChannelProjection(
                         definition=ChannelDefinition(
@@ -178,16 +181,13 @@ def test_unproven_requester_routes_do_not_select_an_im_destination(change, asker
     elif change == "agent-sender":
         state = state.model_copy(
             update={
-                "communication": state.communication.model_copy(
-                    update={
-                        "messages": (
-                            state.communication.messages[0].model_copy(
-                                update={
-                                    "sender_endpoint_id": run.responsible_endpoint_id
-                                }
-                            ),
-                        )
-                    }
+                "communication": with_messages(
+                    state.communication,
+                    (
+                        state.communication.all_messages()[0].model_copy(
+                            update={"sender_endpoint_id": run.responsible_endpoint_id}
+                        ),
+                    ),
                 )
             }
         )

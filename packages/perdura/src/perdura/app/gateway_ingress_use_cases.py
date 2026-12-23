@@ -709,14 +709,7 @@ class CommunicationIngressService:
                     ):
                         # The queued send can run before its Handle submission. Its exact
                         # source operation already admitted this person and binding.
-                        message = next(
-                            (
-                                message
-                                for message in state.communication.messages
-                                if message.message_id == record.message_id
-                            ),
-                            None,
-                        )
+                        message = state.communication.find_message(record.message_id)
                         if message is None:
                             continue
                         if operation.run_id is None:
@@ -1546,14 +1539,7 @@ def _reply_to(
     parent_id = envelope.interaction_parent or _delivered_message_id(state, envelope)
     if not isinstance(envelope.content, InteractionResponseContent):
         return parent_id
-    parent = next(
-        (
-            posted
-            for posted in state.communication.messages
-            if posted.message_id == parent_id
-        ),
-        None,
-    )
+    parent = None if parent_id is None else state.communication.find_message(parent_id)
     if parent is None or not isinstance(parent.content, InteractionRequestContent):
         raise InboundEventRefused(
             InboundEventRefusalKind.UNKNOWN_REQUEST,

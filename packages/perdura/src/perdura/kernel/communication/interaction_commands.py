@@ -93,7 +93,11 @@ from perdura.kernel.context.security_commands import (
     ContextPermissionsChanged,
     ContextSecretChanged,
 )
-from perdura.kernel.context.state import ContextHistoryNotLoaded, ContextState
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
 from perdura.kernel.context.workspace_grants import (
     CONTEXT_WORKSPACE_GRANTED,
     workspace_grant_fact,
@@ -721,7 +725,7 @@ def cards_of_one_code_call(
     card.
     """
 
-    operation = None if operation_id is None else state.operations.get(operation_id)
+    operation = None if operation_id is None else _code_call(state, operation_id)
     if operation is None:
         return ()
     noted = (
@@ -739,7 +743,7 @@ def _cards_naming(
 
     return tuple(
         posted.message_id
-        for posted in state.communication.messages
+        for posted in state.communication.interaction_requests()
         if isinstance(content := posted.content, InteractionRequestContent)
         and content.in_flight_operation_id == operation_id
     )
@@ -754,7 +758,25 @@ def _in_flight_call(
     if asked is None or not isinstance(asked.content, InteractionRequestContent):
         return None
     operation_id = asked.content.in_flight_operation_id
-    return None if operation_id is None else state.operations.get(operation_id)
+    return None if operation_id is None else _code_call(state, operation_id)
+
+
+def _code_call(
+    state: ContextState, operation_id: OperationId
+) -> OperationRecord | None:
+    """A call of code by identity, read from a current view while it is unsettled.
+
+    A current view holds every unsettled Operation; a settled one is history.
+    """
+
+    if not isinstance(state, CurrentContextState):
+        return state.operations.get(operation_id)
+    operation = state.current_operations.get(operation_id)
+    if operation is None:
+        raise ContextHistoryNotLoaded(
+            state.record.context_id, f"operation:{operation_id}"
+        )
+    return operation
 
 
 def allowed_once_for_code_call(
@@ -803,7 +825,7 @@ def unspent_approval(
     return next(
         (
             posted.message_id
-            for posted in state.communication.messages
+            for posted in state.communication.interaction_requests()
             if isinstance(content := posted.content, InteractionRequestContent)
             and content.from_code
             and isinstance(request := content.request, ApprovalRequest)
@@ -839,21 +861,23 @@ def answered_for_the_goal(
         or card.blocks
     ):
         return None
+    # An approval card takes one answer, and a current view holds the cards
+    # of the current goal epoch with their answers.
     granted: list[AlwaysAllowEntry] = []
-    for answer in state.communication.messages:
+    for other in state.communication.interaction_requests():
         if (
-            not isinstance(answer.content, InteractionResponseContent)
-            or not isinstance(response := answer.content.response, ApprovalResponse)
-            or response.decision in {ApprovalDecision.APPROVE, ApprovalDecision.DENY}
-            or answer.reply_to is None
+            not isinstance(other.content, InteractionRequestContent)
+            or not isinstance(request := other.content.request, ApprovalRequest)
+            or request.goal_epoch != card.goal_epoch
         ):
             continue
-        other = message_by_id(state.communication, answer.reply_to)
+        answer = state.communication.interaction_response_for(other.message_id)
         if (
-            other is not None
-            and isinstance(other.content, InteractionRequestContent)
-            and isinstance(request := other.content.request, ApprovalRequest)
-            and request.goal_epoch == card.goal_epoch
+            answer is not None
+            and isinstance(answer.content, InteractionResponseContent)
+            and isinstance(response := answer.content.response, ApprovalResponse)
+            and response.decision
+            not in {ApprovalDecision.APPROVE, ApprovalDecision.DENY}
         ):
             granted.extend(request.sandbox_entries_for(response))
     covered = all(

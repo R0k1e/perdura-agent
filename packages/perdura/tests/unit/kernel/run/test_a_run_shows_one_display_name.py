@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from helpers.communication_state import with_messages
 from helpers.long_context_history import long_context, personal_run_naming_history
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
@@ -31,7 +32,7 @@ def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> 
 
 def test_a_conversation_run_shows_its_trigger_message() -> None:
     state = long_context(runs=1, steps_per_run=1, messages_per_run=1).state
-    trigger = state.communication.messages[0]
+    trigger = state.communication.all_messages()[0]
     run = state.runs[0]
     conversation = run.model_copy(
         update={
@@ -54,7 +55,7 @@ def test_a_conversation_run_shows_its_trigger_message() -> None:
 
 def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
     state = long_context(runs=1, steps_per_run=1, messages_per_run=1).state
-    cited = state.communication.messages[0].model_copy(
+    cited = state.communication.all_messages()[0].model_copy(
         update={
             "content": TextMessageContent(
                 kind=MessageContentKind.TEXT,
@@ -64,8 +65,8 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
     )
     state = state.model_copy(
         update={
-            "communication": state.communication.model_copy(
-                update={"messages": (cited, *state.communication.messages[1:])}
+            "communication": with_messages(
+                state.communication, (cited, *state.communication.all_messages()[1:])
             )
         }
     )

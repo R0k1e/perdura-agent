@@ -242,7 +242,7 @@ async def prepared_owned_interaction(executor, operation, arguments):
 def requests(context):
     return {
         item.message_id: item.content.request
-        for item in context.state.communication.messages
+        for item in context.state.communication.all_messages()
         if isinstance(item.content, InteractionRequestContent)
         and isinstance(item.content.request, ApprovalRequest)
     }
@@ -251,7 +251,7 @@ def requests(context):
 def answers(context):
     return [
         item.content.response.decision
-        for item in context.state.communication.messages
+        for item in context.state.communication.all_messages()
         if isinstance(item.content, InteractionResponseContent)
         and isinstance(item.content.response, ApprovalResponse)
     ]
@@ -295,7 +295,9 @@ async def test_concrete_channel_helpers_cross_the_composed_provider_boundary(tmp
         page = await read_channel_messages(channel, limit=10)
     finally:
         set_sandbox_ctx(None)
-    assert message.message_id == boundary.state.communication.messages[-1].message_id
+    assert (
+        message.message_id == boundary.state.communication.all_messages()[-1].message_id
+    )
     assert page["messages"][0]["data"]["text"] == "Native public crossing"
     assert len(boundary.commands) == 1
 
@@ -901,7 +903,7 @@ async def test_one_recorded_approval_operation_names_one_atomic_card_in_commit_o
         "channel_id": operator_channel_id(boundary.family.context_id),
         "permissions": [permission(FIRST), permission(OUT_A), permission(OUT_B)],
     }
-    before = {item.message_id for item in boundary.state.communication.messages}
+    before = {item.message_id for item in boundary.state.communication.all_messages()}
     executor = boundary.executor(
         InteractionOperation.REQUEST_APPROVAL.value,
         arguments,
@@ -912,7 +914,7 @@ async def test_one_recorded_approval_operation_names_one_atomic_card_in_commit_o
     )
     cards = tuple(
         item.message_id
-        for item in boundary.state.communication.messages
+        for item in boundary.state.communication.all_messages()
         if item.message_id not in before
         and isinstance(item.content, InteractionRequestContent)
     )

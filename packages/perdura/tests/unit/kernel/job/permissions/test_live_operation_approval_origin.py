@@ -287,8 +287,8 @@ async def test_non_interactive_in_sandbox_effect_does_not_need_card_admission(
         )
     [card] = [
         item
-        for item in context.state.communication.messages
-        if item not in before.messages
+        for item in context.state.communication.all_messages()
+        if item not in before.all_messages()
         and isinstance(item.content, InteractionRequestContent)
     ]
     assert isinstance(card.content.request, ApprovalRequest)
@@ -574,7 +574,7 @@ async def test_a_fully_retained_second_operation_links_every_card_across_restart
     assert noted.authorization.state is OperationAuthorizationState.AWAITING
     assert noted.authorization.request_message_ids == (card_id,)
     assert refused.value.request_message_ids == (card_id,)
-    assert len(_cards(context.state.communication.messages)) == 1
+    assert len(_cards(context.state.communication.all_messages())) == 1
     produced = tuple(context.messages[prior:])
     assert any(message.meta.name == SYSCALL_AUTHORIZATION_NOTED for message in produced)
     restored = _fold(before, produced)
@@ -591,14 +591,14 @@ async def test_a_fully_retained_second_operation_links_every_card_across_restart
     assert context.state.operations.require(
         second.operation_id
     ).authorization.request_message_ids == (card_id,)
-    assert len(_cards(context.state.communication.messages)) == 1
+    assert len(_cards(context.state.communication.all_messages())) == 1
     durable = _notes(context)
     with pytest.raises(PermissionRequiredError):
         await interactions.require_permissions(
             (_external(),), reason="Use the external file"
         )
     assert _notes(context) == durable
-    assert len(_cards(context.state.communication.messages)) == 1
+    assert len(_cards(context.state.communication.all_messages())) == 1
 
 
 @pytest.mark.anyio
@@ -628,13 +628,13 @@ async def test_a_mixed_retained_and_new_vector_links_both_cards(tmp_path):
     assert noted.authorization is not None
     assert noted.authorization.request_message_ids == (retained, fresh)
     assert refused.value.request_message_ids == (retained, fresh)
-    assert len(_cards(context.state.communication.messages)) == 2
+    assert len(_cards(context.state.communication.all_messages())) == 2
     produced = tuple(context.messages[prior:])
     restored = _fold(before, produced)
     assert restored.operations.require(
         second.operation_id
     ).authorization.request_message_ids == (retained, fresh)
-    assert len(_cards(restored.communication.messages)) == 2
+    assert len(_cards(restored.communication.all_messages())) == 2
     context.state = before.model_copy(deep=True)
     assert context.state.operations.require(second.operation_id).authorization is None
     with pytest.raises(PermissionRequiredError) as retried:

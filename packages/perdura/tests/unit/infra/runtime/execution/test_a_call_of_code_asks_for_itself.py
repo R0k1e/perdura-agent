@@ -10,6 +10,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.communication_state import with_messages
 from helpers.live_code_run import (
     CODE_RUN,
     code_executor,
@@ -247,8 +248,8 @@ async def test_only_a_lasting_answer_covers_the_card_of_another_call(
     communication = boundary.state.communication
     state = boundary.state.model_copy(
         update={
-            "communication": communication.model_copy(
-                update={"messages": (*communication.messages, answer)}
+            "communication": with_messages(
+                communication, (*communication.all_messages(), answer)
             )
         }
     )
@@ -281,8 +282,8 @@ async def test_a_child_does_not_inherit_a_stored_allow_once(
     communication = state.communication
     parent = state.model_copy(
         update={
-            "communication": communication.model_copy(
-                update={"messages": (*communication.messages, _answer(card, decision))}
+            "communication": with_messages(
+                communication, (*communication.all_messages(), _answer(card, decision))
             ),
             "record": record.model_copy(
                 update={
@@ -404,8 +405,8 @@ def _with_answer(
     communication = state.communication
     return state.model_copy(
         update={
-            "communication": communication.model_copy(
-                update={"messages": (*communication.messages, _answer(card, decision))}
+            "communication": with_messages(
+                communication, (*communication.all_messages(), _answer(card, decision))
             )
         }
     )

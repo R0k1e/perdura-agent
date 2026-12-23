@@ -144,7 +144,7 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert "tracker.html" in answering
             (receipt,) = (
                 message
-                for message in personal.communication.messages
+                for message in personal.communication.all_messages()
                 if str(message.reply_to) == request and message.code_run_id is None
             )
             assert isinstance(receipt.content, TextMessageContent)

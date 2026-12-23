@@ -746,7 +746,7 @@ def _host_file_bytes(home: Path) -> dict[Path, bytes]:
 def _cards_for_show(state):
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     )

@@ -82,13 +82,13 @@ async def test_code_sends_a_file_and_reads_its_conversation(
             ]
             (asked,) = (
                 message.occurred_at
-                for message in settled.communication.messages
+                for message in settled.communication.all_messages()
                 if getattr(message.content, "text", None) == "Send me the report"
             )
             assert started_at >= int(asked)
             sent = next(
                 message
-                for message in settled.communication.messages
+                for message in settled.communication.all_messages()
                 if getattr(message.content, "text", None) == "The report is ready"
             )
             assert sent.alert
@@ -117,7 +117,7 @@ def _awaits_an_answer(state: ContextState) -> bool:
 def _approvals(state: ContextState) -> tuple[str, ...]:
     return tuple(
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
     )
 

@@ -112,7 +112,7 @@ class NativePorts:
 def _cards(context: FamilyContext):
     return tuple(
         message
-        for message in context.state.communication.messages
+        for message in context.state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )

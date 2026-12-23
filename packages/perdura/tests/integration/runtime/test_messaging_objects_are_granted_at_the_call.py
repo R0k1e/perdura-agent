@@ -141,7 +141,7 @@ def _code_finished(state: ContextState, after: int) -> bool:
 def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )

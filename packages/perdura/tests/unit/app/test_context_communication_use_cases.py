@@ -353,7 +353,7 @@ def test_a_message_names_each_inference_it_was_delivered_to_once():
         steps_per_run=1,
         messages_per_run=1,
     ).state
-    view = channel_message_view(state.communication.messages[0], state=state)
+    view = channel_message_view(state.communication.all_messages()[0], state=state)
     with pytest.raises(ValidationError):
         ChannelMessageView.model_validate(
             {**view.model_dump(), "inference_inbox_deliveries": [pending, pending]}
@@ -382,7 +382,7 @@ def test_a_message_names_each_inference_it_was_delivered_to_once():
 async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, closed):
     runtime = ContextStreamReads()
     state = runtime.fixture.state
-    message = state.communication.messages[0]
+    message = state.communication.all_messages()[0]
     steps = ()
     if step_kind == "live":
         steps = (_receiving_step(state, message.message_id),)
@@ -456,7 +456,7 @@ def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
         steps_per_run=1,
         messages_per_run=1,
     ).state
-    message = state.communication.messages[0]
+    message = state.communication.all_messages()[0]
     inbox = _inbox(state, message, RunInboxDeliveryPhase.PENDING)
     second = inbox.deliveries[0].model_copy(
         update={
@@ -529,7 +529,7 @@ def test_channel_attachment_projects_resource_identity_without_a_filesystem_path
         steps_per_run=1,
         messages_per_run=1,
     ).state
-    message = state.communication.messages[0].model_copy(
+    message = state.communication.all_messages()[0].model_copy(
         update={
             "attachments": (
                 ResourceAttachment(resource_id=ResourceId("report"), name="report.txt"),
@@ -727,7 +727,7 @@ async def test_a_closed_context_admits_the_readers_cursor_advance_and_nothing_el
         assert seen.last_seen_info_message_id == posted.message_id
         after = await opened.contexts.snapshot(context_id)
         assert after.record == before.record
-        assert after.communication.messages == before.communication.messages
+        assert after.communication.all_messages() == before.communication.all_messages()
 
 
 class _DrainingReads(ContextStreamReads):
@@ -742,7 +742,7 @@ class _DrainingReads(ContextStreamReads):
 async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages(cause):
     runtime = _DrainingReads()
     state = runtime.fixture.state
-    message = state.communication.messages[0]
+    message = state.communication.all_messages()[0]
     at = LogPosition(100)
     if cause == "message":
         fact = _message_fact(message)

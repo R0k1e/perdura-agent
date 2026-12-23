@@ -165,7 +165,7 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
 def _cards(state: ContextState):
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     ]

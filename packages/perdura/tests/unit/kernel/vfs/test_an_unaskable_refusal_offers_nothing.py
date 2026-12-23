@@ -82,7 +82,7 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         )
     operation_id = OperationId("admit-selected-endpoint")
     executor = boundary.executor("prepared.endpoint", {}, operation_id=operation_id)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     contacted = False
 
     async def effect():
@@ -96,7 +96,7 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
     if mode == "allowed":
         await effect()
         assert contacted
-        assert boundary.state.communication.messages == before
+        assert boundary.state.communication.all_messages() == before
         return
     expected = {
         "ask": PermissionRequiredError,
@@ -124,7 +124,7 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
     elif mode == "never":
         added = [
             message
-            for message in boundary.state.communication.messages
+            for message in boundary.state.communication.all_messages()
             if message not in before
         ]
         assert len(added) == 1
@@ -152,5 +152,5 @@ async def test_native_admission_exposes_only_an_effective_approval_route(
         assert lifecycle.state is InteractionRequestLifecycleState.POLICY_REFUSED
         assert "pending_approvals" not in wire.details
     else:
-        assert boundary.state.communication.messages == before
+        assert boundary.state.communication.all_messages() == before
         assert "pending_approvals" not in wire.details

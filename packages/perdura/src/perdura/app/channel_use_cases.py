@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -63,6 +64,13 @@ from perdura.app.reclaimed_workspace_reopening import (
     reaching,
 )
 from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.app.stored_message_views import (
+    holding,
+    resolving,
+    stored_attention_facts,
+    stored_channel_attention,
+    stored_messages_source,
+)
 from perdura.contracts.dashboard.projection import (
     DashboardProjectionEvent,
     DashboardProjectionEventKind,
@@ -115,6 +123,7 @@ from perdura.kernel.communication.models import (
     resolve_endpoint_authority,
 )
 from perdura.kernel.communication.queries import (
+    CommunicationQueryError,
     channel_summary,
     members_for_channel,
     messages_for_channel,
@@ -127,6 +136,12 @@ from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.communication.reply_queries import (
     reply_descendant_counts,
     reply_thread_for_channel,
+    stored_reply_counts,
+    stored_reply_thread,
+)
+from perdura.kernel.communication.stored_messages import (
+    StoredMessage,
+    StoredMessageReads,
 )
 from perdura.kernel.communication.transform import (
     project_agent_interaction_request,
@@ -465,7 +480,7 @@ def channel_attention(
     pending_ids = frozenset(message.message_id for message in pending)
     unanswerable = frozenset(
         (message.content.context_id, message.content.run_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.run_id is not None
         and message.message_id not in pending_ids
@@ -615,7 +630,13 @@ def channel_message_view(
     message: PostedCommunicationMessage,
     *,
     state: ContextState,
+    reply_counts: Mapping[MessageId, int] | None = None,
 ) -> ChannelMessageView:
+    """One Message as a Channel shows it.
+
+    `reply_counts` are its Channel's reply counts; a complete state derives
+    them itself, and a current view is given them from the store.
+    """
     sender = endpoint_identity(state, message.sender_endpoint_id)
     parent = (
         None
@@ -631,7 +652,11 @@ def channel_message_view(
             preview=message_preview_text(parent, communication=state.communication),
         )
     )
-    counts = reply_descendant_counts(state.communication, message.channel_id)
+    counts = (
+        reply_descendant_counts(state.communication, message.channel_id)
+        if reply_counts is None
+        else reply_counts
+    )
     content = message.content
     if isinstance(content, TextMessageContent):
         data = ChannelTextMessageData(text=content.text)
@@ -828,9 +853,13 @@ def addressable_channel_message_data(
 
 
 def agent_channel_message_view(
-    message: PostedCommunicationMessage, *, state: ContextState, private_root: Path
+    message: PostedCommunicationMessage,
+    *,
+    state: ContextState,
+    private_root: Path,
+    reply_counts: Mapping[MessageId, int] | None = None,
 ) -> AgentChannelMessageView:
-    view = channel_message_view(message, state=state)
+    view = channel_message_view(message, state=state, reply_counts=reply_counts)
     content = message.content
     data = (
         AgentChannelInteractionRequestData(
@@ -853,6 +882,181 @@ def agent_channel_message_view(
             projected_attachments(message.attachments, private_root=private_root)
         ),
         created_at=view.created_at,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StoredChannelSlice:
+    """Messages paged from the store, and the view that shows them."""
+
+    messages: tuple[PostedCommunicationMessage, ...]
+    viewed: ContextState
+    reply_counts: Mapping[MessageId, int]
+    has_more: bool
+    next_cursor: MessageId | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredThreadSlice:
+    """One reply thread paged from the store, and the view that shows it."""
+
+    root: PostedCommunicationMessage
+    replies: tuple[PostedCommunicationMessage, ...]
+    viewed: ContextState
+    reply_counts: Mapping[MessageId, int]
+    has_more: bool
+    next_cursor: MessageId | None
+
+
+async def stored_channel_slice(
+    reads: StoredMessageReads,
+    state: ContextState,
+    channel_id: ChannelId,
+    *,
+    limit: int,
+    cursor: MessageId | None,
+    sender: EndpointId | None = None,
+    kind: MessageContentKind | None = None,
+) -> StoredChannelSlice:
+    """`messages_for_channel` paged from the store, newest first.
+
+    It reads one Message past the page to say whether more exist.
+    """
+
+    if limit < 1:
+        raise CommunicationQueryError(
+            "messages_for_channel: limit must be positive; "
+            f"channel_id={channel_id!r} limit={limit}"
+        )
+    before = None
+    if cursor is not None:
+        found = (await reads.by_id((cursor,))).get(cursor)
+        if found is None:
+            raise CommunicationQueryError(
+                "messages_for_channel: cursor Message does not exist; "
+                f"message_id={cursor!r} message_count={reads.through}"
+            )
+        if found.message.channel_id != channel_id:
+            raise CommunicationQueryError(
+                "messages_for_channel: cursor Message belongs to another Channel; "
+                f"channel_id={channel_id!r} cursor_message_id={cursor!r} "
+                f"cursor_channel_id={found.message.channel_id!r}"
+            )
+        before = found.order
+    candidates = await reads.channel_page(
+        channel_id, before=before, limit=limit + 1, sender=sender, kind=kind
+    )
+    selected = candidates[:limit]
+    has_more = len(candidates) > limit
+    return StoredChannelSlice(
+        messages=tuple(stored.message for stored in selected),
+        viewed=await holding(reads, state, selected),
+        reply_counts=stored_reply_counts(await reads.reply_edges(channel_id)),
+        has_more=has_more,
+        next_cursor=selected[-1].message.message_id if has_more else None,
+    )
+
+
+async def _stored_message_page(
+    reads: StoredMessageReads,
+    state: ContextState,
+    channel_id: ChannelId,
+    *,
+    limit: int,
+    cursor: MessageId | None,
+    sender: EndpointId | None,
+    kind: MessageContentKind | None,
+) -> ChannelMessagePage:
+    """`messages_for_channel` paged from the store, newest first."""
+
+    page = await stored_channel_slice(
+        reads,
+        state,
+        channel_id,
+        limit=limit,
+        cursor=cursor,
+        sender=sender,
+        kind=kind,
+    )
+    return ChannelMessagePage(
+        messages=[
+            channel_message_view(
+                message, state=page.viewed, reply_counts=page.reply_counts
+            )
+            for message in page.messages
+        ],
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+        stream_cursor=encode_message_log_cursor(
+            state.log_position,
+            context_id=state.record.context_id,
+            channel_id=channel_id,
+        ),
+    )
+
+
+async def stored_thread_slice(
+    reads: StoredMessageReads,
+    state: ContextState,
+    channel_id: ChannelId,
+    anchor: MessageId,
+    *,
+    limit: int,
+    cursor: MessageId | None,
+) -> StoredThreadSlice:
+    """`reply_thread_for_channel` from the Channel's stored reply edges."""
+
+    selected = (await reads.by_id((anchor,))).get(anchor)
+    if selected is None:
+        raise CommunicationQueryError(
+            "reply_thread_for_channel: anchor Message does not exist; "
+            f"channel_id={channel_id!r} anchor={anchor!r}"
+        )
+    if selected.message.channel_id != channel_id:
+        raise CommunicationQueryError(
+            "reply_thread_for_channel: anchor Message belongs to another Channel; "
+            f"channel_id={channel_id!r} anchor={anchor!r} "
+            f"anchor_channel_id={selected.message.channel_id!r}"
+        )
+    edges = await reads.reply_edges(channel_id)
+    thread = stored_reply_thread(edges, anchor, limit=limit, cursor=cursor)
+    bodies = await reads.by_id((thread.root, *thread.replies))
+    return StoredThreadSlice(
+        root=bodies[thread.root].message,
+        replies=tuple(bodies[identity].message for identity in thread.replies),
+        viewed=await holding(reads, state, bodies.values()),
+        reply_counts=stored_reply_counts(edges),
+        has_more=thread.has_more,
+        next_cursor=thread.next_cursor,
+    )
+
+
+async def _stored_reply_thread_page(
+    reads: StoredMessageReads,
+    state: ContextState,
+    channel_id: ChannelId,
+    anchor: MessageId,
+    *,
+    limit: int,
+    cursor: MessageId | None,
+) -> ChannelReplyThreadPage:
+    """`reply_thread_for_channel` from the Channel's stored reply edges."""
+
+    page = await stored_thread_slice(
+        reads, state, channel_id, anchor, limit=limit, cursor=cursor
+    )
+    return ChannelReplyThreadPage(
+        root=channel_message_view(
+            page.root, state=page.viewed, reply_counts=page.reply_counts
+        ),
+        replies=[
+            channel_message_view(
+                message, state=page.viewed, reply_counts=page.reply_counts
+            )
+            for message in page.replies
+        ],
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
     )
 
 
@@ -940,30 +1144,69 @@ class ChannelUseCases:
         self._backend_revision += 1
         self._runtime.invalidate_backend()
 
+    async def _view_state(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> tuple[ContextState, StoredMessageReads | None]:
+        """The current state, and paged reads of what a current view lacks.
+
+        A complete state needs no reads; a port that pages no store loads one.
+        """
+
+        state = await self._runtime.current(call, context_id)
+        if state.communication.is_complete:
+            return state, None
+        source = stored_messages_source(self._runtime)
+        if source is None:
+            return await self._runtime.snapshot(call, context_id), None
+        return state, await source.stored_messages(call, state)
+
     async def _channels(
-        self, call: BoundaryCallContext, state: ContextState
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        reads: StoredMessageReads | None = None,
     ) -> list[Channel]:
-        attention = channel_attention(
-            state, await self._runtime.pending_requests(call, state)
-        )
-        result = []
+        pending = await self._runtime.pending_requests(call, state)
         shown = reader_channel_ids(state)
+        tallies: dict[ChannelId, tuple[int, PostedCommunicationMessage | None]] = {}
+        if reads is None:
+            attention = channel_attention(state, pending)
+            for channel_id in shown:
+                summary = channel_summary(state.communication, channel_id)
+                if summary is None:
+                    raise ValueError("Channel disappeared from immutable state")
+                tallies[channel_id] = (
+                    summary.message_count,
+                    None
+                    if summary.last_message_id is None
+                    else state.communication.posted_message(summary.last_message_id),
+                )
+        else:
+            attention = await stored_channel_attention(
+                reads,
+                await stored_attention_facts(reads, state, reader_endpoints(state)),
+                pending,
+            )
+            latest: list[StoredMessage] = []
+            for channel_id in shown:
+                tally = await reads.channel_tally(channel_id)
+                if tally.latest is not None:
+                    latest.append(tally.latest)
+                tallies[channel_id] = (
+                    tally.message_count,
+                    None if tally.latest is None else tally.latest.message,
+                )
+            state = await holding(reads, state, latest)
+        result = []
         for projection in state.communication.channels:
             channel_id = projection.definition.channel_id
             if channel_id not in shown:
                 continue
-            summary = channel_summary(state.communication, channel_id)
-            if summary is None:
-                raise ValueError("Channel disappeared from immutable state")
+            message_count, last = tallies[channel_id]
             identities = [
                 endpoint_identity(state, member.endpoint.endpoint_id)
                 for member in members_for_channel(state.communication, channel_id)
             ]
-            last = (
-                None
-                if summary.last_message_id is None
-                else state.communication.posted_message(summary.last_message_id)
-            )
             counts = attention.get(channel_id)
             source_context_ids = [
                 identity.context_id
@@ -988,10 +1231,8 @@ class ChannelUseCases:
                     ],
                     member_count=len(identities),
                     created_at=float(projection.created_at),
-                    message_count=summary.message_count,
-                    last_at=None
-                    if summary.last_occurred_at is None
-                    else float(summary.last_occurred_at),
+                    message_count=message_count,
+                    last_at=None if last is None else float(last.occurred_at),
                     is_default=state.record.context_id in source_context_ids,
                     source_context_ids=source_context_ids,
                     unread_count=0
@@ -1028,7 +1269,7 @@ class ChannelUseCases:
     ) -> Result[list[Channel], BoundaryError]:
         async def execute() -> list[Channel]:
             return await self._channels(
-                call_context, await self._runtime.snapshot(call_context, context_id)
+                call_context, *await self._view_state(call_context, context_id)
             )
 
         return await boundary_result(execute)
@@ -1045,8 +1286,18 @@ class ChannelUseCases:
         call_context: BoundaryCallContext,
     ) -> Result[ChannelMessagePage, BoundaryError]:
         async def execute() -> ChannelMessagePage:
-            state = await self._runtime.snapshot(call_context, context_id)
+            state, reads = await self._view_state(call_context, context_id)
             channel_reader(state, channel_id)
+            if reads is not None:
+                return await _stored_message_page(
+                    reads,
+                    state,
+                    channel_id,
+                    limit=limit,
+                    cursor=cursor,
+                    sender=sender,
+                    kind=None if kind is None else MessageContentKind(kind),
+                )
             page = messages_for_channel(
                 state.communication,
                 channel_id,
@@ -1080,8 +1331,12 @@ class ChannelUseCases:
         call_context: BoundaryCallContext,
     ) -> Result[ChannelReplyThreadPage, BoundaryError]:
         async def execute() -> ChannelReplyThreadPage:
-            state = await self._runtime.snapshot(call_context, context_id)
+            state, reads = await self._view_state(call_context, context_id)
             channel_reader(state, channel_id)
+            if reads is not None:
+                return await _stored_reply_thread_page(
+                    reads, state, channel_id, anchor, limit=limit, cursor=cursor
+                )
             page = reply_thread_for_channel(
                 state.communication, channel_id, anchor, limit=limit, cursor=cursor
             )
@@ -1269,6 +1524,71 @@ class ChannelUseCases:
                 call, state.record.context_id, payload.step_id
             )
 
+    async def _changed(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        channel_id: ChannelId,
+        at: LogPosition,
+        message: Message,
+    ) -> list[PostedCommunicationMessage]:
+        """The Channel's Messages one logged fact posted or changed."""
+
+        if message.meta.name == MESSAGE_POSTED:
+            posted = state.communication.posted_message(message.meta.id)
+            if posted.channel_id != channel_id:
+                return []
+            changed = [posted]
+            if posted.reply_to is not None:
+                thread = reply_thread_for_channel(
+                    state.communication,
+                    channel_id,
+                    posted.message_id,
+                    limit=1,
+                )
+                changed.append(thread.root)
+            return changed
+        return _channel_delivery_updates(
+            state,
+            channel_id,
+            at,
+            message,
+            await self._ended_step(call, state, message),
+        )
+
+    async def _changed_views(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        channel_id: ChannelId,
+        at: LogPosition,
+        message: Message,
+    ) -> list[ChannelMessageView]:
+        """The views of the Channel's Messages one logged fact posted or changed.
+
+        A current view reads each Message the fact names, and the Channel's
+        reply counts, from the store.
+        """
+
+        async def views(
+            viewed: ContextState, counts: Mapping[MessageId, int] | None
+        ) -> list[ChannelMessageView]:
+            changed = await self._changed(call, viewed, channel_id, at, message)
+            return [
+                channel_message_view(posted, state=viewed, reply_counts=counts)
+                for posted in changed
+            ]
+
+        if state.communication.is_complete:
+            return await views(state, None)
+        source = stored_messages_source(self._runtime)
+        if source is None:
+            state = await self._runtime.snapshot(call, state.record.context_id)
+            return await views(state, None)
+        reads = await source.stored_messages(call, state)
+        counts = stored_reply_counts(await reads.reply_edges(channel_id))
+        return await resolving(reads, state, lambda viewed: views(viewed, counts))
+
     async def _stream(
         self,
         call: BoundaryCallContext,
@@ -1298,28 +1618,10 @@ class ChannelUseCases:
                     cursor = at
                     state = await self._runtime.current(call, context_id)
                     channel_reader(state, channel_id)
-                    if message.meta.name == MESSAGE_POSTED:
-                        posted = state.communication.posted_message(message.meta.id)
-                        if posted.channel_id != channel_id:
-                            continue
-                        changed = [posted]
-                        if posted.reply_to is not None:
-                            thread = reply_thread_for_channel(
-                                state.communication,
-                                channel_id,
-                                posted.message_id,
-                                limit=1,
-                            )
-                            changed.append(thread.root)
-                    else:
-                        changed = _channel_delivery_updates(
-                            state,
-                            channel_id,
-                            at,
-                            message,
-                            await self._ended_step(call, state, message),
-                        )
-                    for index, posted in enumerate(changed):
+                    views = await self._changed_views(
+                        call, state, channel_id, at, message
+                    )
+                    for index, view in enumerate(views):
                         if (
                             at == position
                             and event_index is not None
@@ -1330,7 +1632,7 @@ class ChannelUseCases:
                             kind=ChannelEventKind.MESSAGE
                             if message.meta.name == MESSAGE_POSTED and index == 0
                             else ChannelEventKind.MESSAGE_UPDATED,
-                            data=channel_message_view(posted, state=state),
+                            data=view,
                             cursor=encode_message_log_cursor(
                                 at,
                                 context_id=context_id,

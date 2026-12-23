@@ -35,7 +35,7 @@ pytestmark = pytest.mark.contract_family("runtime.work")
 def _pending(state: ContextState):
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and interaction_response_for(state.communication, message.message_id) is None

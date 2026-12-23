@@ -24,6 +24,7 @@ from perdura.contracts.dashboard.receipts import DashboardReceiptPeriod
 from perdura.kernel.communication.attention_queries import is_delivery
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.communication.read_index import communication_index
+from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
 from perdura.kernel.run.models import RunNameRecord
@@ -319,8 +320,16 @@ class ReceiptPeriodFacts:
 
     @classmethod
     def from_state(
-        cls, state: ContextState, kept: ReceiptBuckets | None = None
+        cls,
+        state: ContextState,
+        kept: ReceiptBuckets | None = None,
+        exchange: ExchangeTimes | None = None,
     ) -> "ReceiptPeriodFacts":
+        """The period facts of one state.
+
+        `exchange` is what the readers were sent and answered, read from the
+        store for a current view; a complete state derives it itself.
+        """
         if kept is None:
             kept = ReceiptBuckets.from_state(state)
         live = (
@@ -334,23 +343,9 @@ class ReceiptPeriodFacts:
                 if record.settled_at is None
             ),
         )
-        index = communication_index(state.communication)
-        readers = reader_endpoints(state)
-        received: list[float] = []
-        answered: list[float] = []
-        for message in state.communication.messages:
-            if index.members(message.channel_id).isdisjoint(readers):
-                continue
-            if is_delivery(index, message, state.record.context_id):
-                received.append(message.occurred_at)
-            elif (
-                isinstance(message.content, InteractionResponseContent)
-                and not message.content.answered_by_policy
-                and message.sender_endpoint_id in readers
-            ):
-                answered.append(message.occurred_at)
+        received, answered = _exchange_times(state) if exchange is None else exchange
 
-        recorded = set(received) | set(answered)
+        recorded: set[float] = {*received, *answered}
         recorded.update(fact.started_at for fact in live)
         recorded.update(version.occurred_at for version in state.results.versions)
         recorded.update(
@@ -381,6 +376,25 @@ class ReceiptPeriodFacts:
             answered=tuple(sorted(answered)),
             recorded=tuple(sorted(recorded)),
         )
+
+
+def _exchange_times(state: ContextState) -> ExchangeTimes:
+    index = communication_index(state.communication)
+    readers = reader_endpoints(state)
+    received: list[OccurredAt] = []
+    answered: list[OccurredAt] = []
+    for message in state.communication.all_messages():
+        if index.members(message.channel_id).isdisjoint(readers):
+            continue
+        if is_delivery(index, message, state.record.context_id):
+            received.append(message.occurred_at)
+        elif (
+            isinstance(message.content, InteractionResponseContent)
+            and not message.content.answered_by_policy
+            and message.sender_endpoint_id in readers
+        ):
+            answered.append(message.occurred_at)
+    return ExchangeTimes(tuple(received), tuple(answered))
 
 
 def receipt_period(

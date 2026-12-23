@@ -342,7 +342,7 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                     sum(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == incoming.text
-                        for message in final.communication.messages
+                        for message in final.communication.all_messages()
                     )
                     == 1
                 )

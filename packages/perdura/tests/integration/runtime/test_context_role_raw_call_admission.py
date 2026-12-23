@@ -150,5 +150,5 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
             assert not any(
                 isinstance(posted.content, InteractionRequestContent)
                 and isinstance(posted.content.request, ApprovalRequest)
-                for posted in state.communication.messages
+                for posted in state.communication.all_messages()
             )

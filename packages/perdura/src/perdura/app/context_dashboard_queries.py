@@ -51,7 +51,11 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_conversation_dispatch import PersonalRequestDelegation
-from perdura.app.context_delivery_page import DeliverySource, delivery_page
+from perdura.app.context_delivery_page import (
+    DeliverySource,
+    delivery_page,
+    delivery_page_entries,
+)
 from perdura.app.context_receipt_period import (
     ReceiptMeasures,
     ReceiptPeriodFacts,
@@ -73,6 +77,15 @@ from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_code_run_facts import receipt_code_run_facts
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.app.reclaimed_workspace_reopening import was_reclaimed
+from perdura.app.stored_message_views import (
+    agent_endpoints,
+    holding,
+    readers_channels,
+    stored_attention_facts,
+    stored_channel_attention,
+    stored_delivered,
+    stored_messages_source,
+)
 from perdura.app.work_item_accounting import (
     WorkItemAccounting,
     project_work_item_accounting,
@@ -157,6 +170,7 @@ from perdura.kernel.communication.attention_queries import (
     CommunicationAttentionSummary,
     DeliveredMessages,
     delivered_messages_for_reader,
+    stored_unread_alerts,
     unread_alerts_for_reader,
 )
 from perdura.kernel.communication.models import (
@@ -171,6 +185,10 @@ from perdura.kernel.communication.queries import (
     message_by_id,
 )
 from perdura.kernel.communication.read_index import communication_index
+from perdura.kernel.communication.stored_messages import (
+    ExchangeTimes,
+    StoredMessageReads,
+)
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
@@ -229,6 +247,7 @@ from perdura.primitive.identities import (
     ChannelId,
     CommandId,
     ContextId,
+    EndpointId,
     InferenceAddress,
     MessageId,
     OccurredAt,
@@ -290,17 +309,19 @@ def _first_unread(
 ) -> DashboardUnreadLocationView | None:
     """The earliest of the Channels' first unread Messages, in Message order."""
 
-    index = communication_index(state.communication)
-    positions = [
-        position
+    communication = state.communication
+    found = [
+        message
         for summary in attention.values()
         if summary.first_unread_info_message_id is not None
-        and (position := index.position(summary.first_unread_info_message_id))
+        and (
+            message := communication.find_message(summary.first_unread_info_message_id)
+        )
         is not None
     ]
-    if not positions:
+    if not found:
         return None
-    first = index.messages[min(positions)]
+    first = min(found, key=lambda item: communication.message_order(item.message_id))
     return DashboardUnreadLocationView(
         channel_id=first.channel_id, message_id=first.message_id
     )
@@ -314,15 +335,23 @@ def _latest_unread_excerpt(
     state: ContextState,
     attention: Mapping[ChannelId, CommunicationAttentionSummary],
 ) -> str | None:
-    index = communication_index(state.communication)
-    positions = [
-        position
+    communication = state.communication
+    found = [
+        message
         for summary in attention.values()
         if summary.latest_unread_info_message_id is not None
-        and (position := index.position(summary.latest_unread_info_message_id))
+        and (
+            message := communication.find_message(summary.latest_unread_info_message_id)
+        )
         is not None
     ]
-    return None if not positions else _message_start(index.messages[max(positions)])
+    return (
+        None
+        if not found
+        else _message_start(
+            max(found, key=lambda item: communication.message_order(item.message_id))
+        )
+    )
 
 
 def _active_seconds(
@@ -435,6 +464,16 @@ class ContextDashboardReadPort(Protocol):
         None when the store cannot be read either.
         """
         ...
+
+
+@dataclass(frozen=True)
+class _StoredRowFacts:
+    """What a row of a current view reads of its Messages from the store."""
+
+    attention: Mapping[ChannelId, CommunicationAttentionSummary]
+    alerts: tuple[PostedCommunicationMessage, ...]
+    deliveries: DeliveredMessages
+    exchange: ExchangeTimes
 
 
 @dataclass(frozen=True)
@@ -823,9 +862,9 @@ class ContextDashboardQueries:
                 row.item.created_at,
                 row.item.latest_activity_at,
                 state.record.control_occurred_at,
-                state.communication.messages[-1].occurred_at
-                if state.communication.messages
-                else None,
+                None
+                if (latest_message := state.communication.latest_message()) is None
+                else latest_message.occurred_at,
                 OccurredAt(last_recorded)
                 if row.period is not None
                 and (last_recorded := row.period.latest_recorded_at) is not None
@@ -936,6 +975,8 @@ class ContextDashboardQueries:
                 source = await self._snapshot(call, state.record.context_id)
             else:
                 read_step = partial(self._read_step, call, state.record.context_id)
+        person_wrote = self._person_wrote(call, source)
+        source, requests = await self._held_requests(call, source)
         identities: list[MessageId] = []
         opening = None
         if single_opening:
@@ -946,10 +987,11 @@ class ContextDashboardQueries:
                 instructions_revised=history.instructions_revised,
                 agent_opened=await self._agent_opened(call, source),
                 read_step=read_step,
+                person_wrote=person_wrote,
             )
-        questions = (await self._receipt_questions(source, opening, read_step)).get(
-            owner, ()
-        )
+        questions = (
+            await self._receipt_questions(source, opening, read_step, requests=requests)
+        ).get(owner, ())
         latest_question = max(
             questions, key=lambda message: message.occurred_at, default=None
         )
@@ -993,11 +1035,14 @@ class ContextDashboardQueries:
         state: ContextState,
         opening_item: WorkItemId | None,
         read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
+        *,
+        requests: tuple[PostedCommunicationMessage, ...] | None = None,
     ) -> defaultdict[WorkItemId | None, list[PostedCommunicationMessage]]:
         """The cards of each WorkItem, and under None the ones nothing links to one.
 
         An item that declares it waits for a card owns it. Otherwise a card
-        belongs to the one item the CodeRun that asked it serves.
+        belongs to the one item the CodeRun that asked it serves. `requests`
+        are every card, read from the store for a current view.
         """
 
         asked: defaultdict[WorkItemId | None, list[PostedCommunicationMessage]] = (
@@ -1009,7 +1054,9 @@ class ContextDashboardQueries:
             if item.waiting_for is not None
             and item.waiting_for.kind is WorkWaitKind.MESSAGE
         }
-        for message in state.communication.messages:
+        for message in (
+            state.communication.all_messages() if requests is None else requests
+        ):
             if not isinstance(message.content, InteractionRequestContent):
                 continue
             owner = declared.get(str(message.message_id), opening_item)
@@ -1170,6 +1217,10 @@ class ContextDashboardQueries:
                 ),
             )
         )
+        stored = None
+        reads = await self._message_reads(call, state)
+        if reads is not None:
+            stored, state = await self._stored_row_facts(reads, state, requests)
         row = await to_thread.run_sync(
             self._project_directory_row,
             state,
@@ -1177,8 +1228,63 @@ class ContextDashboardQueries:
             submissions,
             created_at,
             kept_buckets,
+            stored,
         )
         return replace(row, reclaimed=reclaimed)
+
+    async def _message_reads(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> StoredMessageReads | None:
+        """Paged reads of the Messages a current view lacks; None for a complete one."""
+
+        if state.communication.is_complete:
+            return None
+        source = stored_messages_source(self._port)
+        return None if source is None else await source.stored_messages(call, state)
+
+    @staticmethod
+    async def _stored_row_facts(
+        reads: StoredMessageReads,
+        state: ContextState,
+        requests: tuple[PostedCommunicationMessage, ...],
+    ) -> tuple[_StoredRowFacts, ContextState]:
+        """A row's Message facts from the store, and the state holding what it shows.
+
+        Unread Messages are counted in the store; only the first and latest
+        unread, the unread alerts, the pending requests and the failed sends a
+        row shows are read.
+        """
+
+        readers = reader_endpoints(state)
+        facts = await stored_attention_facts(reads, state, readers)
+        attention = await stored_channel_attention(reads, facts, requests)
+        alerts = stored_unread_alerts(facts)
+        shown = {
+            identity
+            for summary in attention.values()
+            for identity in (
+                summary.first_unread_info_message_id,
+                summary.latest_unread_info_message_id,
+            )
+            if identity is not None
+        }
+        shown.update(request.message_id for request in requests)
+        shown.update(message.message_id for message in alerts)
+        shown.update(delivery.message_id for delivery, _ in unread_failed_sends(state))
+        state = await holding(reads, state, (await reads.by_id(shown)).values())
+        return (
+            _StoredRowFacts(
+                attention=attention,
+                alerts=alerts,
+                deliveries=await stored_delivered(reads, state, readers),
+                exchange=await reads.exchange_times(
+                    readers_channels(state, readers),
+                    agents=agent_endpoints(state),
+                    readers=readers,
+                ),
+            ),
+            state,
+        )
 
     def _project_directory_row(
         self,
@@ -1187,12 +1293,15 @@ class ContextDashboardQueries:
         submissions: tuple[DashboardContextResultView, ...],
         created_at: OccurredAt | None,
         kept_buckets: ReceiptBuckets | None,
+        stored: _StoredRowFacts | None = None,
     ) -> _DirectoryRow:
         owner = state.record.context_id
         period = (
             None
             if self._receipt_buckets is not None and kept_buckets is None
-            else ReceiptPeriodFacts.from_state(state, kept_buckets)
+            else ReceiptPeriodFacts.from_state(
+                state, kept_buckets, None if stored is None else stored.exchange
+            )
         )
         pending_requests = self._project_pending_requests(state, requests)
         latest_native = latest_inference(state)
@@ -1212,7 +1321,9 @@ class ContextDashboardQueries:
             )
             else (latest_summary,)
         )
-        attention = channel_attention(state, requests)
+        attention = (
+            channel_attention(state, requests) if stored is None else stored.attention
+        )
         contextual_preview = (
             min(pending_requests, key=lambda request: str(request.message_id))
             if pending_requests
@@ -1272,12 +1383,16 @@ class ContextDashboardQueries:
             ),
             state=state,
             pending_requests=pending_requests,
-            alerts=self._project_alerts(state),
+            alerts=self._project_alerts(
+                state, None if stored is None else stored.alerts
+            ),
             deliveries=delivered_messages_for_reader(
                 state.communication,
                 reader_endpoints(state),
                 owner=state.record.context_id,
-            ),
+            )
+            if stored is None
+            else stored.deliveries,
             period=period,
             submissions=submissions,
             request_sources=requests,
@@ -1333,6 +1448,21 @@ class ContextDashboardQueries:
             for row in rows
             if row.state is not None and row.deliveries is not None
         )
+        # A current view holds only some of what it delivered; the page's
+        # Messages it lacks are read from the store.
+        page, _ = delivery_page_entries(
+            sources, since=since, until=until, limit=limit, cursor=cursor
+        )
+        states = {source.state.record.context_id: source.state for source in sources}
+        missing: defaultdict[ContextId, list[MessageId]] = defaultdict(list)
+        for _, owner, entry in page:
+            if not states[owner].communication.holds_message(entry.message_id):
+                missing[owner].append(entry.message_id)
+        read: dict[tuple[ContextId, MessageId], PostedCommunicationMessage] = {}
+        for owner, identities in missing.items():
+            reads = await self._require_message_reads(call, states[owner])
+            for identity, stored in (await reads.by_id(identities)).items():
+                read[owner, identity] = stored.message
         return delivery_page(
             sources,
             unreadable=sum(1 for row in rows if row.state is None),
@@ -1341,6 +1471,7 @@ class ContextDashboardQueries:
             until=until,
             limit=limit,
             cursor=cursor,
+            read=read,
         )
 
     async def receipts_period(
@@ -1606,6 +1737,7 @@ class ContextDashboardQueries:
         period: ReceiptPeriodFacts | None = None,
         *,
         work: ReceiptWorkHistory | None = None,
+        requests: tuple[PostedCommunicationMessage, ...] | None = None,
     ) -> DashboardContextSummaryView:
         now = self._clock()
         created_at = await self._created_at(call, state, kept=work)
@@ -1622,6 +1754,7 @@ class ContextDashboardQueries:
             originating_requests,
             prices,
             period,
+            requests,
         )
 
     @staticmethod
@@ -1633,12 +1766,15 @@ class ContextDashboardQueries:
         originating_requests: tuple[DashboardOriginatingRequestView, ...],
         prices: ModelPrices,
         period: ReceiptPeriodFacts | None,
+        requests: tuple[PostedCommunicationMessage, ...] | None = None,
     ) -> DashboardContextSummaryView:
         context_id = state.record.context_id
         ended_at = _work_ended_at(state, now)
         asked = tuple(
             message
-            for message in state.communication.messages
+            for message in (
+                state.communication.all_messages() if requests is None else requests
+            )
             if isinstance(message.content, InteractionRequestContent)
         )
         spans: list[tuple[float, float]] = []
@@ -2045,14 +2181,78 @@ class ContextDashboardQueries:
         cached = self._rows.get(state.record.context_id)
         if cached is not None and cached.state is state and cached.period is not None:
             return cached.period
+        exchange = await self._exchange(call, state)
         if self._receipt_buckets is None:
-            return await to_thread.run_sync(ReceiptPeriodFacts.from_state, state)
+            return await to_thread.run_sync(
+                ReceiptPeriodFacts.from_state, state, None, exchange
+            )
         buckets = await self._receipt_buckets(call, state)
         return (
             None
             if buckets is None
-            else await to_thread.run_sync(ReceiptPeriodFacts.from_state, state, buckets)
+            else await to_thread.run_sync(
+                ReceiptPeriodFacts.from_state, state, buckets, exchange
+            )
         )
+
+    async def _exchange(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> ExchangeTimes | None:
+        """What a current view's readers were sent and answered, from the store."""
+
+        reads = await self._message_reads(call, state)
+        if reads is None:
+            return None
+        readers = reader_endpoints(state)
+        return await reads.exchange_times(
+            readers_channels(state, readers),
+            agents=agent_endpoints(state),
+            readers=readers,
+        )
+
+    async def _require_message_reads(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> StoredMessageReads:
+        reads = await self._message_reads(call, state)
+        if reads is None:
+            raise ValueError("A complete state needs no paged Message reads")
+        return reads
+
+    async def _held_requests(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> tuple[ContextState, tuple[PostedCommunicationMessage, ...] | None]:
+        """A current view holding every interaction request and its response.
+
+        It reads the cards from the store, not every Message: a receipt asks
+        of each card only. A complete state is returned with None.
+        """
+
+        reads = await self._message_reads(call, state)
+        if reads is None:
+            return state, None
+        requests = await reads.requests()
+        return (
+            await holding(reads, state, requests),
+            tuple(item.message for item in requests),
+        )
+
+    def _person_wrote(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> Callable[[frozenset[EndpointId]], Awaitable[bool]] | None:
+        """The store's answer to whether a person wrote, for a current view."""
+
+        if (
+            state.communication.is_complete
+            or stored_messages_source(self._port) is None
+        ):
+            return None
+
+        async def wrote(senders: frozenset[EndpointId]) -> bool:
+            return await (
+                await self._require_message_reads(call, state)
+            ).any_directed_text(senders)
+
+        return wrote
 
     async def _build_receipt_directory(
         self,
@@ -2062,7 +2262,12 @@ class ContextDashboardQueries:
         work: ReceiptWorkHistory,
         period: ReceiptPeriodFacts,
     ) -> _ReceiptDirectory:
-        base = await self._read_summary(call, state, prices, period, work=work)
+        served = state
+        person_wrote = self._person_wrote(call, served)
+        state, requests = await self._held_requests(call, served)
+        base = await self._read_summary(
+            call, state, prices, period, work=work, requests=requests
+        )
         context_id = state.record.context_id
         opening_item = await opening_receipt_item(
             state,
@@ -2070,6 +2275,7 @@ class ContextDashboardQueries:
             opened_at=base.created_at,
             instructions_revised=work.instructions_revised,
             agent_opened=await self._agent_opened(call, state),
+            person_wrote=person_wrote,
         )
         end = min(base.observed_at, base.outcome_at or base.observed_at)
         start = min(end, base.created_at or end)
@@ -2110,7 +2316,7 @@ class ContextDashboardQueries:
             events.update((at, owner) for at in item.events)
             messages[owner].extend(item.activity)
 
-        asked = await self._receipt_questions(state, opening_item)
+        asked = await self._receipt_questions(state, opening_item, requests=requests)
         pending_requests = await self._pending_requests(call, state)
         pending_by_id = {request.message_id: request for request in pending_requests}
         pending = set(pending_by_id)
@@ -2141,9 +2347,22 @@ class ContextDashboardQueries:
                 if response is not None:
                     messages[owner].append(response.message_id)
 
-        unread_messages = delivered_messages_for_reader(
-            state.communication, reader_endpoints(state), owner=context_id
-        ).unread
+        if requests is None:
+            unread_messages = delivered_messages_for_reader(
+                state.communication, reader_endpoints(state), owner=context_id
+            ).unread
+        else:
+            reads = await self._require_message_reads(call, served)
+            unread_messages = (
+                await stored_delivered(reads, state, reader_endpoints(state))
+            ).unread
+            state = await holding(
+                reads,
+                state,
+                (
+                    await reads.by_id(entry.message_id for entry in unread_messages)
+                ).values(),
+            )
         unread_by_item: defaultdict[WorkItemId, list[PostedCommunicationMessage]] = (
             defaultdict(list)
         )
@@ -2433,7 +2652,7 @@ class ContextDashboardQueries:
             else base.model_copy(update={"elapsed_seconds": end - start})
         )
         return _ReceiptDirectory(
-            state=state,
+            state=served,
             prices=prices,
             period=period,
             opening_item=opening_item,
@@ -2745,7 +2964,12 @@ class ContextDashboardQueries:
         return tuple(projected)
 
     @staticmethod
-    def _project_alerts(state: ContextState) -> tuple[DashboardContextAlertView, ...]:
+    def _project_alerts(
+        state: ContextState,
+        unread: tuple[PostedCommunicationMessage, ...] | None = None,
+    ) -> tuple[DashboardContextAlertView, ...]:
+        """The row's alerts; `unread` are its unread alerts, read from the store."""
+
         alerts = tuple(
             DashboardContextAlertView(
                 context_id=state.record.context_id,
@@ -2756,8 +2980,10 @@ class ContextDashboardQueries:
                 ),
                 occurred_at=message.occurred_at,
             )
-            for message in unread_alerts_for_reader(
-                state.communication, reader_endpoints(state)
+            for message in (
+                unread_alerts_for_reader(state.communication, reader_endpoints(state))
+                if unread is None
+                else unread
             )
         )
         failed: list[DashboardContextAlertView] = []
@@ -3105,7 +3331,12 @@ class ContextDashboardQueries:
         state = await self._port.current(call, context_id)
         if state.record.context_id != context_id:
             raise ValueError("Navigation read returned another Context")
-        if not state.has_active_step():
+        # A current view that holds only some Messages pages the rest from the
+        # store; a port that pages none loads the complete state.
+        if not state.has_active_step() and (
+            state.communication.is_complete
+            or stored_messages_source(self._port) is not None
+        ):
             return state
         return await self._snapshot(call, context_id)
 

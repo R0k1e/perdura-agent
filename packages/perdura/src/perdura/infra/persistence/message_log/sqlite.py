@@ -2054,7 +2054,8 @@ class SQLiteMessageLog:
                                     f"partition={partition!r} "
                                     f"record_key={record.record_key!r}"
                                 ),
-                            )
+                            ),
+                            partition=delta.partition,
                         ),
                         payload_digest,
                         resulting_position,
@@ -2183,6 +2184,7 @@ class SQLiteMessageLog:
             omitted_partitions=CONTEXT_HISTORY_PARTITIONS
             if self._scope is MessageScope.CONTEXT
             else (),
+            held_messages=True,
         )
 
     def _complete_state_on(

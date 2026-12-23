@@ -24,9 +24,10 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.communication.reducer import CommunicationState, message_index
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -53,6 +54,13 @@ from perdura.kernel.context.events.pending_firings import (
     retained_firing,
 )
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.held_messages import (
+    MessagePinSources,
+    counted_messages,
+    held_communication,
+    message_pins,
+)
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
@@ -100,7 +108,6 @@ from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
-    ContextId,
     LogPosition,
     MessageId,
     OperationId,
@@ -494,9 +501,52 @@ class ContextState(BaseModel):
         """
         return _CURRENT_VIEWS.of(self, self._current_view)
 
+    def message_pin_sources(self) -> MessagePinSources:
+        """The current partitions that name the Messages a current view holds."""
+
+        return MessagePinSources(
+            conversation_inputs=self.conversation_inputs,
+            deliveries=self.delivery.deliveries,
+            current_operations=self.current_operations.operations,
+            permission_rules=self.record.declarations.permissions.rules,
+            work_items=self.work.items,
+            delegations=self.delegations,
+            runs=self.runs,
+            admissions=self.code_runs.admissions,
+            pending_code_runs=self.code_runs.pending,
+            settled_code_runs=self.code_runs.settled,
+            read_cursors=self.communication.channel_read_cursors,
+            namespace_view=self.code_runs.namespace_view,
+            permission_goal_epoch=self.record.permission_goal_epoch,
+        )
+
+    def with_read_message(
+        self, message: PostedCommunicationMessage, order: int
+    ) -> ContextState:
+        """The same state, its current view also holding one Message read by id."""
+
+        communication = self.communication.with_read_message(message, order)
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
+    def selected_view(self) -> ContextState:
+        """This state without the Messages read by id after it was selected."""
+
+        communication = self.communication.without_read_messages()
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
     def _current_view(self) -> CurrentContextState:
         values = {name: getattr(self, name) for name in type(self).model_fields}
         values.update(
+            communication=held_communication(
+                self.communication,
+                message_pins(self.message_pin_sources()),
+                counted_messages(self.code_runs.namespace_view),
+                self.record.permission_goal_epoch,
+            ),
             steps=self.current_steps,
             operations=self.current_operations,
             step_prompts=StepPromptState(),
@@ -676,7 +726,17 @@ class ContextState(BaseModel):
             "conversation_inputs",
             "schedules",
             "events",
+            # Messages are only appended and delivery records only advance,
+            # so what earlier inputs and notices name stays as they were
+            # checked; the sections are checked by nothing outside them.
+            "communication",
+            "delivery",
+            "context_sections",
         }
+        if "communication" in changed and not _communication_appended(
+            previous, admitted
+        ):
+            return None
         if "record" in changed and any(
             getattr(admitted.record, name) is not getattr(previous.record, name)
             for name in ContextRecord.model_fields.keys()
@@ -993,14 +1053,7 @@ class ContextState(BaseModel):
         self._require_definition_pins()
         if self.resources.scope is not ResourceScope.CONTEXT:
             raise ValueError("Context resource partition requires Context scope")
-        responsible_id = self.record.responsible_endpoint_id
-        if responsible_id is not None:
-            endpoint = self.communication.endpoint(responsible_id).endpoint
-            if (
-                not isinstance(endpoint.descriptor, ContextEndpointDescriptor)
-                or endpoint.descriptor.context_id != context_id
-            ):
-                raise ValueError("Responsible endpoint must belong to its Context")
+        self._require_responsible_endpoint()
         if any(ref.owner_context_id != context_id for ref in self.references):
             raise ValueError("Context reference belongs to another Context")
         reference_ids = tuple(ref.reference_id for ref in self.references)
@@ -1229,6 +1282,16 @@ class ContextState(BaseModel):
             )
         if item.assigned_run_id is not None and item.assigned_run_id not in known_runs:
             raise ValueError("Conversation input names an absent Run")
+
+    def _require_responsible_endpoint(self) -> None:
+        responsible_id = self.record.responsible_endpoint_id
+        if responsible_id is not None:
+            endpoint = self.communication.endpoint(responsible_id).endpoint
+            if (
+                not isinstance(endpoint.descriptor, ContextEndpointDescriptor)
+                or endpoint.descriptor.context_id != self.record.context_id
+            ):
+                raise ValueError("Responsible endpoint must belong to its Context")
 
     def _require_definition_pins(self) -> None:
         pins = set(self.definition_pins)
@@ -1846,15 +1909,16 @@ def _current_history(state: ContextState) -> _CurrentHistory:
     for first, latest in index.work_scope_bounds.values():
         chosen.update((all_steps[first].step_id, all_steps[latest].step_id))
     # A message a Step posted is owned by that Step's Work.
+    # The index names each posting Step once, however many Messages it posted.
     context_id = state.record.context_id
-    for message in state.communication.messages:
-        origin = message.origin
-        if (
-            origin is not None
-            and origin.context_id == context_id
-            and origin.step_id in index.steps
-        ):
-            chosen.add(origin.step_id)
+    communication = state.communication
+    if not communication.is_complete:
+        raise ContextHistoryNotLoaded(context_id, "communication.messages")
+    chosen.update(
+        step_id
+        for owner, step_id in message_index(communication).posting_steps()
+        if owner == context_id and step_id in index.steps
+    )
     positions = sorted(index.steps[step_id] for step_id in chosen)
     runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
@@ -1940,18 +2004,6 @@ _DELEGATION_INPUT_NAMES = frozenset(
     )
 )
 _MAINTENANCE_CADENCE = frozenset((StepMode.NORMAL, StepMode.MAINTENANCE))
-
-
-class ContextHistoryNotLoaded(LookupError):
-    """A read asked current state for history the Context has not loaded."""
-
-    def __init__(self, context_id: ContextId, subject: str) -> None:
-        self.context_id = context_id
-        self.subject = subject
-        super().__init__(
-            f"Context history is not loaded: context_id={context_id!r} "
-            f"subject={subject!r}"
-        )
 
 
 class CurrentContextState(ContextState):
@@ -2055,6 +2107,25 @@ _HISTORY_FIELDS = frozenset(
 )
 for _subject in sorted(_HISTORY_FIELDS):
     setattr(CurrentContextState, _subject, _history_guard(_subject))
+
+
+def _communication_appended(previous: ContextState, admitted: ContextState) -> bool:
+    """Whether a change only appended to the complete communication slice.
+
+    Any other change, or one that moves the responsible Endpoint out of its
+    Context, is left to the full check.
+    """
+
+    before, after = previous.communication, admitted.communication
+    if after.held is not None or len(after.messages) < len(before.messages):
+        return False
+    if after.endpoints is before.endpoints:
+        return True
+    try:
+        admitted._require_responsible_endpoint()
+    except (ValueError, KeyError):
+        return False
+    return True
 
 
 def _work_scope_bounds(

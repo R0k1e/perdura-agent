@@ -30,6 +30,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.events.registration import subscription_handle_row
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.observation import (
     ContextObservationMessages,
     context_read_observation,
@@ -172,6 +173,7 @@ class ContextStateReader(Protocol):
     """Read-only access to one Job's committed actor state."""
 
     def resident_state(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextState: ...
 
 
 @dataclass(frozen=True)
@@ -291,8 +293,23 @@ class CommunicationMessageAuthority:
         raw_id = identity.get("message_id")
         if not isinstance(raw_id, str):
             return None
+        message_id = MessageId(raw_id)
         state = self.reader.resident_state(self.context_id)
-        message = message_by_id(state.communication, MessageId(raw_id))
+        try:
+            # The replies are counted by the index. A current view holds each
+            # Message a Handle of the namespace names with all its replies.
+            message = state.communication.find_message(message_id)
+            replies = (
+                0 if message is None else state.communication.reply_count(message_id)
+            )
+        except ContextHistoryNotLoaded:
+            # A Handle the namespace does not show yet, such as one code
+            # just made: the complete state answers it.
+            state = await self.reader.snapshot(self.context_id)
+            message = state.communication.find_message(message_id)
+            replies = (
+                0 if message is None else state.communication.reply_count(message_id)
+            )
         if message is None:
             return None
         content = message.content
@@ -311,10 +328,7 @@ class CommunicationMessageAuthority:
             data={
                 "message_id": raw_id,
                 "text": text,
-                "replies": sum(
-                    item.reply_to == message.message_id
-                    for item in state.communication.messages
-                ),
+                "replies": replies,
                 "delivery": ", ".join(dict.fromkeys(deliveries))
                 if deliveries
                 else "committed",

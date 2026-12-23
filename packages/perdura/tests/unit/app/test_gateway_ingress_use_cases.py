@@ -11,6 +11,7 @@ import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.communication_state import complete_communication, with_messages
 from helpers.instance_state import build_empty_instance_settings
 from helpers.long_context_history import long_context
 from helpers.network_egress import configured_transport_egress
@@ -385,82 +386,82 @@ async def test_im_ingress_maps_interaction_response_to_closed_content(
         current = current.model_copy(
             update={"record": current.record.model_copy(update={"revision": 4})}
         )
-    communication = current.communication.model_copy(
-        update={
-            "endpoints": (
-                EndpointProjection(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=im_session_endpoint_id(
-                            "telegram", "main", "chat-1"
+    communication = with_messages(
+        current.communication.model_copy(
+            update={
+                "endpoints": (
+                    EndpointProjection(
+                        endpoint=CommunicationEndpoint(
+                            endpoint_id=im_session_endpoint_id(
+                                "telegram", "main", "chat-1"
+                            ),
+                            descriptor=ImEndpointDescriptor(
+                                kind=EndpointKind.IM,
+                                platform="telegram",
+                                connection="main",
+                                session="chat-1",
+                                name="Alice Chen",
+                                owner_context_id=_CONTEXT,
+                                profile_id=_profile().profile_id,
+                                profile_owner=_profile().owner,
+                            ),
                         ),
-                        descriptor=ImEndpointDescriptor(
-                            kind=EndpointKind.IM,
-                            platform="telegram",
-                            connection="main",
-                            session="chat-1",
-                            name="Alice Chen",
-                            owner_context_id=_CONTEXT,
-                            profile_id=_profile().profile_id,
-                            profile_owner=_profile().owner,
-                        ),
+                        registered_at=OccurredAt(0.0),
                     ),
-                    registered_at=OccurredAt(0.0),
-                ),
-            ),
-            "messages": (
-                PostedCommunicationMessage(
-                    message_id=request_id,
-                    channel_id=ChannelId("channel-1"),
-                    sender_endpoint_id=im_session_endpoint_id(
-                        "telegram", "main", "chat-1"
-                    ),
-                    content=InteractionRequestContent(
-                        kind=MessageContentKind.INTERACTION_REQUEST,
-                        context_id=_CONTEXT,
-                        run_id=_RUN,
-                        request=ApprovalRequest(
-                            goal_epoch=current.record.permission_goal_epoch,
-                            intent=InteractionIntent.APPROVAL,
-                            title="Approve",
-                            blocks=(
-                                AuthorizationBlock(
-                                    rule_id=rule.id,
-                                    writer_context_id=_CONTEXT,
-                                    writer_revision=0
-                                    if action == "review_advanced"
-                                    else current.record.revision,
-                                    object=target,
-                                    level=PermissionLevel.NONE,
-                                    lifetime=PermissionRuleLifetime.CONTINUING,
-                                    broader=False,
-                                    requesting_context_id=_CONTEXT,
-                                ),
-                            )
-                            if review_action
-                            else (),
-                            permissions=(
-                                PermissionRequest(
-                                    requirements=(
-                                        PermissionRequirement(
-                                            object=ContextPermissionObject(
-                                                instance_id=LOCAL_INSTANCE_ID,
-                                                context_id=_CONTEXT,
-                                            ),
-                                            level=PermissionLevel.READ,
+                )
+            }
+        ),
+        (
+            PostedCommunicationMessage(
+                message_id=request_id,
+                channel_id=ChannelId("channel-1"),
+                sender_endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
+                content=InteractionRequestContent(
+                    kind=MessageContentKind.INTERACTION_REQUEST,
+                    context_id=_CONTEXT,
+                    run_id=_RUN,
+                    request=ApprovalRequest(
+                        goal_epoch=current.record.permission_goal_epoch,
+                        intent=InteractionIntent.APPROVAL,
+                        title="Approve",
+                        blocks=(
+                            AuthorizationBlock(
+                                rule_id=rule.id,
+                                writer_context_id=_CONTEXT,
+                                writer_revision=0
+                                if action == "review_advanced"
+                                else current.record.revision,
+                                object=target,
+                                level=PermissionLevel.NONE,
+                                lifetime=PermissionRuleLifetime.CONTINUING,
+                                broader=False,
+                                requesting_context_id=_CONTEXT,
+                            ),
+                        )
+                        if review_action
+                        else (),
+                        permissions=(
+                            PermissionRequest(
+                                requirements=(
+                                    PermissionRequirement(
+                                        object=ContextPermissionObject(
+                                            instance_id=LOCAL_INSTANCE_ID,
+                                            context_id=_CONTEXT,
                                         ),
+                                        level=PermissionLevel.READ,
                                     ),
-                                    reason="Inspect the participating Context",
                                 ),
+                                reason="Inspect the participating Context",
                             ),
                         ),
                     ),
-                    attachments=(),
-                    reply_to=None,
-                    occurred_at=OccurredAt(1.0),
-                    origin=None,
                 ),
+                attachments=(),
+                reply_to=None,
+                occurred_at=OccurredAt(1.0),
+                origin=None,
             ),
-        }
+        ),
     )
     runtime.contexts[_CONTEXT] = current.model_copy(
         update={"communication": communication}
@@ -679,7 +680,7 @@ def _context_asking_a_choice(
         connection_name="main",
     )
     endpoint_id = im_session_endpoint_id(platform, "main", chat_id)
-    communication = CommunicationState(
+    communication = complete_communication(
         memberships=(
             ChannelMembership(
                 channel_id=ChannelId("channel-1"), endpoint_id=endpoint_id

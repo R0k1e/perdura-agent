@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.long_context_history import long_context, personal_run_naming_history
@@ -79,7 +80,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -619,7 +619,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
             )
             return state.model_copy(
                 update={
-                    "communication": CommunicationState(messages=requests),
+                    "communication": complete_communication(messages=requests),
                     "work": WorkState(
                         items=(
                             *self.result_work.items,
@@ -641,7 +641,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
             return self.messages[message_id]
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = PublicationPort()
     queries = ContextDashboardQueries(
@@ -1182,13 +1182,13 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
                 origin=None,
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
+                update={"communication": complete_communication(messages=(request,))}
             )
 
         async def pending_requests(self, call, state):
             if not self.dependency_available:
                 raise ContextRuntimeUnavailableError(ContextId("external-owner"))
-            return state.communication.messages if self.answerable else ()
+            return state.communication.all_messages() if self.answerable else ()
 
     port = DependentPort()
     queries = ContextDashboardQueries(
@@ -1394,11 +1394,11 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
                 origin=None,
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
+                update={"communication": complete_communication(messages=(request,))}
             )
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1559,11 +1559,11 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
                 origin=None,
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
+                update={"communication": complete_communication(messages=(request,))}
             )
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1633,11 +1633,11 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
                 for message_id, at in asked[context_id]
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=requests)}
+                update={"communication": complete_communication(messages=requests)}
             )
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(

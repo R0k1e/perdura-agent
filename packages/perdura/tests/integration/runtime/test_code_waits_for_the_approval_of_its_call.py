@@ -143,7 +143,7 @@ def _start_download(url: str) -> str:
 def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and message.content.request.waits_for_decision
@@ -386,7 +386,7 @@ class _Chat:
         state = await self.wait(lambda _: True, "the answered card")
         answers = {
             message.message_id
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if message.reply_to == card.message_id
         }
         assert len(answers) == 1
@@ -545,13 +545,13 @@ async def test_an_approval_code_asked_for_itself_admits_its_next_call_only(
         state = await chat.wait(
             lambda current: any(
                 isinstance(message.content, InteractionRequestContent)
-                for message in current.communication.messages
+                for message in current.communication.all_messages()
             ),
             "the code's own question",
         )
         (question,) = (
             message
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if isinstance(message.content, InteractionRequestContent)
         )
         await chat.decide(question, "approve")
@@ -840,7 +840,7 @@ async def test_an_approval_sends_the_file_the_ended_code_named(
         state = await chat.wait(lambda _: True, "the message")
         (sent,) = (
             message
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if getattr(message.content, "text", None) == _FROM_CODE
         )
         (attached,) = sent.attachments
@@ -863,7 +863,7 @@ async def test_a_call_still_sends_when_only_its_await_was_cancelled(
         await chat.wait(
             lambda state: any(
                 getattr(message.content, "text", None) == "stopped waiting"
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
             ),
             "the code to go on without the call",
         )

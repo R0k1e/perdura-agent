@@ -463,7 +463,7 @@ def _killed_correction(root: Path, connection: Connection, cut: str) -> None:
 def _posted(state: ContextState, text: str) -> int:
     return sum(
         isinstance(message.content, TextMessageContent) and message.content.text == text
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
     )
 
 
