@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import converse, personal_context_id
-from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
@@ -33,8 +32,9 @@ from perdura.infra.plugin.message_definition_package import (
     PinnedPluginMessageDefinitionPublicationLoader,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -161,39 +161,45 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
         async with open_lane_host(root) as host:
             personal = await personal_context_id(host)
             workspace = await _create_workspace(host)
-            held_run = await converse(
+            held_inference = await converse(
                 host, personal, "Keep the notes workspace at hand."
             )
-            if native_execution():
-                held = await host.read(read_test_context_state, ContextId(personal))
-                (code,) = held.code_runs.records_of(RunId(held_run))
-                settlement = held.code_runs.settlement(code.code_run_id)
-                assert (
-                    settlement is not None
-                    and settlement.outcome is CodeRunOutcome.SUCCEEDED
-                )
-                assert held.namespace_head is not None
-                assert held.namespace_head.code_run_claim_id == code.claim_id
+            held = await host.read(read_test_context_state, ContextId(personal))
+            (code,) = held.code_runs.records_of(InferenceAddress(held_inference))
+            settlement = held.code_runs.settlement(code.code_run_id)
+            assert (
+                settlement is not None
+                and settlement.outcome is CodeRunOutcome.SUCCEEDED
+            )
+            assert held.namespace_head is not None
+            assert held.namespace_head.code_run_claim_id == code.claim_id
         _fail_opening(monkeypatch, workspace, _refused_records)
         async with open_lane_host(root) as host:
-            run_id = await converse(host, personal, "Are the notes current?")
+            inference_id = InferenceAddress(
+                await converse(host, personal, "Are the notes current?")
+            )
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal,
                 predicate=lambda snapshot: any(
-                    str(run.invocation.run_id) == run_id for run in snapshot.runs
+                    fact.inference_id == inference_id
+                    for fact in inference_read_facts(snapshot)
                 ),
-                what="the Personal Run that addressed the workspace",
+                what="the Personal inference that addressed the workspace",
             )
-            actual_run = state.run(RunId(run_id))
-            assert actual_run.phase is RunPhase.SUCCEEDED, actual_run.error
-            if native_execution():
-                (code,) = state.code_runs.records_of(actual_run.invocation.run_id)
-                settlement = state.code_runs.settlement(code.code_run_id)
-                assert (
-                    settlement is not None
-                    and settlement.outcome is CodeRunOutcome.SUCCEEDED
-                )
+            (fact,) = (
+                fact
+                for fact in inference_read_facts(state)
+                if fact.inference_id == inference_id
+            )
+            assert fact.phase is RunPhase.SUCCEEDED, fact.error
+            (code,) = state.code_runs.records_of(inference_id)
+            settlement = state.code_runs.settlement(code.code_run_id)
+            assert settlement is not None
+            assert settlement.outcome is CodeRunOutcome.SUCCEEDED, (
+                settlement.detail,
+                settlement.traceback,
+            )
             assert inference.unserved_turns == 0
             outcomes = json.loads(
                 (

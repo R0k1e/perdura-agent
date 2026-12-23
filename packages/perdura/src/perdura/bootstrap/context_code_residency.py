@@ -64,6 +64,7 @@ from perdura.abi.tool.communication_message import (
     AWAIT_MESSAGE_REPLY,
     COMMUNICATION_MESSAGE_HANDLE_TYPE,
 )
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.object_reference import (
     OBJECT_GET,
     ObjectGetRequest,
@@ -251,7 +252,10 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
-from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.context_provisioning import (
+    ContextDirectory,
+    ContextProvisioningPhase,
+)
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
@@ -411,6 +415,25 @@ def _require_live_code_run_operation(
         or operation.phase is not OperationPhase.EXECUTING
     ):
         raise PermissionError("This read requires its live CodeRun operation")
+
+
+def _directory_places_below(
+    directory: ContextDirectory, context_id: ContextId, ancestor: ContextId
+) -> bool:
+    """Whether the Instance directory provisioned `context_id` under `ancestor`."""
+
+    parents = {
+        entry.intent.context_id: entry.intent.parent_context_id
+        for entry in directory.entries
+    }
+    seen: set[ContextId] = set()
+    current = parents.get(context_id)
+    while current is not None and current not in seen:
+        if current == ancestor:
+            return True
+        seen.add(current)
+        current = parents.get(current)
+    return False
 
 
 def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
@@ -773,6 +796,9 @@ class ContextCodeEffects:
                 return await BoundVfsSyscallExecutor(
                     dispatcher=self._dispatcher(state, request, selected),
                     context_factory=lambda **_call: context,
+                    callable_documentation=(
+                        selected.registry.resolve_callable_documentation
+                    ),
                 ).execute(
                     request,
                     operation_id=operation_id,
@@ -1155,6 +1181,23 @@ class ContextCodeEffects:
                     )
                 except LookupError:
                     target = None
+                except ContextRuntimeUnavailableError:
+                    if not _directory_places_below(
+                        runtime.catalog.state.contexts,
+                        ContextId(object_id),
+                        self.context_id,
+                    ):
+                        raise
+                    # A Context this Agent controls whose owner cannot serve
+                    # reads as unknown: it may serve again, and a call through
+                    # the Handle states which Context is down and why.
+                    return ResolvedObject(
+                        handle_type="AgentHandle",
+                        fields={
+                            "context_id": object_id,
+                            "reference": ReferenceState.UNKNOWN.value,
+                        },
+                    )
                 if target is not None:
                     require_context_control_access(
                         await runtime.configurations.lineage_for_held(target),
@@ -1826,6 +1869,7 @@ class ContextCodeRuntimeFactory:
                 filesystem_ownership=compiled.ownership,
                 filesystem_bindings=compiled.bindings,
                 runtime_ipc_profile=profile,
+                spare_processes=runtime.spare_processes,
             )
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))

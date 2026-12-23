@@ -11,8 +11,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunPhase, RunRecord
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -29,13 +29,26 @@ _DELEGATES = (
 )
 
 
-def _answering(state: ContextState) -> list[RunRecord]:
+def _answering(state: ContextState) -> list[InferenceAdmission]:
     told = {
         message.message_id
         for message in state.communication.messages
         if _NEWS in message.content.model_dump_json()
     }
-    return [run for run in state.runs if run.invocation.input_message_id in told]
+    return [
+        admission
+        for admission in state.code_runs.admissions
+        if admission.origin.input_message_id in told
+        or told.intersection(admission.additional_input_ids)
+    ]
+
+
+def _phase(admission: InferenceAdmission) -> InferencePhase:
+    return (
+        InferencePhase.QUEUED
+        if admission.lifecycle is None
+        else admission.lifecycle.phase
+    )
 
 
 def _parent_inputs(inference: DelegatedWorkInference) -> list[str]:
@@ -85,8 +98,9 @@ while not Path({release!r}).exists():
 
             def told(state: ContextState) -> bool:
                 return any(
-                    run.phase in {RunPhase.SUCCEEDED, RunPhase.FAILED}
-                    for run in _answering(state)
+                    _phase(admission)
+                    in {InferencePhase.SUCCEEDED, InferencePhase.FAILED}
+                    for admission in _answering(state)
                 )
 
             state = await wait_for_context_state(
@@ -95,8 +109,14 @@ while not Path({release!r}).exists():
                 predicate=told,
                 what="the parent to take its child's message",
             )
-    assert [run.error for run in state.runs if run.error] == []
-    assert [run.phase for run in _answering(state)] == [RunPhase.SUCCEEDED]
+    assert [
+        admission.lifecycle.failure
+        for admission in state.code_runs.admissions
+        if admission.lifecycle is not None and admission.lifecycle.failure
+    ] == []
+    assert [_phase(admission) for admission in _answering(state)] == [
+        InferencePhase.SUCCEEDED
+    ]
     assert not any(delivery.phase == "pending" for delivery in state.inbox.deliveries)
     assert len(_parent_inputs(inference)) == 1
     # What was said stays in the context of the requests after it.

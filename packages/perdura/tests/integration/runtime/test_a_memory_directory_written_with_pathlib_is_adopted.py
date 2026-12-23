@@ -1,9 +1,9 @@
 """A memory store an Agent creates with ordinary file writes is adopted.
 
-In the Personal Context, one scripted Step creates the memory directory and a
-document with pathlib instead of `wiki.write`; the next Step searches the
-store and records what it found. The Run succeeds rather than failing as an
-infrastructure error.
+In the Personal Context, one scripted CodeRun creates the memory directory and
+a document with pathlib instead of `wiki.write`; the next CodeRun searches the
+store and records what it found. The inference succeeds rather than failing as
+an infrastructure error.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.contract_family("runtime.memory")
 
@@ -47,7 +48,7 @@ _RETURN = execute_python_turn("Done.", return_expression())
 
 
 @pytest.mark.anyio
-async def test_a_pathlib_memory_directory_is_searched_on_the_next_step(
+async def test_a_pathlib_memory_directory_is_searched_by_the_next_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -55,10 +56,15 @@ async def test_a_pathlib_memory_directory_is_searched_on_the_next_step(
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
-            run_id = await converse(host, personal_id, "Keep a note about zebras")
+            inference = await converse(host, personal_id, "Keep a note about zebras")
             state = host_server_state(host.app)
             snapshot = await state.services.runtime.snapshot(ContextId(personal_id))
-            assert snapshot.run(RunId(run_id)).phase is RunPhase.SUCCEEDED
+            (fact,) = (
+                item
+                for item in inference_read_facts(snapshot)
+                if str(item.inference_id) == inference
+            )
+            assert fact.phase is RunPhase.SUCCEEDED, fact.error
 
     userdir = context_workspace_root(root, ContextId(personal_id))
     assert (userdir / "found.txt").read_text(encoding="utf-8") == "zebra-feeding.md"

@@ -158,8 +158,9 @@ async def test_dashboard_work_returns_and_answers_a_follow_up(
             assert outcome.error is None
             follow_up = await converse(host, context_id, "Thank you")
             followed = server.services.runtime.resident_state(ContextId(context_id))
-            assert len(followed.runs) == 2
-            assert str(followed.runs[-1].invocation.run_id) == follow_up
+            inferences = inference_read_facts(followed)
+            assert len(inferences) == 2
+            assert str(inferences[-1].inference_id) == follow_up
             assert run_outcome(followed).status is RunOutcomeStatus.RETURNED
             assert len(followed.code_runs.settled) == 1
         async with open_lane_host(root) as restarted:
@@ -291,7 +292,7 @@ async def test_public_creation_recovers_preparation_before_its_first_input(
                     child_id
                 )
                 assert pending.record.creation_message_id is None
-                assert pending.runs == ()
+                assert not inference_read_facts(pending)
                 assert inference.received_payloads == []
         async with open_lane_host(root) as recovered:
             outcome = await wait_for_store_completion(
@@ -302,7 +303,7 @@ async def test_public_creation_recovers_preparation_before_its_first_input(
                 recovered.app
             ).services.runtime.resident_state(child_id)
             assert completed.record.creation_message_id is not None
-            assert len(completed.runs) == 1
+            assert len(inference_read_facts(completed)) == 1
 
 
 def _agent_directory(host: LaneHost) -> list[JsonObject]:
@@ -451,7 +452,7 @@ async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
                 what="the paused Context to commit the SDK message",
             )
             assert queued.record.paused
-            assert queued.runs == ()
+            assert not inference_read_facts(queued)
             resumed = await host.sdk.contexts.resume(
                 owner,
                 PublicContextControlRequest(expected_revision=paused.control_revision),
@@ -537,7 +538,7 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
                 what="the paused Context to retain its input",
             )
             assert queued.record.paused
-            assert queued.runs == ()
+            assert not inference_read_facts(queued)
         async with open_lane_host(root) as host:
             state = await host.http.get(f"/ui-api/v1/contexts/{context_id}/state")
             assert state.status_code == 200, state.text
@@ -559,7 +560,7 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
             (code,) = settled.code_runs.settled
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             assert not settled.steps
-            assert settled.runs[0].settled_at is not None
+            assert inference_read_facts(settled)[0].settled_at is not None
             stale = await host.http.post(
                 f"/api/v1/contexts/{context_id}:cancel",
                 json={"expected_revision": initial_revision},

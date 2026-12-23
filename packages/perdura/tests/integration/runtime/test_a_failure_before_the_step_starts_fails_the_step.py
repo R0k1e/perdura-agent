@@ -1,11 +1,11 @@
-"""A failure before a Step's code starts fails that Step at once.
+"""A failure before a CodeRun's code starts fails that CodeRun at once.
 
-Each Run first breaks one link that carries an exec command into the sandbox
-step flow, from code running in the sandbox itself, then submits a victim Step
-across the broken link and a final Step that must still run. The victim Step has
-a short compute deadline, so a Step that ended only at its deadline would read as
-a resource timeout; the assertions are that it fails with another code and that
-the next Step runs.
+Each inference first breaks one link that carries an exec command into the
+sandbox code flow, from code running in the sandbox itself, then submits a
+victim CodeRun across the broken link and a final CodeRun that must still run.
+The victim has a short compute deadline, so one that ended only at its deadline
+would state that deadline; the assertions are that it fails for another reason
+and that the next CodeRun runs.
 """
 
 from __future__ import annotations
@@ -15,11 +15,14 @@ from pathlib import Path
 import pytest
 import yaml
 from helpers.context_completion import RunOutcomeStatus
-from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
+from helpers.queued_inference import (
+    ExecutePythonTurn,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.recorded_run import RecordedRun, run_and_record
 from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.execution.models import ErrorCategory, StepError
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -32,7 +35,7 @@ _COMPUTE_DEADLINE_SECONDS = 20.0
 _STOP_GRACE_SECONDS = 1.0
 
 _VICTIM = execute_python_turn("Running the victim Step.", 'print("victim-ran")')
-_RETURN = execute_python_turn("Returning.", 'return "recovered"')
+_RETURN = execute_python_turn("Returning.", return_expression('"recovered"'))
 
 
 @local_launch_effect(
@@ -50,8 +53,8 @@ from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
 def boom(*args):
     raise RuntimeError("injected dispatch failure")
 for value in dispatch_command.__globals__.values():
-    if isinstance(value, dict) and "exec" in value and callable(value["exec"]):
-        value["exec"] = boom
+    if isinstance(value, dict) and callable(value.get("code_run_start")):
+        value["code_run_start"] = boom
 print("sabotaged")
 """
 
@@ -60,7 +63,7 @@ class Wire:
     def __getattr__(self, name):
         return getattr(json, name)
     def loads(self, raw, *args, **kwargs):
-        if b'"type": "exec"' in raw:
+        if b'"type": "code_run_start"' in raw:
             raise FAILURE
         return json.loads(raw, *args, **kwargs)
 for module in list(sys.modules.values()):
@@ -75,8 +78,9 @@ _EXEC_FRAME_UNREADABLE = _WIRE.replace(
 )
 _EXEC_FRAME_RAISES = _WIRE.replace("FAILURE", 'RuntimeError("injected wire failure")')
 
-_PORTAL_FAILS = """from perdura.infra.runtime.sandbox.bootstrap_commands import dispatch_command
-scope = dispatch_command.__globals__
+_PORTAL_FAILS = """from perdura.infra.runtime.sandbox.code_run_flow import start_code_run
+scope = start_code_run.__globals__
+
 real = scope["greenback"]
 class Portal:
     async def with_portal_run(*args):
@@ -85,12 +89,6 @@ class Portal:
 scope["greenback"] = Portal
 print("sabotaged")
 """
-
-
-def _failed(step: StepProjection) -> StepError:
-    assert step.terminal is not None
-    assert step.terminal.error is not None, step.terminal
-    return step.terminal.error
 
 
 async def _run(
@@ -137,9 +135,14 @@ async def test_a_failure_before_the_step_flow_fails_the_step_not_its_deadline(
     run = await _run(tmp_path, monkeypatch, _sabotage(sabotage))
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
-    _prepared, victim, final = run.steps()
-    error = _failed(victim)
-    assert error.category is not ErrorCategory.RESOURCE_EXHAUSTED, error
-    assert str(_COMPUTE_DEADLINE_SECONDS) not in error.agent_sentence, error
-    assert final.terminal is not None
-    assert final.terminal.error is None
+    prepared, victim, final = run.state.code_runs.settled
+    assert prepared.outcome is CodeRunOutcome.SUCCEEDED, prepared
+    assert victim.outcome in {
+        CodeRunOutcome.FAILED,
+        CodeRunOutcome.INTERRUPTED,
+    }, victim
+
+    stated = f"{victim.detail}\n{victim.traceback or ''}"
+    assert "deadline" not in stated.lower(), victim
+    assert str(_COMPUTE_DEADLINE_SECONDS) not in stated, victim
+    assert final.outcome is CodeRunOutcome.SUCCEEDED, final

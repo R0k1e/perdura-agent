@@ -922,6 +922,36 @@ async def test_title_edit_commits_one_fact_without_inbox_delivery_after_first_co
 
 
 @pytest.mark.anyio
+async def test_revised_instructions_after_first_code_are_an_input_of_the_agent(
+    tmp_path,
+):
+    async with native_active_run(tmp_path) as (opened, context_id, _, _claim):
+        before = await opened.contexts.snapshot(context_id)
+        app = _boundary(opened.bootstrap.runtime)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://native.test"
+        ) as client:
+            response = await client.patch(
+                f"/api/v1/contexts/{context_id}",
+                headers={"Idempotency-Key": "instructions-after-first-code"},
+                json={
+                    "expected_revision": before.record.revision,
+                    "instructions": "Revised instructions",
+                },
+            )
+        assert response.status_code == 200, response.text
+        after = await opened.contexts.snapshot(context_id)
+        assert after.record.instructions == "Revised instructions"
+        (revision,) = (
+            item
+            for item in after.conversation_inputs
+            if item not in before.conversation_inputs
+        )
+        assert revision.channel_id is None
+        assert revision.source_context_id == context_id
+
+
+@pytest.mark.anyio
 async def test_title_fact_before_first_step_is_committed_but_not_delivered(
     tmp_path,
 ):

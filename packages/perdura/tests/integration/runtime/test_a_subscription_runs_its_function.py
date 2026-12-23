@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
@@ -30,7 +30,6 @@ from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import CommandId, ContextId, MessageId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -72,10 +71,7 @@ async def _subscribed(host, context: ContextId) -> ContextState:
     opened = await wait_for_context_state(
         host_server_state(host.app),
         context_id=str(context),
-        predicate=lambda state: bool(state.code_runs.settled)
-        and bool(state.runs)
-        and state.runs[-1].phase in SETTLED_RUN_PHASES
-        and not state.code_runs.pending,
+        predicate=lambda state: bool(state.code_runs.settled) and parked(state),
         what="the Workspace to subscribe its timer",
     )
     (registration,) = opened.code_runs.settled

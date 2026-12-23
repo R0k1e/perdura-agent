@@ -14,6 +14,7 @@ from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -144,8 +145,10 @@ async def test_workspace_archive_and_restore_from_the_directory(
                         state,
                         context_id=str(context_id),
                         predicate=lambda snapshot: bool(snapshot.code_runs.running)
-                        and bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+                        and snapshot.code_runs.active_inference() is None
+                        and bool(inference_read_facts(snapshot))
+                        and inference_read_facts(snapshot)[-1].phase
+                        is RunPhase.SUCCEEDED
                         and any(
                             getattr(message.content, "text", None)
                             == "Ready for archive."
@@ -154,7 +157,7 @@ async def test_workspace_archive_and_restore_from_the_directory(
                         what="live native code waiting for the workspace archive",
                     )
                     (claim,) = admitted.code_runs.running
-                    run_id = admitted.runs[-1].invocation.run_id
+                    inference_id = inference_read_facts(admitted)[-1].inference_id
 
                     observation = await _observe_browser_archive(
                         token=http_app_token(app),
@@ -175,7 +178,12 @@ async def test_workspace_archive_and_restore_from_the_directory(
                     assert isinstance(reading, Success), reading
                     assert reading.unwrap().lifecycle == "open"
                     after = state.services.runtime.resident_state(context_id)
-                    assert after.run(run_id).phase in SETTLED_RUN_PHASES
+                    (inference,) = (
+                        fact
+                        for fact in inference_read_facts(after)
+                        if fact.inference_id == inference_id
+                    )
+                    assert inference.phase in SETTLED_RUN_PHASES
                     assert not after.code_runs.running
                     (settlement,) = after.code_runs.settled
                     assert settlement.claim == claim

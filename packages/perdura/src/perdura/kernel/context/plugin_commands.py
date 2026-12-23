@@ -53,6 +53,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.commands import RecordSyscallSuccess, decide_record_success
 from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
@@ -148,6 +149,25 @@ class RunBuiltinPluginUpgrade(BaseModel):
         return self
 
 
+class InferenceBuiltinPluginUpgrade(BaseModel):
+    """The Builtins the unfinished Inference uses from the running release on.
+
+    It keeps its other Plugins at the exact packages it was admitted with.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    inference_id: OperationId
+    upgrades: tuple[RunBuiltinReplacement, ...] = ()
+    releases: tuple[PluginBinding, ...] = ()
+
+    @model_validator(mode="after")
+    def _require_a_change(self) -> Self:
+        if not (self.upgrades or self.releases):
+            raise ValueError("Inference Builtin upgrade changes no binding")
+        return self
+
+
 class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
     expected_log_position: int = Field(ge=0)
     upgrades: tuple[ContextBuiltinPluginUpgrade, ...] = ()
@@ -157,6 +177,9 @@ class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
     releases: tuple[PluginBinding, ...] = ()
     inherited_configurations: tuple[ContextPluginConfiguration, ...] = ()
     runs: tuple[RunBuiltinPluginUpgrade, ...] = ()
+    inference: InferenceBuiltinPluginUpgrade | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def changes_declarations(self) -> bool:
@@ -164,7 +187,7 @@ class ContextBuiltinPluginsUpgraded(ContextPluginEdit):
 
     @model_validator(mode="after")
     def _require_a_change(self) -> Self:
-        if not (self.changes_declarations or self.runs):
+        if not (self.changes_declarations or self.runs or self.inference):
             raise ValueError("Builtin Plugin upgrade changes no binding")
         return self
 
@@ -360,6 +383,8 @@ def apply_context_plugin_edit(
     )
     if isinstance(payload, ContextBuiltinPluginsUpgraded):
         context = _with_run_builtins(context, payload.runs, message_id)
+        if payload.inference is not None:
+            context = _with_inference_builtins(context, payload.inference, message_id)
     return context.model_copy(
         update={
             "definition_pins": retain_definition_pins(
@@ -369,6 +394,7 @@ def apply_context_plugin_edit(
                     for upgrades in (
                         payload.upgrades,
                         *(run.upgrades for run in payload.runs),
+                        () if payload.inference is None else payload.inference.upgrades,
                     )
                     for item in upgrades
                 )
@@ -411,33 +437,78 @@ def _with_run_builtins(
         )
     changed: dict[RunId, ResolvedContext] = {}
     for run_id, item in by_run.items():
-        configuration = context.run(run_id).configuration
-        bound = {
-            plugin.name: plugin.binding
-            for plugin in configuration.plugins
-            if plugin.binding is not None
-        }
-        replaced = (*(entry.old_binding for entry in item.upgrades), *item.releases)
-        if (
-            len({binding.name for binding in replaced}) != len(replaced)
-            or any(bound.get(binding.name) != binding for binding in replaced)
-            or any(
-                entry.new_binding.name != entry.old_binding.name
-                or entry.new_binding.binding_message_id != message_id
-                for entry in item.upgrades
-            )
-        ):
-            raise ContextCommandRefused(
-                "Run Builtin upgrade does not match its exact bindings"
-            )
-        changed[run_id] = with_builtin_bindings(
-            configuration,
-            replacements={
-                entry.old_binding: entry.new_binding for entry in item.upgrades
-            },
-            released=frozenset(binding.name for binding in item.releases),
+        changed[run_id] = _replaced_builtins(
+            context.run(run_id).configuration,
+            item.upgrades,
+            item.releases,
+            message_id,
         )
     return context.with_run_configurations(changed)
+
+
+def _replaced_builtins(
+    configuration: ResolvedContext,
+    upgrades: tuple[RunBuiltinReplacement, ...],
+    releases: tuple[PluginBinding, ...],
+    message_id: MessageId,
+) -> ResolvedContext:
+    """`configuration` with the reviewed Builtins, if it holds the old ones."""
+
+    bound = {
+        plugin.name: plugin.binding
+        for plugin in configuration.plugins
+        if plugin.binding is not None
+    }
+    replaced = (*(entry.old_binding for entry in upgrades), *releases)
+    if (
+        len({binding.name for binding in replaced}) != len(replaced)
+        or any(bound.get(binding.name) != binding for binding in replaced)
+        or any(
+            entry.new_binding.name != entry.old_binding.name
+            or entry.new_binding.binding_message_id != message_id
+            for entry in upgrades
+        )
+    ):
+        raise ContextCommandRefused(
+            "Run Builtin upgrade does not match its exact bindings"
+        )
+    return with_builtin_bindings(
+        configuration,
+        replacements={entry.old_binding: entry.new_binding for entry in upgrades},
+        released=frozenset(binding.name for binding in releases),
+    )
+
+
+def _with_inference_builtins(
+    context: ContextState,
+    upgrade: InferenceBuiltinPluginUpgrade,
+    message_id: MessageId,
+) -> ContextState:
+    """Give the unfinished Inference the reviewed Builtin bindings.
+
+    Its new configuration is stored beside the admitted one, which the
+    admission fact still names.
+    """
+
+    active = context.code_runs.active_inference()
+    if active is None or active.origin.operation_id != upgrade.inference_id:
+        raise ContextCommandRefused(
+            "Builtin Plugin upgrade requires the unfinished Inference"
+        )
+    configuration = _replaced_builtins(
+        context.inference_configuration(active.configuration_ref.sha256),
+        upgrade.upgrades,
+        upgrade.releases,
+        message_id,
+    )
+    context = context.with_inference_configuration(configuration)
+    return context.model_copy(
+        update={
+            "code_runs": context.code_runs.with_inference_configuration_ref(
+                upgrade.inference_id, configuration_ref(configuration)
+            )
+        }
+    )
 
 
 def _upgraded_builtin_declarations(

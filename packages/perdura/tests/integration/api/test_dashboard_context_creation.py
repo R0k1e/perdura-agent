@@ -10,14 +10,10 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.conversation_runs import permitted_personal_context, post_directed_message
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import (
-    code_tool_turn,
-    execute_python_turn,
-    scripted_inference,
-)
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
@@ -34,9 +30,9 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _SHARED_HOST = "dashboard-context-creation"
-_OPENING_TURN = execute_python_turn("Completing the opening Run.", "return")
+_OPENING_TURN = "Ready."
 # Named, three automatic titles, and the whitespace-instructions create each admit one
-# opening run. Spare turns cover a later wake that still consumes a Step.
+# opening inference. Spare turns cover a later wake.
 _OPENING_TURNS = (_OPENING_TURN,) * 8
 
 _AUTOMATIC_TITLES = (
@@ -57,14 +53,9 @@ _INVALID_BODIES: tuple[dict[str, str | None], ...] = (
     LaunchEffect.DATA_ONLY,
     reason="Only scenario-owned Context identifiers and temporary paths are inserted into the fixed workspace-list, authority and file-refusal program.",
 )
-@pytest.mark.parametrize("native", [False, True], ids=["step", "native"])
 async def test_manual_workspace_control_is_explicit_revocable_and_not_file_access(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1" if native else "0")
-    turn = code_tool_turn if native else execute_python_turn
-    work_refs = "" if native else "refs=[me.context], "
-    conclusion = "" if native else "return"
     root = tmp_path / "manual-control"
     async with scripted_inference(root, monkeypatch, ()) as inference:
         async with open_lane_host(root) as host:
@@ -85,12 +76,12 @@ async def test_manual_workspace_control_is_explicit_revocable_and_not_file_acces
             secret.parent.mkdir(parents=True, exist_ok=True)
             secret.write_text("private workspace bytes", encoding="utf-8")
             inference.enqueue_response(
-                turn(
+                code_tool_turn(
                     "Inspect manual work without acquiring its private files.",
                     f"""listed = await workspace.list()
 child = next(item for item in listed if item.context_id == {owner!r})
 assert (await child.state())["lifecycle"] == "open"
-report = await work.create("File boundary", {work_refs}done_when="Check isolation")
+report = await work.create("File boundary", done_when="Check isolation")
 await report.start()
 try:
     await report.complete(title="Private bytes", files=[{str(secret)!r}])
@@ -100,47 +91,26 @@ else:
     raise RuntimeError("Control granted private file access")
 await report.cancel()
 await child.send("Continue this manual" + " workspace")
-{conclusion}""",
+""",
                 )
             )
-            if native:
-                inference.enqueue_response("Manual workspace inspected.")
-                inference.answer_when(
-                    "Continue this manual workspace", "Ready for another request."
-                )
-            else:
-                # Keep the workspace open while the operator edits its grants.
-                inference.enqueue_response(
-                    execute_python_turn("Hold the requested work.", "await suspend()")
-                )
+            inference.enqueue_response("Manual workspace inspected.")
+            inference.answer_when(
+                "Continue this manual workspace", "Ready for another request."
+            )
             await post_directed_message(
                 host, personal_id, "Inspect the manually created workspace"
             )
             state = host_server_state(host.app)
-            opening_step = await wait_for_context_state(
-                state,
-                context_id=personal_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                if native
-                else bool(snapshot.steps) and snapshot.steps[0].terminal is not None,
-                what="Personal's manual workspace traversal",
-            )
-            if native:
-                (opened,) = opening_step.code_runs.settled
-                assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
-            else:
-                assert opening_step.steps[0].terminal is not None
-                assert opening_step.steps[0].terminal.kind.value == "completed", (
-                    opening_step.steps[0].model_dump_json()
-                )
             personal = await wait_for_context_state(
                 state,
                 context_id=personal_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase.value in {"succeeded", "failed"},
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and parked(snapshot),
                 what="Personal to control manually created work",
             )
-            assert personal.runs[-1].error is None
+            (opened,) = personal.code_runs.settled
+            assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
             child = await wait_for_context_state(
                 state,
                 context_id=owner,
@@ -148,13 +118,9 @@ await child.send("Continue this manual" + " workspace")
                     note.text == "Ready for another request."
                     for note in snapshot.code_runs.notes
                 )
-                and snapshot.runs[-1].phase.value == "succeeded"
-                if native
-                else bool(snapshot.runs)
-                and snapshot.runs[-1].phase.value in {"waiting", "failed"},
+                and parked(snapshot),
                 what="manual workspace to receive Personal's message",
             )
-            assert child.runs[-1].error is None
             path = f"/ui-api/v1/contexts/{owner}/resource-grants"
             before = await host.http.get(path)
             assert before.status_code == 200, before.text
@@ -184,8 +150,7 @@ await child.send("Continue this manual" + " workspace")
             assert retry.status_code == 200, retry.text
             retained = await host.http.get(path)
             assert retained.json()["resource_grants"] == []
-            native_refusals = (
-                """try:
+            refusals = """try:
     await child.delegate("This delegation must be refused")
 except OperationFailed:
     pass
@@ -204,13 +169,10 @@ except OperationFailed:
 else:
     raise RuntimeError("Revoked control retained closing")
 """
-                if native
-                else ""
-            )
             inference.enqueue_response(
-                turn(
+                code_tool_turn(
                     "Respect revoked control.",
-                    f"""again = await work.create("File boundary after revoke", {work_refs}done_when="Check isolation")
+                    f"""again = await work.create("File boundary after revoke", done_when="Check isolation")
 await again.start()
 try:
     await again.complete(title="Private bytes", files=[{str(secret)!r}])
@@ -225,28 +187,25 @@ except OperationFailed:
     pass
 else:
     raise RuntimeError("Revoked control was retained")
-{native_refusals}{conclusion}""",
+{refusals}""",
                 )
             )
-            if native:
-                inference.enqueue_response("Revoked control respected.")
-            previous_runs = len(personal.runs)
+            inference.enqueue_response("Revoked control respected.")
+            previous = len(personal.code_runs.settled)
             await post_directed_message(host, personal_id, "Check revoked control")
             revoked_personal = await wait_for_context_state(
                 state,
                 context_id=personal_id,
-                predicate=lambda snapshot: len(snapshot.runs) > previous_runs
-                and snapshot.runs[-1].phase.value in {"succeeded", "failed"},
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) > previous
+                and parked(snapshot),
                 what="Personal to observe control revocation",
             )
-            assert revoked_personal.runs[-1].error is None
-            if native:
-                rejected = revoked_personal.code_runs.settled[-1]
-                assert rejected.outcome is CodeRunOutcome.SUCCEEDED, rejected.traceback
-                after = await state.services.runtime.snapshot(ContextId(owner))
-                assert after.record.lifecycle is ContextLifecycle.OPEN
-                assert after.communication.messages == child.communication.messages
-                assert after.work.items == child.work.items
+            rejected = revoked_personal.code_runs.settled[-1]
+            assert rejected.outcome is CodeRunOutcome.SUCCEEDED, rejected.traceback
+            after = await state.services.runtime.snapshot(ContextId(owner))
+            assert after.record.lifecycle is ContextLifecycle.OPEN
+            assert after.communication.messages == child.communication.messages
+            assert after.work.items == child.work.items
         async with open_lane_host(root) as host:
             recovered = await host.http.get(path)
             assert recovered.status_code == 200, recovered.text
@@ -281,8 +240,8 @@ async def _wait_for_opening_run(host: LaneHost, context_id: str) -> None:
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: bool(snapshot.runs),
-        what="the opening wake to admit a run",
+        predicate=lambda snapshot: bool(snapshot.code_runs.admissions),
+        what="the opening wake to admit an inference",
     )
 
 

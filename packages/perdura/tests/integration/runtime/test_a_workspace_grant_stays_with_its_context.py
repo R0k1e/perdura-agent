@@ -16,7 +16,11 @@ import anyio
 import pytest
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.counting_origin import CountingOrigin
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -28,7 +32,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.api.http.deps import HostServerState
@@ -85,14 +88,9 @@ def _unanswered(state: ContextState) -> bool:
     )
 
 
-def _waiting_after(steps: int) -> Callable[[ContextState], bool]:
+def _waiting_after(code_runs: int) -> Callable[[ContextState], bool]:
     def waiting(state: ContextState) -> bool:
-        return (
-            len(state.steps) >= steps
-            and state.steps[-1].terminal is not None
-            and bool(state.runs)
-            and state.runs[-1].phase is RunPhase.WAITING
-        )
+        return len(state.code_runs.settled) >= code_runs and parked(state)
 
     return waiting
 
@@ -147,11 +145,11 @@ async def test_a_workspace_grant_holds_after_the_host_restarts(
         turns = (
             execute_python_turn(
                 "Reading the page, and asking for its host.",
-                _fetch(origin.base_url, "/before") + "await suspend()",
+                _fetch(origin.base_url, "/before") + PARK_PROGRAM,
             ),
             execute_python_turn(
                 "Reading the page again.",
-                _fetch(origin.base_url, "/after") + "await suspend()",
+                _fetch(origin.base_url, "/after") + PARK_PROGRAM,
             ),
         )
         async with scripted_inference(root, monkeypatch, turns):
@@ -226,7 +224,8 @@ _PARENT = "COORDINATOR-5d1"
 _EARLY = "EARLY-READER-5d1"
 _LATE = "LATE-READER-5d1"
 _GRAND = "GRAND-READER-5d1"
-_IDLE = tuple(execute_python_turn("Waiting.", "await suspend()") for _ in range(6))
+# A reply that calls no tool ends an inference, leaving its Agent waiting.
+_IDLE = ("Waiting.",) * 6
 
 
 @local_launch_effect(
@@ -279,8 +278,7 @@ async def test_a_child_starts_with_its_parents_workspace_grants_and_keeps_its_ow
                     "Starting a reader, reading the page, starting another.",
                     _create(_EARLY, "early")
                     + _fetch(first.base_url, "/parent")
-                    + _create(_LATE, "late")
-                    + "await suspend()",
+                    + _create(_LATE, "late"),
                 ),
                 *_IDLE,
             ),
@@ -290,8 +288,7 @@ async def test_a_child_starts_with_its_parents_workspace_grants_and_keeps_its_ow
                     "Reading both pages, then handing on.",
                     _fetch(first.base_url, "/late")
                     + _fetch(second.base_url, "/late")
-                    + _create(_GRAND, "grand")
-                    + "await suspend()",
+                    + _create(_GRAND, "grand"),
                 ),
                 *_IDLE,
             ),
@@ -299,8 +296,7 @@ async def test_a_child_starts_with_its_parents_workspace_grants_and_keeps_its_ow
                 execute_python_turn(
                     "Reading both pages.",
                     _fetch(second.base_url, "/grand")
-                    + _fetch(first.base_url, "/grand")
-                    + "await suspend()",
+                    + _fetch(first.base_url, "/grand"),
                 ),
                 *_IDLE,
             ),

@@ -15,7 +15,6 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedModel,
     code_tool_turn,
-    execute_python_turn,
     write_scripted_models,
 )
 from helpers.recorded_step import RecordedStepPrompt
@@ -37,18 +36,10 @@ def _model_changes(prompt: RecordedStepPrompt) -> list[tuple[str, str]]:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "previous_native", (False, True), ids=("legacy-step", "native-turn")
-)
 async def test_a_native_inference_names_a_model_change_once_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous_native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if previous_native:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-        first_turns = (code_tool_turn("Record the first input.", "None"), "Remembered.")
-    else:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-        first_turns = (execute_python_turn("Record the first input.", "return"),)
+    first_turns = (code_tool_turn("Record the first input.", "None"), "Remembered.")
     turns = (
         *first_turns,
         code_tool_turn("Read the next input after the change.", "None"),
@@ -69,9 +60,8 @@ async def test_a_native_inference_names_a_model_change_once_after_restart(
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
             first_run = await converse(host, context_id, "Remember the first input")
-            if previous_native:
-                first = await first_step_full_context(host, context_id, first_run)
-                assert _model_changes(first) == []
+            first = await first_step_full_context(host, context_id, first_run)
+            assert _model_changes(first) == []
             settings_path = f"/ui-api/v1/contexts/{context_id}/settings"
             current = await host.http.get(settings_path)
             assert current.status_code == 200, current.text
@@ -84,7 +74,6 @@ async def test_a_native_inference_names_a_model_change_once_after_restart(
                 headers=headers("model-change", "model-change"),
             )
             assert changed.status_code == 200, changed.text
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with open_lane_host(tmp_path) as restarted:
             changed_run = await converse(restarted, context_id, "Read the second input")
             changed_prompt = await first_step_full_context(

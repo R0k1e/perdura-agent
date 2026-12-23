@@ -222,7 +222,6 @@
 "packages/perdura/tests/integration/runtime/test_a_watched_page_stays_live_between_steps.py::test_a_refused_background_request_is_not_the_next_actions_failure[asyncio]" = 14
 "packages/perdura/tests/integration/runtime/test_agent_core_dump.py::test_a_cpu_ceiling_death_interrupts_only_its_code[asyncio]" = 14
 "packages/perdura/tests/integration/runtime/test_an_im_activation_survives_delivery_interruption.py::test_discovery_admission_observes_its_pending_activation[asyncio-False]" = 14
-"packages/perdura/tests/integration/runtime/test_an_im_message_restores_its_reclaimed_workspace.py::test_an_im_message_restores_the_workspace_perdura_reclaimed[asyncio]" = 14
 "packages/perdura/tests/integration/runtime/test_an_mcp_call_ends_at_its_declared_deadline.py::test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call[asyncio]" = 14
 "packages/perdura/tests/integration/runtime/test_context_builtin_upgrade.py::test_a_builtin_the_host_no_longer_ships_is_released_and_every_context_opens[asyncio]" = 14
 "packages/perdura/tests/integration/runtime/test_email_connect_is_an_asynchronous_handle.py::test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_greet[asyncio]" = 14
@@ -402,7 +401,6 @@
 "packages/perdura/tests/integration/runtime/test_an_email_send_reports_its_outcome.py::test_a_refused_send_names_the_message_that_failed[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_an_email_send_reports_its_outcome.py::test_an_accepted_send_reaches_its_sender[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_an_ended_task_closes_its_watches.py::test_separate_external_runs_keep_their_context_watchers[asyncio]" = 10
-"packages/perdura/tests/integration/runtime/test_an_interrupted_step_states_the_restored_namespace.py::test_a_replaced_later_step_names_the_restored_snapshot[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_an_output_limit_lets_the_agent_continue.py::test_each_output_limit_reply_is_continued_by_the_next_step[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_an_unavailable_workspace_says_why.py::test_a_failed_load_states_its_failure_kind[asyncio-_plugin_fault-plugin_failed]" = 10
 "packages/perdura/tests/integration/runtime/test_approvals_carry_and_cover_the_task.py::test_a_watch_registered_again_after_cancelling_asks_again[asyncio]" = 10

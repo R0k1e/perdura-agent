@@ -1,9 +1,9 @@
 """A timed-out Shell invocation states its bound and what it had produced.
 
 A real Task spawns a command that prints to both streams and then outlasts
-its timeout, parks on the Handle, and is woken by the readiness. What it reads
-there, and what ``get()`` raises, carry the timeout that applied and the
-output so far under the keys a completed invocation's result uses.
+its timeout, and its next CodeRun awaits the invocation. What that await
+raises carries the timeout that applied and the output so far under the keys
+a completed invocation's result uses.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -33,8 +32,7 @@ _SPAWN_PROGRAM = execute_python_turn(
 slow_job = session.spawn(
     ["bash", "-c", "echo printed-out; echo printed-err >&2; sleep 60"],
     timeout={_TIMEOUT_SECONDS},
-)
-await suspend()""",
+)""",
 )
 
 _READ_PROGRAM = execute_python_turn(
@@ -78,12 +76,6 @@ async def test_a_timed_out_shell_invocation_states_its_bound_and_output(
             ContextId(run.context_id),
             context="timed-out shell invocation",
         )
-        steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-        woken_step = await read_test_context_step_context(
-            store_root,
-            ContextId(run.context_id),
-            steps[1].step_id,
-        )
 
         assert report["raised"] == "OperationTimedOut"
         assert report["code"] == "shell_invocation_timed_out"
@@ -98,17 +90,3 @@ async def test_a_timed_out_shell_invocation_states_its_bound_and_output(
         assert details["still_running"] is False
         assert stdout == "printed-out"
         assert stderr == "printed-err"
-
-        assert woken_step.mailbox_items is not None
-        (readiness,) = (
-            item.message.data
-            for item in woken_step.mailbox_items
-            if str(item.message.meta.name) == "handle.ready"
-            and item.message.data["operation_id"] == report["operation_id"]
-        )
-        assert readiness["status"] == "timed_out"
-        sentence = readiness["error_sentence"]
-        assert isinstance(sentence, str)
-        assert stdout in sentence
-        assert stderr in sentence
-        assert str(_TIMEOUT_SECONDS) in sentence

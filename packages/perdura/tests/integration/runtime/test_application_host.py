@@ -479,7 +479,7 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         try:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 snapshot = first.runtime.resident_state(context_id)
-                while not snapshot.runs:
+                while not snapshot.code_runs.admissions:
                     await subscription.receive()
                     snapshot = first.runtime.resident_state(context_id)
             historical_pins = snapshot.definition_pins
@@ -502,7 +502,8 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
             for pin in historical_pins
         )
         # The facts recorded before the restart name a configuration with the
-        # older email digest, and it stays readable beside the Run's current one.
+        # older email digest, and it stays readable beside the inference's
+        # current one.
         reopened = await second.runtime.snapshot(context_id)
         store = context_store_path(store_root, context_id)
         recorded = tuple(

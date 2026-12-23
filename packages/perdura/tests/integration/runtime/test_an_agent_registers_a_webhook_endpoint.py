@@ -17,7 +17,10 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.conversation_runs import answered
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    latest_inference_phase,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.instance_administration import open_instance_administration
@@ -595,8 +598,8 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+            predicate=lambda snapshot: latest_inference_phase(snapshot)
+            is RunPhase.SUCCEEDED,
             what="the first webhook creation to finish before changing authority",
         )
         [creation] = registrations
@@ -764,8 +767,8 @@ if report["registered"]:
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+            predicate=lambda snapshot: latest_inference_phase(snapshot)
+            is RunPhase.SUCCEEDED,
             what="the exact creation replay to finish before authorizing removal",
         )
         [creation] = {command.command_id: command for command in registrations}.values()
@@ -910,8 +913,8 @@ async def test_register_subscribe_and_a_verified_delivery_fires(
         await wait_for_context_state(
             host_server_state(app),
             context_id=str(context_id),
-            predicate=lambda snapshot: bool(snapshot.runs)
-            and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+            predicate=lambda snapshot: latest_inference_phase(snapshot)
+            is RunPhase.SUCCEEDED,
             what="the registration inference to end before the webhook delivery",
         )
         body = json.dumps({"order": "42"}).encode("utf-8")
