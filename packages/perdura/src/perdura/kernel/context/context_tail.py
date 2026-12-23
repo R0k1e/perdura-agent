@@ -42,6 +42,7 @@ from perdura.kernel.context.context_sections import (
     context_entry_id,
 )
 from perdura.kernel.context.inference_admission import InferenceAdmitted
+from perdura.kernel.context.maintenance_effect import publish_maintenance
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.received_message import ContextMessageReceived
 from perdura.kernel.context.state import ContextState
@@ -272,47 +273,6 @@ def _open_maintenance(
     )
 
 
-def publish_maintenance(sections: ContextSections) -> ContextSections:
-    """Publish a finished Maintenance revision in one step.
-
-    The staged standing context and work history replace the live ones. The
-    tail keeps the staged form of each frozen entry still present, every
-    entry the Maintenance added, and every entry appended after the freeze.
-    """
-
-    staged = sections.head.maintenance
-    if staged is None:
-        return sections
-    frozen = set(staged.frozen_tail)
-    current = {entry.id: entry for entry in sections.tail}
-    tail: list[ContextEntry] = []
-    for entry in staged.tail:
-        if entry.id not in frozen:
-            tail.append(entry)
-            continue
-        live = current.get(entry.id)
-        if live is None:
-            continue
-        tail.append(entry if entry.version > staged.frozen_version else live)
-    staged_ids = {entry.id for entry in staged.tail}
-    tail.extend(
-        entry
-        for entry in sections.tail
-        if entry.id not in frozen and entry.id not in staged_ids
-    )
-    published, version = sections.bumped()
-    return published.model_copy(
-        update={
-            "standing": staged.standing,
-            "history": staged.history,
-            "tail": tuple(tail),
-            "head": published.head.model_copy(
-                update={"maintenance": None, "published_version": version}
-            ),
-        }
-    )
-
-
 def discard_maintenance(sections: ContextSections) -> ContextSections:
     """Drop a failed or interrupted Maintenance revision; its requests return.
 
@@ -491,7 +451,6 @@ __all__ = [
     "discard_maintenance",
     "fact_entry_id",
     "message_entry",
-    "publish_maintenance",
     "record_context_section_facts",
     "seeded_sections",
     "settlement_text",

@@ -42,6 +42,7 @@ from perdura.infra.telemetry.usage_file import (
     rotated_path,
 )
 from perdura.kernel.actor.log_advance import ContextChangeSubscription
+from perdura.kernel.context.maintenance_effect import context_tokens
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import (
@@ -56,7 +57,6 @@ RESOURCE_GENERATION_MAX_BYTES = 32 * 1024 * 1024
 SAMPLE_INTERVAL_SECONDS = 60.0
 CLOSED_CONTEXT_SAMPLE_SECONDS = 1800.0
 # The Host budgets a request at this many characters per token.
-_CHARS_PER_TOKEN = 3
 
 
 def resolve_resource_file_path(instance_dir: Path) -> Path:
@@ -258,21 +258,11 @@ class ResourceSampler:
                     self._closed_sampled_at[context_id] = at
                     closed.append(context_id)
                 continue
-            sections = state.context_sections
             opened.append(
                 _Open(
                     context_id,
                     int(state.log_position),
-                    sum(
-                        len(entry.text)
-                        for entries in (
-                            sections.standing,
-                            sections.history,
-                            sections.tail,
-                        )
-                        for entry in entries
-                    )
-                    // _CHARS_PER_TOKEN,
+                    context_tokens(state.context_sections),
                 )
             )
         return await to_thread.run_sync(

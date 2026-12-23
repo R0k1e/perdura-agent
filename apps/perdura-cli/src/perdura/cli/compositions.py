@@ -31,7 +31,7 @@ from perdura.cli.context import (
 )
 
 if TYPE_CHECKING:
-    from perdura.abi.json import JsonValue
+    from perdura.abi.json import JsonObject, JsonValue
     from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
     from perdura.app.diagnostics_queries import DiagnosticsApplicationService
     from perdura.primitive.identities import ContextId, InferenceAddress
@@ -68,6 +68,19 @@ class ReadRecordedDiagnosticRecords(Protocol):
         since: float | None,
         limit: int,
     ) -> tuple[RuntimeDiagnosticRecord, ...]: ...
+
+
+@runtime_checkable
+class ReadRuntimeReport(Protocol):
+    async def __call__(
+        self,
+        store_root: Path,
+        report: str,
+        *,
+        context_id: ContextId | None,
+        since: float | None,
+        limit: int,
+    ) -> JsonObject: ...
 
 
 API_TOKEN_PATH = CliCompositionReference(
@@ -120,6 +133,11 @@ READ_RECORDED_DIAGNOSTIC_RECORDS = CliCompositionReference(
     module="perdura.cli.composition.observe",
     attribute="read_recorded_diagnostic_records",
     interface=ReadRecordedDiagnosticRecords,
+)
+READ_RUNTIME_REPORT = CliCompositionReference(
+    module="perdura.cli.composition.observe_runtime",
+    attribute="read_runtime_report",
+    interface=ReadRuntimeReport,
 )
 ATTACH_TO_RUNNING_HOST = CliCompositionReference(
     module="perdura.cli.composition.startup",
@@ -213,6 +231,7 @@ __all__ = [
     "READ_FROM_RUNNING_HOST",
     "READ_INSTANCE_SETTINGS",
     "READ_RECORDED_DIAGNOSTIC_RECORDS",
+    "READ_RUNTIME_REPORT",
     "REMOTE_ACCESS_DAEMON",
     "REMOTE_ACCESS_LOGIN",
     "REMOTE_ACCESS_SETUP",

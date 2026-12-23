@@ -20,6 +20,7 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     InternalBoundaryError,
 )
+from perdura.cli.commands.observe_runtime import register_runtime_reports
 from perdura.cli.compositions import (
     OPEN_RECORDED_DIAGNOSTICS,
     READ_FROM_RUNNING_HOST,
@@ -384,6 +385,14 @@ def trace_command(
         result_field="spans",
         context_id=ContextId(context_id),
     )
+
+
+register_runtime_reports(
+    observe_app,
+    dependencies=_dependencies,
+    start_time=_since,
+    since_option=SINCE_OPTION,
+)
 
 
 __all__ = ["observe_app"]

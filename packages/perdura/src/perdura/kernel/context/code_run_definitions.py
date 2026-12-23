@@ -87,6 +87,10 @@ from perdura.kernel.context.context_sections import (
     EditSources,
 )
 from perdura.kernel.context.events.pending_firings import require_pending_firing
+from perdura.kernel.context.maintenance_effect import (
+    MaintenanceEffect,
+    measure_maintenance,
+)
 from perdura.kernel.context.operation_state import settle_captured_files
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -205,6 +209,11 @@ class InferenceEnded(BaseModel):
     )
     # When the model call that ended the inference began.
     requested_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What publishing the Maintenance revision this inference ends changes;
+    # absent for every other inference and for earlier settlements.
+    maintenance_effect: MaintenanceEffect | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -1733,6 +1742,23 @@ def _context_edit(
     )
 
 
+def _with_maintenance_effect(
+    state: ContextState, ended: InferenceEnded
+) -> InferenceEnded:
+    """Record what the Maintenance revision this inference publishes changes."""
+
+    sections = state.context_sections
+    staged = sections.head.maintenance
+    origin = ended.inference_origin
+    if staged is None or not staged.matches(
+        None if origin is None else origin.run_id, inference_id=ended.inference_id
+    ):
+        return ended
+    return ended.model_copy(
+        update={"maintenance_effect": measure_maintenance(sections)}
+    )
+
+
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(state, ContextState):
         raise ValueError("Code run command requires Context state")
@@ -1755,7 +1781,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         )
     elif isinstance(data, EndInference):
         name = INFERENCE_ENDED
-        fact = data.ended
+        fact = _with_maintenance_effect(state, data.ended)
     elif isinstance(data, RecordInferenceRequest):
         name = INFERENCE_REQUEST_RECORDED
         fact = _judged_request(state, data)
