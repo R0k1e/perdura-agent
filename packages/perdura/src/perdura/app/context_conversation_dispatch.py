@@ -273,7 +273,7 @@ class ContextConversationDispatcher:
     ) -> None:
         self._reopening = reopening
         self._contexts = contexts
-        # Contexts whose execution starts or stops, settling what ran.
+        # Contexts whose execution settles the CodeRuns a stop or start ended.
         self._held: set[ContextId] = set()
         self._definitions = definitions
         self._commands = commands
@@ -291,30 +291,33 @@ class ContextConversationDispatcher:
         )
 
     def hold_admission(self, context_id: ContextId) -> None:
-        """Admit nothing for this Context while its execution starts or stops.
+        """Admit nothing for this Context until `release_admission`.
 
-        Either settles every CodeRun it finds running, one commit each;
-        admitting after the first would start one inference per settlement.
+        Held while its execution settles the CodeRuns a stop ends or a start
+        finds left running, one commit each; admitting after the first would
+        start one inference per settlement.
         """
 
         self._held.add(context_id)
 
     def release_admission(self, context_id: ContextId) -> None:
-        """Admit again; the caller dispatches what was held back."""
+        """Admit again; the holder dispatches what was held back."""
 
         self._held.discard(context_id)
 
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
     ) -> None:
-        if context_id in self._held:
-            return
         async with self._coordinator.hold():
             state = await self._contexts.current(context_id)
             await self._forward_context_messages(state)
             await self._delegations.reconcile_held(state)
             await self._delegations.route_inputs_held(state)
             await self._delegations.claim_for_subscriptions_held(state)
+            if context_id in self._held:
+                # Messages still move; only admission waits for the
+                # interrupted CodeRuns to settle.
+                return
             state = await self._contexts.current(context_id)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN

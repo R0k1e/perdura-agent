@@ -1803,6 +1803,7 @@ async def _open_instance_runtime_capabilities(
                 )
                 execution = compose_context_execution_supervisor(
                     context_actors=context.actors,
+                    admission=context.runtime.conversations,
                     context_configurations=context.configurations,
                     python_runtime=python_runtime,
                     execution_authorities=context.execution_authorities,

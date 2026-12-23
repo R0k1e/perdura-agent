@@ -36,6 +36,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.context_execution import (
+    AdmissionHold,
     ContextExecutionSupervisor,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
@@ -193,11 +194,13 @@ def compose_context_execution_supervisor(
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     directory: Callable[[], ContextDirectory],
     code_runtime_factory: ContextCodeRuntimeFactory,
+    admission: AdmissionHold | None = None,
 ) -> ContextExecutionSupervisor:
     code_windows = CodeWindows()
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
         code_windows=code_windows,
+        admission=admission,
         configurations=context_configurations,
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory.downloads,
