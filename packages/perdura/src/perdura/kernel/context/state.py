@@ -74,10 +74,6 @@ from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
-from perdura.kernel.execution.operation_history_index import (
-    carry_inference_history,
-    inference_history,
-)
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
 from perdura.kernel.execution.run_operation_facts import (
     carry_run_operation_facts,
@@ -380,7 +376,6 @@ class ContextState(BaseModel):
         self.inbox.prepare_index()
         self.operations.prepare_index()
         self.step_prompts.prepare_index()
-        inference_history(self)
         run_operation_facts(self.operations)
 
     def run_for_operation(self, operation_id: OperationId) -> RunRecord | None:
@@ -985,11 +980,6 @@ class ContextState(BaseModel):
                     "Inbox frames require a delivery or durable pending input"
                 )
         carry_run_operation_facts(previous.operations, admitted.operations)
-        prompt_span = identity_span(
-            previous.step_prompts.records, admitted.step_prompts.records
-        )
-        if prompt_span is None or prompt_span.appends_only:
-            carry_inference_history(previous, admitted)
         return admitted
 
     @model_validator(mode="after")

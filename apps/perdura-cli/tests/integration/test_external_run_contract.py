@@ -59,11 +59,7 @@ pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 _CONTRACT_RECEIPT_KEYS = frozenset({"context_id", "channel_id", "message_cursor"})
 
 
-# A NORMAL-mode completion with no one-line intent summary beside the
-# native execute_python call is unusable and gets retried forever
-# (INTENT-LINE-002, `_is_step_completion_acceptable` in
-# perdura.infra.runtime.execution.step_decision_provider): the leading
-# "Returning the scripted answer." line is that summary, not decorative text.
+# The scripted model reply: a one-line text beside its code call.
 _SCRIPTED_AGENT_CODE = execute_python_turn(
     "Returning the scripted answer.",
     """return {'answer': 'hello'}""",

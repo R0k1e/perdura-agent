@@ -653,7 +653,7 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/config",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/step_decision_provider.py",
+  "packages/perdura/src/perdura/infra/runtime/execution/model_request.py",
   "packages/perdura/src/perdura/infra/runtime/inference",
   "packages/perdura/src/perdura/infra/runtime/provider_delivery.py",
   "packages/perdura/src/perdura/plugins/builtin/litellm",

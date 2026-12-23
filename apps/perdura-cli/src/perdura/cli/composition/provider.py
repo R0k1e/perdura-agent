@@ -132,7 +132,6 @@ def build_cli_provider_dependencies(
                     settings=committed_instance_state.settings,
                 ),
                 read_secret_values=config_service.read_secret_values,
-                native_code_runtime=True,
             ),
         )
 

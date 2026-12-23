@@ -16,13 +16,9 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.notice.message import (
@@ -49,7 +45,6 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     WakeAlways,
 )
-from perdura.abi.plugin.provider import CostBasis, ModelCompletion, UsageMetrics
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
     PluginToolResultPresentation,
@@ -57,7 +52,6 @@ from perdura.abi.plugin.tool_result import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.recorded_step_decision import recorded_step_input_from_operation
 from perdura.kernel.communication.messages import (
     MessagePosted,
 )
@@ -85,7 +79,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
     compose_effective_message_definition_registry,
@@ -93,9 +86,6 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryError,
     MessageDefinitionRegistry,
-)
-from perdura.kernel.operation.records import (
-    NativeOperationRecord as OperationRecord,
 )
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
@@ -511,53 +501,3 @@ def test_executed_code_alone_is_not_completion_but_a_python_return_is() -> None:
     assert terminal is not None and terminal.output is not None
     assert terminal.output.value == python_value_ref("succeeded-output")
     assert any(message.meta.name == STEP_EXIT_RECORDED for message in finished_messages)
-
-
-def _succeeded_infer_operation(completion: ModelCompletion) -> OperationRecord:
-    return OperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId("op-infer"),
-        context_id=_run().invocation.context_id,
-        run_id=_run().invocation.run_id,
-        origin=StepOperationOrigin(step_id=StepId("step-0")),
-        request=SyscallRequest(
-            name=MODEL_INFER_SYSCALL,
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={"driver": "llm"},
-        ),
-        request_message_id=MessageId("infer-requested"),
-        requested_at=OccurredAt(1.0),
-        deadline_at=OccurredAt(2.0),
-        phase=OperationPhase.SETTLED,
-        outcome=OperationOutcome.SUCCEEDED,
-        terminal_message_id=MessageId("infer-succeeded"),
-        terminal_at=OccurredAt(3.0),
-        result=SyscallResult(
-            value=completion.model_dump(mode="json"),
-        ),
-    )
-
-
-def test_recorded_inference_evidence_preserves_usage_and_cache_metadata() -> None:
-    completion = ModelCompletion(
-        content="answer",
-        usage=UsageMetrics(
-            input_tokens=120,
-            cached_input_tokens=90,
-            output_tokens=8,
-            total_tokens=128,
-            total_cost=0.5,
-            cost_basis=CostBasis.PRICE_TABLE,
-        ),
-        finish_reason="stop",
-    )
-    recorded = recorded_step_input_from_operation(
-        _succeeded_infer_operation(completion)
-    )
-
-    assert isinstance(recorded, ModelCompletion)
-    assert recorded.usage.input_tokens == 120
-    assert recorded.usage.cached_input_tokens == 90
-    assert recorded.usage.uncached_input_tokens == 30
-    assert recorded.usage.cache_hit_rate == 0.75
-    assert recorded.content == "answer"
