@@ -773,6 +773,9 @@ class ContextCodeEffects:
                 return await BoundVfsSyscallExecutor(
                     dispatcher=self._dispatcher(state, request, selected),
                     context_factory=lambda **_call: context,
+                    callable_documentation=(
+                        selected.registry.resolve_callable_documentation
+                    ),
                 ).execute(
                     request,
                     operation_id=operation_id,
@@ -1826,6 +1829,7 @@ class ContextCodeRuntimeFactory:
                 filesystem_ownership=compiled.ownership,
                 filesystem_bindings=compiled.bindings,
                 runtime_ipc_profile=profile,
+                spare_processes=runtime.spare_processes,
             )
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))

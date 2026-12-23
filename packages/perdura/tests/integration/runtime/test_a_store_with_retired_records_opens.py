@@ -16,7 +16,11 @@ from pathlib import Path
 import pytest
 from helpers.conversation_runs import post_directed_message
 from helpers.first_version_store import write_as_first_version
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    latest_inference_phase,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -29,6 +33,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_root,
     context_workspace_root,
 )
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -72,11 +77,19 @@ def _agent_subscriptions(state: ContextState) -> dict[str, tuple[int, str]]:
     }
 
 
-def _is_idle(state: ContextState) -> bool:
-    return (
-        bool(state.runs)
-        and all(run.settled_at is not None for run in state.runs)
-        and not state.code_runs.pending
+def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
+    return tuple(
+        item for item in state.code_runs.admissions if item.lifecycle is not None
+    )
+
+
+def _reads_its_last_settlement(state: ContextState) -> bool:
+    """Whether the latest inference read the latest CodeRun's settlement."""
+
+    latest = _inferences(state)[-1]
+    return state.code_runs.records[-1].settled_message_id in (
+        latest.origin.input_message_id,
+        *latest.additional_input_ids,
     )
 
 
@@ -117,7 +130,7 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: len(_agent_subscriptions(state)) == 2
-                and _is_idle(state),
+                and parked(state),
                 what="the Agent to subscribe",
             )
             # A later goal does not end what the person had set up.
@@ -126,8 +139,8 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: state.code_runs.goal_revision.value == 1
-                and len(state.runs) == 2
-                and _is_idle(state),
+                and len(_inferences(state)) == 2
+                and parked(state),
                 what="the Agent to read its revised instructions",
             )
             assert _agent_subscriptions(before) == {
@@ -159,9 +172,8 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
                 context_id=context,
                 predicate=lambda state: len(state.code_runs.settled)
                 == len(before.code_runs.settled) + 1
-                and _is_idle(state)
-                and state.runs[-1].invocation.wake_message_id
-                == state.code_runs.records[-1].settled_message_id,
+                and parked(state)
+                and _reads_its_last_settlement(state),
                 what="the Agent to read what the upgrade cancelled",
             )
             cancellation = inference.received_payloads[asked]
@@ -181,8 +193,8 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
                 server,
                 context_id=context,
                 predicate=lambda state: _agent_subscriptions(state)["file"][0] == 1
-                and len(state.runs) > len(opened.runs)
-                and _is_idle(state),
+                and len(_inferences(state)) > len(_inferences(opened))
+                and parked(state),
                 what="the folder to wake the Agent",
             )
             firing = inference.received_payloads[asked]
@@ -195,19 +207,21 @@ async def test_an_agent_with_retired_records_opens_hears_its_folder_and_answers(
             answered = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.runs) > len(woken.runs)
-                and _is_idle(state),
+                predicate=lambda state: len(_inferences(state))
+                > len(_inferences(woken))
+                and parked(state),
                 what="the Agent to answer",
             )
-        assert answered.runs[-1].phase is RunPhase.SUCCEEDED
+        assert latest_inference_phase(answered) is RunPhase.SUCCEEDED
         async with open_lane_host(tmp_path) as host:
             await post_directed_message(host, context, "And after a restart?")
             again = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.runs) > len(answered.runs)
-                and _is_idle(state),
+                predicate=lambda state: len(_inferences(state))
+                > len(_inferences(answered))
+                and parked(state),
                 what="the Agent to answer after a restart",
             )
     assert again.code_runs.settled == answered.code_runs.settled
-    assert len(again.runs) == len(answered.runs) + 1
+    assert len(_inferences(again)) == len(_inferences(answered)) + 1

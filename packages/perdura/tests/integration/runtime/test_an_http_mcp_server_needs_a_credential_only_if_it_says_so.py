@@ -63,7 +63,7 @@ try:
 except OperationFailed as error:
     report["refused"] = {{
         "code": error.error.code,
-        "category": error.error.category,
+        "category": error.error.category.value,
         "details": error.error.details,
     }}
 else:

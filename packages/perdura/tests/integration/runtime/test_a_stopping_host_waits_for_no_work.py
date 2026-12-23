@@ -15,7 +15,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import ScriptedTurn, code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.persistence.instance.store_layout import (
@@ -25,7 +24,7 @@ from perdura.infra.runtime.stop_budget import (
     HOST_STOP_CONTEXT_UNWIND_CEILING_SECONDS,
     HOST_STOP_DEADLINE_SECONDS,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
@@ -58,7 +57,11 @@ _HELD_UV = (
 )
 
 
-_UNSETTLED = frozenset({RunPhase.QUEUED, RunPhase.RUNNING})
+def _last_inference_phase(state: ContextState) -> InferencePhase | None:
+    admissions = state.code_runs.admissions
+    if not admissions or admissions[-1].lifecycle is None:
+        return None
+    return admissions[-1].lifecycle.phase
 
 
 async def _until(path: Path) -> None:
@@ -76,9 +79,10 @@ async def _settled(host: LaneHost, context_id: str, count: int) -> ContextState:
         context_id=context_id,
         predicate=lambda current: (
             len(current.code_runs.settled) == count
-            and not any(run.phase in _UNSETTLED for run in current.runs)
+            and current.code_runs.active_inference() is None
+            and _last_inference_phase(current) is InferencePhase.SUCCEEDED
         ),
-        what="the CodeRuns and their execution to settle",
+        what="the CodeRuns and the inference that read them to settle",
     )
 
 
