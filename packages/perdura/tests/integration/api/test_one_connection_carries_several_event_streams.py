@@ -14,13 +14,12 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.conversation_runs import personal_context_id, post_directed_message
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_served_lane_host
 from helpers.queued_inference import QueuedInferenceServer, configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
@@ -50,8 +49,7 @@ async def test_a_reconnected_conversation_goes_on_beside_a_refused_stream(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.runs) == 1
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                predicate=parked,
                 what="the first message to be read",
             )
             after = await cursor()
