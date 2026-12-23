@@ -181,7 +181,10 @@ effect, and the settlement says why and points to `await me.maintain(reason)`.
 Two CodeRuns that edited the same id from the same version: the later
 settlement's edit does not take effect and it is told; edits to different ids
 both apply. A state entry the Agent removed stays hidden until its fact
-changes, then reappears.
+changes, then reappears. A new or edited entry over an entry limit (more than
+64 sources, or text over 200,000 characters) does not take effect and the
+settlement says which limit it broke; the code's other edits still apply and
+the CodeRun settles as its code ended.
 
 ### Execution protocol
 

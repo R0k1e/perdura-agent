@@ -60,8 +60,10 @@ and returns the settlement as the tool result, and the model continues in the
 same inference. Its parameters are `title` (one sentence naming what the code
 does), `notify` (`"always"`, `"on_failure"` or `"never"`), `wait` (the wait
 window, 30 seconds by default), `background` (return at submission) and
-`progress_reminder`. Past the wait window the tool returns "still running" and
-the code continues in the background; it is never interrupted or re-run. A
+`progress_reminder`. Past the wait window, or earlier once new input that
+would wake the Agent arrives, the tool returns "still running" (naming that
+input) and the code continues in the background; it is never interrupted or
+re-run. A
 settlement returned inline counts as claimed and does not wake the model
 again; a background CodeRun's settlement wakes it according to `notify`. The
 model can cancel a CodeRun by its `r_` id. The CodeRun id is for the model
@@ -922,7 +924,10 @@ pending-future list or stderr. The next CodeRun runs in a fresh process
 restored from the latest commit. Repeated failures with one signature from the
 same source are repeated observations and reach the no-progress ceiling. A
 process exit caused by Host shutdown is cleanup, not a request to restart the
-whole backend.
+whole backend. Every interrupted settlement records its cause in its detail:
+a settlement the Runtime could not record names the error that stopped it
+rather than a process stop, and the Dashboard shows the cause beside the
+interruption.
 
 The Host closes sessions the Context no longer references. Each host-resident
 driver lists its held sessions through `RunResourceAuthority.held_by`, and

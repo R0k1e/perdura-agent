@@ -33,6 +33,7 @@ export const zhCNWorkbench = {
     cutShort: "模型的回复被截断了（{reason}）。",
     interruptedBeforeCode: "Perdura 在这段代码运行前停止了，什么都没有运行。",
     interruptedWhileRunning: "Perdura 在这段代码运行时停止了。此前已完成的部分仍然保留。",
+    interruptedCause: "原因：{cause}",
     needsDecision: "这段代码请求模型决定下一步。",
     needsDecisionReason: "这段代码请求模型决定下一步：{reason}",
     atLine: "第 {line} 行",

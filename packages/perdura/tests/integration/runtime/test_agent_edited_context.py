@@ -35,8 +35,12 @@ from helpers.queued_inference import (
     scripted_inference,
     write_scripted_models,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.context_sections import ContextEntry
+from perdura.kernel.context.code_run_state import (
+    CodeRunOrigin,
+    CodeRunOutcome,
+    InferencePhase,
+)
+from perdura.kernel.context.context_sections import ENTRY_SOURCE_LIMIT, ContextEntry
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
@@ -370,6 +374,55 @@ async def test_failed_maintenance_keeps_the_previous_revision(
             assert sections.standing == ()
             assert any("Tidy up when you can" in entry.text for entry in sections.tail)
             assert [request.reason for request in sections.head.requests] == ["tidy up"]
+
+
+@pytest.mark.anyio
+async def test_an_entry_over_a_limit_is_refused_and_the_other_edits_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    curate = (
+        "me.context.standing.append({'kind': 'fact', 'text': 'Kept fact.'})\n"
+        "me.context.history.append({\n"
+        "    'kind': 'history',\n"
+        "    'text': 'Cites too much.',\n"
+        f"    'sources': [f'e_{{index}}' for index in range({ENTRY_SOURCE_LIMIT + 1})],\n"
+        "})\n"
+        "None"
+    )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn("Ask for Maintenance.", "await me.maintain('tidy up')"),
+            "Requested.",
+            code_tool_turn("Curate the context.", curate),
+            "Maintained.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Tidy up when you can")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=_maintenance_ended,
+                what="the Maintenance to end",
+            )
+            maintained = {
+                record.code_run_id
+                for record in state.code_runs.records
+                if record.origin is CodeRunOrigin.MAINTENANCE
+            }
+            (curated,) = (
+                item
+                for item in state.code_runs.settled
+                if item.claim.code_run_id in maintained
+            )
+            assert curated.outcome is CodeRunOutcome.SUCCEEDED
+            assert curated.context_notes
+            sections = state.context_sections
+            assert [entry.text for entry in sections.standing] == ["Kept fact."]
+            assert sections.history == ()
 
 
 @pytest.mark.anyio
