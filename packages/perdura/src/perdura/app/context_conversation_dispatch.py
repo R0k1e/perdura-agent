@@ -273,6 +273,8 @@ class ContextConversationDispatcher:
     ) -> None:
         self._reopening = reopening
         self._contexts = contexts
+        # Contexts whose execution starts or stops, settling what ran.
+        self._held: set[ContextId] = set()
         self._definitions = definitions
         self._commands = commands
         self._configurations = configurations
@@ -288,9 +290,25 @@ class ContextConversationDispatcher:
             resources=resources,
         )
 
+    def hold_admission(self, context_id: ContextId) -> None:
+        """Admit nothing for this Context while its execution starts or stops.
+
+        Either settles every CodeRun it finds running, one commit each;
+        admitting after the first would start one inference per settlement.
+        """
+
+        self._held.add(context_id)
+
+    def release_admission(self, context_id: ContextId) -> None:
+        """Admit again; the caller dispatches what was held back."""
+
+        self._held.discard(context_id)
+
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
     ) -> None:
+        if context_id in self._held:
+            return
         async with self._coordinator.hold():
             state = await self._contexts.current(context_id)
             await self._forward_context_messages(state)
@@ -452,22 +470,20 @@ class ContextConversationDispatcher:
                         wake.message_id,
                         state.inbox.frame(wake.message_id).meta.at,
                     )
-                elif (
-                    event_input := next(
-                        (
-                            item
-                            for item in pending_context_event_origins(
-                                state, self._definitions(context_id)
-                            )
-                            if item.message_id not in waiting
-                        ),
-                        None,
+                elif events := tuple(
+                    item
+                    for item in pending_context_event_origins(
+                        state, self._definitions(context_id)
                     )
-                ) is not None:
+                    if item.message_id not in waiting
+                ):
+                    # One inference reads every waking input pending now, such
+                    # as the settlements of all the code a Host stop ended.
                     await self._admit_wake(
                         state,
-                        event_input.message_id,
-                        state.inbox.frame(event_input.message_id).meta.at,
+                        events[0].message_id,
+                        state.inbox.frame(events[0].message_id).meta.at,
+                        claimed=tuple(item.message_id for item in events[1:]),
                     )
                 elif opening is not None and not (
                     pending_conversation and state.record.layer is AgentRole.WORKSPACE
@@ -1342,6 +1358,7 @@ class ContextConversationDispatcher:
         *,
         recovery_of: RunId | None = None,
         idle_maintenance: bool = False,
+        claimed: tuple[MessageId, ...] = (),
     ) -> None:
         endpoint_id = state.record.responsible_endpoint_id
         if endpoint_id is None:
@@ -1378,6 +1395,7 @@ class ContextConversationDispatcher:
                     lineage=lineage,
                     configuration=configuration,
                     responsible=responsible,
+                    additional_input_ids=claimed,
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=occurred_at,
                     source=RuntimeMessageSource(

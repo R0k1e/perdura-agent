@@ -47,6 +47,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticSeverity,
 )
+from perdura.app.code_windows import CodeWindows
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
     ContextLogAdvanceSubscription,
@@ -319,6 +320,8 @@ _CODE_CANCEL_GRACE_SECONDS = 10.0
 _CODE_LOOP_POLL_SECONDS = 1.0
 _CODE_LOOP_BLOCKED_INTENT = "code_run.loop_blocked"
 _CODE_CONTEXT_CLOSING = "The Context is closing"
+_PROCESS_STOPPED = "The CodeRun process stopped"
+_HOST_STOPPED = "The Host stopped while this CodeRun ran"
 
 
 @dataclass
@@ -479,12 +482,14 @@ class ContextRunLoop:
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference,
+        code_windows: CodeWindows,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
     ) -> None:
         self.context_id = context_id
         self._contexts = contexts
+        self._code_windows = code_windows
         self._configurations = configurations
         self._complete_run = complete_run
         self._instance_root = instance_root
@@ -1418,9 +1423,9 @@ class ContextRunLoop:
         *,
         namespace: AgentDataPlaneNamespaceObservation | None = None,
     ) -> None:
+        state = await self._contexts.current(self.context_id)
+        submission = state.code_runs.submission(settlement.claim.code_run_id)
         if settlement.outcome is CodeRunOutcome.INTERRUPTED:
-            state = await self._contexts.current(self.context_id)
-            submission = state.code_runs.submission(settlement.claim.code_run_id)
             if (
                 submission is not None
                 and submission.origin is CodeRunOrigin.SUBSCRIPTION
@@ -1435,23 +1440,32 @@ class ContextRunLoop:
                 )
         command_id = code_run_settlement_command_id(settlement.claim.claim_id)
         message_id = derive_message_id(command_id, 0)
-        await self._submit_retry(
-            Command(
-                command_id=command_id,
-                name=SETTLE_CODE_RUN,
-                data=SettleCodeRun(
-                    message_id=message_id,
-                    occurred_at=self._clock(),
-                    source=_SOURCE,
-                    settlement=settlement,
-                    progress_limit=self._execution.max_code_runs_without_progress,
-                    namespace=None
-                    if namespace is None
-                    else namespace.model_dump(mode="json"),
+        origin = None if submission is None else submission.inference_origin
+        # Held until the settlement commits, so a window closing meanwhile
+        # reads it afterwards, as claimed inline or as background code.
+        async with self._code_windows.settling(
+            self.context_id,
+            None if origin is None else origin.operation_id,
+            None if submission is None else submission.inference_turn,
+        ) as awaited:
+            await self._submit_retry(
+                Command(
+                    command_id=command_id,
+                    name=SETTLE_CODE_RUN,
+                    data=SettleCodeRun(
+                        message_id=message_id,
+                        occurred_at=self._clock(),
+                        source=_SOURCE,
+                        settlement=settlement,
+                        awaited=awaited,
+                        progress_limit=self._execution.max_code_runs_without_progress,
+                        namespace=None
+                        if namespace is None
+                        else namespace.model_dump(mode="json"),
+                    ),
                 ),
-            ),
-            required_message_id=message_id,
-        )
+                required_message_id=message_id,
+            )
         if settlement.outcome is CodeRunOutcome.FAILED:
             logger.warning(
                 "CodeRun failed; context_id={} code_run_id={} cause={}",
@@ -1873,7 +1887,7 @@ class ContextRunLoop:
         claim = active.claim
         settled = False
         settling = False
-        stopped_detail = "The CodeRun process stopped"
+        stopped_detail = _PROCESS_STOPPED
 
         async def settle(
             settlement: CodeRunSettlement,
@@ -1960,6 +1974,9 @@ class ContextRunLoop:
                     except Exception:
                         stopped_at = None
                     cancelled = active.cancellation_detail is not None
+                    if provider_stop_marked() and stopped_detail == _PROCESS_STOPPED:
+                        # The Host's stop ended the process, not the code.
+                        stopped_detail = _HOST_STOPPED
                     try:
                         await settle(
                             CodeRunSettlement(
@@ -2238,7 +2255,7 @@ class ContextRunLoop:
                         CodeRunSettlement(
                             claim=claim,
                             outcome=CodeRunOutcome.INTERRUPTED,
-                            detail="The Host stopped while this CodeRun ran",
+                            detail=_HOST_STOPPED,
                             stopped_at=positions.get(str(claim.claim_id)),
                         )
                     )
@@ -2350,11 +2367,15 @@ class ContextExecutionSupervisor:
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference,
+        code_windows: CodeWindows | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
     ) -> None:
         self._contexts = contexts
+        # Shared with the inferences of this Host: a settlement asks whether
+        # its inference still waits for it.
+        self._code_windows = CodeWindows() if code_windows is None else code_windows
         self._diagnostics = diagnostics
         self._restart_policy = restart_policy
         self._configurations = configurations
@@ -2445,6 +2466,7 @@ class ContextExecutionSupervisor:
             code_work=self._code_work,
             continue_code_calls=self._continue_code_calls,
             execute_inference=self._execute_inference,
+            code_windows=self._code_windows,
             operation_recovery=self._operation_recovery,
             transcript_presentation=self._transcript_presentation,
         )

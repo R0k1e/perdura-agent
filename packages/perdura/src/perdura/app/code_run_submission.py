@@ -275,7 +275,8 @@ class CodeSubmissionReceipt(BaseModel):
     code_run_id: CodeRunId
     message_id: MessageId
     call_id: str
-    awaited_inline: bool = False
+    # How long the call waits for its result; 0 for code that ends its
+    # inference.
     wait_seconds: float = 0.0
 
 
@@ -382,8 +383,9 @@ async def read_model_inference(
             code_run_id=fact.code_run_id,
             message_id=message_id,
             call_id=completion.tool_calls[0].call_id,
-            awaited_inline=fact.awaited_inline,
-            wait_seconds=arguments.wait_seconds if fact.awaited_inline else 0.0,
+            wait_seconds=arguments.wait_seconds
+            if fact.inference_turn is not None
+            else 0.0,
         ),
     )
 
@@ -629,7 +631,6 @@ async def submit_model_code(
             occurred_at=occurred_at,
             admission_deadline=admission_deadline,
         )
-    awaited_inline = turn is not None and args.wait_seconds > 0
     message_id = derive_message_id(CommandId(str(code_run_id)), 0)
     receipt = await writer.submit(
         context_id,
@@ -654,7 +655,6 @@ async def submit_model_code(
                     notify=args.notify,
                     progress_reminder_seconds=args.reminder_seconds(progress_reminder),
                     write_names=top_level_write_names(call.tree),
-                    awaited_inline=awaited_inline,
                     inference_turn=turn,
                     inference_origin=inference_origin,
                     maintenance=maintenance,
@@ -672,6 +672,5 @@ async def submit_model_code(
         code_run_id=code_run_id,
         message_id=message_id,
         call_id=call.call_id,
-        awaited_inline=awaited_inline,
-        wait_seconds=args.wait_seconds if awaited_inline else 0.0,
+        wait_seconds=args.wait_seconds if turn is not None else 0.0,
     )

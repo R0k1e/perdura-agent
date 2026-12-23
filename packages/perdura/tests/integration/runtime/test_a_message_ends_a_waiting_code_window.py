@@ -75,9 +75,6 @@ async def test_a_question_is_answered_while_a_waited_code_call_runs(
             # The code was not touched: the same claim still runs it.
             assert replied.code_runs.running == (claim,)
             assert not replied.code_runs.settled
-            submission = replied.code_runs.submission(claim.code_run_id)
-            assert submission is not None
-            assert not submission.awaited_inline
             result = _tool_result(inference.received_payloads[1])
             assert result["code_run_id"] == str(claim.code_run_id)
             assert "outcome" not in result

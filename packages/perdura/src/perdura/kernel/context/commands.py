@@ -73,6 +73,9 @@ class AdmitInference(BaseModel):
     lineage: ContextLineage
     configuration: ResolvedContext
     responsible: ContextEndpointDescriptor
+    # The other waking inputs pending beside the wake: the inference claims
+    # them all, and its end consumes them.
+    additional_input_ids: tuple[MessageId, ...] = ()
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource

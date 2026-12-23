@@ -16,6 +16,10 @@ def messages_waiting_for_inference(
 ) -> tuple[MessageId, ...]:
     """Messages from someone else posted after `since`, oldest first.
 
+    Each is named by the id of the message as it was posted, the one
+    `me.get` reads: a message from another Context arrives as an Inbox frame
+    of its own, whose id names no message.
+
     An inference claims the messages pending when it starts; one posted after
     it waits for the next inference, which answers it. Answers to the Agent's
     own questions are left out: the code or call that asked reads them.
@@ -62,7 +66,7 @@ def messages_waiting_for_inference(
             message_id=item.source_message_id,
         )
         if conversation_origin_can_be_admitted(state, origin, None):
-            waiting.append(item.message_id)
+            waiting.append(item.source_message_id)
     return tuple(waiting)
 
 

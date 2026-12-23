@@ -60,6 +60,7 @@ def input_wakes(kind: InboxInputKind) -> bool:
 def code_run_settlement_wakes(
     submission: CodeRunSubmission | None,
     *,
+    claimed_inline: bool,
     outcome: CodeRunOutcome,
     operations: tuple[CodeRunOperationSummary, ...],
     progress_limited: bool,
@@ -75,7 +76,7 @@ def code_run_settlement_wakes(
     progress is not woken by its own settlements again.
     """
 
-    if submission is not None and submission.awaited_inline:
+    if claimed_inline:
         return False
     if outcome is CodeRunOutcome.NEEDS_DECISION:
         return True
