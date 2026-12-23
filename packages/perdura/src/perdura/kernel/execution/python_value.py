@@ -10,6 +10,7 @@ from perdura.abi.execution.python_value import (
     PythonValueId,
     PythonValueRef,
 )
+from perdura.abi.plugin.resource import ResourceDigest
 from perdura.primitive.identities import OccurredAt, OperationId
 from pydantic import (
     BaseModel,
@@ -116,7 +117,11 @@ class PythonValueProducer(BaseModel):
 
 
 class PythonValueManifest(BaseModel):
-    """Integrity metadata for one immutable repository object."""
+    """Integrity metadata of one value in the retired per-value directories.
+
+    Values now live in the Context's content-addressed store; a manifest is
+    read only to adopt a directory written before that.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -156,12 +161,8 @@ class PythonValueCorrupt(PythonValueError):
     """A referenced value graph fails integrity validation."""
 
 
-class PythonValueIdentityConflict(PythonValueError):
-    """One immutable producer slot was assigned different bytes."""
-
-
 class PythonValueRepository(Protocol):
-    """Job-scoped authority for immutable Python value graphs."""
+    """Context-scoped authority for immutable Python value graphs and text."""
 
     def write(
         self,
@@ -185,10 +186,9 @@ class PythonValueRepository(Protocol):
 
     def read_text(self, reference: PythonValueRef) -> str: ...
 
-    def prune(
-        self,
-        retained: frozenset[PythonValueRef],
-    ) -> tuple[PythonValueId, ...]: ...
+    def discard(
+        self, digests: frozenset[ResourceDigest]
+    ) -> tuple[ResourceDigest, ...]: ...
 
 
 __all__ = [
@@ -199,7 +199,6 @@ __all__ = [
     "PythonValueEncoding",
     "PythonValueError",
     "PythonValueGraph",
-    "PythonValueIdentityConflict",
     "PythonValueManifest",
     "PythonValueNotTransferable",
     "PythonValueProducer",

@@ -7,7 +7,6 @@ state.
 <instance>/_instance/db/domain.db
 <instance>/contexts/<sha256(context_id)>/domain.db
 <instance>/contexts/<sha256(context_id)>/resources/
-<instance>/contexts/<sha256(context_id)>/python-values/
 <instance>/contexts/<sha256(context_id)>/workspace/
 <instance>/contexts/<sha256(context_id)>/shared/            # me.agentdir
 <instance>/contexts/<sha256(context_id)>/workspace/memory/
@@ -17,10 +16,13 @@ state.
 ```
 
 `infra/persistence/context/layout.py` is the physical path authority; containment
-depth does not change this placement. `python-values` holds immutable transferred
-values and long text bodies under the owning Context. `PythonValueSlot` lives
-in `kernel/execution/python_value.py`; references retain their exact resource
-identity across execution settlement. Namespace generations hold the Agent's
+depth does not change this placement. `resources` is the Context's one
+content-addressed store: Resource bytes, result bodies, transferred Python
+values and long text bodies. `PythonValueSlot` lives in
+`kernel/execution/python_value.py`; a value reference keeps its producer-derived
+identity and the digest of its bytes across execution settlement. A
+`python-values/` directory left by an older release is adopted into the store
+when its Context first opens. Namespace generations hold the Agent's
 shared namespace as committed at a CodeRun settlement or before process
 reclaim, with manifest-verified value, Handle and observation lanes; the value lane's out-of-band buffers are files of the same directory
 (`buffers/<ordinal>.bin`). `kernel/execution/namespace_generation.py` owns that

@@ -69,6 +69,7 @@ from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
     configuration_digest,
 )
+from perdura.kernel.context.value_index import ValueIndex
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
 from perdura.kernel.delivery.messages import (
@@ -96,7 +97,6 @@ from perdura.kernel.legacy.runs import (
 )
 from perdura.kernel.messaging.actor_state_planning import KeptRecord
 from perdura.kernel.operation.records import NativeOperationState
-from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.inbox_models import RunInboxState
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -193,7 +193,7 @@ class ContextState(BaseModel):
     schedules: ScheduleState = ScheduleState()
     operations: NativeOperationState = NativeOperationState()
     grounded_write_versions: tuple[GroundedWriteVersion, ...] = ()
-    history_blobs: tuple[HistoryBlob, ...] = ()
+    value_index: ValueIndex = ValueIndex()
     step_prompts: StepPromptState = StepPromptState()
     prompt_definitions: PromptDefinitionState = PromptDefinitionState()
     resources: ResourceState = ResourceState(scope=ResourceScope.CONTEXT)
@@ -462,7 +462,7 @@ class ContextState(BaseModel):
             operations=self.current_operations,
             step_prompts=StepPromptState(),
             prompt_definitions=PromptDefinitionState(),
-            history_blobs=(),
+            value_index=ValueIndex(),
         )
         return CurrentContextState.model_construct(set(values), **values)
 
@@ -632,7 +632,7 @@ class ContextState(BaseModel):
             "conversation",
             "record",
             "namespace_head",
-            "history_blobs",
+            "value_index",
             "work",
             "conversation_inputs",
             "schedules",
@@ -2015,7 +2015,7 @@ def _history_guard(subject: str) -> property:
 # field overrides. The values stay in the instance, where `current_steps`,
 # `current_operations` and the planner's projections read them.
 _HISTORY_FIELDS = frozenset(
-    ("steps", "operations", "step_prompts", "prompt_definitions", "history_blobs")
+    ("steps", "operations", "step_prompts", "prompt_definitions", "value_index")
 )
 for _subject in sorted(_HISTORY_FIELDS):
     setattr(CurrentContextState, _subject, _history_guard(_subject))

@@ -198,6 +198,10 @@ from perdura.kernel.context.skill.commands import (
     skill_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_commands import (
+    value_command_definitions,
+    value_message_definitions,
+)
 from perdura.kernel.context.work.definitions import (
     WorkCommandDependencies,
     work_command_definitions,
@@ -1121,6 +1125,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *resource_message_definitions(ResourceScope.CONTEXT, reduce_context_message),
         *settings_message_definitions(),
         *metadata_message_definitions(),
+        *value_message_definitions(),
         *context_control_messages(),
         *context_creation_messages(),
         *run_naming_message_definitions(),
@@ -1220,6 +1225,7 @@ def context_command_definitions(
         *received_message_commands(),
         *settings_command_definitions(),
         *metadata_command_definitions(),
+        *value_command_definitions(),
         *context_control_commands(),
         *context_creation_commands(),
         *special_run_command_definitions(),

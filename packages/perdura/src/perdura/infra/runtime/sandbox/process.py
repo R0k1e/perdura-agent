@@ -3225,6 +3225,7 @@ class SandboxProcess:
         reference_fields = frozenset(raw_reference)
         if reference_fields not in {
             frozenset({"python_value_id"}),
+            frozenset({"python_value_id", "digest"}),
             frozenset({"handle_type", "identity"}),
             frozenset({"handle_type", "identity", "owner_context_id", "owner_run_id"}),
         }:

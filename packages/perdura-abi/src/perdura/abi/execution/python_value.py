@@ -21,11 +21,20 @@ PythonValueId = NewType("PythonValueId", _Sha256Hex)
 
 
 class PythonValueRef(BaseModel):
-    """Opaque durable identity stored by canonical state and Messages."""
+    """Opaque durable identity stored by canonical state and Messages.
+
+    `python_value_id` names the producer's slot, so a replayed write keeps its
+    identity. `digest` names the bytes in the Context's content-addressed
+    store; every new reference carries it. A reference recorded before the
+    store held values has none and is read through the Context value index.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     python_value_id: PythonValueId
+    digest: _Sha256Hex | None = Field(
+        default=None, exclude_if=lambda digest: digest is None
+    )
 
 
 class PythonValueTransfer(BaseModel):

@@ -24,6 +24,7 @@ from perdura.infra.persistence.message_log.codec import (
     decode_stored_message,
     stored_row,
 )
+from perdura.kernel.context.value_index import ResultBodyValue
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.result_storage import ResultValueRef
 from perdura.kernel.resource.models import canonical_resource_locator
@@ -147,9 +148,13 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
         resources = context_resources_root(tmp_path, context_id)
         body = resources / canonical_resource_locator(refs[0].blob.sha256)
         assert body.read_bytes() == canonical_json(fetched).encode("utf-8")
-        assert tuple(resources.glob("sha256/*/*")) == (body,)
+        assert body in tuple(resources.glob("sha256/*/*"))
         state = await opened.contexts.snapshot(context_id)
-        assert state.history_blobs == (refs[0].blob,)
+        assert tuple(
+            entry
+            for entry in state.value_index.entries
+            if isinstance(entry, ResultBodyValue)
+        ) == (ResultBodyValue.of(refs[0].blob),)
 
         path = context_store_path(tmp_path, context_id)
         with sqlite_transaction(path) as database:

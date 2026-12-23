@@ -133,6 +133,7 @@ from perdura.kernel.context.operation_source import (
 )
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
+    discardable_value_digests,
     retained_python_value_refs,
 )
 from perdura.kernel.context.resolution import ResolvedContext
@@ -1239,7 +1240,9 @@ class ContextRunLoop:
                 retained = retained_python_value_refs(state) | code_run_result_refs(
                     current
                 )
-                removed = await to_thread.run_sync(repository.prune, retained)
+                removed = await to_thread.run_sync(
+                    repository.discard, discardable_value_digests(state, retained)
+                )
         except (OSError, PythonValueCorrupt) as error:
             # The store is left as found; the next settlement retries.
             logger.warning(
