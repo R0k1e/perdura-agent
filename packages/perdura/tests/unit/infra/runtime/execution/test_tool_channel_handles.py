@@ -395,7 +395,7 @@ async def test_delivery_uses_only_the_explicitly_selected_channel(
         channel_id=str(_FOREIGN_CHANNEL),
         owner_context_id=_CONTEXT_ID,
     )
-    with pytest.raises(PermissionError, match=r"not a [Cc]hannel member"):
+    with pytest.raises(PermissionError, match=r"not a member of its Channel"):
         await unselected.send("must not be delivered")
     with pytest.raises(PermissionError, match=r"not a [Cc]hannel member"):
         await read_channel_messages(str(_FOREIGN_CHANNEL), limit=10)

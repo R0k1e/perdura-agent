@@ -31,7 +31,7 @@ def head(
         context_id=ContextId(context),
         result_id=MessageId(result),
         source_context_id=None,
-        source_run_id=None,
+        source_inference_id=None,
         title=title,
         resources=(
             DashboardContextResourceRefView(resource_id=ResourceId(result), name=file),

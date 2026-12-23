@@ -199,7 +199,9 @@ async def test_wait_for_waiting_fails_immediately_when_the_run_has_ended(
     snapshot = _settled(terminal)
     runtime = _FrozenContextRuntime(snapshot)
     host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
-    with pytest.raises(AssertionError, match="Run settled before reaching waiting"):
+    with pytest.raises(
+        AssertionError, match="Inference settled before reaching waiting"
+    ):
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await wait_for_run_phase(
                 host,

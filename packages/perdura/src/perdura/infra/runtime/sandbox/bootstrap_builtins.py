@@ -545,6 +545,9 @@ def _public_exception(error: Exception) -> Exception:
         return error
     if isinstance(error, TypeError):
         return TypeError(sentence)
+    if isinstance(error, PermissionError):
+        # A refused authority stays a refusal the code can catch as one.
+        return PermissionError(sentence)
     if isinstance(error, ValueError):
         return ValueError(sentence.removeprefix("ValueError: "))
     return ValueError(sentence)

@@ -17,7 +17,10 @@ from typing import Protocol
 
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.execution.verified_route import GrantedObject
-from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
+from perdura.abi.plugin.network_permission import (
+    NetworkPermissionAdmission,
+    OngoingOperationAdmissionPort,
+)
 from perdura.abi.plugin.permission import (
     NetworkEndpointPermissionObject,
     PermissionDeniedError,
@@ -147,6 +150,20 @@ class CallNetworkAdmission:
     operation_id: OperationId
     context: ContextNetworkAdmission
     falls_back: bool = False
+
+    def for_operation(self, operation_id: str) -> CallNetworkAdmission:
+        """The same authority, asking through the ongoing Operation the call
+        started: while that Operation and its code are live, its traffic is
+        still the call's to ask for."""
+
+        call = self.call
+        if not isinstance(call, OngoingOperationAdmissionPort):
+            return self
+        return replace(
+            self,
+            call=call.for_operation(operation_id),
+            operation_id=OperationId(operation_id),
+        )
 
     def holding(self, held: HeldEndpoints) -> CallNetworkAdmission:
         """The same authority, admitting what the resource holds.

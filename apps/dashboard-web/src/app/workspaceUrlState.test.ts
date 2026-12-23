@@ -23,7 +23,7 @@ describe("product URL boundary", () => {
     const legacyPreview = { target: { connectionId: "remote", contextId: "owner", runId: "old-bookmark-run" }, focus: { kind: "run" } };
     const selected = readWorkspaceUrlSnapshot(`?center=work&preview=${encodeURIComponent(JSON.stringify(legacyPreview))}`);
     expect(selected.preview).toEqual({ target: { connectionId: "remote", contextId: "owner", inferenceId: "old-bookmark-run" }, focus: { kind: "inference" } });
-    const canonical = buildWorkspaceSearch(selected);
+    const canonical = decodeURIComponent(buildWorkspaceSearch(selected));
     expect(canonical).toContain('"inferenceId":"old-bookmark-run"');
     expect(canonical).toContain('"kind":"inference"');
     expect(canonical).not.toContain('"runId"');
@@ -33,7 +33,7 @@ describe("product URL boundary", () => {
     const legacyFocus = encodeURIComponent(JSON.stringify({ kind: "run" }));
     const selected = readWorkspaceUrlSnapshot(`?center=work&connection=remote&context=owner&inference=old-run&page=records&item=${legacyFocus}`);
     expect(selected).toMatchObject({ contextTarget: { inferenceId: "old-run" }, contextFocus: { kind: "inference" } });
-    expect(buildWorkspaceSearch(selected)).toContain('"kind":"inference"');
+    expect(decodeURIComponent(buildWorkspaceSearch(selected))).toContain('"kind":"inference"');
   });
   it("selects the catalog in unified Settings and keeps global Results ownerless", () => {
     const catalog = readWorkspaceUrlSnapshot("?center=settings&section=plugins&plugin=research");

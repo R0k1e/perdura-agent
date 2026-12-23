@@ -60,6 +60,7 @@ from perdura.abi.plugin.network_permission import (
     HeldEndpointAdmissionPort,
     HeldEndpoints,
     NetworkPermissionAdmission,
+    OngoingOperationAdmissionPort,
     ResourceNetworkAdmissionPort,
     network_endpoint_requirement,
     refuse_unaddressable_destination,
@@ -954,6 +955,16 @@ class TaskEgressAuthority(NetworkEgressPort):
         """Keep the acquired route and replace only its Host authority source."""
         rebound = copy(self)
         rebound._admission = admission
+        return rebound
+
+    def for_operation(self, operation_id: str) -> NetworkEgressPort:
+        """Keep this route; ask through the ongoing Operation *operation_id*."""
+
+        admission = self._admission
+        if not isinstance(admission, OngoingOperationAdmissionPort):
+            return self
+        rebound = copy(self)
+        rebound._admission = admission.for_operation(operation_id)
         return rebound
 
     def resource_background(

@@ -535,12 +535,26 @@ def _require_code_call(
         if command.operation_id is None
         else state.operations.get(command.operation_id)
     )
+    in_flight = command.post.content
+    in_flight_id = (
+        in_flight.in_flight_operation_id
+        if isinstance(in_flight, InteractionRequestContent)
+        else None
+    )
+    # A call that has not entered asks with its pre-effect note; a call in
+    # flight asks with a card that names it. Either way it is its code's call.
+    phase = (
+        OperationPhase.REQUEST_COMMITTED
+        if in_flight_id is None
+        else OperationPhase.EXECUTING
+    )
     submission = (
         state.code_runs.running_submission(operation.origin.claim_message_id)
         if operation is not None
         and operation.context_id == state.record.context_id
         and operation.run_id is None
-        and operation.phase is OperationPhase.REQUEST_COMMITTED
+        and operation.phase is phase
+        and (in_flight_id is None or in_flight_id == operation.operation_id)
         and isinstance(operation.origin, CodeRunOperationOrigin)
         else None
     )
@@ -708,9 +722,39 @@ def cards_of_one_code_call(
     """
 
     operation = None if operation_id is None else state.operations.get(operation_id)
-    if operation is None or operation.authorization is None:
+    if operation is None:
         return ()
-    return operation.authorization.request_message_ids
+    noted = (
+        ()
+        if operation.authorization is None
+        else operation.authorization.request_message_ids
+    )
+    return tuple(dict.fromkeys((*noted, *_cards_naming(state, operation_id))))
+
+
+def _cards_naming(
+    state: ContextState, operation_id: OperationId | None
+) -> tuple[MessageId, ...]:
+    """The cards a call of code in flight waits on, in the order they were posted."""
+
+    return tuple(
+        posted.message_id
+        for posted in state.communication.messages
+        if isinstance(content := posted.content, InteractionRequestContent)
+        and content.in_flight_operation_id == operation_id
+    )
+
+
+def _in_flight_call(
+    state: ContextState, request_message_id: MessageId
+) -> OperationRecord | None:
+    """The call of code in flight that a card names."""
+
+    asked = message_by_id(state.communication, request_message_id)
+    if asked is None or not isinstance(asked.content, InteractionRequestContent):
+        return None
+    operation_id = asked.content.in_flight_operation_id
+    return None if operation_id is None else state.operations.get(operation_id)
 
 
 def allowed_once_for_code_call(
@@ -740,6 +784,9 @@ def allowed_once_for_code_call(
 def code_waits_on_card(state: ContextState, request_message_id: MessageId) -> bool:
     """Whether a call of code asked this card: its Allow once is that call's."""
 
+    in_flight = _in_flight_call(state, request_message_id)
+    if in_flight is not None and isinstance(in_flight.origin, CodeRunOperationOrigin):
+        return True
     return any(
         operation.authorization is not None
         and request_message_id in operation.authorization.request_message_ids
@@ -849,6 +896,9 @@ def _waiting_calls_ended(state: ContextState, request_message_id: MessageId) -> 
         waits_on_it(operation) and operation.phase is not OperationPhase.SETTLED
         for operation in state.current_operations.operations
     ):
+        return False
+    in_flight = _in_flight_call(state, request_message_id)
+    if in_flight is not None and in_flight.phase is not OperationPhase.SETTLED:
         return False
     return code_waits_on_card(state, request_message_id)
 
@@ -1047,6 +1097,10 @@ def _linked_authorization_note(
             # Code names its call to prove who asks; that card waits for nothing.
             return ()
         raise ContextCommandRefused("A non-waiting card is not an authorization wait")
+    if content.in_flight_operation_id is not None:
+        # The card names the call in flight; its effect began, so no
+        # pre-effect note records the wait.
+        return ()
     if command.authorization_message_id is None:
         raise ContextCommandRefused("Authorization wait requires its note identity")
     if not request_message_ids:
