@@ -48,12 +48,6 @@ SKILLS_CONTRIBUTOR_ID = "skills"
 MCP_CONTRIBUTOR_ID = "mcp"
 MCP_TOOLS_CONTRIBUTOR_ID = "mcp-tools"
 
-_SKILL_GUIDE = (
-    "When a Skill listed at this Context's start has a description that matches what "
-    "you were asked to do, skill.activate it, and read its text in "
-    "[Instructions] on the next Step before acting on the request."
-)
-
 
 class RunOpeningBrief(BaseModel):
     """The canonical fact: what the runtime owes this Context at its start.
@@ -115,29 +109,6 @@ class RunOpeningBriefPresentation:
             )
 
 
-def run_opening_brief_guide(
-    message: Message,
-    context: AgentViewContext,
-) -> tuple[str, ...]:
-    """The two sentences that read the brief: paths are names, Skills are activated.
-
-    They accompany the brief once, on the item every Task opens with: the one
-    that states `me.workspace`.
-    """
-
-    del context
-    payload = require_closed_frozen_model_instance(
-        message.data,
-        model_type=RunOpeningBrief,
-        location="run.opening_brief.guide",
-    )
-    guides: list[str] = []
-    for statement in payload.statements:
-        if statement.contributor_id == SKILLS_CONTRIBUTOR_ID and statement.subjects:
-            guides.append(_SKILL_GUIDE)
-    return tuple(guides)
-
-
 RUN_OPENING_BRIEF_VISIBILITY = MessageVisibility(
     audience=OwnRunAudience(field="run_id"),
     # The brief rides in the very batch that admits its Task, so the Step that
@@ -169,6 +140,5 @@ __all__ = [
     "WORKDIR_CONTRIBUTOR_ID",
     "RunOpeningBrief",
     "RunOpeningBriefPresentation",
-    "run_opening_brief_guide",
     "run_opening_brief_message_definition",
 ]
