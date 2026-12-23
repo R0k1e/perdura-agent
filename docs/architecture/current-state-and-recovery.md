@@ -100,6 +100,26 @@ owner's life, which only explicit queries cause.
 Schedules, subscriptions, Work, declarations, lineage and configuration are
 current partitions and are read without history.
 
+A current view holds only some of a Context's Messages
+(`perdura.kernel.context.held_messages`): each Channel's 20 most recent, every
+Message after a reader's cursor that the reader did not send, every Message a current
+partition names (an unclaimed input, an unsettled delivery, an open
+Operation's awaited or approval Message, a WorkItem or delegation anchor, an
+open Inference's input, a CodeRun's claimed Message, a cursor's own Message),
+and, to a fixed point, the reply parents of what it holds and the interaction
+response of each interaction request it holds. Opening asks that selection of
+the store through a partial index of Message records by Channel and order
+(`idx_actor_state_message_channel`), so Message records rest as JSON text and
+the 5->6 upgrade unpacks and indexes them. `ContextState.current_view()` asks
+the same selection of the complete Messages, so the two views are equal. A
+Message's order is its stored ordinal and its position among all Messages;
+read cursors are kept by that order. The view knows every stored Message id:
+a lookup of a Message it does not hold raises `MessageNotLoaded`, a walk over
+all Messages raises `ContextHistoryNotLoaded`, and reducing a Command on it is
+refused. `ContextSupervisor.read_message` reads one Message by id from the
+store and keeps it in the view until the next selection, without loading
+history.
+
 An Inference owns one keyed current record under its admitted Inference
 identity. Its admission freezes its input, model, configuration reference and
 request authority before dispatch. Its lifecycle stays queued during the

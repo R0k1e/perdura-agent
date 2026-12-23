@@ -79,7 +79,7 @@ def pending_attention(
 
     current = _state(state)
     index = communication_index(current)
-    for message in current.messages:
+    for message in current.all_messages():
         if not isinstance(message.content, InteractionRequestContent):
             continue
         if (
@@ -115,7 +115,7 @@ def pending_owned_interaction(
     """
 
     current = _state(state)
-    for message in current.messages:
+    for message in current.all_messages():
         content = message.content
         if not isinstance(content, InteractionRequestContent):
             continue
@@ -246,7 +246,7 @@ def _attention_scan(
     channels: dict[ChannelId, None] = {}
     unread: list[tuple[ChannelId, MessageId]] = []
     pending: list[tuple[ChannelId, MessageId]] = []
-    for message_index, message in enumerate(current.messages):
+    for message_index, message in enumerate(current.all_messages()):
         if index.members(message.channel_id).isdisjoint(reader_endpoint_ids):
             continue
         channels.setdefault(message.channel_id)
@@ -393,7 +393,7 @@ def _delivered_messages(
     owner: ContextId,
 ) -> DeliveredMessages:
     index = communication_index(state)
-    messages = state.messages
+    messages = state.all_messages()
     unread: list[DeliveredMessage] = []
     read: list[DeliveredMessage] = []
     truncated = False
@@ -527,7 +527,7 @@ def attention_by_reader(
     readers = frozenset(reader_endpoint_ids)
     unread: dict[EndpointId, list[MessageId]] = {}
     pending: dict[EndpointId, list[MessageId]] = {}
-    for message_index, message in enumerate(current.messages):
+    for message_index, message in enumerate(current.all_messages()):
         for reader in index.members(message.channel_id) & readers:
             kind = _classify(
                 index,

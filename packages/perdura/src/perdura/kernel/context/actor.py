@@ -23,11 +23,13 @@ from perdura.kernel.actor.ref import (
     ActorRef,
     ActorRequest,
 )
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     plan_context_state_commit,
     prepare_context_state_keys,
 )
+from perdura.kernel.context.history_not_loaded import MessageNotLoaded
 from perdura.kernel.context.inference_reading import historical_open_runs
 from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.kernel.context.reduced_message import finish_context_message
@@ -64,7 +66,7 @@ from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadli
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.change_names import committed_change_names
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OperationId, RunId
+from perdura.primitive.identities import MessageId, OperationId, RunId
 from returns.result import Failure
 
 # How long a loaded history stays after the owner last served anything.
@@ -91,6 +93,10 @@ class ContextActor:
         history_idle_seconds: float | None = None,
         read_run_configuration: Callable[[str], Awaitable[ResolvedContext]]
         | None = None,
+        read_message: Callable[
+            [MessageId], Awaitable[tuple[PostedCommunicationMessage, int]]
+        ]
+        | None = None,
     ) -> None:
         if not commands.is_closed:
             raise ValueError("ContextActor requires a closed Command registry")
@@ -103,6 +109,7 @@ class ContextActor:
             self._prepare_writer_indexes(initial_state)
         self._history_loaded = history_loaded
         self._read_run_configuration = read_run_configuration
+        self._read_message = read_message
         self._history_load_slots = history_load_slots or anyio.Semaphore(1)
         # A loaded history is dropped once the Context has asked nothing of its
         # owner for this long and holds no unsettled Run or active Step.
@@ -164,7 +171,9 @@ class ContextActor:
         async with self._history_load_slots:
             materialization = await self._message_log.read_complete_state()
             complete = await to_thread.run_sync(assemble_context_state, materialization)
-        if complete.current_view() != current:
+        # Messages read by id since the view was selected are in the complete
+        # state anyway.
+        if complete.current_view() != current.selected_view():
             raise ValueError("Context history does not extend its current state")
         # What was read for a query or a decision stays read.
         for configuration in {
@@ -199,6 +208,32 @@ class ContextActor:
         async with self._writer:
             await self._read_configuration_locked(run.configuration.sha256)
             return self.state.run(run_id)
+
+    async def read_message(
+        self, message_id: MessageId
+    ) -> PostedCommunicationMessage | None:
+        """One Message by identity, reading it from the store if the view lacks it.
+
+        None when the Context has no such Message. What was read stays read
+        until the owner next selects its current view.
+        """
+
+        try:
+            return self.state.communication.find_message(message_id)
+        except MessageNotLoaded:
+            pass
+        if self._read_message is None:
+            raise MessageNotLoaded(message_id)
+        async with self._writer:
+            try:
+                return self.state.communication.find_message(message_id)
+            except MessageNotLoaded:
+                pass
+            message, order = await self._read_message(message_id)
+            if message.message_id != message_id:
+                raise ValueError("A stored Message has another identity")
+            self._state = self.state.with_read_message(message, order)
+            return message
 
     async def read_inference_configuration(
         self, inference_id: OperationId

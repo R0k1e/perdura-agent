@@ -20,6 +20,7 @@ from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import LogPosition
 
 from .format_identity import PERSISTENCE_FORMAT_ID, PERSISTENCE_FORMAT_REVISION
+from .held_messages import MESSAGE_CHANNEL_INDEX, MESSAGE_CHANNEL_INDEX_SQL
 from .history_check import (
     HISTORY_CHECK_TABLE,
     HISTORY_CHECK_TABLE_SQL,
@@ -180,6 +181,7 @@ async def initialize_store(
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_INDEX_SQL)
+            await connection.execute(MESSAGE_CHANNEL_INDEX_SQL)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
         for statement in (*INDEX_SQL.values(), *AUXILIARY_INDEX_SQL.values()):
             await connection.execute(statement)
@@ -345,7 +347,9 @@ async def _initialize_actor_state(
                     delta.partition.value,
                     str(record.record_key),
                     record.ordinal,
-                    pack_record_payload(str(record.payload_json)),
+                    pack_record_payload(
+                        str(record.payload_json), partition=delta.partition
+                    ),
                     str(record.payload_sha256),
                 ),
             )
@@ -536,6 +540,19 @@ def _validate_store_on_connection(
                     tables=tables,
                     actual_generation=actual_generation,
                     reason="work_terminal_projection_schema_mismatch",
+                )
+            message_index = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+                (MESSAGE_CHANNEL_INDEX,),
+            ).fetchone()
+            if message_index is None or _normalize_sql(
+                message_index[0]
+            ) != _normalize_sql(MESSAGE_CHANNEL_INDEX_SQL):
+                _raise_legacy(
+                    path=path,
+                    tables=tables,
+                    actual_generation=actual_generation,
+                    reason="message_channel_index_mismatch",
                 )
     _validate_message_log_schema(
         connection,

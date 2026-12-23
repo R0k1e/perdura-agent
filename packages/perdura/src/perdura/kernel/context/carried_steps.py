@@ -230,7 +230,7 @@ def _entry_times(state: ContextState) -> dict[str, OccurredAt]:
     """When each fact the tail shows was recorded, by its entry id."""
 
     times: dict[str, OccurredAt] = {}
-    for posted in state.communication.messages:
+    for posted in state.communication.all_messages():
         times[str(posted.message_id)] = posted.occurred_at
     for note in state.code_runs.notes:
         times[str(note.inference_id)] = note.at

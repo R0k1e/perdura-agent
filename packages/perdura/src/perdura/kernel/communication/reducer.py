@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+
 from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
@@ -41,7 +43,13 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     resolve_endpoint_authority,
 )
+from perdura.kernel.context.history_not_loaded import (
+    ContextHistoryNotLoaded,
+    MessageNotLoaded,
+    messages_not_loaded,
+)
 from perdura.kernel.messaging.command_refusal import CommandRefusal
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     EndpointId,
@@ -79,11 +87,36 @@ class ChannelReadCursor(BaseModel):
     channel_id: ChannelId
     reader_endpoint_id: EndpointId
     through_message_id: MessageId
+    # The order of the Message the cursor stands on: see `message_order`.
     through_index: int
 
 
+class HeldMessages(BaseModel):
+    """How a current view holds only some of a Context's Messages.
+
+    Every Message has an order: the place it was posted at among all the
+    Context's Messages, which is also its stored ordinal. Messages are never
+    removed, so the order of a Message never changes.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The order of each held Message, parallel to `CommunicationState.messages`.
+    orders: tuple[int, ...]
+    # The identity of every Message the Context holds, held here or not.
+    stored: frozenset[MessageId]
+    # Those read by id after the view was selected; not part of the selection.
+    read: frozenset[MessageId] = frozenset()
+
+
 class CommunicationState(BaseModel):
-    """Complete materialized communication slice owned by one Job."""
+    """The communication slice owned by one Context.
+
+    The complete state holds every Message, each at its order. A current view
+    sets `held` and holds only the Messages its selection names; a read of one
+    it does not hold refuses with `MessageNotLoaded`, and a walk over all of
+    them, `all_messages()`, refuses with `ContextHistoryNotLoaded`.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -92,6 +125,131 @@ class CommunicationState(BaseModel):
     memberships: tuple[ChannelMembership, ...] = ()
     messages: tuple[PostedCommunicationMessage, ...] = ()
     channel_read_cursors: tuple[ChannelReadCursor, ...] = ()
+    held: HeldMessages | None = None
+
+    @property
+    def is_complete(self) -> bool:
+        """Whether this value holds every Message: a current view may too."""
+
+        return self.held is None or len(self.held.orders) == len(self.held.stored)
+
+    def all_messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every Message in order; a current view that holds only some refuses."""
+
+        if not self.is_complete:
+            raise messages_not_loaded()
+        return self.messages
+
+    def latest_message(self) -> PostedCommunicationMessage | None:
+        """The newest Message; a current view holds each Channel's newest ones."""
+
+        return self.messages[-1] if self.messages else None
+
+    @property
+    def message_count(self) -> int:
+        """How many Messages the Context holds, held here or not."""
+
+        return len(self.messages) if self.held is None else len(self.held.stored)
+
+    def order_at(self, index: int) -> int:
+        """The order of the held Message at `index` of `messages`."""
+
+        return index if self.held is None else self.held.orders[index]
+
+    def message_order(self, message_id: MessageId) -> int:
+        """The order of one held Message."""
+
+        position = _positions(self).get(message_id)
+        if position is None:
+            self._refuse_unheld(message_id)
+            raise CommunicationTransitionError(
+                "CommunicationState.message_order: Message does not exist; "
+                f"message_id={message_id!r}"
+            )
+        return self.order_at(position)
+
+    def find_message(self, message_id: MessageId) -> PostedCommunicationMessage | None:
+        """One Message by identity, None when the Context has none.
+
+        Raises `MessageNotLoaded` for one a current view does not hold.
+        """
+
+        position = _positions(self).get(message_id)
+        if position is None:
+            self._refuse_unheld(message_id)
+            return None
+        return self.messages[position]
+
+    def holds_message(self, message_id: MessageId) -> bool:
+        """Whether this value holds the Message, never refusing."""
+
+        return message_id in _positions(self)
+
+    def stores_message(self, message_id: MessageId) -> bool:
+        """Whether the Context has this Message, held here or not."""
+
+        return (
+            message_id in _positions(self)
+            if self.held is None
+            else message_id in self.held.stored
+        )
+
+    def _refuse_unheld(self, message_id: MessageId) -> None:
+        if self.held is not None and message_id in self.held.stored:
+            raise MessageNotLoaded(message_id)
+
+    def with_read_message(
+        self, message: PostedCommunicationMessage, order: int
+    ) -> CommunicationState:
+        """This view, also holding one Message read by id; what was read stays read."""
+
+        held = self.held
+        if held is None or self.holds_message(message.message_id):
+            return self
+        if message.message_id not in held.stored:
+            raise CommunicationTransitionError(
+                "CommunicationState.with_read_message: the Context has no such "
+                f"Message; message_id={message.message_id!r}"
+            )
+        place = bisect_left(held.orders, order)
+        return self.model_copy(
+            update={
+                "messages": (
+                    *self.messages[:place],
+                    message,
+                    *self.messages[place:],
+                ),
+                "held": held.model_copy(
+                    update={
+                        "orders": (*held.orders[:place], order, *held.orders[place:]),
+                        "read": held.read | {message.message_id},
+                    }
+                ),
+            }
+        )
+
+    def without_read_messages(self) -> CommunicationState:
+        """This view as it was selected, without the Messages read by id since."""
+
+        held = self.held
+        if held is None or not held.read:
+            return self
+        kept = tuple(
+            index
+            for index, message in enumerate(self.messages)
+            if message.message_id not in held.read
+        )
+        return self.model_copy(
+            update={
+                "messages": tuple(self.messages[index] for index in kept),
+                "held": held.model_copy(
+                    update={
+                        "orders": tuple(held.orders[index] for index in kept),
+                        "read": frozenset(),
+                    }
+                ),
+            }
+        )
 
     def endpoint(self, endpoint_id: EndpointId) -> EndpointProjection:
         endpoint = next(
@@ -164,10 +322,7 @@ class CommunicationState(BaseModel):
         )
 
     def posted_message(self, message_id: MessageId) -> PostedCommunicationMessage:
-        posted = next(
-            (item for item in self.messages if item.message_id == message_id),
-            None,
-        )
+        posted = self.find_message(message_id)
         if posted is None:
             raise CommunicationTransitionError(
                 "CommunicationState.posted_message: reply parent or cursor target "
@@ -179,6 +334,14 @@ class CommunicationState(BaseModel):
         self,
         request_message_id: MessageId,
     ) -> PostedCommunicationMessage | None:
+        """The response to one request.
+
+        A current view holds the response of every request it holds, so only
+        a request it does not hold refuses.
+        """
+
+        if self.held is not None and not self.holds_message(request_message_id):
+            self._refuse_unheld(request_message_id)
         return next(
             (
                 message
@@ -188,6 +351,19 @@ class CommunicationState(BaseModel):
             ),
             None,
         )
+
+
+_POSITIONS: DerivedIndex[CommunicationState, dict[MessageId, int]] = DerivedIndex()
+
+
+def _positions(state: CommunicationState) -> dict[MessageId, int]:
+    def build() -> dict[MessageId, int]:
+        positions: dict[MessageId, int] = {}
+        for index, message in enumerate(state.messages):
+            positions.setdefault(message.message_id, index)
+        return positions
+
+    return _POSITIONS.of(state, build)
 
 
 def effective_channel_read_cursor_target(
@@ -209,9 +385,9 @@ def effective_channel_read_cursor_target(
             "another channel; "
             f"target_channel_id={target.channel_id!r} channel_id={channel_id!r}"
         )
-    target_index = state.messages.index(target)
+    target_order = state.message_order(target.message_id)
     previous = state.channel_read_cursor(channel_id, reader_endpoint_id)
-    if previous is not None and target_index < previous.through_index:
+    if previous is not None and target_order < previous.through_index:
         return previous.through_message_id
     return through_message_id
 
@@ -224,6 +400,10 @@ def reduce_communication(state: BaseModel, message: Message) -> CommunicationSta
         model_type=CommunicationState,
         location="reduce_communication.state",
     )
+    if current.held is not None:
+        # A fact is reduced into the complete state only: a view that holds
+        # some Messages cannot check one against the others.
+        raise ContextHistoryNotLoaded(None, f"reduce:{message.meta.name}")
     return _reduce_message(current, message)
 
 
@@ -471,13 +651,11 @@ def _reduce_channel_cursor(
         payload.reader_endpoint_id,
         payload.through_message_id,
     )
-    target = state.posted_message(effective_target_id)
-    target_index = state.messages.index(target)
     cursor = ChannelReadCursor(
         channel_id=payload.channel_id,
         reader_endpoint_id=payload.reader_endpoint_id,
         through_message_id=effective_target_id,
-        through_index=target_index,
+        through_index=state.message_order(effective_target_id),
     )
     remaining = tuple(
         item
@@ -511,6 +689,7 @@ __all__ = [
     "CommunicationState",
     "CommunicationTransitionError",
     "EndpointProjection",
+    "HeldMessages",
     "effective_channel_read_cursor_target",
     "reduce_communication",
 ]

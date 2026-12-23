@@ -24,6 +24,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
@@ -53,6 +54,12 @@ from perdura.kernel.context.events.pending_firings import (
     retained_firing,
 )
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.held_messages import (
+    MessagePinSources,
+    held_communication,
+    message_pins,
+)
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
@@ -104,7 +111,6 @@ from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
-    ContextId,
     LogPosition,
     MessageId,
     OperationId,
@@ -499,9 +505,47 @@ class ContextState(BaseModel):
         """
         return _CURRENT_VIEWS.of(self, self._current_view)
 
+    def message_pin_sources(self) -> MessagePinSources:
+        """The current partitions that name the Messages a current view holds."""
+
+        return MessagePinSources(
+            conversation_inputs=self.conversation_inputs,
+            deliveries=self.delivery.deliveries,
+            current_operations=self.current_operations.operations,
+            permission_rules=self.record.declarations.permissions.rules,
+            work_items=self.work.items,
+            delegations=self.delegations,
+            runs=self.runs,
+            admissions=self.code_runs.admissions,
+            pending_code_runs=self.code_runs.pending,
+            settled_code_runs=self.code_runs.settled,
+            read_cursors=self.communication.channel_read_cursors,
+        )
+
+    def with_read_message(
+        self, message: PostedCommunicationMessage, order: int
+    ) -> ContextState:
+        """The same state, its current view also holding one Message read by id."""
+
+        communication = self.communication.with_read_message(message, order)
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
+    def selected_view(self) -> ContextState:
+        """This state without the Messages read by id after it was selected."""
+
+        communication = self.communication.without_read_messages()
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
     def _current_view(self) -> CurrentContextState:
         values = {name: getattr(self, name) for name in type(self).model_fields}
         values.update(
+            communication=held_communication(
+                self.communication, message_pins(self.message_pin_sources())
+            ),
             steps=self.current_steps,
             operations=self.current_operations,
             step_prompts=StepPromptState(),
@@ -1861,7 +1905,7 @@ def _current_history(state: ContextState) -> _CurrentHistory:
         chosen.update((all_steps[first].step_id, all_steps[latest].step_id))
     # A message a Step posted is owned by that Step's Work.
     context_id = state.record.context_id
-    for message in state.communication.messages:
+    for message in state.communication.all_messages():
         origin = message.origin
         if (
             origin is not None
@@ -1954,18 +1998,6 @@ _DELEGATION_INPUT_NAMES = frozenset(
     )
 )
 _MAINTENANCE_CADENCE = frozenset((StepMode.NORMAL, StepMode.MAINTENANCE))
-
-
-class ContextHistoryNotLoaded(LookupError):
-    """A read asked current state for history the Context has not loaded."""
-
-    def __init__(self, context_id: ContextId, subject: str) -> None:
-        self.context_id = context_id
-        self.subject = subject
-        super().__init__(
-            f"Context history is not loaded: context_id={context_id!r} "
-            f"subject={subject!r}"
-        )
 
 
 class CurrentContextState(ContextState):

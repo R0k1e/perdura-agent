@@ -739,7 +739,7 @@ def _cards_naming(
 
     return tuple(
         posted.message_id
-        for posted in state.communication.messages
+        for posted in state.communication.all_messages()
         if isinstance(content := posted.content, InteractionRequestContent)
         and content.in_flight_operation_id == operation_id
     )
@@ -803,7 +803,7 @@ def unspent_approval(
     return next(
         (
             posted.message_id
-            for posted in state.communication.messages
+            for posted in state.communication.all_messages()
             if isinstance(content := posted.content, InteractionRequestContent)
             and content.from_code
             and isinstance(request := content.request, ApprovalRequest)
@@ -840,7 +840,7 @@ def answered_for_the_goal(
     ):
         return None
     granted: list[AlwaysAllowEntry] = []
-    for answer in state.communication.messages:
+    for answer in state.communication.all_messages():
         if (
             not isinstance(answer.content, InteractionResponseContent)
             or not isinstance(response := answer.content.response, ApprovalResponse)

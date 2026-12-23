@@ -338,7 +338,7 @@ class ReceiptPeriodFacts:
         readers = reader_endpoints(state)
         received: list[float] = []
         answered: list[float] = []
-        for message in state.communication.messages:
+        for message in state.communication.all_messages():
             if index.members(message.channel_id).isdisjoint(readers):
                 continue
             if is_delivery(index, message, state.record.context_id):

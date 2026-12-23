@@ -1095,7 +1095,9 @@ class ContextCodeEffects:
                     queue = state.code_runs
                     claim = queue.running_claim(origin.claim_message_id)
                     recorded = state.current_operations.get(operation_id)
-                    request = message_by_id(state.communication, anchor)
+                    request = await runtime.contexts.read_message(
+                        self.context_id, anchor
+                    )
                     if (
                         claim is None
                         or claim.claim_id != origin.claim_message_id

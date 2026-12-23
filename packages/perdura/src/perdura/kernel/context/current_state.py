@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from typing import TypedDict
 
@@ -87,6 +88,7 @@ from perdura.kernel.context.current_state_records import (
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.held_messages import MessagePinSources, held_view
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -118,9 +120,11 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
     ActorStateOwnerId,
     ActorStateRecordKey,
+    ActorStateStoredRecord,
     actor_state_record_key,
     parse_actor_state_record_key,
 )
+from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
     ActorStatePartition,
@@ -329,8 +333,12 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
             ),
             ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_COMMUNICATION_MESSAGE.partition,
+                # A current view holds some Messages; only the complete state
+                # plans their records, so none is dropped or renumbered.
                 read_segments=lambda state: (
-                    CONTEXT_COMMUNICATION_MESSAGE.segment(state.communication.messages),
+                    CONTEXT_COMMUNICATION_MESSAGE.segment(
+                        state.communication.all_messages()
+                    ),
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
@@ -1039,15 +1047,7 @@ def _current_fields(
         "schedules": ScheduleState(
             schedules=CONTEXT_SCHEDULE.payloads(materialization)
         ),
-        "communication": CommunicationState(
-            endpoints=CONTEXT_COMMUNICATION_ENDPOINT.payloads(materialization),
-            channels=CONTEXT_COMMUNICATION_CHANNEL.payloads(materialization),
-            memberships=CONTEXT_COMMUNICATION_MEMBERSHIP.payloads(materialization),
-            messages=CONTEXT_COMMUNICATION_MESSAGE.payloads(materialization),
-            channel_read_cursors=CONTEXT_COMMUNICATION_READ_CURSOR.payloads(
-                materialization
-            ),
-        ),
+        "communication": _communication(materialization),
         "delivery": DeliveryState(
             deliveries=CONTEXT_DELIVERY.payloads(materialization),
             circuit_breakers=CONTEXT_DELIVERY_CIRCUIT.payloads(materialization),
@@ -1063,6 +1063,70 @@ def _current_fields(
             export_heads=CONTEXT_RESOURCE_EXPORT.payloads(materialization),
         ),
     }
+
+
+def _communication(
+    materialization: ActorCurrentStateMaterialization,
+) -> CommunicationState:
+    """The communication slice; a read of some Messages makes a current view."""
+
+    communication = CommunicationState(
+        endpoints=CONTEXT_COMMUNICATION_ENDPOINT.payloads(materialization),
+        channels=CONTEXT_COMMUNICATION_CHANNEL.payloads(materialization),
+        memberships=CONTEXT_COMMUNICATION_MEMBERSHIP.payloads(materialization),
+        messages=CONTEXT_COMMUNICATION_MESSAGE.payloads(materialization),
+        channel_read_cursors=CONTEXT_COMMUNICATION_READ_CURSOR.payloads(
+            materialization
+        ),
+    )
+    partition = CONTEXT_COMMUNICATION_MESSAGE.partition
+    if not any(
+        partial.partition is partition for partial in materialization.partial_partitions
+    ):
+        return communication
+    records = materialization.records_for_partition(partition)
+    return held_view(
+        communication,
+        {
+            record.ordinal: message
+            for record, message in zip(records, communication.messages, strict=True)
+        },
+        stored=frozenset(
+            MessageId(parse_actor_state_record_key(key)[0])
+            for key in materialization.record_keys(partition)
+        ),
+    )
+
+
+def message_pin_sources(
+    records_of: Callable[[ActorStatePartition], tuple[ActorStateStoredRecord, ...]],
+) -> MessagePinSources:
+    """The Message pins of stored current records: what `ContextState` names.
+
+    A store reads these before it selects the Messages a Context opens with;
+    `ContextState.message_pin_sources` names the same records once assembled.
+    """
+
+    def decoded[PayloadT: BaseModel](
+        contract: ActorStatePartitionContract[PayloadT],
+    ) -> tuple[PayloadT, ...]:
+        return tuple(
+            contract.decode_record(record) for record in records_of(contract.partition)
+        )
+
+    return MessagePinSources(
+        conversation_inputs=decoded(CONTEXT_CONVERSATION_INPUT),
+        deliveries=decoded(CONTEXT_DELIVERY),
+        current_operations=decoded(CONTEXT_CURRENT_OPERATION),
+        permission_rules=decoded(CONTEXT_PERMISSION_RULE),
+        work_items=decoded(CONTEXT_WORK_ITEM),
+        delegations=decoded(CONTEXT_DELEGATION),
+        runs=decoded(CONTEXT_RUN),
+        admissions=decoded(CONTEXT_INFERENCE_ADMISSION),
+        pending_code_runs=decoded(CONTEXT_CODE_RUN_PENDING),
+        settled_code_runs=decoded(CONTEXT_CODE_RUN_SETTLED),
+        read_cursors=decoded(CONTEXT_COMMUNICATION_READ_CURSOR),
+    )
 
 
 def assemble_current_context_state(

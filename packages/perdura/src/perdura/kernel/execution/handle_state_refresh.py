@@ -270,6 +270,9 @@ class _OneSnapshot:
             raise ValueError("A snapshot answers only for its own Context")
         return self.state
 
+    async def snapshot(self, context_id: ContextId) -> ContextState:
+        return self.resident_state(context_id)
+
 
 async def handles_as_now(
     observation: AgentDataPlaneNamespaceObservation,

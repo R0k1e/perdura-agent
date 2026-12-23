@@ -231,7 +231,7 @@ def seeded_sections(state: ContextState) -> ContextSections:
             )
     reached = {channel: False for channel in boundaries}
     tail: list[ContextEntry] = []
-    for posted in state.communication.messages:
+    for posted in state.communication.all_messages():
         channel = str(posted.channel_id)
         if channel in boundaries and not reached[channel]:
             if str(posted.message_id) == boundaries[channel]:

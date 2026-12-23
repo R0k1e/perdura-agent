@@ -65,7 +65,7 @@ def apply_maintained_history(
         raise ContextCommandRefused("Maintenance read an outdated history revision")
     positions = {
         message.message_id: (message.channel_id, index)
-        for index, message in enumerate(state.communication.messages)
+        for index, message in enumerate(state.communication.all_messages())
     }
     advanced: dict[ChannelId, int] = {}
     for boundary in history.boundaries():

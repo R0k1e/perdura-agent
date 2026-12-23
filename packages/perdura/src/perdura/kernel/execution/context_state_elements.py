@@ -158,7 +158,7 @@ def unanswered_cards(
 ) -> tuple[PostedCommunicationMessage, ...]:
     """The cards and questions this Context posted that a person can still answer."""
 
-    messages = state.communication.messages
+    messages = state.communication.all_messages()
     answered = {
         message.reply_to
         for message in messages

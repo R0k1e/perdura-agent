@@ -465,7 +465,7 @@ def channel_attention(
     pending_ids = frozenset(message.message_id for message in pending)
     unanswerable = frozenset(
         (message.content.context_id, message.content.run_id)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.run_id is not None
         and message.message_id not in pending_ids
@@ -1269,6 +1269,38 @@ class ChannelUseCases:
                 call, state.record.context_id, payload.step_id
             )
 
+    async def _changed(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        channel_id: ChannelId,
+        at: LogPosition,
+        message: Message,
+    ) -> list[PostedCommunicationMessage]:
+        """The Channel's Messages one logged fact posted or changed."""
+
+        if message.meta.name == MESSAGE_POSTED:
+            posted = state.communication.posted_message(message.meta.id)
+            if posted.channel_id != channel_id:
+                return []
+            changed = [posted]
+            if posted.reply_to is not None:
+                thread = reply_thread_for_channel(
+                    state.communication,
+                    channel_id,
+                    posted.message_id,
+                    limit=1,
+                )
+                changed.append(thread.root)
+            return changed
+        return _channel_delivery_updates(
+            state,
+            channel_id,
+            at,
+            message,
+            await self._ended_step(call, state, message),
+        )
+
     async def _stream(
         self,
         call: BoundaryCallContext,
@@ -1298,28 +1330,26 @@ class ChannelUseCases:
                     cursor = at
                     state = await self._runtime.current(call, context_id)
                     channel_reader(state, channel_id)
-                    if message.meta.name == MESSAGE_POSTED:
-                        posted = state.communication.posted_message(message.meta.id)
-                        if posted.channel_id != channel_id:
-                            continue
-                        changed = [posted]
-                        if posted.reply_to is not None:
-                            thread = reply_thread_for_channel(
-                                state.communication,
-                                channel_id,
-                                posted.message_id,
-                                limit=1,
-                            )
-                            changed.append(thread.root)
-                    else:
-                        changed = _channel_delivery_updates(
-                            state,
-                            channel_id,
-                            at,
-                            message,
-                            await self._ended_step(call, state, message),
+                    try:
+                        changed = await self._changed(
+                            call, state, channel_id, at, message
                         )
-                    for index, posted in enumerate(changed):
+                        views = [
+                            channel_message_view(posted, state=state)
+                            for posted in changed
+                        ]
+                    except ContextHistoryNotLoaded:
+                        # phase C: read the Messages an event names, and their
+                        # reply counts, from the store instead.
+                        state = await self._runtime.snapshot(call, context_id)
+                        changed = await self._changed(
+                            call, state, channel_id, at, message
+                        )
+                        views = [
+                            channel_message_view(posted, state=state)
+                            for posted in changed
+                        ]
+                    for index, view in enumerate(views):
                         if (
                             at == position
                             and event_index is not None
@@ -1330,7 +1360,7 @@ class ChannelUseCases:
                             kind=ChannelEventKind.MESSAGE
                             if message.meta.name == MESSAGE_POSTED and index == 0
                             else ChannelEventKind.MESSAGE_UPDATED,
-                            data=channel_message_view(posted, state=state),
+                            data=view,
                             cursor=encode_message_log_cursor(
                                 at,
                                 context_id=context_id,

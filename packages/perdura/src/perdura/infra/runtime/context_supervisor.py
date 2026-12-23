@@ -75,6 +75,7 @@ from perdura.kernel.actor.log_advance import (
     LogAdvanceSubscription,
 )
 from perdura.kernel.actor.ref import ActorClosedError
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
 from perdura.kernel.context.commands import OpenContext
@@ -86,6 +87,7 @@ from perdura.kernel.context.current_state import (
     read_context_metadata,
 )
 from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_COMMUNICATION_MESSAGE,
     CONTEXT_DEFINITION_PIN,
     CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_METADATA,
@@ -477,6 +479,17 @@ class ContextSupervisor:
     async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
         """One Run with its configuration, which an ended Run holds unread."""
         return await (await self._owner(self._entry(context_id))).read_run(run_id)
+
+    async def read_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PostedCommunicationMessage | None:
+        """One Message by identity; a current view reads one it lacks from the store.
+
+        None when the Context has no such Message.
+        """
+        return await (await self._owner(self._entry(context_id))).read_message(
+            message_id
+        )
 
     async def read_inference_configuration(
         self, context_id: ContextId, inference_id: OperationId
@@ -1181,6 +1194,24 @@ class ContextSupervisor:
                 context_resources_root(self._instance_root, context_id)
             )
 
+            async def read_message(
+                message_id: MessageId,
+            ) -> tuple[PostedCommunicationMessage, int]:
+                record = await to_thread.run_sync(
+                    partial(
+                        read_current_state_record,
+                        path,
+                        scope=MessageScope.CONTEXT,
+                        owner_id=ActorStateOwnerId(str(context_id)),
+                        partition=CONTEXT_COMMUNICATION_MESSAGE.partition,
+                        record_key=actor_state_record_key(str(message_id)),
+                    )
+                )
+                return (
+                    CONTEXT_COMMUNICATION_MESSAGE.decode_record(record),
+                    record.ordinal,
+                )
+
             async def read_configuration(digest: str) -> ResolvedContext:
                 return await to_thread.run_sync(
                     read_stored_run_configuration, path, digest
@@ -1227,6 +1258,7 @@ class ContextSupervisor:
                 history_loaded=history_loaded,
                 history_load_slots=self._state_load_slots,
                 read_run_configuration=read_configuration,
+                read_message=read_message,
             )
             async with actor.running():
                 self._actors[context_id] = actor

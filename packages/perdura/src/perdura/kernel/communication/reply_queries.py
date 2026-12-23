@@ -97,7 +97,7 @@ def reply_descendant_counts(
         return dict(held)
     counts: dict[MessageId, int] = {}
     for position in index.channel_positions(channel_id):
-        message = current.messages[position]
+        message = current.all_messages()[position]
         root = _reply_root(message, index=index, channel_id=channel_id)
         if root.message_id == message.message_id:
             continue

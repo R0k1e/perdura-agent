@@ -188,6 +188,7 @@ class ContextStateReader(Protocol):
     """Read-only access to one Job's committed actor state."""
 
     def resident_state(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextState: ...
 
 
 @dataclass(frozen=True)
@@ -308,6 +309,10 @@ class CommunicationMessageAuthority:
         if not isinstance(raw_id, str):
             return None
         state = self.reader.resident_state(self.context_id)
+        if not state.communication.is_complete:
+            # phase B: count the replies of one Message from the store; a
+            # current view holds only some of them.
+            state = await self.reader.snapshot(self.context_id)
         message = message_by_id(state.communication, MessageId(raw_id))
         if message is None:
             return None
@@ -329,7 +334,7 @@ class CommunicationMessageAuthority:
                 "text": text,
                 "replies": sum(
                     item.reply_to == message.message_id
-                    for item in state.communication.messages
+                    for item in state.communication.all_messages()
                 ),
                 "delivery": ", ".join(dict.fromkeys(deliveries))
                 if deliveries

@@ -17,6 +17,9 @@ class OperatorSearchContextReads(Protocol):
     async def current(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
+    async def snapshot(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> ContextState: ...
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None: ...
@@ -36,6 +39,11 @@ class DashboardSearchSources:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
         return await self._reads.current(call, context_id)
+
+    async def snapshot(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> ContextState:
+        return await self._reads.snapshot(call, context_id)
 
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState

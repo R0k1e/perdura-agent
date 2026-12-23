@@ -30,7 +30,7 @@ def work_wait_ended(state: ContextState, wait: WorkWait) -> bool:
     if wait.kind is WorkWaitKind.MESSAGE:
         return any(
             _answers(state, posted) == wait.target_id
-            for posted in state.communication.messages
+            for posted in state.communication.all_messages()
         )
     return _ended_by_state(state, wait)
 

@@ -79,7 +79,7 @@ async def opening_receipt_item(
         message.sender_endpoint_id in users
         and message.addressing is MessageAddressing.DIRECTED
         and isinstance(message.content, TextMessageContent)
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
     ):
         return None
     return item.work_item_id

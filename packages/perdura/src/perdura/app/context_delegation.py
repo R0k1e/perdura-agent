@@ -304,6 +304,10 @@ def idle_work_reminder(state: ContextState) -> Command | None:
 
 
 class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
+    async def read_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PostedCommunicationMessage | None: ...
+
     async def first_work_terminal_after(
         self,
         context_id: ContextId,
@@ -675,7 +679,7 @@ class ContextDelegations:
             )
         )
         message_id = derive_message_id(command_id, 0)
-        if message_by_id(personal.communication, message_id) is not None:
+        if personal.communication.stores_message(message_id):
             return
         receiver_id = receiver.record.context_id
         at = terminal.occurred_at

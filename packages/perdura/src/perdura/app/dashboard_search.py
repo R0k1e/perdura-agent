@@ -57,6 +57,9 @@ class DashboardSearchReadPort(Protocol):
     async def current(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
+    async def snapshot(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> ContextState: ...
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None: ...
@@ -174,6 +177,10 @@ class DashboardSearchUseCases:
                     continue
                 try:
                     state = await self._port.current(call, context_id)
+                    if not state.communication.is_complete:
+                        # phase C: page the message search from the store
+                        # instead of loading each Context's history.
+                        state = await self._port.snapshot(call, context_id)
                     receipts = await self._port.read_receipt_work(call, state)
                 except ContextRuntimeUnavailableError:
                     unavailable.append(context_id)
@@ -229,7 +236,7 @@ class DashboardSearchUseCases:
         for owner in owners.values():
             if owner.workspace is None:
                 continue
-            messages = owner.state.communication.messages
+            latest_message = owner.state.communication.latest_message()
             times = (
                 latest.get(owner.workspace),
                 *owner.updated.values(),
@@ -242,7 +249,7 @@ class DashboardSearchUseCases:
                     for admission in owner.state.code_runs.admissions
                     if admission.lifecycle is not None
                 ),
-                messages[-1].occurred_at if messages else None,
+                None if latest_message is None else latest_message.occurred_at,
             )
             recorded = [at for at in times if at is not None]
             if recorded:
@@ -294,7 +301,7 @@ class DashboardSearchUseCases:
         for context_id, owner in owners.items():
             state = owner.state
             shown = reader_channel_ids(state)
-            for message in state.communication.messages:
+            for message in state.communication.all_messages():
                 content = message.content
                 if (
                     message.channel_id not in shown

@@ -24,6 +24,11 @@ from perdura.kernel.communication.reducer import (
     ChannelReadCursor,
     CommunicationState,
     EndpointProjection,
+    HeldMessages,
+)
+from perdura.kernel.context.history_not_loaded import (
+    MessageNotLoaded,
+    messages_not_loaded,
 )
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
@@ -34,9 +39,11 @@ class CommunicationReadIndex:
 
     __slots__ = (
         "_channel_positions",
+        "_complete",
         "_cursors",
         "_endpoints",
         "_endpoints_by_id",
+        "_held",
         "_members",
         "_memberships",
         "_messages",
@@ -48,6 +55,8 @@ class CommunicationReadIndex:
 
     def __init__(self, state: CommunicationState) -> None:
         self._messages = state.messages
+        self._held: HeldMessages | None = state.held
+        self._complete = state.is_complete
         self._memberships = state.memberships
         self._cursors = state.channel_read_cursors
         self._endpoints = state.endpoints
@@ -63,21 +72,43 @@ class CommunicationReadIndex:
 
     @property
     def messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every Message; a current view that holds only some refuses."""
+
+        if not self._complete:
+            raise messages_not_loaded()
         return self._messages
 
+    @property
+    def held_messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """The Messages this value holds: all of them unless it is a current view."""
+
+        return self._messages
+
+    def _refuse_unheld(self, message_id: MessageId) -> None:
+        if self._held is not None and message_id in self._held.stored:
+            raise MessageNotLoaded(message_id)
+
     def position(self, message_id: MessageId) -> int | None:
-        """The Message's index in the state's own order, or None."""
+        """The Message's index among the held Messages, or None when absent.
+
+        Raises `MessageNotLoaded` for one a current view does not hold.
+        """
 
         if self._positions is None:
             positions: dict[MessageId, int] = {}
             for index, message in enumerate(self._messages):
                 positions.setdefault(message.message_id, index)
             self._positions = positions
-        return self._positions.get(message_id)
+        position = self._positions.get(message_id)
+        if position is None:
+            self._refuse_unheld(message_id)
+        return position
 
     def channel_positions(self, channel_id: ChannelId) -> tuple[int, ...]:
         """The positions of one Channel's Messages, in the state's order."""
 
+        if not self._complete:
+            raise messages_not_loaded()
         if self._channel_positions is None:
             grouped: dict[ChannelId, list[int]] = {}
             for index, message in enumerate(self._messages):
@@ -95,8 +126,13 @@ class CommunicationReadIndex:
         self,
         request_message_id: MessageId,
     ) -> PostedCommunicationMessage | None:
-        """The first interaction response whose `reply_to` names the request."""
+        """The first interaction response whose `reply_to` names the request.
 
+        A current view holds the response of every request it holds.
+        """
+
+        if self._held is not None and self.position(request_message_id) is None:
+            return None
         if self._responses is None:
             responses: dict[MessageId, PostedCommunicationMessage] = {}
             for message in self._messages:

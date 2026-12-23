@@ -826,9 +826,9 @@ class ContextDashboardQueries:
                 row.item.created_at,
                 row.item.latest_activity_at,
                 state.record.control_occurred_at,
-                state.communication.messages[-1].occurred_at
-                if state.communication.messages
-                else None,
+                None
+                if (latest_message := state.communication.latest_message()) is None
+                else latest_message.occurred_at,
                 OccurredAt(last_recorded)
                 if row.period is not None
                 and (last_recorded := row.period.latest_recorded_at) is not None
@@ -1018,7 +1018,7 @@ class ContextDashboardQueries:
             if item.waiting_for is not None
             and item.waiting_for.kind is WorkWaitKind.MESSAGE
         }
-        for message in state.communication.messages:
+        for message in state.communication.all_messages():
             if not isinstance(message.content, InteractionRequestContent):
                 continue
             owner = declared.get(str(message.message_id), opening_item)
@@ -1647,7 +1647,7 @@ class ContextDashboardQueries:
         ended_at = _work_ended_at(state, now)
         asked = tuple(
             message
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if isinstance(message.content, InteractionRequestContent)
         )
         spans: list[tuple[float, float]] = []
@@ -3114,7 +3114,10 @@ class ContextDashboardQueries:
         state = await self._port.current(call, context_id)
         if state.record.context_id != context_id:
             raise ValueError("Navigation read returned another Context")
-        if not state.has_active_step():
+        # phase C: the rows count unread Messages and open cards over every
+        # Message; a current view that holds some reads the complete state
+        # until they page those from the store.
+        if not state.has_active_step() and state.communication.is_complete:
             return state
         return await self._snapshot(call, context_id)
 

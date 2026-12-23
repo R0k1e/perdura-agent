@@ -234,10 +234,10 @@ def messages_for_channel(
             "messages_for_channel: limit must be positive; "
             f"channel_id={channel_id!r} limit={limit}"
         )
-    upper_bound = len(current.messages)
+    upper_bound = len(current.all_messages())
     if before_message_id is not None:
         cursor_index = _message_index(current, before_message_id)
-        cursor_message = current.messages[cursor_index]
+        cursor_message = current.all_messages()[cursor_index]
         if cursor_message.channel_id != channel_id:
             raise CommunicationQueryError(
                 "messages_for_channel: cursor Message belongs to another Channel; "
@@ -250,7 +250,7 @@ def messages_for_channel(
     # only as far as one past the page: that one says whether more exist.
     positions = communication_index(current).channel_positions(channel_id)
     newest_first = (
-        current.messages[position]
+        current.all_messages()[position]
         for position in reversed(positions[: bisect_left(positions, upper_bound)])
     )
     candidates = tuple(
@@ -291,7 +291,7 @@ def latest_readable_message(
     return next(
         (
             message
-            for message in reversed(current.messages)
+            for message in reversed(current.all_messages())
             if message.channel_id == channel_id
         ),
         None,
@@ -309,7 +309,9 @@ def channel_summary(
     if channel is None:
         return None
     channel_messages = tuple(
-        message for message in current.messages if message.channel_id == channel_id
+        message
+        for message in current.all_messages()
+        if message.channel_id == channel_id
     )
     latest = channel_messages[-1] if channel_messages else None
     return ChannelCommunicationSummary(
@@ -348,11 +350,11 @@ def context_communication_summary(
             reverse=True,
         )
     )
-    latest = current.messages[-1] if current.messages else None
+    latest = current.all_messages()[-1] if current.all_messages() else None
     return ContextCommunicationSummary(
         channels=summaries,
         channel_count=len(summaries),
-        message_count=len(current.messages),
+        message_count=len(current.all_messages()),
         last_message_id=latest.message_id if latest is not None else None,
         last_occurred_at=latest.occurred_at if latest is not None else None,
     )
@@ -385,7 +387,7 @@ def _message_index(state: CommunicationState, message_id: MessageId) -> int:
         return position
     raise CommunicationQueryError(
         "messages_for_channel: cursor Message does not exist; "
-        f"message_id={message_id!r} message_count={len(state.messages)}"
+        f"message_id={message_id!r} message_count={len(state.all_messages())}"
     )
 
 
@@ -407,7 +409,7 @@ def _last_channel_message_index(
     channel_id: ChannelId,
 ) -> int:
     latest_index = -1
-    for index, message in enumerate(state.messages):
+    for index, message in enumerate(state.all_messages()):
         if message.channel_id == channel_id:
             latest_index = index
     return latest_index
@@ -456,7 +458,7 @@ def pending_permission_request(
     Run's cards: code may outlive that Run, and nobody can allow one then.
     ``among`` limits the search to cards one call already waits on.
     """
-    for posted in state.messages:
+    for posted in state.all_messages():
         content = posted.content
         if (
             isinstance(content, InteractionRequestContent)
@@ -499,7 +501,7 @@ def denied_permission_request(
     it, only the cards a Run raised.
     """
 
-    for posted in reversed(state.messages):
+    for posted in reversed(state.all_messages()):
         content = posted.content
         if (
             not isinstance(content, InteractionRequestContent)

@@ -69,7 +69,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
@@ -699,7 +698,7 @@ class ContextConversationDispatcher:
                 )
             command_id = _send_command_id(context_id, receiver_id, operation_id)
             message_id = derive_message_id(command_id, 0)
-            if message_by_id(receiver.communication, message_id) is not None:
+            if receiver.communication.stores_message(message_id):
                 return message_id
             occurred_at = state.current_operations.require(operation_id).requested_at
             await self._commands.submit_held(
@@ -806,7 +805,7 @@ class ContextConversationDispatcher:
             state,
             request,
             intent=str(operation_id),
-            anchor_message_id=self._delegation_anchor(state, claim, request),
+            anchor_message_id=await self._delegation_anchor(state, claim, request),
             occurred_at=occurred_at,
             attach=attach,
             code_run_id=claim.code_run_id,
@@ -820,8 +819,8 @@ class ContextConversationDispatcher:
             ),
         )
 
-    @staticmethod
-    def _delegation_anchor(
+    async def _delegation_anchor(
+        self,
         state: ContextState,
         claim: CodeRunClaim,
         request: ContextDelegateRequest,
@@ -846,7 +845,7 @@ class ContextConversationDispatcher:
             candidate = submission.claimed_message_id
         if candidate is None:
             return None
-        posted = message_by_id(state.communication, candidate)
+        posted = await self._contexts.read_message(state.record.context_id, candidate)
         if (
             posted is None
             or posted.channel_id != operator_channel_id(state.record.context_id)
@@ -933,7 +932,7 @@ class ContextConversationDispatcher:
         cursor = posted.reply_to
         while cursor is not None and cursor not in seen:
             seen.add(cursor)
-            routed = message_by_id(personal.communication, cursor)
+            routed = await self._contexts.read_message(parent_id, cursor)
             if routed is not None and routed.channel_id == operator:
                 reply_to = routed.message_id
                 break
@@ -941,9 +940,9 @@ class ContextConversationDispatcher:
             if delegation is not None:
                 reply_to = delegation.anchor_message_id
                 break
-            parent = message_by_id(receiver.communication, cursor)
+            parent = await self._contexts.read_message(receiver_id, cursor)
             cursor = None if parent is None else parent.reply_to
-        if reply_to is None or message_by_id(personal.communication, reply_to) is None:
+        if reply_to is None or not personal.communication.stores_message(reply_to):
             return False
         command_id = CommandId(
             derive_intent_digest(
@@ -954,7 +953,7 @@ class ContextConversationDispatcher:
             )
         )
         personal_message_id = derive_message_id(command_id, 0)
-        if message_by_id(personal.communication, personal_message_id) is not None:
+        if personal.communication.stores_message(personal_message_id):
             return True
         await self._commands.submit_held(
             parent_id,
@@ -1116,6 +1115,12 @@ class ContextConversationDispatcher:
                 )
         if not targets_by_channel:
             return
+        # A current view holds every Message posted since it was selected and
+        # each Channel's recent ones; an older Message was forwarded when it
+        # was posted.
+        # phase B: keep which directed Messages each target still lacks in
+        # current state, so a forward lost before a restart is not bounded by
+        # what the view holds.
         for posted in state.communication.messages:
             if posted.addressing is not MessageAddressing.DIRECTED:
                 continue

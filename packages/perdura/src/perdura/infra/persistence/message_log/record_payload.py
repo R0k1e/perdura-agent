@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import zlib
 
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+
 from .payload_bytes import decode_payload_bytes
 
 _ZLIB = b"\x01"
@@ -20,9 +22,17 @@ _PACK_LEVEL = 1
 _PACK_RATIO = 0.8
 
 
-def pack_record_payload(payload: str) -> str | bytes:
-    """The value to store for one canonical payload."""
+# Records the store indexes by a JSON field rest as text, which SQLite reads.
+TEXT_PARTITIONS = frozenset((ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE,))
 
+
+def pack_record_payload(
+    payload: str, *, partition: ActorStatePartition | None = None
+) -> str | bytes:
+    """The value to store for one canonical payload of `partition`."""
+
+    if partition in TEXT_PARTITIONS:
+        return payload
     raw = payload.encode("utf-8")
     if len(raw) < PACK_THRESHOLD_BYTES:
         return payload
@@ -42,4 +52,9 @@ def unpack_record_payload(value: object) -> str:
     raise ValueError("A record payload is stored as text or a packed frame")
 
 
-__all__ = ["PACK_THRESHOLD_BYTES", "pack_record_payload", "unpack_record_payload"]
+__all__ = [
+    "PACK_THRESHOLD_BYTES",
+    "TEXT_PARTITIONS",
+    "pack_record_payload",
+    "unpack_record_payload",
+]
