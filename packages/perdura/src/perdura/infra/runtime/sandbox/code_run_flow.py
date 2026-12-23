@@ -622,8 +622,24 @@ async def _settle_failure(
     report["exit"] = "failed"
     report["traceback"] = rendered
     report["exception_type"] = type(error).__name__
-    report["detail"] = traceback.format_exception_only(type(error), error)[-1].strip()
+    report["detail"] = failure_detail(error, run.filename)
     report["failed_line"] = line
+
+
+def failure_detail(error: BaseException, filename: str) -> str:
+    """The one line a failed CodeRun settles with, with its remedy when known."""
+
+    detail = traceback.format_exception_only(type(error), error)[-1].strip()
+    if (
+        isinstance(error, SyntaxError)
+        and error.filename == filename
+        and error.msg == "'return' outside function"
+    ):
+        return (
+            f"{detail}. There is no top-level return: leave the value as the "
+            "last expression."
+        )
+    return detail
 
 
 async def _run(

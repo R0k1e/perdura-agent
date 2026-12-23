@@ -1113,9 +1113,9 @@ parent=...)`) or is recorded with `work.create(...)`. It settles only through
 result or raises an exception carrying the `note`.
 
 The delegator declares the result shape with `returns=`. `complete` validates
-the result against it in the owner's code; a result that does not conform, or
-a placeholder that only names what is missing, raises there and leaves the
-WorkItem open. A result containing the usable finished parts is a legal
+the result against it in the owner's code; a result that does not conform
+raises there and leaves the WorkItem open. The Runtime performs no semantic
+check of result content. A result containing the usable finished parts is a legal
 completion; `cancel(result="failed")` is for a delegator who would have
 nothing usable. Without `returns`, `result` may be omitted or be any
 serializable value. A CodeRun's value, a settlement, a process exit or a

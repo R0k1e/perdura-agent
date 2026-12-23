@@ -74,8 +74,8 @@ The Runtime never infers what an item waits for.
 `await item.complete(result=..., files=[...])` records the Agent's claim that
 the acceptance conditions are met and the exact immutable versions of its
 files, without verification or inference. When the delegator declared
-`returns`, the result is validated and a non-conforming value or a
-placeholder raises in the owner's code, leaving the item open; without
+`returns`, the result is validated and a non-conforming value raises in the
+owner's code, leaving the item open; its content is not judged. Without
 `returns` the result may be omitted or any serializable value. `await
 item.cancel(result="failed", note=...)` records attempted work that failed
 with the owner's bounded account; `result="abandoned"` records work no

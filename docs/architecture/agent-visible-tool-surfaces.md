@@ -910,8 +910,7 @@ so code that handles that failure handles this one too. Work that cannot be done
 settled with `await item.cancel(result="failed", note=...)`, and the
 delegator's `await item` raises with that note. A completed result that
 contains the finished parts is a legal completion when one required part
-cannot be produced; a placeholder that only names what is missing is refused
-by `complete`. A CodeRun's last expression value is shown to the model and
+cannot be produced; `complete` does not judge what the result says. A CodeRun's last expression value is shown to the model and
 settles nothing; there is no top-level `return`.
 
 `OperationOutcome` is also the vocabulary of an Operation's settlement status.
@@ -1198,8 +1197,7 @@ order. Nothing is attached from the current CodeRun or its input.
 
 `item.complete(result=..., files=[...])` completes one active WorkItem. When the
 delegator declared `returns`, `result` is validated against it at completion: a
-value that does not match, or a placeholder, raises in the owner's code and the
-item stays active. Without `returns`, `result` may be omitted or be any
+value that does not match raises in the owner's code and the item stays active. Without `returns`, `result` may be omitted or be any
 serializable value. It makes no model inference call, for a WorkItem with any
 `done_when` list, and returns the WorkItem's after-state -- the one
 `work_item_state(handle)` builder every WorkItem mutation returns -- with no

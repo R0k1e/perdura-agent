@@ -576,7 +576,11 @@ def _normalized_provider_error(
             category=SyscallErrorCategory.POLICY,
             code=SyscallErrorCode("file_source_unpublished"),
             summary="Host storage is not published to Agent file I/O",
-            agent_sentence="This path is Host storage, which Agent file I/O cannot reach.",
+            agent_sentence=(
+                "This path is Host storage, which Agent file I/O cannot reach. No "
+                "other path or grant reaches it, so do not request access or "
+                "retry. Read your own earlier records with me.history."
+            ),
             details={
                 "adapter": adapter,
                 "operation_id": str(operation_id),
