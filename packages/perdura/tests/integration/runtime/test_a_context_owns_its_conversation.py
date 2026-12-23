@@ -37,9 +37,11 @@ from helpers.tool_sandbox_lane_support import owned_context_permissions
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, inference_public_id
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -103,6 +105,15 @@ async def _context(host: LaneHost, context_id: str) -> dict[str, object]:
     return detail.json()
 
 
+def _settled(snapshot: ContextState, count: int) -> bool:
+    """Whether exactly `count` inferences ran and every one has settled."""
+
+    facts = inference_read_facts(snapshot)
+    return len(facts) == count and all(
+        fact.phase in SETTLED_RUN_PHASES for fact in facts
+    )
+
+
 async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
     created = await host.http.post(
         "/ui-api/v1/contexts",
@@ -114,9 +125,11 @@ async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: bool(state.runs)
-        and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
-        what="the creation-admitted execution to settle",
+        predicate=lambda state: bool(inference_read_facts(state))
+        and all(
+            fact.phase is RunPhase.SUCCEEDED for fact in inference_read_facts(state)
+        ),
+        what="the creation-admitted inference to settle",
     )
     return context_id
 
@@ -330,16 +343,13 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: (
-                    len(snapshot.runs) == 2
-                    and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs)
-                ),
-                what="settlement of the second Run",
+                predicate=lambda snapshot: _settled(snapshot, 2),
+                what="settlement of the second inference",
             )
             second_run = next(
-                str(run.invocation.run_id)
-                for run in state.runs
-                if str(run.invocation.run_id) != first_run
+                str(fact.inference_id)
+                for fact in inference_read_facts(state)
+                if str(fact.inference_id) != first_run
             )
             first_boundary = await first_step_full_context(host, context_id, first_run)
             second_boundary = await first_step_full_context(
@@ -352,8 +362,12 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
     )
     assert message_id in _recorded_text(second_boundary)
     assert "Second" in _recorded_text(second_boundary)
-    run = state.run(RunId(second_run))
-    origin = run.invocation.communication_origin
+    (admission,) = (
+        item
+        for item in state.code_runs.admissions
+        if str(inference_public_id(item.origin)) == second_run
+    )
+    origin = admission.communication_origin
     assert origin is not None and str(origin.message_id) == message_id
     assert any(
         note.input_message_id == origin.message_id for note in state.code_runs.notes
@@ -397,8 +411,7 @@ async def test_an_event_input_continues_its_context_conversation(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                predicate=lambda snapshot: _settled(snapshot, 2),
                 what="the event input's fresh execution to settle",
             )
             agent_events = [
@@ -412,7 +425,9 @@ async def test_an_event_input_continues_its_context_conversation(
                 for code in state.code_runs.settled
             )
             assert event.fire_count == 1
-            assert state.runs[1].invocation.wake_message_id is not None
+            # The second inference reads the event firing as its own input.
+            woken = state.code_runs.admissions[1].origin.input_message_id
+            assert str(state.inbox.frame(woken).meta.name) == "event.fired"
     first_request, event_request = (
         _messages(payload) for payload in inference.received_payloads[::2]
     )
