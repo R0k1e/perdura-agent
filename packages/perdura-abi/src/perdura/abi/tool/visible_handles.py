@@ -876,7 +876,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
             description=(
                 "Read one rooted reply thread of this channel: reply_to names a "
                 "message of that thread, as a send's returned Handle or a "
-                "mailbox item, and defaults to the received message this "
+                "message id, and defaults to the received message this "
                 "Handle answers; it is required on a Handle without one."
             ),
             signature=(

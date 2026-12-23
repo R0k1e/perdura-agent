@@ -194,7 +194,7 @@ class AgentHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
-        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Native code reads the authorized Context snapshot. A retained Step reads its boundary snapshot.",
+        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Code reads the authorized Context snapshot.",
         resource_type="context",
         identity_fields=("context_id",),
         tier=HandleDisclosureTier.CHAIN,
@@ -314,7 +314,7 @@ class AgentHandle(BaseHandle):
                 "close",
                 ContextHostOperation.CLOSE,
                 'async def close() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
+                "Request close of a Context below your own; it and every open Context below it close once their running work settles. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
             ),
             context_control_method_contract(
                 "reopen",

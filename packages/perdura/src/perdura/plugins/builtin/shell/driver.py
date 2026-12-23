@@ -1018,9 +1018,8 @@ class ShellSessionHandle(SessionHandle):
                 description="Start a background command that executes argv "
                 "literally, with no shell expansion, in this session's bash, "
                 "and return the invocation Handle immediately, "
-                "pending until its own handle.ready mailbox notice, which "
-                "delivers the command's outcome as that Handle's result whether "
-                "or not the Handle was kept. An executable, and any command "
+                "pending until the command ends: await it for the outcome, and an "
+                "outcome that nothing awaits arrives as a new input. An executable, and any command "
                 "given env or input, runs as a process group of its own: "
                 "timeout counts from when it starts running, and its expiry "
                 "ends only this invocation, leaving the session and the "
@@ -1420,8 +1419,8 @@ class ShellSudoTool(_OneShotShellTool):
             f"{SPAWN_TIMEOUT_GUIDANCE}"
             "Sessionless means it never changes a persistent "
             "Shell session. There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once; the command's outcome arrives as that Handle's result in "
-            "the Mailbox whether or not the Handle was kept."
+            "at once: await it for the command's outcome; an outcome that "
+            "nothing awaits arrives as a new input."
         ),
         signature=(
             "shell.sudo(command: list[str], justification: str, "
@@ -1490,8 +1489,8 @@ class ShellExternalTool(_OneShotShellTool):
             "\n"
             f"{SPAWN_TIMEOUT_GUIDANCE}"
             "There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once; the command's outcome arrives as that Handle's result in "
-            "the Mailbox whether or not the Handle was kept."
+            "at once: await it for the command's outcome; an outcome that "
+            "nothing awaits arrives as a new input."
         ),
         signature=(
             "shell.external(command: list[str], justification: str, "
@@ -4093,7 +4092,7 @@ class ShellDriver(ResourceDriver):
                     keep=Keep.END,
                     where=_OBSERVE_WHERE,
                 ).text,
-                "note": "invocation is no longer live; the get method reads its recorded outcome",
+                "note": "invocation is no longer live; await the Handle for its recorded outcome",
             }
         handle = live.invocation
         output = self._output_so_far(invocation_id, handle)

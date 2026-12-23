@@ -247,8 +247,8 @@ def test_unparsable_code_is_compared_as_written() -> None:
 
 def _failure_digest(
     *,
-    message: str = "NotAvailableInAStep: time.sleep is not available in a Step",
-    exception_type: str | None = "NotAvailableInAStep",
+    message: str = "NotAvailableInCode: time.sleep is not available in code",
+    exception_type: str | None = "NotAvailableInCode",
     location: str = "agent_code:3",
     printed: str = "",
     code: str = "import time\nt0 = time.time()\ntime.sleep(5)",
