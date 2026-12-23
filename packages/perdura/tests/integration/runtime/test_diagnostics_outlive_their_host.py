@@ -162,3 +162,11 @@ async def test_diagnostics_are_read_live_after_a_restart_and_without_a_host(
     assert sorted(path.name for path in root.glob("runtime-diagnostics.db*")) == [
         earlier.name
     ]
+    # The recorded faults are listed without a Host, the Context-level one too.
+    exit_code = await to_thread.run_sync(
+        cli_entrypoint.main,
+        ["--instance", str(root), "observe", "diagnostics", "--context-id", context_id],
+    )
+    assert exit_code == 0
+    codes = {record["code"] for record in json.loads(capsys.readouterr().out)}
+    assert {_RESIDENCY, RuntimeDiagnosticCode.INFERENCE_RETRY.value} <= codes

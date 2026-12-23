@@ -218,6 +218,75 @@ class UsageView(BaseModel):
     by_model: tuple[UsageModelRowView, ...] = ()
 
 
+class InstanceUsageTotalsView(BaseModel):
+    """Model calls and what they spent; the cost is absent when not all priced."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model_call_count: int = Field(default=0, ge=0)
+    input_tokens: int = Field(default=0, ge=0)
+    cached_input_tokens: int = Field(default=0, ge=0)
+    cache_write_input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    total_cost: float | None = None
+    cost_basis: CostBasis = CostBasis.NONE
+
+
+class WorkspaceUsageView(BaseModel):
+    """One workspace, or Personal, with the Contexts below it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    title: str | None = None
+    context_count: int = Field(ge=1)
+    usage: InstanceUsageTotalsView
+
+
+class InstanceUsageHourView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    hour_start: str
+    usage: InstanceUsageTotalsView
+
+
+class InstanceUsageReportView(BaseModel):
+    """Usage of the Instance: all time, or the hours from `since` on."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    since: str | None = None
+    total: InstanceUsageTotalsView
+    workspaces: tuple[WorkspaceUsageView, ...] = ()
+    hours: tuple[InstanceUsageHourView, ...] = ()
+    # Contexts whose store could not be read; their usage is not in the total.
+    unavailable_context_ids: tuple[ContextId, ...] = ()
+
+
+class ResourceSeriesView(BaseModel):
+    """One measured quantity over the retained samples."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Absent for a quantity of the Instance.
+    context_id: ContextId | None = None
+    metric: str
+    sample_count: int = Field(ge=1)
+    first: int
+    last: int
+    # From the first to the last sample; absent for a single sample.
+    slope_per_hour: float | None = None
+
+
+class ResourceReportView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sample_count: int = Field(ge=0)
+    first_at: str | None = None
+    last_at: str | None = None
+    series: tuple[ResourceSeriesView, ...] = ()
+
+
 @unique
 class AttentionKind(StrEnum):
     INFERENCE_ERROR = "inference_error"

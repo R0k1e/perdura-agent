@@ -23,6 +23,8 @@ from perdura.contracts.dashboard.diagnostics import (
     DashboardUsageView,
 )
 from perdura.contracts.dashboard.observability import (
+    DashboardInstanceUsageView,
+    DashboardResourceReportView,
     DashboardTraceSpanListResponse,
     DashboardTraceSummaryListResponse,
 )
@@ -145,6 +147,40 @@ async def run(
             request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
             ContextId(context_id),
             InferenceAddress(inference_id),
+        ),
+    )
+
+
+@router.get("/observability/usage", operation_id="dashboard.observability_usage")
+async def instance_usage(
+    request: Request,
+    services: ApplicationServicesDep,
+    context_id: str | None = None,
+    since: float | None = Query(default=None, ge=0),
+) -> DashboardInstanceUsageView:
+    return await invoke_application(
+        request,
+        services.diagnostics.instance_usage(
+            request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
+            None if context_id is None else ContextId(context_id),
+            since,
+        ),
+    )
+
+
+@router.get(
+    "/observability/resources", operation_id="dashboard.observability_resources"
+)
+async def resources(
+    request: Request,
+    services: ApplicationServicesDep,
+    since: float | None = Query(default=None, ge=0),
+) -> DashboardResourceReportView:
+    return await invoke_application(
+        request,
+        services.diagnostics.resources(
+            request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
+            since,
         ),
     )
 

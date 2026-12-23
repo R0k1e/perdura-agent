@@ -172,6 +172,58 @@ and does not read their records. The storage generation gate still admits them,
 the protected-storage boundary still denies Agent code access to them, and an
 Instance that carries one starts and upgrades normally.
 
+### Instance usage and resource curves
+
+Two more JSON-lines pairs sit beside the diagnostics files. Both are
+observation only: no store format carries them, and a failed write never
+changes the runtime.
+
+- `usage.jsonl` / `usage.1.jsonl` (`perdura.infra.telemetry.usage_file`): one
+  absolute bucket per Context and hour (model calls, tokens, cost), computed
+  from the committed Inference turns of the open Contexts. The running Host
+  writes changed buckets every 60 seconds and at stop; a later line replaces an
+  earlier one. Each file holds at most twenty buckets per
+  `retention_max_diagnostics` unit; a full active file compacts both into the
+  newest distinct buckets.
+- `resources.jsonl` / `resources.1.jsonl`
+  (`perdura.infra.telemetry.resource_sampler`): one sample per 60 seconds, and one at stop, with
+  Host and child RSS, the Instance database size, and per open Context its
+  database bytes, content-store bytes, record count and an estimate of its
+  stored context sections in tokens. A Context that is not open adds only its
+  database size, every 30 minutes. Sampling loads no Context. Each file holds
+  at most twenty samples per retention unit and 32 MiB.
+
+`perdura observe usage` without `--context-id` reports the Instance total and a
+per-workspace breakdown from committed Context state, so it equals the sum of
+the Contexts. With `--since` it sums the hourly buckets from that hour on.
+`observe resources [--since]` states the first value, last value and slope of
+each series. Both ask the running Host over its Dashboard plane, which adds what
+it has not written yet, and otherwise read the recorded stores and files.
+`observe diagnostics` lists the diagnostics files directly.
+
+### Wakes and Maintenance effect
+
+`observe wakes` and `observe maintenance` read each Context's committed store,
+whether or not a Host runs, and add no sampling or stored state to the runtime.
+Both take `--context-id`, `--since` and `--limit`; a store not written since the
+window began is left unread.
+
+A wake row is one admitted Inference: the inputs it claimed, classified by their
+logged Message, whether it submitted code, sent a message, changed a WorkItem or
+edited its context, and its model calls. A succeeded Inference that did none of
+those is an empty wake. The model calls of an Inference count for the external
+events it claimed (a person's or another Agent's message, a delegation result, a
+subscription event or a timer); one that claimed none inherits the events of the
+Inference whose CodeRun or work it goes on with.
+
+The settlement that publishes a Maintenance records `maintenance_effect` on
+`inference.reply_recorded`: the estimated context size before and after (the
+characters over three of the standing, history and tail lists), how many entries
+it removed or rewrote, and the source ids only those entries named, at most
+2,000 with their full count. `observe maintenance` counts later successful
+`me.history(refs=...)` calls that returned one of them for the latest Maintenance
+that had folded it. A settlement without the field is listed without sizes.
+
 ### Context/execution observation series
 
 CLI `observe usage`, `run-series` and `trace` compose the native diagnostics

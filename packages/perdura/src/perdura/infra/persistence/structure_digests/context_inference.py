@@ -17,7 +17,7 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="8db524e39daff8f087c74d015ef150c7bc0c01902cbe694fd4e86c3ebc02e9fc"  # pragma: allowlist secret
     ),
     MessageName("inference.reply_recorded"): PersistedStructure(
-        digest="d2dfaebf8ce0f11c55297d8c6938baa6f15d266c32351e4aaeefe4cbdc48d2bd"  # pragma: allowlist secret
+        digest="8d00f1f253a252a92c2ab2058ff9df89ca07846cf4db6cc1d955eac7d550fb95"  # pragma: allowlist secret
     ),
     MessageName("inference.prompt_recorded"): PersistedStructure(
         digest="e2358472af1e67aad26ca2d879c9871285b5ab764d46de5736b0c2efa386a605"  # pragma: allowlist secret

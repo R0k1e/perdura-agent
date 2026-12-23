@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "instance-state-keeps-one-partition-per-object"
+
+[change.source]
+kind = "human_direction"
+summary = "Instance partition member of the architecture consolidation plan approved 2026-12-23/24 (section 2.1 Instance merge, transform 9 of section 4.2, the member table and acceptance rows, and the execution corrections of section 8): Instance current state keeps one partition per object, five in all (directory, settings, plugin, connection, resource); kinds within one partition are told apart by their record key prefix; the unreleased 5 to 6 upgrade merges the 22 earlier partitions into them."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized merging the Instance current-state partitions into one partition per object, five in all, folded into the unreleased revision 5 to 6 upgrade, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "f5311b4225e45afea0dc8650f999df69b53aec4f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Instance store holds exactly five current-state partitions, one per object: instance.directory, instance.settings, instance.plugin, instance.connection and instance.resource. Kinds within one partition are told apart by their record key prefix; each kind keeps the payload shape it had, and the Instance state the Host reads is unchanged. The reviewed structure digests name the five partitions."
+acceptance = ["A new Instance store lists exactly the five partitions in its root.", "The persisted-structure validation passes with the updated Instance digests.", "Targeted Instance state, persistence and settings tests pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The revision 5 to 6 upgrade merges an Instance store's 22 partitions into the five: each record keeps its payload and payload digest, its key gains its kind, the ordinals follow the order the current-state projection reads, and the root is resealed. A store already merged and every Context store pass through unchanged."
+acceptance = ["A revision 5 Instance store with directory, settings, plugin, IM, email and webhook records upgrades to the five partitions with the same record count and decodes to the same Instance state.", "Revision 1 to 5 fixtures still upgrade and open.", "With a real Host, an Instance store taken back to revision 5 opens after the upgrade with the same plugin, IM, email and webhook settings on the Dashboard."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Deciding whether a Context was unreadable before a version switch reads the directory entry from an upgrade snapshot of either the earlier or the merged Instance shape."
+acceptance = ["A Context ready in a snapshot of either shape counts as ready before the switch."]
+
+[change.contract.autonomy]
+allowed = ["Choose the kind names and how one partition decodes its kinds", "Move callers and the tests that read Instance partitions by name", "Add integration tests for the Host scenario"]
+requires_confirmation = ["Any change of an Instance payload shape or of what the Dashboard shows", "A revision number other than 6"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-003"]
+action = "Declare the five Instance partitions with their kinds, project and assemble the Instance state through them, update the structure digests and read the directory entry of either snapshot shape."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Write the Instance merge transform in its reserved revision 6 module and test it on a revision 5 Instance store."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Run the targeted tests, the fixture upgrades and the real Host scenario."

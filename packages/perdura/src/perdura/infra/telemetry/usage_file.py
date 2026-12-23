@@ -1,0 +1,262 @@
+"""Instance usage by Context and hour, kept in a bounded jsonl file pair.
+
+A bucket holds the absolute totals of the model calls one Context completed in
+one hour, computed from its committed Inference turns. The running Host appends
+the buckets that changed; a later line for the same bucket replaces an earlier
+one. The all-time totals are never read from here: they come from committed
+Context state, and this file serves time windows and long-run curves.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from threading import Lock
+
+from loguru import logger
+from perdura.abi.plugin.provider import CostBasis
+from perdura.kernel.context.code_run_state import InferenceTurnRecord
+from perdura.kernel.execution.usage import ModelPrices, turn_spend_usages
+from perdura.primitive.identities import ContextId
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+USAGE_FILE_NAME = "usage.jsonl"
+HOUR_SECONDS = 3600
+
+type BucketKey = tuple[ContextId, int]
+
+
+def resolve_usage_file_path(instance_dir: Path) -> Path:
+    """Return the active usage file; it sits beside the diagnostics file."""
+    return instance_dir / "_instance" / "logs" / USAGE_FILE_NAME
+
+
+def rotated_path(path: Path) -> Path:
+    return path.with_name(f"{path.stem}.1{path.suffix}")
+
+
+def read_lines(path: Path) -> tuple[str, ...]:
+    """The lines of the pair, the older generation first."""
+    lines: list[str] = []
+    for source in (rotated_path(path), path):
+        try:
+            lines.extend(
+                source.read_text(encoding="utf-8", errors="replace").splitlines()
+            )
+        except FileNotFoundError:
+            continue
+    return tuple(lines)
+
+
+def active_line_count(path: Path) -> int:
+    """Count the lines of the active file, ending a torn last line first."""
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return 0
+    if content and not content.endswith(b"\n"):
+        with path.open("ab") as handle:
+            handle.write(b"\n")
+        return content.count(b"\n") + 1
+    return content.count(b"\n")
+
+
+class UsageBucket(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    # The epoch second the hour starts.
+    hour: int
+    model_calls: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_input_tokens: int = 0
+    output_tokens: int = 0
+    # The sum of the calls that have a cost; unpriced calls are counted.
+    priced_cost: float = 0.0
+    unpriced_calls: int = 0
+    estimated: bool = False
+
+    @property
+    def key(self) -> BucketKey:
+        return (self.context_id, self.hour)
+
+
+def hour_of(at: float) -> int:
+    return int(at // HOUR_SECONDS) * HOUR_SECONDS
+
+
+def _bucket(
+    context_id: ContextId,
+    hour: int,
+    turns: Iterable[InferenceTurnRecord],
+    prices: ModelPrices,
+) -> UsageBucket:
+    calls = input_tokens = cached = cache_write = output = unpriced = 0
+    cost = 0.0
+    estimated = False
+    for turn in turns:
+        calls += 1
+        usage = turn.usage
+        if usage is not None:
+            input_tokens += usage.input_tokens or 0
+            cached += usage.cached_input_tokens or 0
+            cache_write += usage.cache_write_input_tokens or 0
+            output += usage.output_tokens or 0
+        for spend in turn_spend_usages(turn, prices.by_id.get):
+            if spend.cost_basis is CostBasis.NONE:
+                unpriced += 1
+            else:
+                cost += spend.total_cost
+                estimated |= spend.cost_basis is CostBasis.ESTIMATED
+    return UsageBucket(
+        context_id=context_id,
+        hour=hour,
+        model_calls=calls,
+        input_tokens=input_tokens,
+        cached_input_tokens=cached,
+        cache_write_input_tokens=cache_write,
+        output_tokens=output,
+        priced_cost=cost,
+        unpriced_calls=unpriced,
+        estimated=estimated,
+    )
+
+
+def read_usage_buckets(path: Path) -> dict[BucketKey, UsageBucket]:
+    """The latest value of every bucket the pair retains."""
+    latest: dict[BucketKey, UsageBucket] = {}
+    for line in read_lines(path):
+        try:
+            bucket = UsageBucket.model_validate_json(line)
+        except ValidationError:
+            # A torn line from an interrupted write is not a bucket.
+            continue
+        latest[bucket.key] = bucket
+    return latest
+
+
+class UsageLedger:
+    """The running Host's buckets: what the file holds and what is still pending.
+
+    Each file of the pair holds at most `max_buckets` lines. When the active one
+    is full, the older one becomes the newest `max_buckets` distinct buckets of
+    both, so the pair never grows beyond twice that.
+    """
+
+    def __init__(self, path: Path, *, max_buckets: int, started_at: float) -> None:
+        if max_buckets < 1:
+            raise ValueError(f"UsageLedger: max_buckets must be >= 1; {max_buckets!r}")
+        self._path = path
+        self._max = max_buckets
+        # A turn that completed before this was never seen by this Host run.
+        self._since_hour = hour_of(started_at) - HOUR_SECONDS
+        self._lock = Lock()
+        self._written: dict[BucketKey, UsageBucket] | None = None
+        self._pending: dict[BucketKey, UsageBucket] = {}
+        self._seen: dict[ContextId, int] = {}
+        self._active_lines: int | None = None
+
+    def visit(
+        self,
+        context_id: ContextId,
+        turns: Sequence[InferenceTurnRecord],
+        prices: ModelPrices,
+    ) -> None:
+        """Recompute the hours that gained turns since the last visit."""
+        seen = self._seen.get(context_id)
+        if seen == len(turns):
+            return
+        with self._lock:
+            written = self._load()
+            if seen is None:
+                newest = max(
+                    (hour for owner, hour in written if owner == context_id),
+                    default=self._since_hour,
+                )
+                since = min(newest, self._since_hour)
+                gained = {
+                    hour_of(turn.completed_at)
+                    for turn in turns
+                    if turn.completed_at >= since
+                }
+            else:
+                gained = {hour_of(turn.completed_at) for turn in turns[seen:]}
+            for hour in gained:
+                in_hour: list[InferenceTurnRecord] = []
+                # Turns are recorded in completion order, so a whole earlier
+                # hour ends the search.
+                for turn in reversed(turns):
+                    if turn.completed_at < hour - HOUR_SECONDS:
+                        break
+                    if hour_of(turn.completed_at) == hour:
+                        in_hour.append(turn)
+                bucket = _bucket(context_id, hour, in_hour, prices)
+                if written.get(bucket.key) == bucket:
+                    self._pending.pop(bucket.key, None)
+                else:
+                    self._pending[bucket.key] = bucket
+            self._seen[context_id] = len(turns)
+
+    def latest(self) -> Mapping[BucketKey, UsageBucket]:
+        """Every retained bucket, including the ones not written yet."""
+        with self._lock:
+            return self._load() | self._pending
+
+    def flush(self) -> None:
+        """Append the changed buckets; a failed write keeps them pending."""
+        with self._lock:
+            if not self._pending:
+                return
+            written = self._load()
+            try:
+                self._path.parent.mkdir(exist_ok=True)
+                if self._active_lines is None:
+                    self._active_lines = active_line_count(self._path)
+                if self._active_lines + len(self._pending) > self._max:
+                    self._compact(written)
+                with self._path.open("a", encoding="utf-8") as handle:
+                    handle.writelines(
+                        bucket.model_dump_json() + "\n"
+                        for bucket in self._pending.values()
+                    )
+            except OSError as error:
+                logger.error("Usage buckets were not written: {}", error)
+                return
+            self._active_lines += len(self._pending)
+            written.update(self._pending)
+            self._pending.clear()
+
+    def _load(self) -> dict[BucketKey, UsageBucket]:
+        if self._written is None:
+            self._written = read_usage_buckets(self._path)
+        return self._written
+
+    def _compact(self, written: dict[BucketKey, UsageBucket]) -> None:
+        kept = sorted(written.values(), key=lambda bucket: bucket.hour)[-self._max :]
+        staged = self._path.with_name(f"{self._path.name}.tmp")
+        staged.write_text(
+            "".join(bucket.model_dump_json() + "\n" for bucket in kept),
+            encoding="utf-8",
+        )
+        os.replace(staged, rotated_path(self._path))
+        self._path.unlink(missing_ok=True)
+        self._active_lines = 0
+        written.clear()
+        written.update((bucket.key, bucket) for bucket in kept)
+
+
+__all__ = [
+    "HOUR_SECONDS",
+    "USAGE_FILE_NAME",
+    "BucketKey",
+    "UsageBucket",
+    "UsageLedger",
+    "active_line_count",
+    "hour_of",
+    "read_lines",
+    "read_usage_buckets",
+    "resolve_usage_file_path",
+    "rotated_path",
+]

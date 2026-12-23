@@ -5,27 +5,10 @@ from enum import StrEnum, unique
 
 @unique
 class ActorStatePartition(StrEnum):
-    INSTANCE_CONTEXT_PROVISIONING = "instance.context_directory_entry"
-    INSTANCE_CONTEXT_ROOT = "instance.context_root"
-    INSTANCE_DASHBOARD_SEEN = "instance.dashboard_seen"
-    INSTANCE_SETUP = "instance.setup"
+    INSTANCE_DIRECTORY = "instance.directory"
     INSTANCE_SETTINGS = "instance.settings"
-    INSTANCE_SETTINGS_MODEL = "instance.settings_model"
-    INSTANCE_SETTINGS_SECRET_BINDING = ".".join(("instance", "settings_secret_binding"))
-    INSTANCE_PLUGIN_PACKAGE = "instance.plugin_package"
-    INSTANCE_PLUGIN_BINDING = "instance.plugin_binding"
-    INSTANCE_PLUGIN_CONFIGURATION = "instance.plugin_configuration"
-    INSTANCE_PLUGIN_SELECTION = "instance.plugin_selection"
-    INSTANCE_PLUGIN_ACTIVATION = "instance.plugin_activation"
-    INSTANCE_IM_DISCOVERY = "instance.im_discovery"
-    INSTANCE_GATEWAY_PROFILE = "instance.gateway_profile"
-    INSTANCE_GATEWAY_SESSION = "instance.gateway_session"
-    INSTANCE_EMAIL_CONNECTION = "instance.email_connection"
-    INSTANCE_EMAIL_BINDING = "instance.email_binding"
-    INSTANCE_GATEWAY_RUNTIME_FAILURE = "instance.gateway_runtime_failure"
-    INSTANCE_GATEWAY_RUNTIME_READY = "instance.gateway_runtime_ready"
-    INSTANCE_WEBHOOK_ENDPOINT = "instance.webhook_endpoint"
-    INSTANCE_WEBHOOK_DELIVERY = "instance.webhook_delivery"
+    INSTANCE_PLUGIN = "instance.plugin"
+    INSTANCE_CONNECTION = "instance.connection"
     INSTANCE_RESOURCE = "instance.resource"
 
     CONTEXT_METADATA = "context.metadata"

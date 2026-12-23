@@ -7,71 +7,22 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.INSTANCE_DASHBOARD_SEEN: PersistedStructure(
-        digest="15e5f92be320c6e393a26e1e39b6d8e9c9fc6e5e8030e6b275fcbdb34286ea16"  # pragma: allowlist secret
+    # A partition of several kinds digests each kind's shape, in order; every
+    # kind keeps the shape of the partition revision 5 stored it in.
+    ActorStatePartition.INSTANCE_CONNECTION: PersistedStructure(
+        digest="b52bbe5589f12682b858a49c2a5e81d38d429184d13e01d9920d79687c19e4da"
     ),
-    ActorStatePartition.INSTANCE_CONTEXT_PROVISIONING: PersistedStructure(
-        digest="2272763e1f5c005aa34ed9ffe26acc61e9aefd2bc7b54236409a7d498547f621"
+    ActorStatePartition.INSTANCE_DIRECTORY: PersistedStructure(
+        digest="10edb14091c94859ce459d260cbfb69325839d86e0ae627fcdc74b7ac42e7b28"
     ),
-    ActorStatePartition.INSTANCE_CONTEXT_ROOT: PersistedStructure(
-        digest="fadd8d2f78777a7adc8b3ccef6c07b0d2d3b23259c240d60dd5ed2b6b78d6380"
-    ),
-    ActorStatePartition.INSTANCE_EMAIL_BINDING: PersistedStructure(
-        digest="831ecdeae2b402a64e7ce3f9c87cb88a12f6affcdfaf51d275c6ac7aaf85bb6e"
-    ),
-    ActorStatePartition.INSTANCE_EMAIL_CONNECTION: PersistedStructure(
-        digest="8b9ffa836e9943b77f00a69dd91ea8ed5d2dfb5c80ea94ea4aa57aec7e5a5c30"
-    ),
-    ActorStatePartition.INSTANCE_IM_DISCOVERY: PersistedStructure(
-        digest="8aae8c849142c031e37f80ca9b8cd3b7034e80a68c0f74f00e7d5b69f3c76f4f"
-    ),
-    ActorStatePartition.INSTANCE_GATEWAY_PROFILE: PersistedStructure(
-        digest="b9220e2a8ee0db0190a10f85d01d95d14af38c5be72ecf79cba2b745b7fdc1d8"
-    ),
-    ActorStatePartition.INSTANCE_GATEWAY_RUNTIME_FAILURE: PersistedStructure(
-        digest="eaf1e82214ce97501fdb9f924416dba7ba7f825a76ef675c67d353c6639c22a5"
-    ),
-    ActorStatePartition.INSTANCE_GATEWAY_RUNTIME_READY: PersistedStructure(
-        digest="343382297c512f8a9e4e278daf5551ebc5857b72fc6f9f9b83afa3181889c925"
-    ),
-    ActorStatePartition.INSTANCE_GATEWAY_SESSION: PersistedStructure(
-        digest="ea4500c9527268d12323ae8b062102ae3f0e60e4dd9e0b5cdfd3599fca4d21e6"
-    ),
-    ActorStatePartition.INSTANCE_PLUGIN_ACTIVATION: PersistedStructure(
-        digest="eaacd3942d61a856f85eaf44bd9408154b199b8a450ccbffc32a1790dea21695"
-    ),
-    ActorStatePartition.INSTANCE_PLUGIN_BINDING: PersistedStructure(
-        digest="29e10ef37f96b3042df3172eb91f46312ea4c93185601cbfd1ba5417315b325e"
-    ),
-    ActorStatePartition.INSTANCE_PLUGIN_CONFIGURATION: PersistedStructure(
-        digest="6f02658a2ac1afe3efdd217b7e29c9815cf95b7f3ce01b75c2d3489b7e32504b"
-    ),
-    ActorStatePartition.INSTANCE_PLUGIN_PACKAGE: PersistedStructure(
-        digest="1e229149d02483e1c18ff0f5283261d88734113c4e2b7afe452383bf7593e9e9"
-    ),
-    ActorStatePartition.INSTANCE_PLUGIN_SELECTION: PersistedStructure(
-        digest="6f1e4b59fe566df9205d0caecdeee9dfdb263a6601e37d5c0bb8cafc77c77c68"
+    ActorStatePartition.INSTANCE_PLUGIN: PersistedStructure(
+        digest="a2376ea36b29724238962bac7deb680c0eb4c0e3a7873bc9804b8b399d5c7018"
     ),
     ActorStatePartition.INSTANCE_RESOURCE: PersistedStructure(
         digest="ef4c5edd079586ad3d43e1dccf51f016b77c611975aab6f304f607cc95b7dcce"
     ),
     ActorStatePartition.INSTANCE_SETTINGS: PersistedStructure(
-        digest="b37137770d01bcc2ac3b14937966b94f83632cc651daf588dd62d4469d563706"  # pragma: allowlist secret
-    ),
-    ActorStatePartition.INSTANCE_SETTINGS_MODEL: PersistedStructure(
-        digest="4082c6fe4a8168e461c07b9135aecc3aa3b66f2079b6ebb5f043ca1497a77a18"
-    ),
-    ActorStatePartition.INSTANCE_SETTINGS_SECRET_BINDING: PersistedStructure(
-        digest="1adc0b53545b3b4c6b6d73f8d25796291c07977e28c3bb1b45a265f64d6216a7"
-    ),
-    ActorStatePartition.INSTANCE_SETUP: PersistedStructure(
-        digest="d8d570a33c93811b932dbc913b181c8f4122e28f242ec9239fb6625567c6cbd3"
-    ),
-    ActorStatePartition.INSTANCE_WEBHOOK_DELIVERY: PersistedStructure(
-        digest="7c763aab2bcbed67744f3ce4e92d5e9295d9713c0e77fd0987eeb8025ce9572b"
-    ),
-    ActorStatePartition.INSTANCE_WEBHOOK_ENDPOINT: PersistedStructure(
-        digest="ba02576801c2b53170f5d4c1c4062692a65c3ed272be5a1a594ca60c5ffa484e"
+        digest="a8aae76d4ea0cbfa2b2eb02dc5192ec0aed83e0967ebff9e8693ce64bc738fe9"
     ),
     MessageName("instance.dashboard_seen_recorded"): PersistedStructure(
         digest="e1a9c321227dac163ec339d402bf43ed083ee5685ad86cd59abeb7d70ebf413f"  # pragma: allowlist secret

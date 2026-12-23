@@ -78,16 +78,20 @@ def _store_as_an_earlier_build_did(instance: Path) -> None:
     """
 
     with sqlite_transaction(instance_message_log_path(instance)) as connection:
-        ((key, payload_json),) = connection.execute(
-            "SELECT record_key, payload_json FROM actor_state_record "
-            "WHERE partition = 'instance.plugin_package'"
-        ).fetchall()
+        ((key, payload_json),) = (
+            (key, payload)
+            for key, payload in connection.execute(
+                "SELECT record_key, payload_json FROM actor_state_record "
+                "WHERE partition = 'instance.plugin'"
+            )
+            if key.startswith("package\0")
+        )
         record = json.loads(unpack_record_payload(payload_json))
         record["manifest"] = _with_removed_field(record["manifest"])
         rewritten = canonical_json(record)
         connection.execute(
             "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-            "WHERE partition = 'instance.plugin_package' AND record_key = ?",
+            "WHERE partition = 'instance.plugin' AND record_key = ?",
             (rewritten, sha256(rewritten.encode("utf-8")).hexdigest(), key),
         )
         ((seq, data_json),) = connection.execute(

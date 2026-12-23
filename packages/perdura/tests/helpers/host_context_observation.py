@@ -9,6 +9,7 @@ import anyio
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
@@ -23,6 +24,30 @@ from helpers.runtime_budgets import (
     EXECUTING_STEP_WAIT_MULTIPLIER,
     RUNTIME_OBSERVATION_BUDGET_SECONDS,
 )
+
+# A log advance wakes the waiter at once, but two things can make the
+# predicate true without one reaching it: a predicate that also reads the
+# scripted provider, and a Host publishing from another thread's loop. A
+# predicate found true by a recheck counts only once the Host is quiet, so the
+# waiter never returns ahead of work another Context still has to finish.
+_RECHECK_SECONDS = 0.25
+
+
+def _host_is_quiet(services: ApplicationServices) -> bool:
+    """No Context holds a queued or running inference or CodeRun."""
+
+    for entry in services.runtime.state.contexts.entries:
+        if entry.phase is not ContextProvisioningPhase.READY:
+            continue
+        try:
+            code_runs = services.runtime.resident_state(
+                entry.intent.context_id
+            ).code_runs
+        except ContextRuntimeUnavailableError:
+            continue
+        if code_runs.active_inference() or code_runs.pending or code_runs.running:
+            return False
+    return True
 
 
 def describe_context_progress(snapshot: ContextState) -> str:
@@ -134,9 +159,10 @@ async def wait_for_context_state(
     subscription = runtime.subscribe(context)
     try:
         deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
+        advanced = True
         while True:
             snapshot = runtime.resident_state(context)
-            if predicate(snapshot):
+            if predicate(snapshot) and (advanced or _host_is_quiet(state.services)):
                 return snapshot
             overrun = executing_step_wait_exceeded(snapshot, now=time(), run_id=run_id)
             if overrun is not None:
@@ -150,9 +176,11 @@ async def wait_for_context_state(
             wait_seconds = min(
                 (remaining, *(limit - time() for _, _, limit in executing_limits))
             )
-            # product-budget: the remaining share of the shared backstop and the executing Step limits computed above
-            with anyio.move_on_after(max(0.0, wait_seconds)):
+            advanced = False
+            # product-budget: a recheck interval within the shared backstop and the executing Step limits computed above
+            with anyio.move_on_after(max(0.0, min(_RECHECK_SECONDS, wait_seconds))):
                 await subscription.receive()
+                advanced = True
         observed = runtime.resident_state(context)
         if predicate(observed):
             return observed
