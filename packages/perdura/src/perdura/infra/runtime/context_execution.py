@@ -2054,7 +2054,8 @@ class ContextRunLoop:
             if block is None or block.token != str(claim.claim_id):
                 told = False
                 continue
-            if told:
+            # Code already being cancelled is ending; it needs no decision.
+            if told or active.cancel_requested.is_set():
                 continue
             told = True
             episode += 1

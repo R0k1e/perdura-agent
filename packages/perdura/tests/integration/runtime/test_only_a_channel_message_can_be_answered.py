@@ -34,11 +34,8 @@ def _probe_opening_record(record_id: str):
     return code_tool_turn(
         "Probing what the opening record lets an Agent do.",
         f"""record_id = {record_id!r}
-try:
-    me.get(record_id)
-    resolved = True
-except Exception:
-    resolved = False
+# The opening names the Agent it made, not a Message to answer.
+resolved = type(me.get(record_id)).__name__
 try:
     await me.dashboard.send("Answering the opening record.", reply_to=record_id)
     sent = True
@@ -90,7 +87,7 @@ async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
             )
             (settled,) = observed.code_runs.settled
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
-            assert literal_eval(settled.value_excerpt) == (False, False)
+            assert literal_eval(settled.value_excerpt) == ("AgentHandle", False)
             endpoint = context_endpoint_id(observed.record.context_id)
             assert not any(
                 message.sender_endpoint_id == endpoint
