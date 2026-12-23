@@ -47,6 +47,7 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
@@ -367,11 +368,11 @@ async def test_a_provider_answering_503_until_retries_run_out_is_unavailable(
             failed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.FAILED,
-                what="the Run to fail once its retries run out",
+                predicate=lambda state: bool(facts := inference_read_facts(state))
+                and facts[-1].phase is RunPhase.FAILED,
+                what="the inference to fail once its retries run out",
             )
-            error = failed.runs[-1].error
+            error = inference_read_facts(failed)[-1].error
             assert error is not None
             assert error.model_failure is not None
             assert error.model_failure.code is ProviderErrorCode.UNAVAILABLE
