@@ -243,6 +243,7 @@ from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
 )
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.execution.code_run_context import code_run_context_binding
@@ -335,9 +336,9 @@ def _delegated_item_value(
         item.work_item_id,
         user_timezone=None,
         ref_locations={},
-        results=owner.results,
+        results=work_results(owner),
     )
-    value.update(project_work_terminal(owner.work, terminal, owner.results))
+    value.update(project_work_terminal(owner.work, terminal, work_results(owner)))
     result = value["result"]
     if isinstance(result, dict):
         value["result"] = {
@@ -470,7 +471,7 @@ def _current_work_item(
         else work_ref_locations(
             owner, (ref.message_id for ref in item.refs if ref.message_id)
         ),
-        results=owner.results,
+        results=work_results(owner),
     )
     fields["progress"] = item.progress
     return fields
@@ -1531,7 +1532,7 @@ class ContextCodeEffects:
                         if terminal is not None:
                             return {
                                 **project_work_terminal(
-                                    target.work, terminal, target.results
+                                    target.work, terminal, work_results(target)
                                 ),
                                 **terminal_result(terminal),
                             }

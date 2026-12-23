@@ -13,6 +13,7 @@ from perdura.abi.plugin.events import EventSubscriptionOrigin, EventSubscription
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.context.events.projections import next_fire_at_for_subscription
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.results import result_from_completion
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -29,9 +30,10 @@ async def context_read_observation(
 ) -> ContextReadObservation:
     latest_result = None
     heads = tuple((item, item.results[-1]) for item in state.work.items if item.results)
-    if current := state.results.current():
+    results = work_results(state)
+    if current := results.current():
         version = current[0]
-        completion = state.results.latest_completion(version.ref.result_id)
+        completion = results.latest_publication(version.ref.result_id)
         latest_result = ContextResultObservation(
             ref=version.ref,
             at=version.occurred_at,

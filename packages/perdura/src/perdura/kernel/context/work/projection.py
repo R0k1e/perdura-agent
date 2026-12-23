@@ -7,8 +7,12 @@ from collections.abc import Mapping
 from perdura.abi.execution.syscall import OperationState
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.work.models import WorkState
-from perdura.kernel.context.work.publications import ResultPublication, ResultStore
+from perdura.kernel.context.work.publications import ResultPublication
 from perdura.kernel.context.work.records import WorkRef
+from perdura.kernel.context.work.result_reads import (
+    NO_WORK_RESULTS,
+    WorkResults,
+)
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work_ref_locations import WorkRefLocation
 from perdura.primitive.identities import MessageId, WorkItemId
@@ -21,16 +25,16 @@ def project_work_item_handle_data(
     user_timezone: str | None,
     ref_locations: Mapping[MessageId, WorkRefLocation],
     operations: OperationState | None = None,
-    results: ResultStore | None = None,
+    results: WorkResults | None = None,
 ) -> JsonObject:
     """Project current state, citations and the latest immutable result metadata."""
 
     del user_timezone, operations
     item = state.require(work_item_id)
     head = item.results[-1] if item.results else None
-    store = ResultStore() if results is None else results
-    completions = store.work_completions(work_item_id)
-    latest = completions[-1] if completions else None
+    delivered = NO_WORK_RESULTS if results is None else results
+    publications = delivered.work_publications(work_item_id)
+    latest = publications[-1] if publications else None
     return {
         "work_item_id": str(item.work_item_id),
         "context_id": str(item.context_id),
@@ -42,7 +46,7 @@ def project_work_item_handle_data(
         "waiting_for": None
         if item.waiting_for is None
         else item.waiting_for.model_dump(mode="json"),
-        "result": _project_publication(latest, store)
+        "result": _project_publication(latest, delivered)
         if latest is not None
         else {
             "version": head.version,
@@ -56,19 +60,19 @@ def project_work_item_handle_data(
 
 
 def _project_publication(
-    publication: ResultPublication, store: ResultStore
+    publication: ResultPublication, results: WorkResults
 ) -> JsonObject:
     return {
         "version": max(ref.version for ref in publication.refs),
         "title": publication.title,
         "files": [ref.name for ref in publication.refs],
         "attachments": [f"result:{ref.version_id}" for ref in publication.refs],
-        "at": float(max(store.resolve(ref).occurred_at for ref in publication.refs)),
+        "at": float(max(results.resolve(ref).occurred_at for ref in publication.refs)),
     }
 
 
 def project_work_terminal(
-    state: WorkState, terminal: WorkTerminal, results: ResultStore
+    state: WorkState, terminal: WorkTerminal, results: WorkResults
 ) -> JsonObject:
     """Preserve the outcome and result version of this exact committed transition."""
     item = state.require(terminal.work_item_id)

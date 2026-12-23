@@ -42,6 +42,7 @@ from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.projection import project_work_item_handle_data
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.context.work.records import WorkPhase, WorkReturn, WorkWait
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.legacy.runs import run_by_id
@@ -508,7 +509,7 @@ class RunWorkOperations:
                 (ref.message_id for ref in item.refs if ref.message_id),
             ),
             operations=snapshot.operations,
-            results=snapshot.results,
+            results=work_results(snapshot),
         )
 
 
