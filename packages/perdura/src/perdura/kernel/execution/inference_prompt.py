@@ -93,8 +93,12 @@ from perdura.kernel.execution.context_state_elements import (
     overridden,
 )
 from perdura.kernel.execution.conversation_model import previous_conversation_model
-from perdura.kernel.inbox.entries import require_inbox_entry, require_said_input
-from perdura.kernel.inbox.inputs import is_opening_input
+from perdura.kernel.inbox.entries import (
+    require_inbox_entry,
+    require_said_input,
+    said_input,
+)
+from perdura.kernel.inbox.inputs import conversation_input, is_opening_input
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from pydantic import BaseModel, ConfigDict
@@ -669,7 +673,52 @@ def _current_input(
             "channel_id": str(original.channel_id),
             "message_id": str(original.message_id),
         }
+    if claimed := _claimed_beside(state, execution, origin):
+        current["claimed"] = claimed
     return json.dumps(current, ensure_ascii=False)
+
+
+def _claimed_beside(
+    state: ContextState, execution: InferenceExecution, origin: ContextInferenceOrigin
+) -> list[dict[str, object]]:
+    """The inputs this inference claimed beside its own, each as it reads.
+
+    A message is named by its own id and channel, so its answer replies to
+    it; its text is in the tail under that id.
+    """
+
+    claimed: list[dict[str, object]] = []
+    for input_id in dict.fromkeys(execution.admission.additional_input_ids):
+        if input_id == origin.input_message_id:
+            continue
+        item = conversation_input(state, input_id)
+        if item is not None and item.channel_id is not None:
+            original = inference_reply_input(state, input_id)
+            claimed.append(
+                {"message": _inbox_input(state, input_id)}
+                if original is None
+                else {
+                    "message_id": str(original.message_id),
+                    "channel_id": str(original.channel_id),
+                }
+            )
+            continue
+        entry = said_input(state, input_id)
+        if entry is None:
+            continue
+        if entry.name == CODE_RUN_SETTLED:
+            settlement = CodeRunSettlement.model_validate(entry.body)
+            code_run = str(settlement.claim.code_run_id)
+            claimed.append(
+                {
+                    "code_run_settled": code_run,
+                    "outcome": settlement.outcome.value,
+                    "tail_entry": fact_entry_id(SETTLEMENT_KIND, code_run),
+                }
+            )
+        else:
+            claimed.append({"input": _inbox_input(state, input_id)})
+    return claimed
 
 
 def _continued_input(
