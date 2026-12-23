@@ -5,7 +5,7 @@ waits for a command: up to a window, 30 seconds unless the call says
 otherwise. A result that arrives inside the window is the tool result, and the
 settlement says it was claimed inline, so it never wakes the model again. A
 CodeRun still running when the window ends moves to the background and keeps
-running; its settlement later reaches the model through the Inbox. New input
+running; its settlement later reaches the model through the Inbox. A message
 that would wake the Agent ends the window early the same way, so the model
 can answer it while the code runs.
 """
@@ -48,7 +48,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.waiting_input import inputs_waiting_for_code_window
+from perdura.kernel.context.waiting_input import messages_ending_code_window
 from perdura.kernel.execution.agent_provider_message import (
     AgentProviderMessage,
     AgentProviderRole,
@@ -56,9 +56,6 @@ from perdura.kernel.execution.agent_provider_message import (
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
@@ -103,9 +100,6 @@ class CodeRunStateAccess(Protocol):
     async def current(self, context_id: ContextId) -> ContextState: ...
 
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
-    def message_definitions(
-        self, context_id: ContextId
-    ) -> EffectiveMessageDefinitionRegistry: ...
 
 
 async def await_code_result(
@@ -144,12 +138,10 @@ async def await_code_result(
                 submission = state.code_runs.submission(code_run_id)
                 if submission is None or not submission.awaited_inline:
                     return None
-                waiting = inputs_waiting_for_code_window(
-                    state, access.message_definitions(context_id), code_run_id
-                )
+                waiting = messages_ending_code_window(state, code_run_id)
                 if waiting:
                     logger.info(
-                        "New input ends a code window; context_id={} "
+                        "A message ends a code window; context_id={} "
                         "code_run_id={} inputs={}",
                         context_id,
                         code_run_id,
@@ -203,15 +195,13 @@ async def settled_code_run_shown(
     return code_run_shown(await access.current(context_id), settlement)
 
 
-async def inputs_waiting(
+async def messages_waiting(
     access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
 ) -> tuple[MessageId, ...]:
-    """The inputs that would wake the Agent and wait for its next inference."""
+    """Messages from someone else that wait for the Agent's next inference."""
 
-    return inputs_waiting_for_code_window(
-        await access.current(context_id),
-        access.message_definitions(context_id),
-        receipt.code_run_id,
+    return messages_ending_code_window(
+        await access.current(context_id), receipt.code_run_id
     )
 
 
@@ -246,9 +236,9 @@ def _waiting_notice(waiting: tuple[MessageId, ...]) -> dict[str, object]:
     if not waiting:
         return {}
     return {
-        "inputs_waiting": [str(item) for item in waiting],
-        "inputs_waiting_note": (
-            "New input arrived while you waited, so the wait ended early. End "
+        "messages_waiting": [str(item) for item in waiting],
+        "messages_waiting_note": (
+            "A message arrived while you waited, so the wait ended early. End "
             "this turn to read and answer it; the code keeps running."
         ),
     }
@@ -397,7 +387,7 @@ __all__ = [
     "answer_messages",
     "await_code_result",
     "code_run_name_collisions",
-    "inputs_waiting",
+    "messages_waiting",
     "render_code_tool_result",
     "render_rejected_answer",
     "settled_code_run_shown",

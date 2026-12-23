@@ -81,6 +81,6 @@ async def test_a_question_is_answered_while_a_waited_code_call_runs(
             result = _tool_result(inference.received_payloads[1])
             assert result["code_run_id"] == str(claim.code_run_id)
             assert "outcome" not in result
-            waiting = result["inputs_waiting"]
+            waiting = result["messages_waiting"]
             assert isinstance(waiting, list)
             assert len(waiting) == 1

@@ -275,8 +275,8 @@ independently verifying them.
 
 The model-side `code` tool submits one CodeRun and behaves like a shell tool:
 it waits for settlement and returns it as the tool result, and past the wait
-window (30 seconds by default, `wait=` adjusts it), or once new input that
-would wake the Agent arrives, it returns "still running" while the code
+window (30 seconds by default, `wait=` adjusts it), or once a message from
+someone else arrives, it returns "still running" while the code
 continues; `background=True` returns at once. It also takes
 `title`, `notify` and `progress_reminder`. A settlement returned as a tool
 result is claimed and wakes nothing; code that moved to the background wakes

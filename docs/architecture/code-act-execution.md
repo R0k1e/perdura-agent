@@ -60,9 +60,9 @@ and returns the settlement as the tool result, and the model continues in the
 same inference. Its parameters are `title` (one sentence naming what the code
 does), `notify` (`"always"`, `"on_failure"` or `"never"`), `wait` (the wait
 window, 30 seconds by default), `background` (return at submission) and
-`progress_reminder`. Past the wait window, or earlier once new input that
-would wake the Agent arrives, the tool returns "still running" (naming that
-input) and the code continues in the background; it is never interrupted or
+`progress_reminder`. Past the wait window, or earlier once a message from
+someone else arrives, the tool returns "still running" (naming that message)
+and the code continues in the background; it is never interrupted or
 re-run. A
 settlement returned inline counts as claimed and does not wake the model
 again; a background CodeRun's settlement wakes it according to `notify`. The

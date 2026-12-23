@@ -41,7 +41,7 @@ from perdura.app.code_tool_loop import (
     answer_messages,
     await_code_result,
     code_run_name_collisions,
-    inputs_waiting,
+    messages_waiting,
     render_code_tool_result,
     render_rejected_answer,
     settled_code_run_shown,
@@ -397,7 +397,7 @@ class RegistryCodeInference:
                 )
             )
             waiting = (
-                await inputs_waiting(self.state_access, self.context_id, receipt)
+                await messages_waiting(self.state_access, self.context_id, receipt)
                 if settlement is None
                 else ()
             )
