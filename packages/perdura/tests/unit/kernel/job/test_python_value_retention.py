@@ -1,6 +1,6 @@
 """Retention follows native typed Run/Step/Operation references."""
 
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.declared_waker_fixtures import (
     STEP_ID,
     delivery,
@@ -12,6 +12,7 @@ from helpers.declared_waker_fixtures import (
     state_with_prior_run,
     tool_operation,
 )
+from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.python_values import python_value_ref
 from perdura.abi.execution.long_text import LongTextMarker, LongTextMarkerBody
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
@@ -30,7 +31,6 @@ from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
 from perdura.kernel.run.commands import RunContinue, RunReturn
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 
 

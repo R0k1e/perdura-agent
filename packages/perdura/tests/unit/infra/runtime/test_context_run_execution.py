@@ -8,6 +8,7 @@ import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
     START_RUN,
     START_STEP,
     RunOpeningFacts,
@@ -90,7 +91,6 @@ from perdura.kernel.messaging.presentation_registry import (
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,

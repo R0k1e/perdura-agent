@@ -78,11 +78,7 @@ async def test_pausing_a_queued_execution_releases_its_input_for_resume(
     initialize = ContextRunLoop.__init__
     held = False
 
-    def initialize_loop(loop, *, execute_inference=None, **arguments):
-        if execute_inference is None:
-            initialize(loop, execute_inference=None, **arguments)
-            return
-
+    def initialize_loop(loop, *, execute_inference, **arguments):
         async def hold_first_inference(state, execution):
             nonlocal held
             if not held:

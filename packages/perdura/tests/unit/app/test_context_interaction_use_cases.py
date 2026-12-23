@@ -9,6 +9,7 @@ from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call
 from helpers.context_stream_reads import ContextStreamReads
 from helpers.conversation_state import validated_conversation_state
+from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import native_external_runs
@@ -108,7 +109,7 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
 )
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
+from perdura.kernel.run.definitions import CANCEL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (

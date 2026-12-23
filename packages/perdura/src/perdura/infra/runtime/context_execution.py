@@ -456,7 +456,7 @@ class ContextRunLoop:
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
-        execute_inference: ExecuteContextInference | None = None,
+        execute_inference: ExecuteContextInference,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -1127,8 +1127,6 @@ class ContextRunLoop:
             if state.record.lifecycle is not ContextLifecycle.OPEN:
                 return None
             execute = self._execute_inference
-            if execute is None:
-                raise ValueError("An admitted Inference requires its native executor")
             try:
                 execution = await self._configurations.inference_execution(
                     state, active.origin.operation_id
@@ -1890,12 +1888,6 @@ class ContextRunLoop:
                         "detail": active.cancellation_detail,
                     }
                 )
-            if self._execute_inference is None:
-                # Steps own the Agent's namespace on this Host, and one may be
-                # running: this CodeRun's names end with it, and the next
-                # process starts from the namespace the Steps left.
-                settlement = settlement.model_copy(update={"namespace_commit": None})
-                self._code_residency_broken = True
             if interrupted:
                 # The process that ran this code stopped: the next CodeRun
                 # starts a new one from the committed namespace.
@@ -2109,9 +2101,7 @@ class ContextRunLoop:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
             # A settled Context keeps no interrupted Step and no working Run.
-            ends_steps = self._execute_inference is not None and not isinstance(
-                state, CurrentContextState
-            )
+            ends_steps = not isinstance(state, CurrentContextState)
             if ends_steps:
                 await self._request_controlled(state)
                 for run in state.runs:
@@ -2282,7 +2272,7 @@ class ContextExecutionSupervisor:
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
-        execute_inference: ExecuteContextInference | None = None,
+        execute_inference: ExecuteContextInference,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),

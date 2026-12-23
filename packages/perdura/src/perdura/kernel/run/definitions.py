@@ -30,7 +30,6 @@ from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
-    RecordStepExit,
     RecoverInterruptedStep,
     RunCommand,
 )
@@ -53,7 +52,6 @@ from perdura.kernel.run.reducer import reduce_run_message
 from perdura.primitive.identities import CommandName
 from pydantic import BaseModel
 
-RECORD_STEP_EXIT = CommandName("run.record_step_exit")
 CANCEL_RUN = CommandName("run.cancel")
 PAUSE_RUN = CommandName("run.pause")
 FAIL_RUN = CommandName("run.fail")
@@ -115,13 +113,12 @@ def run_command_definitions(
                 SCHEDULE_REGISTERED,
                 CONTEXT_CHANGED,
             )
-            if model in (RecordStepExit, RecoverInterruptedStep)
+            if model is RecoverInterruptedStep
             else (message, STEP_EXIT_RECORDED)
             if model in (FailRun, CancelRun)
             else (message,),
         )
         for name, model, message in (
-            (RECORD_STEP_EXIT, RecordStepExit, STEP_EXIT_RECORDED),
             (CANCEL_RUN, CancelRun, RUN_CANCEL_REQUESTED),
             (PAUSE_RUN, PauseRun, RUN_PAUSE_REQUESTED),
             (FAIL_RUN, FailRun, RUN_FAILED),
