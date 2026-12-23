@@ -12,7 +12,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     code_tool_turn,
-    execute_python_turn,
     scripted_inference,
 )
 from perdura.bootstrap import application_host
@@ -44,23 +43,18 @@ def _watch(state: ContextState) -> EventSubscriptionRecord:
 
 
 def _is_idle(state: ContextState) -> bool:
-    return bool(state.runs) and all(run.settled_at is not None for run in state.runs)
+    """Whether every admitted inference ended and no code waits to run."""
+    return (
+        bool(state.code_runs.admissions)
+        and state.code_runs.active_inference() is None
+        and not state.code_runs.pending
+    )
 
 
-@pytest.mark.parametrize(
-    "legacy_registration", [False, True], ids=["native", "legacy-upgrade"]
-)
 async def test_a_watch_fires_after_its_run_and_a_release_with_other_builtins(
-    legacy_registration: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if legacy_registration:
-        # Keep this historical record writer until P7-7 provides the stored
-        # legacy fixture. The reopened Host always takes the native path.
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-        turns = (execute_python_turn("Watch.", _WATCH + "\nreturn"),)
-    else:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-        turns = (code_tool_turn("Watch.", _WATCH), "Watching.")
+    turns = (code_tool_turn("Watch.", _WATCH), "Watching.")
     shipped = canonical_builtin_plugin_packages()
     edited = builtins_with_edited_source(tmp_path / "old", shipped, _EDITED)
     monkeypatch.setattr(
@@ -95,7 +89,6 @@ async def test_a_watch_fires_after_its_run_and_a_release_with_other_builtins(
         monkeypatch.setattr(
             application_host, "shipped_builtin_plugin_packages", lambda: shipped
         )
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         inference.load(("Read.",))
         async with open_lane_host(store) as host:
             (inbox / "order.txt").write_text("new")
@@ -114,7 +107,9 @@ async def test_a_watch_fires_after_its_run_and_a_release_with_other_builtins(
             )
             assert after.subscription.source == before.subscription.source
             assert after.last_fired_message_id is not None
-            assert (
-                woke.runs[-1].invocation.wake_message_id == after.last_fired_message_id
-            )
+            woken = woke.code_runs.admissions[-1]
+            assert after.last_fired_message_id in {
+                woken.request_message_id,
+                *woken.additional_input_ids,
+            }, woken
             assert inference.request_count == 1
