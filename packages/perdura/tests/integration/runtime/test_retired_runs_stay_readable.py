@@ -24,6 +24,7 @@ from perdura.abi.json import JsonObject, is_string_object_dict
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.legacy.runs import original_invocation, retained_runs
+from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -45,12 +46,25 @@ def _copy(store: Path, scenario: str) -> ContextId:
 
 
 def _ended(state: ContextState) -> bool:
-    """The old Run has ended, and no native inference is still to finish."""
+    """The old Run has ended for good, and so has any inference answering it.
 
-    if any(run.phase in _OPEN for run in retained_runs(state)):
+    A Run stopped as failed is replaced by one native inference, admitted
+    after the Run's own end is committed.
+    """
+
+    runs = retained_runs(state)
+    if any(run.phase in _OPEN for run in runs):
         return False
     code = state.code_runs
-    return code.active_inference() is None and not code.pending
+    if code.admissions:
+        lifecycle = code.admissions[-1].lifecycle
+        return (
+            code.active_inference() is None
+            and not code.pending
+            and lifecycle is not None
+            and lifecycle.phase is not InferencePhase.QUEUED
+        )
+    return not awaits_system_recovery(runs[-1])
 
 
 async def _settled(host: LaneHost, context_id: ContextId) -> ContextState:

@@ -396,8 +396,9 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
     names = tuple(str(message.meta.name) for message in observations(batch))
     assert names.count("step.exit_recorded") == 1
     assert names.count("step.report") == (0 if cancelled else 1)
-    assert names.count("step.check_receipt") == (0 if cancelled else 1)
-    assert names.count("step.write_receipt") == 1
+    # A Step exit decided now mints no write or check receipt.
+    assert names.count("step.check_receipt") == 0
+    assert names.count("step.write_receipt") == 0
     exit_payload = next(
         item.data for item in batch if isinstance(item.data, StepExitRecorded)
     )
