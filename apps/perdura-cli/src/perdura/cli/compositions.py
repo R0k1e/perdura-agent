@@ -7,6 +7,7 @@ the first time the command runs.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -30,7 +31,10 @@ from perdura.cli.context import (
 )
 
 if TYPE_CHECKING:
+    from perdura.abi.json import JsonValue
+    from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
     from perdura.app.diagnostics_queries import DiagnosticsApplicationService
+    from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class RecordedDiagnosticServices(Protocol):
@@ -43,6 +47,27 @@ class OpenRecordedDiagnostics(Protocol):
     def __call__(
         self, store_root: Path
     ) -> AbstractAsyncContextManager[RecordedDiagnosticServices]: ...
+
+
+@runtime_checkable
+class ReadFromRunningHost(Protocol):
+    def __call__(
+        self, store_root: Path, path: str, params: Mapping[str, str | float]
+    ) -> JsonValue | None: ...
+
+
+@runtime_checkable
+class ReadRecordedDiagnosticRecords(Protocol):
+    def __call__(
+        self,
+        store_root: Path,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        code_run_id: str | None,
+        since: float | None,
+        limit: int,
+    ) -> tuple[RuntimeDiagnosticRecord, ...]: ...
 
 
 API_TOKEN_PATH = CliCompositionReference(
@@ -85,6 +110,16 @@ OPEN_RECORDED_DIAGNOSTICS = CliCompositionReference(
     module="perdura.cli.composition.observe",
     attribute="open_recorded_diagnostics",
     interface=OpenRecordedDiagnostics,
+)
+READ_FROM_RUNNING_HOST = CliCompositionReference(
+    module="perdura.cli.composition.observe",
+    attribute="read_from_running_host",
+    interface=ReadFromRunningHost,
+)
+READ_RECORDED_DIAGNOSTIC_RECORDS = CliCompositionReference(
+    module="perdura.cli.composition.observe",
+    attribute="read_recorded_diagnostic_records",
+    interface=ReadRecordedDiagnosticRecords,
 )
 ATTACH_TO_RUNNING_HOST = CliCompositionReference(
     module="perdura.cli.composition.startup",
@@ -175,7 +210,9 @@ __all__ = [
     "OPEN_RUNNING_DASHBOARD",
     "PLUGIN_DEPS_INSTALL",
     "PLUGIN_DEPS_STATUS",
+    "READ_FROM_RUNNING_HOST",
     "READ_INSTANCE_SETTINGS",
+    "READ_RECORDED_DIAGNOSTIC_RECORDS",
     "REMOTE_ACCESS_DAEMON",
     "REMOTE_ACCESS_LOGIN",
     "REMOTE_ACCESS_SETUP",

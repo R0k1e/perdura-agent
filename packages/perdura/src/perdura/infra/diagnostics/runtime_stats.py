@@ -143,6 +143,12 @@ def _read_process_view() -> RuntimeProcessView:
     )
 
 
+def read_process_memory() -> tuple[int, int]:
+    """This process's resident bytes and the sum over its children."""
+    process = _process()
+    return process.memory_info().rss, _children_rss_bytes(process)
+
+
 def _children_rss_bytes(process: psutil.Process) -> int:
     total = 0
     for child in process.children(recursive=True):
@@ -158,4 +164,4 @@ def _process() -> psutil.Process:
     return psutil.Process()
 
 
-__all__ = ["build_runtime_stats_view"]
+__all__ = ["build_runtime_stats_view", "read_process_memory"]

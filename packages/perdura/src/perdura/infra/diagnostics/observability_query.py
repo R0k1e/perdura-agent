@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from functools import partial
 from typing import Protocol
 
@@ -17,26 +17,37 @@ from perdura.abi.observability import (
     InferenceDiagnosticView,
     InferenceObservabilitySummaryView,
     InferenceObservabilityView,
+    InstanceUsageHourView,
+    InstanceUsageReportView,
+    InstanceUsageTotalsView,
     ObservedInferencePhase,
     OperationStatisticsRowView,
     OperationTotalsView,
+    ResourceReportView,
+    ResourceSeriesView,
     RuntimeStatsView,
     SpanRecord,
     StoreBytesView,
     TraceSummary,
+    UsageSummaryView,
     UsageTotalsView,
     UsageView,
+    WorkspaceUsageView,
 )
-from perdura.abi.plugin.provider import UsageMetrics
+from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
 )
+from perdura.abi.temporal import render_iso_timestamp
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_facts
 from perdura.app.code_run_views import stated_operations
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardOperationView
+from perdura.infra.telemetry.resource_sampler import ResourceSample
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
+from perdura.infra.telemetry.usage_file import UsageBucket, hour_of
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
@@ -47,10 +58,16 @@ from perdura.kernel.context.inference_reading import (
     inference_read_facts,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.usage import (
     iter_inference_usage,
     run_compute_ms,
     total_usage,
+)
+from perdura.kernel.instance.context_provisioning import (
+    ContextDirectory,
+    ContextProvisioningIntent,
+    ContextProvisioningPhase,
 )
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
@@ -109,6 +126,209 @@ class ObservabilityReadPort(Protocol):
         inference_ids: tuple[InferenceAddress, ...],
         native_inferences: tuple[ContextInferenceOrigin, ...] = (),
     ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]: ...
+
+
+type _UsageKey = tuple[ContextId, int]
+
+
+class InstanceReports:
+    """Instance usage and resource curves over Contexts, the file pair and samples."""
+
+    def __init__(
+        self,
+        *,
+        usage: Callable[[ContextId], Awaitable[UsageView]],
+        directory: Callable[[], ContextDirectory],
+        buckets: Callable[[], Awaitable[Mapping[_UsageKey, UsageBucket]]],
+        samples: Callable[[], Awaitable[tuple[ResourceSample, ...]]],
+    ) -> None:
+        self._usage = usage
+        self._directory = directory
+        self._buckets = buckets
+        self._samples = samples
+
+    async def instance_usage(
+        self, *, context_id: ContextId | None, since: float | None
+    ) -> InstanceUsageReportView:
+        intents = {
+            entry.intent.context_id: entry.intent
+            for entry in self._directory().entries
+            if entry.phase is ContextProvisioningPhase.READY
+        }
+        if context_id is not None and context_id not in intents:
+            raise ValueError(f"Unknown Context: {context_id}")
+        usage: dict[ContextId, InstanceUsageTotalsView] = {}
+        unavailable: list[ContextId] = []
+        hours: dict[int, list[UsageBucket]] = defaultdict(list)
+        if since is None:
+            for item in intents if context_id is None else (context_id,):
+                try:
+                    view = await self._usage(item)
+                except ContextRuntimeUnavailableError:
+                    unavailable.append(item)
+                    continue
+                usage[item] = _summary_totals(view.summary)
+        else:
+            start = hour_of(since)
+            kept: dict[ContextId, list[UsageBucket]] = defaultdict(list)
+            for (owner, hour), bucket in (await self._buckets()).items():
+                if hour >= start and (context_id is None or owner == context_id):
+                    kept[owner].append(bucket)
+                    hours[hour].append(bucket)
+            usage = {owner: _bucket_totals(items) for owner, items in kept.items()}
+        grouped: dict[ContextId, list[ContextId]] = defaultdict(list)
+        for item in usage:
+            # A Context deleted since its hours were written has no entry left.
+            owner = _workspace_or_root(item, intents) if item in intents else item
+            grouped[owner].append(item)
+        rows = tuple(
+            WorkspaceUsageView(
+                context_id=owner,
+                title=intents[owner].title if owner in intents else None,
+                context_count=len(members),
+                usage=_sum_totals(tuple(usage[member] for member in members)),
+            )
+            for owner, members in sorted(grouped.items())
+        )
+        return InstanceUsageReportView(
+            since=None if since is None else _iso(hour_of(since)),
+            total=_sum_totals(tuple(row.usage for row in rows)),
+            workspaces=rows,
+            hours=tuple(
+                InstanceUsageHourView(
+                    hour_start=_iso(hour), usage=_bucket_totals(items)
+                )
+                for hour, items in sorted(hours.items())
+            ),
+            unavailable_context_ids=tuple(unavailable),
+        )
+
+    async def resources(self, *, since: float | None) -> ResourceReportView:
+        samples = tuple(
+            sample
+            for sample in await self._samples()
+            if since is None or sample.at >= since
+        )
+        return await to_thread.run_sync(resource_report, samples)
+
+
+def resource_report(samples: tuple[ResourceSample, ...]) -> ResourceReportView:
+    """The first and last value of each quantity and its slope between them."""
+
+    ordered = sorted(samples, key=lambda sample: sample.at)
+    spans: dict[tuple[str, str], tuple[float, int, float, int, int]] = {}
+
+    def record(context_id: str, metric: str, at: float, value: int) -> None:
+        known = spans.get((context_id, metric))
+        spans[context_id, metric] = (
+            (at, value, at, value, 1)
+            if known is None
+            else (known[0], known[1], at, value, known[4] + 1)
+        )
+
+    for sample in ordered:
+        record("", "host_rss_bytes", sample.at, sample.host_rss_bytes)
+        record("", "children_rss_bytes", sample.at, sample.children_rss_bytes)
+        record("", "instance_db_bytes", sample.at, sample.instance_db_bytes)
+        for context_id, context in sample.contexts.items():
+            for metric, value in context:
+                if value is not None:
+                    record(str(context_id), metric, sample.at, value)
+    return ResourceReportView(
+        sample_count=len(ordered),
+        first_at=_iso(ordered[0].at) if ordered else None,
+        last_at=_iso(ordered[-1].at) if ordered else None,
+        series=tuple(
+            ResourceSeriesView(
+                context_id=ContextId(context_id) if context_id else None,
+                metric=metric,
+                sample_count=count,
+                first=first,
+                last=last,
+                slope_per_hour=None
+                if ended <= started
+                else (last - first) * 3600 / (ended - started),
+            )
+            for (context_id, metric), (
+                started,
+                first,
+                ended,
+                last,
+                count,
+            ) in sorted(spans.items())
+        ),
+    )
+
+
+def _iso(at: float) -> str:
+    return render_iso_timestamp(at, timezone_name="UTC")
+
+
+def _workspace_or_root(
+    context_id: ContextId, intents: Mapping[ContextId, ContextProvisioningIntent]
+) -> ContextId:
+    """The workspace a Context works for, or Personal above it."""
+    chain: list[ContextId] = []
+    current: ContextId | None = context_id
+    while current is not None and current in intents:
+        chain.append(current)
+        current = intents[current].parent_context_id
+    owner = workspace_of((item, intents[item].layer) for item in chain)
+    return chain[-1] if owner is None else owner
+
+
+def _summary_totals(summary: UsageSummaryView) -> InstanceUsageTotalsView:
+    priced = summary.cost_basis is not CostBasis.NONE
+    return InstanceUsageTotalsView(
+        model_call_count=summary.model_call_count,
+        input_tokens=summary.total_input_tokens,
+        cached_input_tokens=summary.total_cached_input_tokens,
+        cache_write_input_tokens=summary.total_cache_write_input_tokens,
+        output_tokens=summary.total_output_tokens,
+        total_cost=summary.total_cost if priced else None,
+        cost_basis=summary.cost_basis,
+    )
+
+
+def _basis(priced: bool, estimated: bool) -> CostBasis:
+    if not priced:
+        return CostBasis.NONE
+    return CostBasis.ESTIMATED if estimated else CostBasis.PRICE_TABLE
+
+
+def _bucket_totals(buckets: list[UsageBucket]) -> InstanceUsageTotalsView:
+    calls = sum(bucket.model_calls for bucket in buckets)
+    priced = calls > 0 and not any(bucket.unpriced_calls for bucket in buckets)
+    return InstanceUsageTotalsView(
+        model_call_count=calls,
+        input_tokens=sum(bucket.input_tokens for bucket in buckets),
+        cached_input_tokens=sum(bucket.cached_input_tokens for bucket in buckets),
+        cache_write_input_tokens=sum(
+            bucket.cache_write_input_tokens for bucket in buckets
+        ),
+        output_tokens=sum(bucket.output_tokens for bucket in buckets),
+        total_cost=sum(bucket.priced_cost for bucket in buckets) if priced else None,
+        cost_basis=_basis(priced, any(bucket.estimated for bucket in buckets)),
+    )
+
+
+def _sum_totals(
+    totals: tuple[InstanceUsageTotalsView, ...],
+) -> InstanceUsageTotalsView:
+    """Sum usage; the cost is known only when every part that made calls has one."""
+    called = tuple(item for item in totals if item.model_call_count)
+    priced = bool(called) and all(item.total_cost is not None for item in called)
+    return InstanceUsageTotalsView(
+        model_call_count=sum(item.model_call_count for item in totals),
+        input_tokens=sum(item.input_tokens for item in totals),
+        cached_input_tokens=sum(item.cached_input_tokens for item in totals),
+        cache_write_input_tokens=sum(item.cache_write_input_tokens for item in totals),
+        output_tokens=sum(item.output_tokens for item in totals),
+        total_cost=sum(item.total_cost or 0.0 for item in called) if priced else None,
+        cost_basis=_basis(
+            priced, any(item.cost_basis is CostBasis.ESTIMATED for item in called)
+        ),
+    )
 
 
 class ObservabilityQueryProvider:
