@@ -172,10 +172,12 @@ The open Inference holds the inputs it claimed when it started.
 | An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
 
 An inference claims every pending input atomically when it starts; input
-arriving during it waits for the next inference. When a message is pending
-beside CodeRun settlements alone, the message's inference is admitted and
-claims those settlements with it; work that goes on, such as that of an
-inference that ran full, keeps its own inference first. A settlement returned inline
+arriving during it waits for the next inference. When messages are pending,
+the first message's inference is admitted and claims every other pending
+message, whatever it replies to, and every pending event input with it; its
+input names each claimed message by its id and channel, so each gets its own
+reply. Work that goes on, such as that of an inference that ran full, keeps
+its own inference first. A settlement returned inline
 as the `code` tool's result is already claimed and wakes nothing. While a
 Context's execution stops, or its start settles the CodeRuns a previous Host
 left running, no inference is admitted, though messages still move: those
