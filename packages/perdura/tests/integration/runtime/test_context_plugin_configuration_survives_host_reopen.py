@@ -1,4 +1,4 @@
-"""A Context-owned Plugin credential is durable and frozen into a child Run."""
+"""A Context-owned Plugin credential is durable and frozen into a child inference."""
 
 from __future__ import annotations
 
@@ -15,7 +15,11 @@ from helpers.context_completion import (
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
     json_object,
@@ -24,6 +28,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import PluginBindingPermissionObject
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
@@ -70,7 +75,7 @@ child = await agents.create(
     "Read the effective Telegram profile admitted with this child Context."
 )
 report = {{
-    "context_id": str(me.context.context_id),
+    "context_id": str(me.context_id),
     "configuration_revision": configured["revision"],
     "configuration_owner_kind": configured["config"]["owner_kind"],
     "configuration_owner_id": configured["config"]["owner_id"],
@@ -79,7 +84,8 @@ report = {{
 from pathlib import Path
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+"""
+        + return_expression("True"),
     )
 
 
@@ -102,7 +108,8 @@ report = {
     "withheld": profile["withheld"],
     "withheld_members": profile["withheld_members"],
 }
-return report""",
+"""
+    + return_expression("report"),
 )
 
 
@@ -209,8 +216,14 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
                 child_context_id
             )
             assert run_outcome(child_state).status is not RunOutcomeStatus.PENDING
-            child_run_id = child_state.runs[-1].invocation.run_id
-            admitted_lineage = child_state.run(child_run_id).configuration.lineage
+            child_inference_id = inference_read_facts(child_state)[-1].inference_id
+            child_admission = child_state.code_runs.inference_for_public_id(
+                child_inference_id
+            )
+            assert child_admission is not None
+            admitted_lineage = child_state.inference_configuration(
+                child_admission.configuration_ref.sha256
+            ).lineage
             admitted_parent = next(
                 item for item in admitted_lineage if item.context_id == context_id
             )
@@ -233,7 +246,7 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
         async with open_lane_host(store_root) as reopened:
             response = await reopened.http.get(
                 f"/ui-api/v1/contexts/{child_context_id}/plugins/telegram/config",
-                params={"run_id": str(child_run_id)},
+                params={"inference_id": str(child_inference_id)},
             )
             assert response.status_code == 200, response.text
             frozen_view = response.json()
@@ -254,7 +267,7 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
     assert "secret_refs" in withheld
 
     assert frozen_view["context_id"] == str(child_context_id)
-    assert frozen_view["run_id"] == str(child_run_id)
+    assert frozen_view["inference_id"] == str(child_inference_id)
     assert frozen_view["lineage"] == [
         item.model_dump(mode="json") for item in admitted_lineage
     ]
