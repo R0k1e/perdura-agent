@@ -8,18 +8,25 @@ and the model is woken with that reminder while the code still runs.
 import json
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    code_tool_turn,
+    scripted_inference,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.context.code_run_state import (
     CODE_LOOP_BLOCKED_SECONDS,
     CODE_RUN_STILL_RUNNING,
     CodeRunStillRunning,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.inference_prompt import blocked_loop_note
 
 
 def _loop_reminders(state: ContextState) -> list[CodeRunStillRunning]:
@@ -31,6 +38,14 @@ def _loop_reminders(state: ContextState) -> list[CodeRunStillRunning]:
         if frame.meta.name == CODE_RUN_STILL_RUNNING
     )
     return [item for item in reminders if item.blocked_loop_seconds is not None]
+
+
+async def _wait_for_request_with(inference: QueuedInferenceServer, text: str) -> None:
+    """Wait until a model request has carried `text` in its prompt."""
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while text not in json.dumps(inference.received_payloads):
+            await anyio.sleep(0.2)
 
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -77,11 +92,15 @@ async def test_the_model_hears_which_code_run_blocks_the_loop(
             assert any(
                 claim.claim_id == reminder.claim_id for claim in told.code_runs.running
             )
+            note = blocked_loop_note(reminder)
+            assert note is not None
+            assert f"at line {reminder.stopped_at.line}" in note, note
+            assert "asyncio.to_thread" in note and "cancel" in note, note
+            # The woken inference's request carries that exact note.
+            await _wait_for_request_with(inference, note)
             await wait_for_context_state(
                 server,
                 context_id=context,
                 predicate=lambda state: bool(state.code_runs.settled),
                 what="the blocking code to finish",
             )
-    asked = json.dumps(inference.received_payloads)
-    assert "event loop" in asked, asked[-2000:]
