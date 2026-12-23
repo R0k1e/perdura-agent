@@ -15,6 +15,7 @@ from perdura.app.plugin.catalog import (
     _binding_projection,
     _components,
     _supported_surfaces,
+    read_catalog,
 )
 from perdura.app.plugin.command_keys import _json_object
 from perdura.app.plugin.disable_policy import package_is_core
@@ -51,7 +52,8 @@ async def agent_list(self: PluginUseCases, runtime: PluginLibraryRuntime) -> Jso
 async def catalog(
     self: PluginUseCases, runtime: PluginLibraryRuntime
 ) -> DashboardPluginCatalogView:
-    catalog = self.catalog_packages(runtime)
+    reading = read_catalog(self, runtime)
+    catalog = reading.packages
     refused = runtime.state.plugins.refused_packages
     views: list[DashboardPluginCatalogVersionView] = []
     names_by_view: list[PluginName] = []
@@ -95,6 +97,23 @@ async def catalog(
             )
         )
         names_by_view.append(stored.name)
+    for unreadable in reading.unreadable:
+        lost = unreadable.package
+        views.append(
+            DashboardPluginCatalogVersionView(
+                version=lost.version,
+                description=lost.manifest.description,
+                display_description=lost.manifest.display_description,
+                artifact_location=PluginArtifactLocation.CATALOG,
+                content_digest=lost.content_digest,
+                surfaces=(),
+                removable=await _package_removable(
+                    self, runtime, catalog, lost.name, lost.version
+                ),
+                refusal=unreadable.cause,
+            )
+        )
+        names_by_view.append(lost.name)
     packages: list[DashboardPluginCatalogFamilyView] = []
     for name in sorted(frozenset(names_by_view)):
         versions = tuple(
@@ -129,7 +148,7 @@ async def catalog(
                 is None
                 else refused.refusal
             ),
-            catalog=catalog,
+            catalog=reading,
         )
         for binding in runtime.state.plugins.bindings
     )
