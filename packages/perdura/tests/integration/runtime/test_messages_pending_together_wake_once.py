@@ -24,6 +24,11 @@ from helpers.queued_inference import (
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.context.state import ContextState
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.messaging")]
 
 _HOLD_SECONDS = 60.0
@@ -45,6 +50,19 @@ def _pending(state: ContextState, *message_ids: str) -> bool:
         if item.unowned
     }
     return set(message_ids) <= pending
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts two Message IDs as repr-quoted data and replies to each.",
+)
+def _reply_to_each_program(first: str, second: str) -> str:
+    """Answer each of two messages with a reply anchored to it."""
+
+    return (
+        f"await me.dashboard.send('Four.', reply_to={first!r})\n"
+        f"await me.dashboard.send('Six.', reply_to={second!r})"
+    )
 
 
 async def _two_messages_during_an_inference(
@@ -73,8 +91,7 @@ async def _two_messages_during_an_inference(
                     "Started.",
                     code_tool_turn(
                         "Answer each question.",
-                        f"await me.dashboard.send('Four.', reply_to={first!r})\n"
-                        f"await me.dashboard.send('Six.', reply_to={second!r})",
+                        _reply_to_each_program(first, second),
                     ),
                     _ANSWERED,
                     "Nothing more.",
