@@ -8,7 +8,11 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.permission import PermissionRuleLifetime
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    InferenceAdmission,
+    InferencePhase,
+)
 from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
@@ -35,8 +39,8 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
 
     A refusal of a CodeRun's card lasts until that code settled and an
     Inference that could read its result has ended: the one that submitted it,
-    or one admitted after it settled. Any other refusal lasts until the Run it
-    answered ended.
+    or one admitted after it settled. A retained Run counts as such an
+    Inference. Any other refusal lasts until the Run it answered ended.
     """
 
     record = (
@@ -48,7 +52,20 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
         ended_at = state.record.refusals_ended_at
         return ended_at is None or card.occurred_at > ended_at
     settled_at = record.settled_at
-    return settled_at is None or not any(
+    if settled_at is None:
+        return True
+    native = any(
+        _inference_ends_refusals(inference)
+        and inference.lifecycle is not None
+        and inference.lifecycle.settled_at is not None
+        and inference.lifecycle.settled_at >= settled_at
+        and (
+            inference.origin.operation_id == record.inference_id
+            or inference.admitted_at >= settled_at
+        )
+        for inference in state.code_runs.admissions
+    )
+    return not native and not any(
         ends_refusals(run)
         and run.settled_at is not None
         and run.settled_at >= settled_at
@@ -57,6 +74,21 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
             or (run.admitted_at is not None and run.admitted_at >= settled_at)
         )
         for run in state.runs
+    )
+
+
+def _inference_ends_refusals(inference: InferenceAdmission) -> bool:
+    """Whether this Inference's end also ends the refusals its work received.
+
+    As for a Run: one that succeeded or failed ends them, a cancelled or paused
+    one and a Maintenance round end nothing.
+    """
+
+    return (
+        not inference.maintenance
+        and inference.lifecycle is not None
+        and inference.lifecycle.phase
+        in {InferencePhase.SUCCEEDED, InferencePhase.FAILED}
     )
 
 
