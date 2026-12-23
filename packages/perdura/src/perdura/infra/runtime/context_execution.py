@@ -2079,7 +2079,15 @@ class ContextRunLoop:
     async def run(
         self, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED
     ) -> None:
-        subscription = self._contexts.subscribe(self.context_id)
+        try:
+            # A Context whose owner cannot open again refuses the subscription;
+            # the loop still ends, so a stop waiting on it returns.
+            subscription = self._contexts.subscribe(self.context_id)
+        except BaseException:
+            # Nothing was acquired, so nothing is left to release.
+            self.resource_release.outcome = Success(None)
+            self._done.set()
+            raise
         try:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
