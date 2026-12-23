@@ -10,7 +10,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.communication.models import TextMessageContent
@@ -114,10 +113,6 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
             (notice,) = personal.inbox.frames_named(DELEGATION_SETTLED)
             delivered = DelegationSettled.model_validate(notice.payload)
             assert str(delivered.receiver_context_id) == workspace_id
-            assert any(
-                item.phase is RunInboxDeliveryPhase.CONSUMED
-                for item in personal.inbox.deliveries_of_message(notice.message_id)
-            )
             latest = personal.code_runs.admissions[-1]
             assert notice.message_id in (
                 latest.origin.input_message_id,

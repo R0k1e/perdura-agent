@@ -266,12 +266,12 @@ async def test_a_work_submission_requires_its_explicit_receiver_context(
 ) -> None:
     program = """from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.syscall import OperationFailure
-item = await work.create('Keep the unpublished result', refs=[me.context], done_when=['the result was reviewed'])
+item = await work.create('Keep the unpublished result', done_when=['the result was reviewed'])
 report = me.workspace / 'scope-result.txt'
 report.write_text('must remain unpublished')
 native = get_sandbox_ctx()
 try:
-    await native.sys_call('work.complete', {'title': 'No WorkItem', 'files': [str(report)], 'context_id': me.context.context_id})
+    await native.sys_call('work.complete', {'title': 'No WorkItem', 'files': [str(report)], 'context_id': me.context_id})
 except OperationFailure as failure:
     assert failure.error.code == 'tool_argument_invalid'
 else:
