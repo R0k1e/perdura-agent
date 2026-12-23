@@ -332,8 +332,8 @@ async def test_reconcile_failure_publishes_dedicated_diagnostic_before_raising(
     assert published.code is RuntimeDiagnosticCode.SCHEDULE_RECONCILE_FAILED
     assert published.severity is RuntimeDiagnosticSeverity.ERROR
     assert published.context_id is None
-    assert published.run_id is None
-    assert published.step_id is None
+    assert published.inference_id is None
+    assert published.code_run_id is None
     assert published.trace_id is not None
 
     reconcile_span = next(
