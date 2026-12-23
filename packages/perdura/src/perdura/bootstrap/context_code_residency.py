@@ -179,7 +179,10 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
-from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CodeRunFileLimit,
+    CodeRunLoopBlock,
+)
 from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
@@ -1584,6 +1587,9 @@ class _ResidentCodeRuns:
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return self._process.code_run_positions()
+
+    def loop_block(self) -> CodeRunLoopBlock | None:
+        return self._process.code_run_loop_block()
 
     async def is_current(self, state: ContextState) -> bool:
         return await self._is_current(state)

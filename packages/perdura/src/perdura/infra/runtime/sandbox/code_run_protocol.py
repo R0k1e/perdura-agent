@@ -44,6 +44,9 @@ CODE_RUN_RESULT = "code_run_result"
 # still say where each CodeRun stopped.
 CODE_RUN_POSITIONS_FILE = "code-run-positions.json"
 CODE_RUN_STACKS_FILE = "code-run-stacks.txt"
+# Where the monitor thread records the CodeRun whose synchronous code holds the
+# event loop past the threshold; an empty object while the loop turns.
+CODE_RUN_LOOP_FILE = "code-run-loop.json"
 
 
 class CodeRunFileLimit(BaseModel):
@@ -157,6 +160,39 @@ def parse_code_run_result(
     )
 
 
+@dataclass(frozen=True)
+class CodeRunLoopBlock:
+    """The CodeRun holding its process's event loop, and for how long."""
+
+    token: str
+    blocked_seconds: float
+    stopped_at: CodeRunStopPoint
+
+
+def read_code_run_loop_block(artifacts_root: Path) -> CodeRunLoopBlock | None:
+    """The CodeRun the monitor thread last saw holding the event loop, if any."""
+
+    try:
+        raw = json.loads((artifacts_root / CODE_RUN_LOOP_FILE).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or not raw:
+        return None
+    token = raw.get("token")
+    seconds = raw.get("blocked_seconds")
+    if not isinstance(token, str) or not isinstance(seconds, int | float):
+        return None
+    try:
+        stopped_at = CodeRunStopPoint.model_validate(
+            {"line": raw.get("line"), "text": raw.get("text")}
+        )
+    except ValueError:
+        return None
+    return CodeRunLoopBlock(
+        token=token, blocked_seconds=float(seconds), stopped_at=stopped_at
+    )
+
+
 def read_code_run_positions(artifacts_root: Path) -> dict[str, CodeRunStopPoint]:
     """The last position the monitor thread recorded for each running CodeRun."""
 
@@ -181,13 +217,16 @@ def read_code_run_positions(artifacts_root: Path) -> dict[str, CodeRunStopPoint]
 __all__ = [
     "CODE_RUN_CANCEL",
     "CODE_RUN_FILENAME_PREFIX",
+    "CODE_RUN_LOOP_FILE",
     "CODE_RUN_POSITIONS_FILE",
     "CODE_RUN_RESULT",
     "CODE_RUN_STACKS_FILE",
     "CODE_RUN_START",
     "CodeRunExit",
     "CodeRunFileLimit",
+    "CodeRunLoopBlock",
     "SandboxCodeRunResult",
     "parse_code_run_result",
+    "read_code_run_loop_block",
     "read_code_run_positions",
 ]

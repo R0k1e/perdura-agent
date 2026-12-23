@@ -108,7 +108,7 @@ from perdura.kernel.operation.handle_ready import (
 from perdura.kernel.run.special_request_transform import (
     install_special_run_presentations,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
@@ -134,6 +134,22 @@ class CodeReminderProjection(BaseModel):
     still_running_after_seconds: float
     reminder: int
     stopped_at: CodeRunStopPoint | None
+    # Said only when this CodeRun's synchronous code holds the event loop.
+    blocked_event_loop: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+def _blocked_loop_note(reminder: CodeRunStillRunning) -> str | None:
+    if reminder.blocked_loop_seconds is None:
+        return None
+    return (
+        f"Synchronous code in this CodeRun has held the event loop for "
+        f"{round(reminder.blocked_loop_seconds)}s at stopped_at; every other "
+        "CodeRun and Handle of this Agent waits until it yields. Run blocking "
+        "work with `await asyncio.to_thread(...)`, or cancel this CodeRun by "
+        "naming its id in a code call's `cancel`."
+    )
 
 
 def _project_code_reminder(
@@ -150,6 +166,7 @@ def _project_code_reminder(
                 still_running_after_seconds=round(message.data.elapsed_seconds),
                 reminder=message.data.ordinal,
                 stopped_at=message.data.stopped_at,
+                blocked_event_loop=_blocked_loop_note(message.data),
             ).model_dump(mode="json")
         )
     )

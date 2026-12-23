@@ -181,7 +181,20 @@ class ContextAgentReads:
         arguments: JsonObject,
         before: MessageId | None = None,
         work_item_id: WorkItemId | None = None,
+        refs: tuple[str, ...] = (),
     ) -> JsonObject:
+        if refs:
+            async with self._coordinator.hold():
+                await self._access.validate_call(
+                    caller, ContextHostOperation.HISTORY, arguments
+                )
+                state = await self._access.target(
+                    caller, context_id, FileAccess.READ_ONLY
+                )
+                page = await context_execution_history(
+                    self._messages, state, limit=limit, refs=refs
+                )
+                return page.response(context_id)
         if before is not None and step_seq is not None:
             raise ValueError("History cursor and Step index cannot be combined")
         if work_item_id is not None and step_seq is not None:
