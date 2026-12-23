@@ -133,11 +133,14 @@ def execute_python_turn(
 def opening_work_reference(state: ContextState) -> MessageId:
     """The exact opening citation used in the Context's first execution.
 
-    A native inference cites the first Run's actual input, which may be the
-    creation Message.
+    A native inference cites its actual input, which may be the creation
+    Message; a retained Context cites its first Run's.
     """
 
-    message_id = state.original_invocation(state.runs[0]).input_message_id
+    if state.code_runs.admissions:
+        message_id = state.code_runs.admissions[0].origin.input_message_id
+    else:
+        message_id = state.original_invocation(state.runs[0]).input_message_id
     assert message_id is not None and state.is_opening_input(message_id)
     return message_id
 
