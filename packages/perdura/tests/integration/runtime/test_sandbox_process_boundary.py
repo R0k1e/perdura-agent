@@ -125,9 +125,10 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunOutcome,
     CodeRunSubmission,
-    ContextInferenceOrigin,
+    InferenceExecution,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -150,11 +151,11 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -1427,16 +1428,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 )
             )
 
-            committed_reply = anyio.Event()
             code_submitted = anyio.Event()
             inference_ids: list[OperationId] = []
             route_inferences: list[OperationId] = []
             route_anchor = MessageId("dashboard-invoice-handoff")
 
-            async def infer(
-                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
-            ) -> None:
-                if is_idle_maintenance(run.invocation):
+            async def infer(state: ContextState, execution: InferenceExecution) -> None:
+                origin = execution.admission.origin
+                if execution.admission.maintenance:
                     maintained = await submit_model_code(
                         opened.commands,
                         context_id=owner,
@@ -1529,29 +1528,29 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     route_inferences.append(origin.operation_id)
                     code_submitted.set()
                     return
-                prompt = render_inference_prompt(state, run, origin).snapshot
+                prompt = render_inference_prompt(state, execution, origin).snapshot
                 assert prompt.context_segments is not None
                 assert "How is the task going?" in prompt.context_segments.volatile
                 assert prompt.current_inbox_message_ids == (origin.input_message_id,)
-                inference_ids.append(run.invocation.operation_id)
-                for _ in range(2):
-                    await record_inference_end(
-                        opened.commands,
-                        context_id=owner,
-                        inference_id=run.invocation.operation_id,
-                        goal_revision=state.code_runs.goal_revision.value,
-                        completion=ModelCompletion(
-                            content="Still working",
-                            finish_reason="stop",
-                            usage=UsageMetrics(),
-                        ),
-                        occurred_at=OccurredAt(time.time()),
-                        admission_deadline=create_local_deadline(
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
-                        inference_origin=origin,
-                    )
-                committed_reply.set()
+                inference_ids.append(origin.operation_id)
+                # Ending the inference ends this call: the supervisor stops an
+                # execution once its inference is terminal.
+                await record_inference_end(
+                    opened.commands,
+                    context_id=owner,
+                    inference_id=origin.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        content="Still working",
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ),
+                    occurred_at=OccurredAt(time.time()),
+                    admission_deadline=create_local_deadline(
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    ),
+                    inference_origin=origin,
+                )
 
             async with build_native_execution_supervisor(
                 contexts,
@@ -1625,13 +1624,28 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
                 await opened.conversation.dispatch_pending_context_conversation(owner)
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await committed_reply.wait()
+                subscription = contexts.subscribe(owner)
+                try:
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while True:
+                            replied = await contexts.current(owner)
+                            answered = [
+                                fact
+                                for fact in inference_read_facts(replied)
+                                if inference_ids
+                                and fact.inference_id
+                                == InferenceAddress(str(inference_ids[0]))
+                                and fact.settled_at is not None
+                            ]
+                            if answered:
+                                break
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
                 await opened.conversation.dispatch_pending_context_conversation(owner)
                 replied = await contexts.current(owner)
-                assert len(replied.runs) == 1
-                assert replied.runs[0].phase is RunPhase.SUCCEEDED
-                assert replied.inbox.has_consumed(anchor)
+                assert answered[0].phase is RunPhase.SUCCEEDED
+                assert replied.code_runs.admissions_reading(anchor)
                 await opened.commands.submit(
                     owner,
                     Command(

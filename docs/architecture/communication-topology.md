@@ -202,9 +202,12 @@ rewritten credentials; only accepted fresh proof or the verifier's own account
 proof reaches the credential writer. The normal transport owns the receiver.
 Cancellation of a pending setup routes to the registrar already acquired for
 the source execution's frozen contribution chain and joins that provider worker
-before teardown. Authentication already saved remains available. When that
-chain cannot identify the acquired owner, a still-pending session stays
-pending and the cancellation is owner-unavailable. A cancellation the owner
+before teardown. A CodeRun's call reads the Context's current configuration,
+so its cancellation finds that registrar among those the Context's
+materialized views already acquired. Authentication already saved remains
+available. When that chain cannot identify the acquired owner, a still-pending
+session stays pending and the cancellation is owner-unavailable. A
+cancellation the owner
 accepts remains cancelled, including cancellation of transport startup. Later
 residency replay uses the same serialized profile owner, never an overlapping
 receiver. An explicit Context close stops a startup that still holds that

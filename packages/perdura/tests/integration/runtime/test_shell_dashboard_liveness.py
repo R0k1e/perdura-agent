@@ -14,7 +14,11 @@ from helpers.grounded_work_prelude import (
     grounded_programs,
 )
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -22,7 +26,8 @@ from perdura.sdk import Client
 
 pytestmark = pytest.mark.contract_family("runtime.shell")
 
-# Each reuse probe is started in one Step and awaited to its result in the next.
+# Each reuse probe is started in one CodeRun and awaited to its result in the
+# next; the Context's namespace keeps them between the two.
 _SPAWN_PROGRAM = execute_python_turn(
     "Exercise shell session cancellation, then wait for each reuse probe.",
     """probes = []
@@ -31,8 +36,7 @@ for index in range(4):
     running = session.spawn(["sleep", "30"], timeout=None)
     cancelled = await running.cancel()
     assert cancelled["status"] == "cancelled"
-    probes.append((session, session.spawn(["bash", "-c", "ps -p $$"])))
-await suspend()""",
+    probes.append((session, session.spawn(["bash", "-c", "ps -p $$"])))""",
 )
 
 _READ_PROGRAM = execute_python_turn(
@@ -44,10 +48,10 @@ for session, probe in probes:
     await session.close()""",
 )
 
-# The Run's result is what the reads saw, so a failed Step anywhere before it
-# leaves nothing to return rather than a scripted success.
+# The work's result is what the reads saw, so a failed CodeRun anywhere before
+# it leaves nothing to return rather than a scripted success.
 _RETURN_PROGRAM = execute_python_turn(
-    "Returning what the reuse probes saw.", "return reuse_exit_codes"
+    "Returning what the reuse probes saw.", return_expression("reuse_exit_codes")
 )
 
 _PROGRAMS = grounded_programs(
