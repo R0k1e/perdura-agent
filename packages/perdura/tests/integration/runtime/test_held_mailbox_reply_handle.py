@@ -67,7 +67,6 @@ _DIRECT_REPLY = code_tool_turn(
 async def test_a_held_reply_handle_still_replies_one_code_run_later(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -117,7 +116,6 @@ async def test_a_held_reply_handle_still_replies_one_code_run_later(
 async def test_the_handle_resolved_from_an_inbound_message_replies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_DIRECT_REPLY, "Reply sent.")
     ):

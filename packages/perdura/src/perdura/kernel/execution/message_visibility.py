@@ -11,72 +11,9 @@ from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message_visibility import (
     FixedLane,
     MessageVisibility,
-    NoRunAudience,
     OwnRunAudience,
     ProducingStepLane,
     WakeNever,
-)
-
-_JOB_SUMMARY_ONLY = (
-    "A Task or Step lifecycle fact is the actor's own execution trace: the "
-    "Agent reads it through code history and step context, never as mailbox "
-    "input. The registration exists for the Job-scope reader that does "
-    "consume it, GlanceUseCases' opening summary."
-)
-
-_STEP_ERRORED_REASON = (
-    "An errored Step terminates its own Task in the same committed batch -- "
-    "with task.failed, or with task.cancelled when the Task had already "
-    "entered CANCELLING -- so no later Step of that Task exists to read it. "
-    "The registration exists for GlanceUseCases' opening summary."
-)
-
-_RECEIPT_IS_THE_REPORT = (
-    "A Step's receipt reaches its Task once, as the step.report minted at "
-    "that Step's exit, which carries this fact as one of its own fields or "
-    "rows. A second delivery would state the same consequence twice, in two "
-    "framings. The registration exists "
-    "for the Job-scope reader that still consumes it, GlanceUseCases' "
-    "opening summary."
-)
-
-_STEP_CANCELLED_REASON = (
-    "A cancelled Step terminates its own Task in the same committed batch: "
-    "decide_cancel_task is the sole minter of step.cancelled and returns it "
-    "beside that Task's own task.cancelled, so no later Step of that Task "
-    "exists to read it -- the same invariant step.errored carries. The "
-    "registration exists for GlanceUseCases' opening summary."
-)
-
-
-RUN_LIFECYCLE_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_JOB_SUMMARY_ONLY),
-    wake=WakeNever(),
-)
-
-RUN_FAILURE_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_JOB_SUMMARY_ONLY),
-    wake=WakeNever(),
-)
-
-STEP_COMPLETED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_JOB_SUMMARY_ONLY),
-    wake=WakeNever(),
-)
-
-STEP_ERRORED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_STEP_ERRORED_REASON),
-    wake=WakeNever(),
-)
-
-STEP_FAILED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_RECEIPT_IS_THE_REPORT),
-    wake=WakeNever(),
-)
-
-STEP_CANCELLED_VISIBILITY = MessageVisibility(
-    audience=NoRunAudience(reason=_STEP_CANCELLED_REASON),
-    wake=WakeNever(),
 )
 
 RUN_COMPRESSION_REQUEST_VISIBILITY = MessageVisibility(
@@ -129,13 +66,7 @@ STEP_CHECK_RECEIPT_VISIBILITY = MessageVisibility(
 
 __all__ = [
     "RUN_COMPRESSION_REQUEST_VISIBILITY",
-    "RUN_FAILURE_VISIBILITY",
-    "RUN_LIFECYCLE_VISIBILITY",
     "RUN_MAINTENANCE_REQUEST_VISIBILITY",
-    "STEP_CANCELLED_VISIBILITY",
     "STEP_CHECK_RECEIPT_VISIBILITY",
-    "STEP_COMPLETED_VISIBILITY",
-    "STEP_ERRORED_VISIBILITY",
-    "STEP_FAILED_VISIBILITY",
     "STEP_WRITE_RECEIPT_VISIBILITY",
 ]

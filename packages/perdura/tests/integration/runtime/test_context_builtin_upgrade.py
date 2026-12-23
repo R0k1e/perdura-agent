@@ -99,7 +99,6 @@ async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str,
 async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     shipped = canonical_builtin_plugin_packages()
     earlier = builtins_with_edited_source(tmp_path / "earlier", shipped, _EDITED)
     store = tmp_path / "instance"
@@ -158,7 +157,6 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
 async def test_a_builtin_the_host_no_longer_ships_is_released_and_every_context_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     shipped = canonical_builtin_plugin_packages()
     store = tmp_path / "instance"
     async with scripted_inference(store, monkeypatch, ()) as inference:
@@ -289,7 +287,6 @@ def _pin_an_absent_version(store: Path, context_id: str) -> None:
 async def test_a_context_whose_package_is_gone_fails_loudly_with_its_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store = tmp_path / "instance"
     async with scripted_inference(store, monkeypatch, ()) as inference:
         async with open_lane_host(store) as host:

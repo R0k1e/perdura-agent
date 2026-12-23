@@ -62,7 +62,7 @@ from perdura.plugins.builtin.openai_codex_provider.metadata import (
 )
 
 if TYPE_CHECKING:
-    pass
+    from perdura.contracts.dashboard.setup import ProviderTestResponse
 
 
 @contextmanager
@@ -120,20 +120,29 @@ def build_cli_provider_dependencies(
             instance_state=lambda: committed_instance_state,
             plugin_registry=plugin_registry,
         )
+        settings = committed_instance_state.settings
+        smoke_tester = ProviderSmokeTester(
+            plugin_registry=plugin_registry,
+            inference_config_reader=lambda: project_inference_config(
+                bootstrap=bootstrap_config,
+                settings=settings,
+            ),
+            read_secret_values=config_service.read_secret_values,
+        )
+
+        async def test_default_model() -> ProviderTestResponse:
+            return await smoke_tester.test_saved_default_model(
+                project_model_settings_view(settings),
+                temperature=settings.temperature,
+                secret_values=config_service.read_secret_values(),
+            )
+
         yield CliProviderDependencies(
             configuration=build_provider_list_result(
-                plugin_registry,
-                project_model_settings_view(committed_instance_state.settings),
+                plugin_registry, project_model_settings_view(settings)
             ),
-            smoke_tester=ProviderSmokeTester(
-                plugin_registry=plugin_registry,
-                inference_config_reader=lambda: project_inference_config(
-                    bootstrap=bootstrap_config,
-                    settings=committed_instance_state.settings,
-                ),
-                read_secret_values=config_service.read_secret_values,
-                native_code_runtime=True,
-            ),
+            smoke_tester=smoke_tester,
+            test_default_model=test_default_model,
         )
 
 

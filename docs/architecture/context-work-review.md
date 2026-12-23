@@ -325,7 +325,10 @@ evidence newest first, grouped by recorded day. Every row of the shared
 content with its note, and a CodeRun's duration or ending at the end. A permission
 reason and package identity that the line does not show open under that row.
 Adjacent reply-only CodeRuns on the same recorded day expand to their
-recorded titles. Other facts keep their own rows. Global and workspace navigation
+recorded titles. Adjacent same-day firings of one subscription, with the code
+or Inference each firing ran, fold into one row that states the source and the
+number of firings and expands to them. An Inference the Runtime admitted for
+Maintenance is named as context maintenance. Other facts keep their own rows. Global and workspace navigation
 use the same Activity name; execution rows identify their technical record in
 secondary metadata. Backend records and Inference/CodeRun detail retain their own
 canonical chronology. A newly entered activity route starts at the top of its

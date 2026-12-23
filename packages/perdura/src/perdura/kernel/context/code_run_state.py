@@ -99,6 +99,9 @@ DEFAULT_PROGRESS_REMINDER_SECONDS = 600.0
 # The shortest reminder interval a submitter may ask for: reminders wake the
 # model, so a smaller figure would only flood its context.
 MIN_PROGRESS_REMINDER_SECONDS = 60.0
+# How long synchronous code may hold its Agent's event loop before the model is
+# told which CodeRun holds it and where.
+CODE_LOOP_BLOCKED_SECONDS = 5.0
 # The tail of each output stream a settlement keeps for its reader.
 OUTPUT_TAIL_CHARS = 4000
 TRACEBACK_CHARS = 8000
@@ -469,6 +472,11 @@ class CodeRunStillRunning(BaseModel):
     elapsed_seconds: float = Field(ge=0)
     title: str | None = None
     stopped_at: CodeRunStopPoint | None = None
+    # Set when this reminder says the CodeRun's synchronous code has held the
+    # Agent's event loop this long; `stopped_at` is where it holds it.
+    blocked_loop_seconds: float | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
 
 
 class CodeRunSettlement(BaseModel):

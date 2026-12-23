@@ -23,6 +23,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ObserverRestartPolicy,
 )
+from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunLoopBlock
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
@@ -139,6 +140,9 @@ class CallbackCodeRuns:
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return {}
+
+    def loop_block(self) -> CodeRunLoopBlock | None:
+        return None
 
     async def is_current(self, state: ContextState) -> bool:
         del state

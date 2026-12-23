@@ -1528,7 +1528,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait for the element to reach `state` and returns at once. The get method returns a bounded wait summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
+        description="Starts a durable wait for the element to reach `state` and returns at once. Awaiting the Handle returns a bounded wait summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="timeout",
@@ -1553,7 +1553,7 @@ LOCATOR_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until expression, called with this locator's element and arg, returns a truthy value, and returns a BrowserWaitHandle immediately. The element is located again on every check, so a re-render does not end the wait. The get method returns the wait summary without a value; read the element after the wake. A throwing expression fails the wait.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
+        description="Starts a durable wait until expression, called with this locator's element and arg, returns a truthy value, and returns a BrowserWaitHandle immediately. The element is located again on every check, so a re-render does not end the wait. Awaiting the Handle returns the wait summary without a value; read the element after the wake. A throwing expression fails the wait.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="expression",
@@ -3221,7 +3221,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.LOCAL,
         description="",
-        reason="sets a default that would outlast the Step; an in-Step call waits at most 5000 ms, and a longer wait is a durable Handle",
+        reason="sets a default that would outlast this code; a direct call waits at most 5000 ms, and a longer wait is a durable Handle",
         returns="None",
     ),
     LocatorMember(
@@ -3231,7 +3231,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.LOCAL,
         description="This setting will change the default maximum time for all the methods accepting `timeout` option.",
-        reason="sets a default that would outlast the Step; an in-Step call waits at most 5000 ms, and a longer wait is a durable Handle",
+        reason="sets a default that would outlast this code; a direct call waits at most 5000 ms, and a longer wait is a durable Handle",
         returns="None",
     ),
     LocatorMember(
@@ -3387,7 +3387,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait for one supported Page lifecycle event and returns a BrowserWaitHandle immediately. The predicate callback is not exposed. Returns at once. The get method returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
+        description="Starts a durable wait for one supported Page lifecycle event and returns a BrowserWaitHandle immediately. The predicate callback is not exposed. Returns at once. Awaiting the Handle returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="event",
@@ -3413,7 +3413,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until expression, run in the page, returns a truthy value, and returns a BrowserWaitHandle immediately. expression is JavaScript source; a function receives arg. The get method returns the value as JSON, so return plain data, not a DOM node.\n\npolling is milliseconds (default 1000, at least 100) or 'raf'. The wait re-runs after the page navigates, and a throwing expression fails it.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
+        description="Starts a durable wait until expression, run in the page, returns a truthy value, and returns a BrowserWaitHandle immediately. expression is JavaScript source; a function receives arg. Awaiting the Handle returns the value as JSON, so return plain data, not a DOM node.\n\npolling is milliseconds (default 1000, at least 100) or 'raf'. The wait re-runs after the page navigates, and a throwing expression fails it.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="expression",
@@ -3452,7 +3452,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until the page reaches the load state. Returns at once. The get method returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
+        description="Starts a durable wait until the page reaches the load state. Returns at once. Awaiting the Handle returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="state",
@@ -3490,7 +3490,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.LOCAL,
         description="Waits for the given `timeout` in milliseconds.",
-        reason="sleeps inside the Step; wait for a page or element Handle, or a timer",
+        reason="sleeps inside one call; await a page or element Handle, or asyncio.sleep",
         returns="None",
     ),
     LocatorMember(
@@ -3499,7 +3499,7 @@ PAGE_MEMBERS: tuple[LocatorMember, ...] = (
         kind=LocatorMemberKind.READ,
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.GATED,
-        description="Starts a durable wait until the page URL matches url, a string or a re.Pattern; a function is not accepted. Returns at once. The get method returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
+        description="Starts a durable wait until the page URL matches url, a string or a re.Pattern; a function is not accepted. Returns at once. Awaiting the Handle returns a bounded summary.\n\nThe timeout argument is milliseconds, as in Playwright, and overrides the Context's operation_timeout (seconds); with neither, the call waits at most 5000 ms. A timeout under 1000 ms, 0 included, is raised to 1000 ms, so a long watch names a long timeout. Await the returned Handle for the wait's result, or its timeout failure.",
         parameters=(
             MemberParameter(
                 name="url",
@@ -3838,7 +3838,7 @@ SESSION_MEMBERS: tuple[LocatorMember, ...] = (
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.LOCAL,
         description="",
-        reason="sets a default that would outlast the Step; every call takes its own timeout",
+        reason="sets a default that would outlast this code; every call takes its own timeout",
         returns="None",
     ),
     LocatorMember(
@@ -3848,7 +3848,7 @@ SESSION_MEMBERS: tuple[LocatorMember, ...] = (
         effect=ToolEffect.OBSERVE,
         permission=PermissionClass.LOCAL,
         description="This setting will change the default maximum time for all the methods accepting `timeout` option.",
-        reason="sets a default that would outlast the Step; every call takes its own timeout",
+        reason="sets a default that would outlast this code; every call takes its own timeout",
         returns="None",
     ),
     LocatorMember(

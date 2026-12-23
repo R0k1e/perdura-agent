@@ -90,7 +90,6 @@ def _message(page: dict[str, object], text: str) -> dict[str, object]:
 async def test_a_message_whose_run_failed_reads_failed_after_newer_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with _HeldRefusal((_LOOKS, _REFUSED, _ANSWERS, "Done.")) as inference:
         try:

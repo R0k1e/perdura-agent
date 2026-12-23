@@ -38,11 +38,6 @@ await account.send(subject="Status", to="boss@example.test", body="All green.")
 [row.subject for row in rows]"""
 
 
-@pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="The loopback server ports are scenario data in the fixed mailbox setup program.",

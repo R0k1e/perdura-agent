@@ -310,7 +310,6 @@ async def _open_settings_command_capabilities(
         settings_runtime=runtime,
         plugin_configs=setup_plugin_configs,
         change_setup_phase_command=new_change_setup_phase_command,
-        native_code_runtime=True,
         runtime_operation_timeout_seconds=(
             bootstrap.runtime.execution.runtime_operation_timeout_seconds
         ),

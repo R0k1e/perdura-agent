@@ -244,27 +244,6 @@ def test_a_completed_report_carries_no_error_and_no_boundary() -> None:
     assert (report.error, report.executed_boundary) == (None, None)
 
 
-def test_a_special_step_correction_reports_the_failure_it_commits() -> None:
-    """A COMPRESSION Step that asked to wait is corrected into a failure.
-
-    The report reads the terminal this decision commits, not the exit the
-    Command carried, so the corrected outcome and the corrected error are
-    what it states.
-    """
-
-    state = state_with_active_step(mode=StepMode.COMPRESSION)
-
-    batch = recorded_step_batch(
-        exit_command(transition=_WAIT),
-        state,
-    )
-
-    report = _one_report(batch)
-    assert report.outcome is StepReportOutcome.FAILED
-    assert report.error is not None
-    assert report.error.category is ErrorCategory.POLICY_DENIED
-
-
 def test_the_report_takes_the_display_the_execution_record_already_holds() -> None:
     """The report is the next Step's mailbox item, so it carries the display.
 

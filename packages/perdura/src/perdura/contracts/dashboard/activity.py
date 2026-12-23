@@ -303,6 +303,8 @@ class DashboardWorkActivityTrigger(StrEnum):
     SCHEDULE = "schedule"
     FILE = "file"
     WEBHOOK = "webhook"
+    # The Runtime asked the Agent to maintain its context.
+    MAINTENANCE = "maintenance"
 
 
 class DashboardWorkActivityInferenceReturned(_ActivityItem):

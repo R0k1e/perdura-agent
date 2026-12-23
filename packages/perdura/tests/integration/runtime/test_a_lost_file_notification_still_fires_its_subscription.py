@@ -56,7 +56,6 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications",
         LosingNativeNotifications,

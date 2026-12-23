@@ -16,7 +16,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticCode
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
@@ -177,7 +176,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
     monkeypatch.setattr(EventSourceBindingRuntime, "reconcile", defaults)
     monkeypatch.setattr(ContextHostRuntime, "current", current)
     monkeypatch.setattr(ContextObserverSupervisor, "stop", stop)
-    parked = execute_python_turn("Park until close.", "await suspend()")
+    parked = execute_python_turn("Park until close.", PARK_PROGRAM)
     async with scripted_inference(tmp_path, monkeypatch, (parked,)):
         app = create_test_http_app(tmp_path)
         async with app.router.lifespan_context(app):
@@ -201,9 +200,8 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                 await wait_for_context_state(
                     state,
                     context_id=str(owner),
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the Context creation execution to wait",
+                    predicate=_parked,
+                    what="the Context creation execution to park",
                 )
                 target = owner
                 revision = state.services.runtime.resident_state(target).record.revision

@@ -2098,8 +2098,7 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "getrlimit",
     "setrlimit",
     "prlimit64",
-    # Every Step reports its own CPU and peak RSS through
-    # resource_usage_snapshot(), which is getrusage(RUSAGE_SELF).
+    # Code reads its own CPU and peak RSS through getrusage(RUSAGE_SELF).
     "getrusage",
     "timerfd_create",
     "timerfd_settime",

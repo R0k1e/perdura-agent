@@ -11,23 +11,17 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
 from perdura.abi.execution.workdir import PERDURA_ROOT_RELATIVE
 from perdura.abi.execution.workdir_snapshot import (
     WORKDIR_TRAVERSAL_ENTRY_CEILING,
     WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES,
     WorkdirChangeKind,
-    WorkdirSnapshotDelta,
     workdir_relative_path,
 )
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.workdir_traversal import (
     walk_workdir,
     workdir_snapshot_delta,
 )
-from perdura.primitive.identities import ContextId, RunId
-
-from packages.perdura.tests.helpers.sandbox_step_flow import run_step
 
 
 def _delta(root: Path, previous, current):
@@ -199,44 +193,6 @@ def test_a_workdir_that_does_not_exist_walks_to_nothing() -> None:
     assert snapshot.files == {}
     assert snapshot.directories == frozenset()
     assert snapshot.truncated is False
-
-
-@pytest.mark.anyio
-async def test_the_delta_root_is_resolved_so_a_captured_path_can_match_it(
-    tmp_path: Path,
-) -> None:
-    """A symlinked workdir still matches the paths the capture layer records.
-
-    Every path the interception layer records has been through
-    `os.path.realpath`. On a host whose temporary root is a symlink -- macOS
-    `/tmp` -> `/private/tmp` is the everyday case -- an unresolved root would
-    match none of them and the receipt's consumer would find the entire
-    capture side outside the workspace.
-    """
-
-    real_workdir = tmp_path / "real"
-    real_workdir.mkdir()
-    linked_workdir = tmp_path / "linked"
-    os.symlink(real_workdir, linked_workdir)
-    context = SandboxProcessContext(
-        context_id=ContextId("sandbox-context"),
-        run_id=RunId("sandbox-run"),
-        runtime_identity="sandbox-runtime",
-        patch={},
-        workdir=str(linked_workdir),
-    )
-    await run_step(real_workdir, "pass", {}, context=context)
-    (real_workdir / "written.txt").write_text("x\n", encoding="utf-8")
-    result, _ = await run_step(real_workdir, "pass", {}, context=context)
-    delta = WorkdirSnapshotDelta.model_validate(result["workdir_delta"])
-
-    assert delta.root == os.path.realpath(str(linked_workdir))
-    assert delta.available is True
-    assert _kinds(delta) == {"written.txt": WorkdirChangeKind.FILE_ADDED}
-    assert (
-        workdir_relative_path(delta.root, str(real_workdir / "written.txt"))
-        == "written.txt"
-    )
 
 
 def test_a_path_outside_the_workspace_is_refused_rather_than_reported() -> None:

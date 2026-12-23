@@ -68,12 +68,12 @@ def failure_boundary_statement(*, failure_location: str) -> str:
     count = executed_line_count(failure_location=failure_location)
     if count is None:
         return (
-            f"This Step was refused at {failure_location!r}, not by a raise "
+            f"This code was refused at {failure_location!r}, not by a raise "
             "inside Agent code, so no executed-line boundary applies."
         )
     reached = count + 1
     return (
-        f"line {reached} of this Step's Agent code raised. The source location "
+        f"line {reached} of this Agent code raised. The source location "
         "is not a complete execution trace: recorded effects remain known, "
         "unrecorded effects are unknown, and no rollback is implied."
     )

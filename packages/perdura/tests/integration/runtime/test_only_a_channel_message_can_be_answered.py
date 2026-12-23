@@ -59,7 +59,6 @@ await pending.cancel()
 async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         inference.hold_first_response()
         async with open_lane_host(tmp_path) as host:
@@ -121,7 +120,6 @@ receipt.message_id""",
 async def test_a_user_channel_message_answers_and_anchors_a_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_ANSWER_THE_REQUESTER, "The message is answered.")
     ):

@@ -64,8 +64,11 @@ window, 30 seconds by default), `background` (return at submission) and
 the code continues in the background; it is never interrupted or re-run. A
 settlement returned inline counts as claimed and does not wake the model
 again; a background CodeRun's settlement wakes it according to `notify`. The
-model can cancel a CodeRun by its `r_` id. The CodeRun id is for the model
-side only: Agent Python cannot address a CodeRun.
+model cancels CodeRuns by listing their `r_` ids in a call's `cancel`
+parameter; each is cancelled before that call's code runs, and an id that
+names no unsettled CodeRun of this Agent rejects the call without running its
+code. The CodeRun id is for the model side only: Agent Python cannot address a
+CodeRun.
 
 ### Values
 
@@ -167,6 +170,13 @@ Operations come from the ledger, not the process. Each interrupted settlement
 therefore states the last line, the awaited operation, the completed and
 unknown Operations and the time of the latest namespace commit. A Host
 restart is handled the same way.
+
+The same monitor watches the event loop itself: the loop marks each turn, and
+when synchronous code holds it longer than `CODE_LOOP_BLOCKED_SECONDS` the
+monitor reads the loop thread's frames and records the CodeRun and line that
+hold it. The Host then commits one progress reminder for that blocking episode
+with `blocked_loop_seconds` set, which wakes the model while the code still
+runs and names the line, `asyncio.to_thread` and `cancel`.
 
 The `code` tool's `progress_reminder`, a tool's `timeout=` or
 `asyncio.timeout(...)`, and the Agent's `progress_reminder` and
@@ -1419,9 +1429,6 @@ its concrete imports.
 - [`perdura.infra.runtime.sandbox.process`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process.py)
   owns the Sandbox subprocess. Named startup stages share its one boot deadline
   and preserve acquisition, handshake and cleanup order.
-- [`perdura.infra.runtime.sandbox.process_contract`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process_contract.py)
-  owns the Host-side subprocess outcome values and process capability protocol
-  consumed by the transport, launcher and CodeRun residency.
 - [`perdura.infra.runtime.sandbox.patches`](../../packages/perdura/src/perdura/infra/runtime/sandbox/patches.py)
   builds the file-operation interceptors and installs them in one ordered scope.
 - [`perdura.infra.runtime.sandbox.zmq_hub`](../../packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py)

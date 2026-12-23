@@ -28,9 +28,7 @@ from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import (
     job_spend,
-    recorded_tool_calls,
     run_compute_ms,
-    run_inference_usage,
     step_execution_ms,
     step_inference_ms,
 )
@@ -207,100 +205,6 @@ def _tool_call(*, name: str, failed: bool = False) -> ToolCallRecord:
     )
 
 
-def test_a_run_without_steps_spends_nothing_and_measures_nothing() -> None:
-    state = _state(())
-
-    assert run_inference_usage(state, _CONTEXT_ID, _RUN_ID) == UsageMetrics()
-    assert recorded_tool_calls(state, run_id=_RUN_ID) == ()
-    assert run_compute_ms(state, _RUN_ID) is None
-
-
-def test_tokens_of_a_run_sum_every_step_it_recorded() -> None:
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, input_tokens=100, output_tokens=10),
-            _decision(step_index=1, input_tokens=250, output_tokens=30),
-        ),
-    )
-
-    usage = run_inference_usage(state, _CONTEXT_ID, _RUN_ID)
-
-    assert usage.input_tokens == 350
-    assert usage.output_tokens == 40
-
-
-def test_tokens_of_a_run_exclude_another_runs_inferences() -> None:
-    state = _state(
-        (
-            _step(step_index=0),
-            _step(step_index=0, run_id=_OTHER_RUN_ID),
-        ),
-        (
-            _decision(step_index=0, input_tokens=100, output_tokens=10),
-            _decision(
-                step_index=0,
-                run_id=_OTHER_RUN_ID,
-                input_tokens=999,
-                output_tokens=999,
-            ),
-        ),
-    )
-
-    usage = run_inference_usage(state, _CONTEXT_ID, _RUN_ID)
-
-    assert usage.input_tokens == 100
-    assert usage.output_tokens == 10
-
-
-def test_a_run_whose_only_step_failed_to_infer_spends_no_tokens() -> None:
-    state = _state(
-        (_step(step_index=0),),
-        (_decision(step_index=0, succeeded=False),),
-    )
-
-    assert run_inference_usage(state, _CONTEXT_ID, _RUN_ID) == UsageMetrics()
-
-
-def test_a_mixed_basis_run_reports_tokens_and_withholds_the_cost() -> None:
-    state = _state(
-        (_step(step_index=0), _step(step_index=1)),
-        (
-            _decision(step_index=0, cost=1.0, basis=CostBasis.PRICE_TABLE),
-            _decision(step_index=1, cost=2.0, basis=CostBasis.ESTIMATED),
-        ),
-    )
-
-    usage = run_inference_usage(state, _CONTEXT_ID, _RUN_ID)
-
-    assert usage.input_tokens == 200
-    assert usage.cost_basis is CostBasis.NONE
-    assert usage.total_cost == 0.0
-
-
-def test_tool_calls_of_a_run_count_failures_alongside_successes() -> None:
-    state = _state(
-        (
-            _step(
-                step_index=0,
-                tool_calls=(
-                    _tool_call(name="info"),
-                    _tool_call(name="file.show", failed=True),
-                ),
-            ),
-            _step(step_index=1, executed=False),
-            _step(
-                step_index=0,
-                run_id=_OTHER_RUN_ID,
-                tool_calls=(_tool_call(name="shell.run"),),
-            ),
-        )
-    )
-
-    assert len(recorded_tool_calls(state, run_id=_RUN_ID)) == 2
-    assert len(recorded_tool_calls(state)) == 3
-
-
 def test_compute_of_a_run_sums_inference_and_execution_of_every_step() -> None:
     state = _state(
         (
@@ -421,35 +325,6 @@ def test_run_compute_equals_the_measured_durations_of_its_own_steps(
     assert total is not None
     assert total == sum(expected)
     assert total >= 0
-
-
-@given(
-    tokens=st.lists(
-        st.tuples(
-            st.integers(min_value=0, max_value=10_000),
-            st.integers(min_value=0, max_value=10_000),
-        ),
-        max_size=8,
-    )
-)
-def test_run_tokens_equal_the_sum_of_its_steps(
-    tokens: list[tuple[int, int]],
-) -> None:
-    steps = tuple(_step(step_index=index) for index in range(len(tokens)))
-    operations = tuple(
-        _decision(step_index=index, input_tokens=input_tokens, output_tokens=output)
-        for index, (input_tokens, output) in enumerate(tokens)
-    )
-    state = _state(steps, operations)
-
-    usage = run_inference_usage(state, _CONTEXT_ID, _RUN_ID)
-
-    if not tokens:
-        assert usage.input_tokens is None
-        assert usage.output_tokens is None
-        return
-    assert usage.input_tokens == sum(item for item, _output in tokens)
-    assert usage.output_tokens == sum(output for _item, output in tokens)
 
 
 def test_a_job_priced_by_the_table_is_billed_the_sum_of_its_requests() -> None:

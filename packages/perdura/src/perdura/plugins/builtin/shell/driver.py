@@ -109,6 +109,7 @@ from perdura.abi.json import JsonObject, JsonValue, is_string_object_dict
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.capability import AccessScope
 from perdura.abi.plugin.host_ports import (
+    ContextExecutionRegistrarSource,
     KernelOperationRegistration,
     KernelPreparationBinding,
     PreparedEffect,
@@ -1017,9 +1018,8 @@ class ShellSessionHandle(SessionHandle):
                 description="Start a background command that executes argv "
                 "literally, with no shell expansion, in this session's bash, "
                 "and return the invocation Handle immediately, "
-                "pending until its own handle.ready mailbox notice, which "
-                "delivers the command's outcome as that Handle's result whether "
-                "or not the Handle was kept. An executable, and any command "
+                "pending until the command ends: await it for the outcome, and an "
+                "outcome that nothing awaits arrives as a new input. An executable, and any command "
                 "given env or input, runs as a process group of its own: "
                 "timeout counts from when it starts running, and its expiry "
                 "ends only this invocation, leaving the session and the "
@@ -1419,8 +1419,8 @@ class ShellSudoTool(_OneShotShellTool):
             f"{SPAWN_TIMEOUT_GUIDANCE}"
             "Sessionless means it never changes a persistent "
             "Shell session. There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once; the command's outcome arrives as that Handle's result in "
-            "the Mailbox whether or not the Handle was kept."
+            "at once: await it for the command's outcome; an outcome that "
+            "nothing awaits arrives as a new input."
         ),
         signature=(
             "shell.sudo(command: list[str], justification: str, "
@@ -1489,8 +1489,8 @@ class ShellExternalTool(_OneShotShellTool):
             "\n"
             f"{SPAWN_TIMEOUT_GUIDANCE}"
             "There is no interactive terminal. It returns a ShellInvocationHandle "
-            "at once; the command's outcome arrives as that Handle's result in "
-            "the Mailbox whether or not the Handle was kept."
+            "at once: await it for the command's outcome; an outcome that "
+            "nothing awaits arrives as a new input."
         ),
         signature=(
             "shell.external(command: list[str], justification: str, "
@@ -2879,6 +2879,12 @@ class ShellDriver(ResourceDriver):
         else:
             request = PreparedShellResource.model_validate(arguments)
         session = self._sessions.get(request.session_id)
+        if session is None and ctx.run_id is None:
+            holder = self._session_holder(request.session_id, ctx, operation)
+            if holder is not None:
+                return await holder._prepare_resource(
+                    arguments, ctx, operation=operation
+                )
         record_identity = None
         history_proof = None
         if invocation_call:
@@ -3024,6 +3030,36 @@ class ShellDriver(ResourceDriver):
             _execute=execute,
             requirements=(requirement,),
             ownership=(requirement,),
+        )
+
+    def _session_holder(
+        self, session_id: str, ctx: StepKernelCtx, operation: str
+    ) -> "ShellDriver | None":
+        """The driver an earlier view of this Context opened the session on.
+
+        A CodeRun's call reads the Context's current configuration, so a
+        session an earlier call opened may belong to the driver of a view built
+        before that configuration changed.
+        """
+
+        operations = require_run_owned_operations(ctx)
+        if not session_id or not isinstance(
+            operations, ContextExecutionRegistrarSource
+        ):
+            return None
+        return next(
+            (
+                registrar
+                for registrar in operations.acquired_execution_registrars(
+                    f"shell.{operation}"
+                )
+                if isinstance(registrar, ShellDriver)
+                and registrar is not self
+                and registrar.shell_session_is_owned(
+                    context_id=ctx.context_id, session_id=session_id
+                )
+            ),
+            None,
         )
 
     async def prepare_invocation_cancel(
@@ -4056,7 +4092,7 @@ class ShellDriver(ResourceDriver):
                     keep=Keep.END,
                     where=_OBSERVE_WHERE,
                 ).text,
-                "note": "invocation is no longer live; the get method reads its recorded outcome",
+                "note": "invocation is no longer live; await the Handle for its recorded outcome",
             }
         handle = live.invocation
         output = self._output_so_far(invocation_id, handle)

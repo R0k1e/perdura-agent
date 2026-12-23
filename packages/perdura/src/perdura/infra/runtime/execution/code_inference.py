@@ -46,13 +46,13 @@ from perdura.app.code_tool_loop import (
     settled_code_run_shown,
 )
 from perdura.app.inference_prompt_record import record_inference_prompt
+from perdura.infra.runtime.execution.model_request import (
+    snapshot_request_kwargs,
+    to_llm_message,
+)
 from perdura.infra.runtime.execution.output_limit_code import (
     output_limit_excerpt,
     salvage_output_limit_code,
-)
-from perdura.infra.runtime.execution.step_decision_provider import (
-    snapshot_request_kwargs,
-    to_llm_message,
 )
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin, InferencePhase

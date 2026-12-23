@@ -201,7 +201,6 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
     The server outlives the client on purpose, so a read that quietly drove a
     turn would move the request count.
     """
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root.mkdir(parents=True, exist_ok=True)
     instance = root / "instance"
     with _OpeningWorkServer() as inference:

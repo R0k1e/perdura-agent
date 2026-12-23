@@ -11,16 +11,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
 from helpers.config_service import build_test_runtime_config
 from perdura.abi.plugin.provider import ProviderError
-from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK, UPSTREAM_ERROR_KEY
+from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
 from perdura.app.config.experiment import ExperimentConfig
-from perdura.infra.runtime.execution.step_decision_provider import LiveStepInputProvider
+from perdura.infra.runtime.execution.model_request import inference_request_failed
 from perdura.infra.runtime.inference.registry import project_provider_config
 from perdura.kernel.execution.profile_config import ModelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -79,24 +78,10 @@ def _config(provider: str, **model: object) -> ExperimentConfig:
 async def _told_to_the_agent(failure: ProviderError) -> tuple[str, dict[str, object]]:
     """The statement the Agent reads and the upstream error it quotes."""
 
-    llm = SimpleNamespace(complete=AsyncMock(return_value=Failure(failure)))
-    execution = SimpleNamespace(
-        run=SimpleNamespace(
-            driver=None,
-            effective_model_id="m",
-            invocation=SimpleNamespace(context_id="context", run_id="run"),
-        ),
-        step_id="step",
-    )
-    result = await LiveStepInputProvider(llm=llm).produce(
-        execution, None, create_local_deadline(60)
-    )
-    stated = result.failure()
-    details = stated.details
-    assert isinstance(details, dict)
-    upstream = details[UPSTREAM_ERROR_KEY]
-    assert isinstance(upstream, dict)
-    return stated.agent_sentence, upstream
+    stated = inference_request_failed(failure, model_id="m")
+    assert stated.model_failure is not None
+    assert stated.model_failure.upstream is not None
+    return stated.agent_sentence, dict(stated.model_failure.upstream.as_details())
 
 
 def _holds_the_mask_and_not(

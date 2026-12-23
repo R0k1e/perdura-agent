@@ -108,7 +108,6 @@ sent_id = sent.message_id""",
 async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pause_before_reply: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "message-round-trip"
     finish = code_tool_turn(
         "Read the ordinary reply and finish the WorkItem.",

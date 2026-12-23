@@ -214,7 +214,7 @@ def not_finished(
         what = f"{matched} {noun} matched the locator and none became actionable"
     return BrowserCallNotFinished(
         f"{member.operation}: did not finish within its {budget_ms:g} ms "
-        f"in-Step budget: {what}. Start {durable_counterpart(member)}, which "
+        f"call budget: {what}. Start {durable_counterpart(member)}, which "
         "returns a BrowserWaitHandle; or re-read the page with "
         f"page.aria_snapshot(mode='ai').\nPlaywright: {playwright_message}"
     )

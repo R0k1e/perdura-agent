@@ -6,6 +6,7 @@ import pytest
 from helpers.context_definitions import context_commands, context_message_registry
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.conversation_state import validated_conversation_state
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
@@ -77,7 +78,6 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.run.inbox_projection import message_is_inbox_eligible
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (

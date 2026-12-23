@@ -5,7 +5,6 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from perdura import __main__ as cli_entrypoint
-from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.tool.availability import AgentRole
 from perdura.cli.composition.diagnostic import run_diagnose
 from perdura.infra.config.paths import build_instance_paths
@@ -13,10 +12,7 @@ from perdura.infra.diagnostics.message_log_access import (
     SqliteDiagnosticsMessageLogReader,
     iter_context_roots,
 )
-from perdura.infra.persistence.context.layout import context_runtime_artifacts_root
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.termination import CoreDump, core_dump_path
-from perdura.primitive.identities import ContextId, RunId, StepSeq
+from perdura.primitive.identities import ContextId, RunId
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     replace_seeded_context_store,
     seed_canonical_context_tree,
@@ -311,27 +307,6 @@ def test_diagnose_public_boundary_keeps_jsonl_valid_after_redaction(tmp_path, ca
     seed_message_log(
         store_root, context_id=str(context_id), run_id=str(run_id), instructions=goal
     )
-    identity = derive_run_runtime_identity(context_id, run_id, 1)
-    runtime_root = context_runtime_artifacts_root(store_root, context_id)
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    for selected_identity, marker in [
-        (identity, "selected-attempt"),
-        (derive_run_runtime_identity(context_id, run_id, 2), "unrecorded-attempt"),
-    ]:
-        core_dump_path(runtime_root, selected_identity).parent.mkdir(parents=True)
-        dump = CoreDump(
-            run_id=run_id,
-            exit_signal=AgentSignal.SIGABRT,
-            step_seq=StepSeq(0),
-            reason=marker,
-            traceback=None,
-            locals_snapshot={},
-            last_syscalls=(),
-            timestamp=1.0,
-        )
-        core_dump_path(runtime_root, selected_identity).write_text(
-            dump.model_dump_json()
-        )
     output = tmp_path / "diagnosis.zip"
     assert (
         cli_entrypoint.main(
@@ -357,13 +332,9 @@ def test_diagnose_public_boundary_keeps_jsonl_valid_after_redaction(tmp_path, ca
             for line in archive.read("messages.jsonl").decode().splitlines()
         ]
         manifest = json.loads(archive.read("manifest.json"))
-        dumps = json.loads(archive.read("core-dumps.json"))
     assert messages
     assert manifest["context_id"] == str(context_id)
     assert manifest["scope"] == "context"
-    assert [item["dump"]["reason"] for item in dumps["core_dumps"]] == [
-        "selected-attempt"
-    ]
 
 
 def test_public_diagnose_reports_selector_exit_codes(tmp_path, capsys):

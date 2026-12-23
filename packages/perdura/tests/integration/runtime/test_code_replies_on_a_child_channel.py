@@ -35,7 +35,6 @@ _CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
 async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "child-channel-reply"
     with GoalRoutedInferenceServer() as inference:
         await configure_local_provider(root, inference.port, monkeypatch)

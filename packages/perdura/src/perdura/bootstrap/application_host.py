@@ -1641,7 +1641,6 @@ async def _open_instance_runtime_capabilities(
         security=security,
         task_environment_registry=task_environment_registry,
         context_configurations=lambda: context.configurations,
-        native_code_runtime=True,
         restart_host=partial(
             (
                 ShutdownClock() if shutdown_clock is None else shutdown_clock

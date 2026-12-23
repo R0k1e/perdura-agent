@@ -146,6 +146,26 @@ it.each([Locale.EN, Locale.ZH_CN])("folds only adjacent same-day conversation re
   } finally { setLocale(initial); }
 });
 
+it("folds the adjacent firings of one subscription and what each ran into one row", async () => {
+  const minute = { kind: "timer", schedule: "every", seconds: 60, max_fires: 1440 } as const;
+  const firing = (n: number, at: number, eventId = "minutely"): Item => ({ ...fired, message_id: `fired-${eventId}-${n}`, source_seq: at, recorded_at: at, event_id: eventId, source_kind: "timer", source: minute, action_kind: "code", detail: { ...fired.detail, event_id: eventId, activity_id: `a${n}` } });
+  const ran = (n: number, at: number): Item => ({ ...codeRun(`sub-${n}`, "unused", n, at), inference_id: null, origin: "subscription", detail: { kind: "code_run", context_id: "owner", inference_id: null, code_run_id: `sub-${n}`, observation: "current" } });
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
+  hooks.activity.mockReturnValue(query([
+    ...[0, 1, 2].flatMap(n => [firing(n, 10 * DAY + 60 * n), ran(n, 10 * DAY + 60 * n + 1)]),
+    codeRun("model", "survey", 3, 10 * DAY + 200),
+    firing(9, 10 * DAY + 300, "daily"),
+  ]));
+  await render();
+  const groups = [...container.querySelectorAll<HTMLButtonElement>(".records-row--group")];
+  expect(groups).toHaveLength(1);
+  expect(groups[0]?.textContent).toContain(t("personal.records.firingCount", { count: 3 }));
+  expect(container.querySelectorAll('[data-kind="event_fired"]')).toHaveLength(1);
+  expect(container.querySelectorAll('[data-kind="code_run"]')).toHaveLength(1);
+  await act(async () => groups[0]?.click());
+  expect(memberRows().map(row => row.dataset.kind)).toEqual(["code_run", "event_fired", "code_run", "event_fired", "code_run", "event_fired"]);
+});
+
 it("narrows by a plainly named type and picked dates, starting a new page sequence", async () => {
   hooks.activity.mockReturnValue(query([result("notes", 10 * DAY + 40)]));
   const { onSelection } = await render({ filter: "decisions", range: "all", dates: { from: "2026-11-01", through: "2026-11-02" }, workItemId: null, eventId: null });
