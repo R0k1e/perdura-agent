@@ -2080,9 +2080,13 @@ class ContextCodeRuntimeFactory:
                     configuration = await runtime.configurations.configuration_for_held(
                         state
                     )
-                    lineage = (
-                        await runtime.configurations.runtime_file_policy(state)
-                    ).lineage
+                    try:
+                        lineage = (
+                            await runtime.configurations.runtime_file_policy(state)
+                        ).lineage
+                    except ContextLifecycleRefused:
+                        # An ancestor is closing, and its close ends this one.
+                        return
                 index = runtime.configurations.runtime_for(
                     configuration
                 ).resource_authority_index
@@ -2118,9 +2122,13 @@ class ContextCodeRuntimeFactory:
                     ):
                         return
                     current = await runtime.configurations.configuration_for_held(state)
-                    lineage = (
-                        await runtime.configurations.runtime_file_policy(state)
-                    ).lineage
+                    try:
+                        lineage = (
+                            await runtime.configurations.runtime_file_policy(state)
+                        ).lineage
+                    except ContextLifecycleRefused:
+                        # An ancestor is closing, and its close ends this one.
+                        return
                 index = runtime.configurations.runtime_for(
                     current
                 ).resource_authority_index
