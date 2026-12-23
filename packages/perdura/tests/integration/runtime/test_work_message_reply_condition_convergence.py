@@ -71,7 +71,7 @@ sent_message.message_id""",
             message_id = literal_eval(following.value_excerpt)
             (sent,) = [
                 message
-                for message in settled.communication.messages
+                for message in settled.communication.all_messages()
                 if getattr(message.content, "text", None)
                 == "Hello from the convergence test."
             ]

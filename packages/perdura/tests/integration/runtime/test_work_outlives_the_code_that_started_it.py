@@ -196,7 +196,7 @@ async def test_a_download_runs_on_after_its_code_is_cancelled(
             await conversation.wait(
                 lambda state: any(
                     getattr(message.content, "text", None) == "Started"
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                 ),
                 "the code to wait for its download again",
             )

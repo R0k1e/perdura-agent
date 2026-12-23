@@ -540,14 +540,14 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             == b"source evidence"
         )
         assert (
-            recovered_state.communication.messages[0].attachments[0].resource_id
+            recovered_state.communication.all_messages()[0].attachments[0].resource_id
             == resource_id
         )
         assert all(
             item.assigned_run_id is None for item in recovered_state.conversation_inputs
         )
         history = recovered_state.communication
-        assert tuple(message.content.text for message in history.messages) == (
+        assert tuple(message.content.text for message in history.all_messages()) == (
             "Question",
             "Answer",
         )

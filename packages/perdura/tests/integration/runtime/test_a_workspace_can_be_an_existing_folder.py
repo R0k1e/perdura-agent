@@ -266,7 +266,7 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                 assert activation.channel_id == parent_channel
                 assert tuple(
                     message.message_id
-                    for message in child_state.communication.messages
+                    for message in child_state.communication.all_messages()
                     if message.channel_id == parent_channel
                 ) == (child_request_id,)
                 assert child_state.work.items == ()

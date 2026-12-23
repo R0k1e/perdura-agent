@@ -18,6 +18,7 @@ from perdura.kernel.run.maintenance_round import (
 )
 from perdura.primitive.identities import (
     ChannelId,
+    MessageId,
     SchemaVersion,
 )
 from pydantic import BaseModel, ValidationError
@@ -63,13 +64,18 @@ def apply_maintained_history(
     previous = state.maintained_history
     if history.revision != (1 if previous is None else previous.revision + 1):
         raise ContextCommandRefused("Maintenance read an outdated history revision")
-    positions = {
-        message.message_id: (message.channel_id, index)
-        for index, message in enumerate(state.communication.messages)
-    }
+    communication = state.communication
+
+    def placed_at(message_id: MessageId) -> tuple[ChannelId, int] | None:
+        # Each Message is looked up by identity; none of the others is read.
+        posted = communication.find_message(message_id)
+        if posted is None:
+            return None
+        return posted.channel_id, communication.message_order(message_id)
+
     advanced: dict[ChannelId, int] = {}
     for boundary in history.boundaries():
-        placed = positions.get(boundary.through_message_id)
+        placed = placed_at(boundary.through_message_id)
         if placed is None or placed[0] != boundary.channel_id:
             raise ContextCommandRefused(
                 "Maintenance requires current conversation boundaries"
@@ -77,7 +83,7 @@ def apply_maintained_history(
         advanced[boundary.channel_id] = placed[1]
     if previous is not None:
         for boundary in previous.boundaries():
-            placed = positions.get(boundary.through_message_id)
+            placed = placed_at(boundary.through_message_id)
             if placed is None or advanced.get(boundary.channel_id, -1) < placed[1]:
                 raise ContextCommandRefused(
                     "Maintenance cannot retreat from a committed boundary"
@@ -88,7 +94,7 @@ def apply_maintained_history(
             if channel is None and not history.channel_boundaries:
                 channel = history.channel_id
             for source in entry.sources:
-                placed = positions.get(source)
+                placed = placed_at(source)
                 if (
                     placed is None
                     or placed[0] != channel

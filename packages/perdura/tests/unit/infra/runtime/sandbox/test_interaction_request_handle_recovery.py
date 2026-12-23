@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.communication_state import complete_communication
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
 from helpers.run_canonical_code import CanonicalStateReader
@@ -31,7 +32,6 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     plan_initial_context_state,
@@ -131,7 +131,7 @@ def _state(cancel_label: str | None = None) -> ContextState:
     state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
     return state.model_copy(
         update={
-            "communication": CommunicationState(
+            "communication": complete_communication(
                 endpoints=state.communication.endpoints,
                 channels=state.communication.channels,
                 memberships=state.communication.memberships,

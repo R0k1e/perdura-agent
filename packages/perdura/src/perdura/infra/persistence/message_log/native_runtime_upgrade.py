@@ -12,6 +12,7 @@ from __future__ import annotations
 import sqlite3
 
 from .generation_upgrade import register_generation_migrator
+from .held_messages import index_context_messages
 from .inference_admission_upgrade import materialize_inference_admissions
 from .pending_event_firings_upgrade import materialize_pending_event_firings
 from .work_terminal_upgrade import materialize_work_terminal_index
@@ -22,6 +23,7 @@ def upgrade_to_native_runtime(connection: sqlite3.Connection) -> None:
     materialize_pending_event_firings(connection)
     materialize_work_terminal_index(connection)
     materialize_inference_admissions(connection)
+    index_context_messages(connection)
     connection.execute("PRAGMA user_version = 6")
 
 

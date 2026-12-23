@@ -9,21 +9,25 @@ later question of that value is a lookup. Each map is built the first time a
 question of its kind is asked, and the index holds the state's tuples rather
 than the state, so it dies with the value it describes.
 
-The reducers keep asking the model itself: a command asks a handful of
-questions of the state it changes, and building a history-sized map for each
-new state would cost a command more than the scan does.
+The Message lookups by identity come from the state's own `MessageIndex`,
+which a commit carries forward over the Messages it appends, so they cost a
+commit nothing in the length of its history.
 """
 
 from __future__ import annotations
 
-from perdura.kernel.communication.models import (
-    InteractionResponseContent,
-    PostedCommunicationMessage,
-)
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.reducer import (
     ChannelReadCursor,
     CommunicationState,
     EndpointProjection,
+    HeldMessages,
+    MessageIndex,
+    message_index,
+)
+from perdura.kernel.context.history_not_loaded import (
+    MessageNotLoaded,
+    messages_not_loaded,
 )
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
@@ -33,59 +37,69 @@ class CommunicationReadIndex:
     """Lookups over one `CommunicationState` value; the first match wins."""
 
     __slots__ = (
-        "_channel_positions",
+        "_complete",
         "_cursors",
         "_endpoints",
         "_endpoints_by_id",
+        "_held",
+        "_index",
         "_members",
         "_memberships",
         "_messages",
-        "_positions",
         "_read_cursors",
         "_reply_counts",
-        "_responses",
     )
 
     def __init__(self, state: CommunicationState) -> None:
         self._messages = state.messages
+        self._held: HeldMessages | None = state.held
+        self._complete = state.is_complete
         self._memberships = state.memberships
         self._cursors = state.channel_read_cursors
         self._endpoints = state.endpoints
-        self._positions: dict[MessageId, int] | None = None
-        self._responses: dict[MessageId, PostedCommunicationMessage] | None = None
+        self._index: MessageIndex = message_index(state)
         self._members: dict[ChannelId, frozenset[EndpointId]] | None = None
         self._read_cursors: (
             dict[tuple[ChannelId, EndpointId], ChannelReadCursor] | None
         ) = None
         self._endpoints_by_id: dict[EndpointId, EndpointProjection] | None = None
         self._reply_counts: dict[ChannelId, dict[MessageId, int]] = {}
-        self._channel_positions: dict[ChannelId, tuple[int, ...]] | None = None
 
     @property
     def messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every Message; a current view that holds only some refuses."""
+
+        if not self._complete:
+            raise messages_not_loaded()
         return self._messages
 
-    def position(self, message_id: MessageId) -> int | None:
-        """The Message's index in the state's own order, or None."""
+    @property
+    def held_messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """The Messages this value holds: all of them unless it is a current view."""
 
-        if self._positions is None:
-            positions: dict[MessageId, int] = {}
-            for index, message in enumerate(self._messages):
-                positions.setdefault(message.message_id, index)
-            self._positions = positions
-        return self._positions.get(message_id)
+        return self._messages
+
+    def _refuse_unheld(self, message_id: MessageId) -> None:
+        if self._held is not None and message_id in self._held.stored:
+            raise MessageNotLoaded(message_id)
+
+    def position(self, message_id: MessageId) -> int | None:
+        """The Message's index among the held Messages, or None when absent.
+
+        Raises `MessageNotLoaded` for one a current view does not hold.
+        """
+
+        position = self._index.position(message_id)
+        if position is None:
+            self._refuse_unheld(message_id)
+        return position
 
     def channel_positions(self, channel_id: ChannelId) -> tuple[int, ...]:
         """The positions of one Channel's Messages, in the state's order."""
 
-        if self._channel_positions is None:
-            grouped: dict[ChannelId, list[int]] = {}
-            for index, message in enumerate(self._messages):
-                grouped.setdefault(message.channel_id, []).append(index)
-            self._channel_positions = {
-                channel: tuple(positions) for channel, positions in grouped.items()
-            }
-        return self._channel_positions.get(channel_id, ())
+        if not self._complete:
+            raise messages_not_loaded()
+        return tuple(self._index.channel_positions_after(channel_id, -1, None))
 
     def message(self, message_id: MessageId) -> PostedCommunicationMessage | None:
         position = self.position(message_id)
@@ -95,18 +109,15 @@ class CommunicationReadIndex:
         self,
         request_message_id: MessageId,
     ) -> PostedCommunicationMessage | None:
-        """The first interaction response whose `reply_to` names the request."""
+        """The first interaction response whose `reply_to` names the request.
 
-        if self._responses is None:
-            responses: dict[MessageId, PostedCommunicationMessage] = {}
-            for message in self._messages:
-                if (
-                    isinstance(message.content, InteractionResponseContent)
-                    and message.reply_to is not None
-                ):
-                    responses.setdefault(message.reply_to, message)
-            self._responses = responses
-        return self._responses.get(request_message_id)
+        A current view holds the response of every request it holds.
+        """
+
+        if self._held is not None and self.position(request_message_id) is None:
+            return None
+        position = self._index.response(request_message_id)
+        return None if position is None else self._messages[position]
 
     def members(self, channel_id: ChannelId) -> frozenset[EndpointId]:
         if self._members is None:

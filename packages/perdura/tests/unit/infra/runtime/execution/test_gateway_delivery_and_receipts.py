@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.context_execution import responsible_descriptor
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
@@ -414,7 +415,7 @@ def _context_state(
         messages_per_run=0,
     ).state.model_copy(
         update=dict(
-            communication=CommunicationState(messages=(posted,)),
+            communication=complete_communication(messages=(posted,)),
             delivery=DeliveryState(deliveries=(record,)),
             resources=ResourceState(scope=ResourceScope.CONTEXT, records=resources),
         )
@@ -621,7 +622,7 @@ def _broadcast_state(second_endpoint: EndpointId) -> CommunicationState:
             for endpoint_id in (_session_endpoint(), second_endpoint)
         ),
     )
-    return CommunicationState(
+    return complete_communication(
         endpoints=endpoints,
         channels=(
             ChannelProjection(
@@ -1943,7 +1944,7 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         assert len(after_retry.resources.records) == 1
         posted = tuple(
             item
-            for item in after_retry.communication.messages
+            for item in after_retry.communication.all_messages()
             if item.channel_id == channel_id
             and item.sender_endpoint_id == context_endpoint_id(context_id)
         )

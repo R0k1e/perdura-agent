@@ -603,7 +603,7 @@ async def _pre_authorized_external_facet(
     )
     interaction_requests = tuple(
         message
-        for message in snapshot.communication.messages
+        for message in snapshot.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     )
@@ -1621,7 +1621,7 @@ async def test_public_full_access_external_still_asks_on_request(
                 )
                 interaction_requests = tuple(
                     message
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                     if isinstance(message.content, InteractionRequestContent)
                     and message.content.request.intent.value == "approval"
                 )

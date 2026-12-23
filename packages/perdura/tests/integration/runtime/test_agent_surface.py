@@ -87,7 +87,7 @@ async def test_a_call_submits_without_await_and_a_later_code_run_awaits_it(
 
 def _own_message(state: ContextState, text: str) -> MessageId | None:
     own = context_endpoint_id(state.record.context_id)
-    for message in state.communication.messages:
+    for message in state.communication.all_messages():
         content = message.content
         if (
             message.sender_endpoint_id == own

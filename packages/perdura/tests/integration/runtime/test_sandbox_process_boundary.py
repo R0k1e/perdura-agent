@@ -1715,7 +1715,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert reply.completion.content == "Still working"
             # The model's text is its own: nothing answers the request.
             assert not any(
-                item.reply_to == anchor for item in state.communication.messages
+                item.reply_to == anchor for item in state.communication.all_messages()
             )
             assert [note.text for note in state.code_runs.notes] == [
                 "Still working",

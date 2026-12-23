@@ -64,6 +64,12 @@ class CurrentOnly:
     ) -> ContextState:
         return await self.reads.current(call_context(), context_id)
 
+    async def snapshot(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> ContextState:
+        # A current view that holds only some Messages falls back here.
+        return await self.reads.snapshot(call_context(), context_id)
+
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None:

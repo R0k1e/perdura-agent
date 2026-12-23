@@ -333,7 +333,7 @@ async def _settled_context(host: LaneHost, context_id: str) -> ContextState:
 def _approval_cards(state: ContextState) -> list[object]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if message.content.kind.value == "interaction_request"
         and message.content.request.intent.value == "approval"
     ]

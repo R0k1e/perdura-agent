@@ -3430,7 +3430,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                             and message.content.request.waits_for_decision
-                            for message in current.communication.messages
+                            for message in current.communication.all_messages()
                         )
                         assert (
                             ready.record.permission_goal_epoch

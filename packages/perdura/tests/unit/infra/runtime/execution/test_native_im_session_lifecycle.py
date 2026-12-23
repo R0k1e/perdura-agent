@@ -495,8 +495,8 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
         assert str(posted.channel_id) == second_channel
         assert foreign.context == foreign_before
         assert (
-            len(runtime.context.communication.messages)
-            == len(owner_before.communication.messages) + 1
+            len(runtime.context.communication.all_messages())
+            == len(owner_before.communication.all_messages()) + 1
         )
         assert runtime.sessions.profiles() == (profile,)
         assert runtime.sessions.sessions()[0].title == "Project Alpha"
@@ -596,7 +596,7 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         channel_id = await _attach_session(runtime, suffix="attach")
-        messages_before = len(runtime.context.communication.messages)
+        messages_before = len(runtime.context.communication.all_messages())
         call = await runtime.executor(
             "im.activate_for_context", {"platform": _PLATFORM, "name": "main"}, "post"
         )
@@ -607,7 +607,7 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
             runtime, call=call, channel_id=channel_id, identity="notice", text="second"
         )
         assert second.message_id == first.message_id
-        assert len(runtime.context.communication.messages) == messages_before + 1
+        assert len(runtime.context.communication.all_messages()) == messages_before + 1
         assert len(_messages_posted_by_run(runtime, channel_id)) == 1
 
 

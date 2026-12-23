@@ -167,4 +167,4 @@ def test_membership_changes_refuse_the_frozen_post_before_any_delivery() -> None
             resource_validator=validate_registered_context_resources,
             delivery_planner=plan_provider_deliveries,
         )
-    assert state.messages == ()
+    assert state.all_messages() == ()

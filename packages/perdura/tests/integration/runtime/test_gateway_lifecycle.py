@@ -753,7 +753,7 @@ async def test_redelivered_event_is_idempotent_and_distinct_events_keep_order() 
     assert _posted(runtime, 1).message_id != _posted(runtime, 0).message_id
     texts = tuple(
         item.content.text
-        for item in runtime.contexts[_CONTEXT].communication.messages
+        for item in runtime.contexts[_CONTEXT].communication.all_messages()
         if isinstance(item.content, TextMessageContent)
     )
     assert texts == ("one", "two")
@@ -793,7 +793,7 @@ async def test_telegram_chats_keep_distinct_messages_with_equal_provider_numbers
         await service.ingest_provider_event(_profile(), event)
     texts = tuple(
         message.content.text
-        for message in runtime.contexts[_CONTEXT].communication.messages
+        for message in runtime.contexts[_CONTEXT].communication.all_messages()
         if isinstance(message.content, TextMessageContent)
     )
     assert texts == ("first chat", "second chat")
@@ -1553,7 +1553,7 @@ async def test_host_consumes_connections_only_through_the_public_adapter_port() 
 
     texts = tuple(
         item.content.text
-        for item in runtime.contexts[_CONTEXT].communication.messages
+        for item in runtime.contexts[_CONTEXT].communication.all_messages()
         if isinstance(item.content, TextMessageContent)
     )
     assert texts == ("one", "two")

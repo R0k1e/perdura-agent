@@ -400,7 +400,7 @@ class _ContextAccess:
         self.state: ContextState = native_state
         self.commands: list[Command] = []
         self._receipts: dict[str, AppendReceipt] = {}
-        self._next_log_position = len(communication.messages) + 1
+        self._next_log_position = len(communication.all_messages()) + 1
 
     @asynccontextmanager
     async def hold(self):

@@ -159,7 +159,7 @@ async def test_context_channel_stream_survives_code_completion(
                         and any(
                             getattr(message.content, "text", None)
                             == "Code waiting for control."
-                            for message in snapshot.communication.messages
+                            for message in snapshot.communication.all_messages()
                         ),
                         what="native code waiting for Context control",
                     ),

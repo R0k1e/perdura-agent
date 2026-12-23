@@ -61,7 +61,7 @@ def materialize_context_attachments(
             *declared,
             *(
                 attachment
-                for message in state.communication.messages
+                for message in state.communication.all_messages()
                 if message.channel_id in context_channel_ids
                 for attachment in message.attachments
             ),

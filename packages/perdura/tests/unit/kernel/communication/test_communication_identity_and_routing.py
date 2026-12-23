@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from helpers.communication_state import with_messages
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -68,23 +69,25 @@ def test_native_context_and_external_sender_identity_uses_registered_metadata() 
         occurred_at=OccurredAt(50),
         origin=None,
     )
-    communication = state.communication.model_copy(
-        update={
-            "endpoints": (
-                *state.communication.endpoints,
-                EndpointProjection(
-                    endpoint=external_endpoint, registered_at=OccurredAt(49)
+    communication = with_messages(
+        state.communication.model_copy(
+            update={
+                "endpoints": (
+                    *state.communication.endpoints,
+                    EndpointProjection(
+                        endpoint=external_endpoint, registered_at=OccurredAt(49)
+                    ),
                 ),
-            ),
-            "memberships": (
-                *state.communication.memberships,
-                ChannelMembership(
-                    channel_id=channel_id,
-                    endpoint_id=external_endpoint_id,
+                "memberships": (
+                    *state.communication.memberships,
+                    ChannelMembership(
+                        channel_id=channel_id,
+                        endpoint_id=external_endpoint_id,
+                    ),
                 ),
-            ),
-            "messages": (*state.communication.messages, external_message),
-        }
+            }
+        ),
+        (*state.communication.all_messages(), external_message),
     )
     state = state.model_copy(update={"communication": communication})
 
@@ -109,7 +112,7 @@ def test_native_read_cursor_rejects_foreign_messages_and_nonmember_readers() -> 
     communication = state.communication
     primary_channel = communication.channels[0].definition.channel_id
     dashboard = dashboard_endpoint_id(str(LONG_CONTEXT_ID))
-    source_message = communication.messages[0]
+    source_message = communication.all_messages()[0]
     secondary_channel = ChannelId("secondary-channel")
     foreign_message = source_message.model_copy(
         update={
@@ -118,26 +121,28 @@ def test_native_read_cursor_rejects_foreign_messages_and_nonmember_readers() -> 
             "occurred_at": OccurredAt(60),
         }
     )
-    secondary = communication.model_copy(
-        update={
-            "channels": (
-                *communication.channels,
-                ChannelProjection(
-                    definition=communication.channels[0].definition.model_copy(
-                        update={"channel_id": secondary_channel}
+    secondary = with_messages(
+        communication.model_copy(
+            update={
+                "channels": (
+                    *communication.channels,
+                    ChannelProjection(
+                        definition=communication.channels[0].definition.model_copy(
+                            update={"channel_id": secondary_channel}
+                        ),
+                        created_at=OccurredAt(59),
                     ),
-                    created_at=OccurredAt(59),
                 ),
-            ),
-            "memberships": (
-                *communication.memberships,
-                ChannelMembership(
-                    channel_id=secondary_channel,
-                    endpoint_id=source_message.sender_endpoint_id,
+                "memberships": (
+                    *communication.memberships,
+                    ChannelMembership(
+                        channel_id=secondary_channel,
+                        endpoint_id=source_message.sender_endpoint_id,
+                    ),
                 ),
-            ),
-            "messages": (*communication.messages, foreign_message),
-        }
+            }
+        ),
+        (*communication.all_messages(), foreign_message),
     )
 
     with pytest.raises(CommunicationTransitionError, match="another channel"):

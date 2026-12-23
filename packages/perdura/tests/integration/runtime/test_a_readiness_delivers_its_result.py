@@ -176,7 +176,7 @@ async def test_a_shell_result_returns_whole_to_the_code_that_awaits_it(
         assert not any(
             isinstance(message.content, InteractionRequestContent)
             and isinstance(message.content.request, ApprovalRequest)
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
         )
 
         # A command that only exits non-zero returns its value.

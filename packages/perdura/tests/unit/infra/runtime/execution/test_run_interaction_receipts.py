@@ -159,8 +159,8 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
             assert actor.state.log_position == before
             assert executor.committed_message_ids == (first["request_message_id"],)
             assert (
-                len(actor.state.communication.messages)
-                == len(initial.communication.messages) + 1
+                len(actor.state.communication.all_messages())
+                == len(initial.communication.all_messages()) + 1
             )
         assert faults == []
     finally:

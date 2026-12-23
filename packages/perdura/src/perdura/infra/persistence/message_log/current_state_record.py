@@ -18,10 +18,17 @@ from pathlib import Path
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.context.configurations_in_use import configurations_in_use
+from perdura.kernel.context.current_state import message_pin_sources
 from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_COMMUNICATION_CHANNEL,
     CONTEXT_RUN,
     CONTEXT_RUN_CONFIGURATION,
     CONTEXT_RUN_CONFIGURATION_PART,
+)
+from perdura.kernel.context.held_messages import (
+    counted_messages,
+    message_pins,
+    select_held_messages,
 )
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
@@ -50,6 +57,7 @@ from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.json import canonical_json
 
+from .held_messages import MESSAGE_PARTITION, StoreMessageCatalog
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, resolve_prompt_reference
 from .record_payload import unpack_record_payload
@@ -278,11 +286,14 @@ def read_current_state_on(
     scope: MessageScope,
     owner_database: Path | None = None,
     omitted_partitions: tuple[ActorStatePartition, ...] = (),
+    held_messages: bool = False,
 ) -> ActorCurrentStateMaterialization:
     """Read one materialization on the caller's coherent snapshot.
 
     The records of `omitted_partitions` are not read; their descriptors are. Of
-    the Run configurations of a Context only those in use are read.
+    the Run configurations of a Context only those in use are read. With
+    `held_messages`, of a Context's Messages only those its current view holds
+    are read (`perdura.kernel.context.held_messages`).
     """
 
     high_water_row = connection.execute(HIGH_WATER_QUERY).fetchone()
@@ -297,12 +308,18 @@ def read_current_state_on(
         CONTEXT_RUN.partition,
         *RUN_CONFIGURATION_PARTITIONS,
     } & set(omitted_partitions)
-    if omitted_partitions or chosen:
+    holding = (
+        held_messages
+        and scope is MessageScope.CONTEXT
+        and MESSAGE_PARTITION not in omitted_partitions
+    )
+    if omitted_partitions or chosen or holding:
         record_rows = tuple(
             row
             for partition in sorted(ActorStatePartition, key=lambda item: item.value)
             if partition not in omitted_partitions
             and not (chosen and partition in RUN_CONFIGURATION_PARTITIONS)
+            and not (holding and partition is MESSAGE_PARTITION)
             for row in connection.execute(
                 CURRENT_STATE_PARTITION_RECORDS_QUERY, (partition.value,)
             )
@@ -355,6 +372,28 @@ def read_current_state_on(
             for partition in RUN_CONFIGURATION_PARTITIONS
             if partition in declared
         )
+    if holding and MESSAGE_PARTITION in declared:
+        held = _held_message_records(connection, records)
+        records = tuple(
+            sorted(
+                (*records, *held),
+                key=lambda record: (record.partition.value, record.ordinal),
+            )
+        )
+        partial_partitions = tuple(
+            sorted(
+                (
+                    *partial_partitions,
+                    ActorStatePartialPartition(
+                        partition=MESSAGE_PARTITION,
+                        record_keys=_stored_keys(
+                            connection, MESSAGE_PARTITION, declared[MESSAGE_PARTITION]
+                        ),
+                    ),
+                ),
+                key=lambda partial: partial.partition.value,
+            )
+        )
     return ActorCurrentStateMaterialization(
         root=root,
         records=records,
@@ -369,6 +408,36 @@ def read_current_state_on(
             else 0
         ),
     )
+
+
+def _held_message_records(
+    connection: sqlite3.Connection, records: tuple[ActorStateStoredRecord, ...]
+) -> tuple[ActorStateStoredRecord, ...]:
+    """The Message records the current view of these current records holds."""
+
+    by_partition: dict[ActorStatePartition, list[ActorStateStoredRecord]] = {}
+    for record in records:
+        by_partition.setdefault(record.partition, []).append(record)
+
+    def records_of(
+        partition: ActorStatePartition,
+    ) -> tuple[ActorStateStoredRecord, ...]:
+        return tuple(by_partition.get(partition, ()))
+
+    sources = message_pin_sources(records_of)
+    catalog = StoreMessageCatalog(connection, stored_record)
+    select_held_messages(
+        channels=tuple(
+            CONTEXT_COMMUNICATION_CHANNEL.decode_record(record)
+            for record in records_of(CONTEXT_COMMUNICATION_CHANNEL.partition)
+        ),
+        read_cursors=sources.read_cursors,
+        pins=message_pins(sources),
+        catalog=catalog,
+        counted=counted_messages(sources.namespace_view),
+        goal_epoch=sources.permission_goal_epoch,
+    )
+    return tuple(catalog.records[order] for order in sorted(catalog.records))
 
 
 def context_goal_revision_on(

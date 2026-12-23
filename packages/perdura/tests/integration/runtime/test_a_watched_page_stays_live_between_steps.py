@@ -218,7 +218,7 @@ async def test_a_refused_background_request_is_not_the_next_actions_failure(
                 )
                 asked = [
                     message
-                    for message in state.communication.messages
+                    for message in state.communication.all_messages()
                     if isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                 ]

@@ -1,6 +1,7 @@
 """The complete Context owns pending-frame coverage and exact Run assignment."""
 
 import pytest
+from helpers.communication_state import complete_communication
 from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import read_responsible
 from helpers.declared_waker_fixtures import (
@@ -46,7 +47,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import (
@@ -305,7 +305,7 @@ def test_context_refuses_unowned_frames_duplicate_inputs_and_foreign_assignment(
         instructions="",
     )
 
-    communication = CommunicationState(
+    communication = complete_communication(
         messages=(
             PostedCommunicationMessage(
                 message_id=frame.message_id,

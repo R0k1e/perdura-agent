@@ -11,6 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from helpers.communication_state import with_messages
 from helpers.context_definitions import context_message_registry
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
@@ -103,8 +104,8 @@ def _sent_by_ended_execution() -> ContextState:
     return state.model_copy(
         update={
             "record": record,
-            "communication": state.communication.model_copy(
-                update={"messages": (*state.communication.messages, posted)}
+            "communication": with_messages(
+                state.communication, (*state.communication.all_messages(), posted)
             ),
             "delivery": DeliveryState(deliveries=(delivery,)),
             "runs": tuple(

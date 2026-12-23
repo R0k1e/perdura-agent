@@ -131,7 +131,7 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
             assert not any(
                 isinstance(posted.content, InteractionRequestContent)
                 and isinstance(posted.content.request, ApprovalRequest)
-                for posted in state.communication.messages
+                for posted in state.communication.all_messages()
             )
             record = calls[0]
             owned_subscriptions = tuple(

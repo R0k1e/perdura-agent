@@ -81,7 +81,7 @@ async def test_answer_reads_the_messages_before_its_request(
                 predicate=lambda snapshot: bool(snapshot.code_runs.running)
                 and any(
                     getattr(message.content, "text", None) == "After the question"
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 ),
                 what="the running code to mint the question and send both reports",
             )

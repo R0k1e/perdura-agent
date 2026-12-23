@@ -108,7 +108,7 @@ def _configure(instance: Path) -> None:
 def _cards(state: ContextState):
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     ]

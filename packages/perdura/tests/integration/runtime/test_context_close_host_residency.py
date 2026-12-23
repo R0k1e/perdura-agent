@@ -68,7 +68,7 @@ async def test_host_closes_residency_and_finalizes_a_context_with_waiting_code(
                 and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
                 and any(
                     getattr(message.content, "text", None) == "Code waiting for close."
-                    for message in snapshot.communication.messages
+                    for message in snapshot.communication.all_messages()
                 ),
                 what="the native CodeRun to wait before closing",
             )

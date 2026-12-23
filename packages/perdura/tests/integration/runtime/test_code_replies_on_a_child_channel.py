@@ -107,7 +107,7 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
             child = await server.services.runtime.context_snapshot(child_id)
             texts = {
                 str(message.message_id): message
-                for message in child.communication.messages
+                for message in child.communication.all_messages()
                 if isinstance(message.content, TextMessageContent)
             }
             (answer,) = [m for m in texts.values() if m.content.text == "pong"]

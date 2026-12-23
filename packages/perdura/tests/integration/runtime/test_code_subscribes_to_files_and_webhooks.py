@@ -363,7 +363,7 @@ def _watch_cards(state: ContextState, folder: Path) -> list[MessageId]:
 
     return [
         message.message_id
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(request := message.content.request, ApprovalRequest)
         and [(item.kind, item.target) for item in request.always_allow]

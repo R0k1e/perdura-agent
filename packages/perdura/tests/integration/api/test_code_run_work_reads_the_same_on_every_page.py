@@ -276,7 +276,7 @@ async def test_a_card_makes_the_task_it_was_asked_for_wait_on_the_person(
                 or (
                     sum(
                         isinstance(message.content, InteractionRequestContent)
-                        for message in state.communication.messages
+                        for message in state.communication.all_messages()
                     )
                     == 3
                     and any(item.waiting_for is not None for item in state.work.items)

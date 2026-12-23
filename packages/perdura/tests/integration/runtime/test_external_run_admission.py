@@ -175,7 +175,7 @@ async def test_public_run_start_crosses_application_native_owners_and_sqlite(tmp
         assert state.record.parent_context_id == ContextId("personal")
         assert state.runs == ()
         assert state.record.declarations.settings.default_model_id == ModelId("model")
-        assert state.communication.messages == ()
+        assert state.communication.all_messages() == ()
         assert state.record.instructions == request.instructions
         before = (opened.instance.state, state)
         replay = await opened.client.post(
@@ -236,12 +236,12 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
         assert len(state.record.declarations.plugin_bindings) == 1
         ambient = tuple(
             message
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if message.addressing is MessageAddressing.AMBIENT
         )
         directed = tuple(
             message
-            for message in state.communication.messages
+            for message in state.communication.all_messages()
             if message.addressing is MessageAddressing.DIRECTED
         )
         assert tuple(message.content.text for message in ambient) == (
@@ -284,7 +284,7 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
             receipt_ids.update(receipt.receipt.message_ids)
         assert state.record.creation_message_id in receipt_ids
         assert {
-            message.message_id for message in state.communication.messages
+            message.message_id for message in state.communication.all_messages()
         } <= receipt_ids
         assert await opened.contexts.snapshot(ContextId("personal")) == parent_before
         before = (opened.instance.state, state)
@@ -516,7 +516,10 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
         assert cancelled_inference.lifecycle is not None
         assert cancelled_inference.lifecycle.phase is InferencePhase.CANCELLED
         assert after.record.instructions == before_owner.record.instructions
-        assert after.communication.messages == before_owner.communication.messages
+        assert (
+            after.communication.all_messages()
+            == before_owner.communication.all_messages()
+        )
         assert await opened.contexts.snapshot(sibling) == before_sibling
         replay = await opened.client.post(
             f"/api/v1/contexts/{owner}:cancel",

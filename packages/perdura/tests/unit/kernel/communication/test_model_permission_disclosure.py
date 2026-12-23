@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from perdura.abi.notice.message import (
     Message,
@@ -55,7 +56,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.reducer import (
-    CommunicationState,
     reduce_communication,
 )
 from perdura.kernel.context.models import ContextRecord
@@ -139,7 +139,7 @@ def _state(posted: PostedCommunicationMessage) -> ContextState:
                 layer=AgentRole.PERSONAL,
                 instructions="Research",
             ),
-            communication=CommunicationState(messages=(posted,)),
+            communication=complete_communication(messages=(posted,)),
         )
     )
     communication = bound.communication
@@ -204,7 +204,7 @@ def test_reply_preview_does_not_recover_private_model_card_title() -> None:
     )
     assert (
         message_preview_text(
-            response, communication=CommunicationState(messages=(posted, response))
+            response, communication=complete_communication(messages=(posted, response))
         )
         == "selected-model"
     )

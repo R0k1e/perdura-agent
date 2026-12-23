@@ -68,7 +68,7 @@ def _questions(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
 
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and (
             not isinstance(message.content.request, ApprovalRequest)
@@ -198,7 +198,7 @@ async def test_code_uses_a_chat_only_with_its_account_and_peer(
                     )
                     (posted,) = [
                         message
-                        for message in reported.communication.messages
+                        for message in reported.communication.all_messages()
                         if isinstance(message.content, TextMessageContent)
                         and message.content.text == _FROM_CODE
                     ]
