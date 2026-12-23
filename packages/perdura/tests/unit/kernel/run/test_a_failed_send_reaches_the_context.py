@@ -42,7 +42,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.execution_input import pending_context_deliveries
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
 from perdura.kernel.delivery.models import (
     DeliveryAbandonReason,
@@ -51,6 +50,7 @@ from perdura.kernel.delivery.models import (
     DeliveryRecord,
     DeliveryState,
 )
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunPhase

@@ -15,7 +15,6 @@ from typing import Protocol
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message import (
@@ -74,9 +73,10 @@ from perdura.kernel.context.state import (
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.inbox.retained import consumed_retained_inputs
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -210,11 +210,7 @@ def _quiet(
         for item in state.code_runs.admissions
         if item.communication_origin is not None
     )
-    consumed = {
-        item.message_id
-        for item in state.inbox.deliveries
-        if item.phase is RunInboxDeliveryPhase.CONSUMED
-    }
+    consumed = consumed_retained_inputs(state)
     if (
         pending_context_event_origins(state, definitions)
         or any(

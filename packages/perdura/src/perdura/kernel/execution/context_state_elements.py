@@ -31,7 +31,6 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
-from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
@@ -39,7 +38,8 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_handles_section,
     render_variables_section,
 )
-from perdura.kernel.inbox.inputs import conversation_input, inbox_id
+from perdura.kernel.inbox.entries import inbox_entry, said_input
+from perdura.kernel.inbox.retained import retained_run_consumed
 from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -230,23 +230,21 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         if input_id is None or str(input_id) in seen:
             continue
         seen.add(str(input_id))
-        if state.inbox.has_frame(inbox_id(state, input_id)):
-            frame = input_frame(state, input_id)
-            body = json.dumps(frame.payload, ensure_ascii=False, default=str)
-            text = f"{frame.meta.name} {input_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+        said = said_input(state, input_id)
+        if said is not None:
+            body = json.dumps(said.body, ensure_ascii=False, default=str)
+            text = f"{said.name} {input_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
         else:
             text = f"message {input_id}, waiting for the next inference"
         entries.append(_entry(f"inbox:{input_id}", INBOX_KIND, text, (str(input_id),)))
     for item in state.conversation_inputs:
-        if (
-            not item.unowned
-            or str(item.message_id) in seen
-            or not state.inbox.has_frame(item.message_id)
-        ):
+        if not item.unowned or str(item.message_id) in seen:
             continue
-        frame = input_frame(state, item.message_id)
-        body = json.dumps(frame.payload, ensure_ascii=False, default=str)
-        text = f"{frame.meta.name} {item.message_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+        said = said_input(state, item.message_id)
+        if said is None:
+            continue
+        body = json.dumps(said.body, ensure_ascii=False, default=str)
+        text = f"{said.name} {item.message_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
         entries.append(
             _entry(
                 f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
@@ -266,12 +264,12 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         frame_id = derive_message_id(
             derive_downstream_command_id(settlement.claim.claim_id, _SETTLE_CODE_RUN), 0
         )
-        if not state.inbox.has_frame(frame_id) or state.inbox.has_consumed(frame_id):
+        entry = inbox_entry(state, frame_id)
+        if entry is None or retained_run_consumed(state, frame_id):
             continue
-        input_record = conversation_input(state, frame_id)
-        if input_record is not None and input_record.claimed:
+        if entry.input is not None and entry.input.claimed:
             continue
-        if state.inbox.frame(frame_id).meta.name != CODE_RUN_SETTLED:
+        if entry.name != CODE_RUN_SETTLED:
             continue
         reason = "" if settlement.decision is None else settlement.decision.reason
         code_run = str(settlement.claim.code_run_id)

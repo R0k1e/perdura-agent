@@ -30,7 +30,6 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     CREATE_WORK,
@@ -51,6 +50,7 @@ from perdura.kernel.context.work.models import (
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage

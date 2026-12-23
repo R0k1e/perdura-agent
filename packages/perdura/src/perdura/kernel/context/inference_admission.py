@@ -31,6 +31,7 @@ from perdura.kernel.context.unread_configuration import (
     run_interaction_mode,
 )
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.inbox.entries import inbox_entry, inbox_entry_named
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
 from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
@@ -205,13 +206,11 @@ def native_admission_fact(
     )
     if input_id is None or invocation.input_message_id is None:
         raise ContextCommandRefused("Inference admission requires its actual input")
+    settled = inbox_entry_named(state, input_id, CODE_RUN_SETTLED)
     answers = (
-        CodeRunSettlement.model_validate(
-            state.inbox.frame(input_id).payload
-        ).unread_answers
-        if state.inbox.has_frame(input_id)
-        and state.inbox.frame(input_id).meta.name == CODE_RUN_SETTLED
-        else ()
+        ()
+        if settled is None
+        else CodeRunSettlement.model_validate(settled.body).unread_answers
     )
 
     additional_input_ids = tuple(
@@ -482,7 +481,7 @@ def project_inference_admission(
         if primary is None and not (
             admission.maintenance
             or is_opening_input(state, input_id)
-            or state.inbox.has_frame(input_id)
+            or inbox_entry(state, input_id) is not None
             or admission.request_message_id == state.record.control_message_id
         ):
             raise ContextCommandRefused(

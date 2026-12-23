@@ -22,16 +22,16 @@ acceptance = ["No call of `inbox.frame`, `inbox.has_frame`, `inbox.frames*` or `
 
 [[change.contract.requirements]]
 id = "REQ-002"
-outcome = "Whether an Inbox input wakes the model is decided in one module, kernel/inbox/wake_table.py, which holds the table and the decision against current state; only kernel/inbox imports it."
-acceptance = ["An import contract fails when a module outside kernel/inbox imports the wake table, and passes on the member tip.", "The former kernel/context wake modules no longer exist."]
+outcome = "Whether an Inbox input wakes the model is decided inside kernel/inbox: the one table in kernel/inbox/wake_table.py, applied to current state by kernel/inbox/wakes.py, which every other reader asks. Only kernel/inbox and the CodeRun settlement, which records its row when it settles, import the table."
+acceptance = ["An import contract fails when another module imports the wake table, and passes on the member tip.", "The former kernel/context wake modules no longer exist."]
 
 [[change.contract.requirements]]
 id = "REQ-003"
 outcome = "Waking and claiming behave as before through a real Host."
-acceptance = ["With a real Host and a scripted model: two messages that arrive during an inference are claimed together by the next inference; a message a subscription claims does not wake the model; an instructions revision wakes the model once; a delegated result nobody awaits wakes Personal once."]
+acceptance = ["With a real Host and a scripted model: inputs pending together are claimed by one inference (a message with the settlements beside it, and a failed inference's input with the next message); a message a subscription claims does not wake the model; an instructions revision wakes the model once; a delegated result nobody awaits wakes Personal once."]
 
 [change.contract.autonomy]
-allowed = ["Choose the read interface's module names and entry shape within kernel/inbox", "Update callers and the tests that import moved names", "Add integration tests for the Host scenarios"]
+allowed = ["Choose the read interface's module names and entry shape within kernel/inbox", "Update callers and the tests that import moved names"]
 requires_confirmation = ["Any change of a persisted shape, digest, partition or upgrade result", "Any change of when an input wakes the model or who claims it"]
 
 [[change.execution.steps]]

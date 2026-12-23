@@ -13,10 +13,10 @@ from helpers.declared_waker_fixtures import (
 from helpers.historical_step_commands import recorded_empty_opening
 from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.notice.message import Message, MessageMeta
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
 )
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.inbox_projection import (
     project_run_inbox,

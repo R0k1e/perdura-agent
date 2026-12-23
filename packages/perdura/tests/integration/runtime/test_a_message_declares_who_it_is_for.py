@@ -20,7 +20,6 @@ from perdura.abi.notice.message_visibility import (
 )
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.messages import CONTEXT_OPENED
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
 )
@@ -31,6 +30,7 @@ from perdura.kernel.context.work.models import (
     CreateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (

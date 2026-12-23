@@ -42,9 +42,9 @@ from perdura.kernel.context.received_message import (
     CONTEXT_MESSAGE_RECEIVED,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.models import WorkState
 from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,

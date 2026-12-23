@@ -23,7 +23,7 @@ from perdura.kernel.context.events.source_failure import (
     decide_record_source_failure,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _NOTICE = MessageId("telegram-notice")
