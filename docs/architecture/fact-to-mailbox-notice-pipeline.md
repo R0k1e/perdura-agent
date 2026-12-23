@@ -17,6 +17,13 @@ stands for, keyed by that fact's Message, and the snapshot holds the pending
 set only. There are no per-execution frames, no audiences, no lanes and no
 second wake predicate beside the wake table; the Inbox is the one wake entry.
 
+Readers outside the Inbox read an input through `kernel/inbox/entries.py`
+(its name, time, committed body, conversation source and claim) and ask
+`kernel/inbox/wakes.py` whether it wakes the model. The table itself is
+`kernel/inbox/wake_table.py`; only the Inbox and a CodeRun's settlement,
+which records its row when it settles, import it. Deliveries kept for Runs
+recorded before native execution are read through `kernel/inbox/retained.py`.
+
 ### Claim order
 
 A fact that needs a consumer has exactly one. The owning ContextActor claims

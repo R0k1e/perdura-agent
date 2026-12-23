@@ -216,6 +216,7 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
     WorkWaitKind,
 )
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.execution.agent_projection import message_preview_text
@@ -1008,13 +1009,10 @@ class ContextDashboardQueries:
         )
         if latest_response is not None:
             identities.append(latest_response.message_id)
-        publications = (
-            publication
-            for publication in source.results.versions
-            if publication.work_item_id == owner
-        )
         result = max(
-            publications, key=lambda version: version.occurred_at, default=None
+            work_results(source).of_work_item(owner),
+            key=lambda version: version.occurred_at,
+            default=None,
         )
         if result is not None:
             identities.append(result.ref.version_id)
@@ -2288,7 +2286,7 @@ class ContextDashboardQueries:
         events: set[tuple[OccurredAt, WorkItemId]] = set()
         result_owners: defaultdict[MessageId, set[WorkItemId]] = defaultdict(set)
         result_titles: dict[tuple[WorkItemId, MessageId], str] = {}
-        for publication in state.results.completions:
+        for publication in work_results(state).publications():
             owner = publication.work_item_id
             if owner is None:
                 continue
@@ -2394,7 +2392,7 @@ class ContextDashboardQueries:
             record.resource_id: str(record.media_type)
             for record in state.resources.records
         }
-        for version in state.results.versions:
+        for version in work_results(state).versions():
             identity = version.ref.version_id
             # Work completion delivers the exact version.
             owners = result_owners[identity]
@@ -2891,7 +2889,7 @@ class ContextDashboardQueries:
         item: WorkItemRecord,
     ) -> DashboardContextWorkItemView:
         context_id = state.record.context_id
-        completions = state.results.work_completions(item.work_item_id)
+        completions = work_results(state).work_publications(item.work_item_id)
         exact_versions = tuple(
             dict.fromkeys(
                 ref.version_id for completion in completions for ref in completion.refs

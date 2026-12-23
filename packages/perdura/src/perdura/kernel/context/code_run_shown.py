@@ -31,6 +31,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.entries import inbox_entry
 from perdura.primitive.identities import MessageId
 
 # The images and PDF pages one request carries of one CodeRun at most. The Step
@@ -115,14 +116,14 @@ def undelivered_shown(
     input brought.
     """
 
-    if not state.inbox.has_frame(input_message_id):
+    entry = inbox_entry(state, input_message_id)
+    if entry is None:
         return ()
-    frame = state.inbox.frame(input_message_id)
-    if frame.meta.name == CODE_RUN_SETTLED:
-        return code_run_shown(state, CodeRunSettlement.model_validate(frame.payload))
-    if frame.meta.name != INFERENCE_CONTEXT_FULL:
+    if entry.name == CODE_RUN_SETTLED:
+        return code_run_shown(state, CodeRunSettlement.model_validate(entry.body))
+    if entry.name != INFERENCE_CONTEXT_FULL:
         return ()
-    origin = InferenceContextFull.model_validate(frame.payload).inference_origin
+    origin = InferenceContextFull.model_validate(entry.body).inference_origin
     answered = [
         turn
         for turn in state.code_runs.turns_for_inference(origin.operation_id)

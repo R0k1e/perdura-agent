@@ -37,12 +37,12 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,
 )
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.run.inbox_projection import project_run_inbox, resolve_run_delivery

@@ -64,7 +64,6 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.received_message import input_frame
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
@@ -94,6 +93,7 @@ from perdura.kernel.execution.context_state_elements import (
     overridden,
 )
 from perdura.kernel.execution.conversation_model import previous_conversation_model
+from perdura.kernel.inbox.entries import require_inbox_entry, require_said_input
 from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
@@ -602,30 +602,28 @@ def blocked_loop_note(reminder: CodeRunStillRunning) -> str | None:
 
 
 def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
-    """One Inbox frame as the model reads it: its kind and committed body."""
+    """One Inbox input as the model reads it: its kind and committed body."""
 
-    frame = input_frame(state, message_id)
-    body = frame.payload
-    if frame.meta.name == CODE_RUN_STILL_RUNNING:
+    said = require_said_input(state, message_id)
+    body = said.body
+    if said.name == CODE_RUN_STILL_RUNNING:
         note = blocked_loop_note(CodeRunStillRunning.model_validate(body))
         if note is not None:
             return {
-                "kind": str(frame.meta.name),
+                "kind": str(said.name),
                 "message_id": str(message_id),
                 "body": body,
                 "note": note,
             }
-    if frame.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
+    if said.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
         payload_type = (
-            DeliverySucceeded
-            if frame.meta.name == DELIVERY_SUCCEEDED
-            else DeliveryAbandoned
+            DeliverySucceeded if said.name == DELIVERY_SUCCEEDED else DeliveryAbandoned
         )
         body = native_delivery_projection(
-            Message(meta=frame.meta, data=payload_type.model_validate(body)), state
+            Message(meta=said.meta, data=payload_type.model_validate(body)), state
         ).data
     return {
-        "kind": str(frame.meta.name),
+        "kind": str(said.name),
         "message_id": str(message_id),
         "body": body,
     }
@@ -709,21 +707,21 @@ def _continued_input(
 def _wake_input(
     state: ContextState, origin: ContextInferenceOrigin
 ) -> dict[str, object]:
-    frame = state.inbox.frame(origin.input_message_id)
-    if frame.meta.name == CONTEXT_METADATA_CHANGED:
-        revised = ContextMetadataChanged.model_validate(frame.payload)
+    entry = require_inbox_entry(state, origin.input_message_id)
+    if entry.name == CONTEXT_METADATA_CHANGED:
+        revised = ContextMetadataChanged.model_validate(entry.body)
         return {
             "instructions_revision": {
                 "previous_instructions": revised.previous_instructions,
                 "instructions": revised.instructions,
             }
         }
-    if frame.meta.name in CALL_END_MESSAGE_NAMES:
+    if entry.name in CALL_END_MESSAGE_NAMES:
         # A call waited for an approval longer than its code lived.
         ended = _inbox_input(state, origin.input_message_id)
         operation = (
-            state.operations.get(OperationId(str(frame.payload["operation_id"])))
-            if isinstance(frame.payload, dict)
+            state.operations.get(OperationId(str(entry.body["operation_id"])))
+            if isinstance(entry.body, dict)
             else None
         )
         if operation is None or not isinstance(
@@ -739,11 +737,11 @@ def _wake_input(
                 **ended,
             }
         }
-    if frame.meta.name != CODE_RUN_SETTLED:
+    if entry.name != CODE_RUN_SETTLED:
         # A handle result, a child's result, a cross-Agent message: one typed
         # input, shown as it was committed.
         return {"input": _inbox_input(state, origin.input_message_id)}
-    settlement = CodeRunSettlement.model_validate(frame.payload)
+    settlement = CodeRunSettlement.model_validate(entry.body)
     if settlement.decision is not None:
         decision: dict[str, object] = {
             "code_decision": settlement.decision.model_dump(mode="json")

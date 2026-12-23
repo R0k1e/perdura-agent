@@ -41,7 +41,7 @@ from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
 )
-from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
