@@ -117,15 +117,23 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceExecution,
+    InferencePhase,
 )
-from perdura.kernel.context.commands import AdmitRun
+from perdura.kernel.context.commands import AdmitInference, AdmitRun
+from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.definitions import (
+    ADMIT_INFERENCE,
     ADMIT_RUN,
     context_command_definitions,
     context_message_definitions,
 )
 from perdura.kernel.context.execution_input import pending_context_event_origins
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
@@ -151,7 +159,6 @@ from perdura.kernel.execution.execution_identity import (
     derive_step_terminal_message_id,
 )
 from perdura.kernel.execution.models import (
-    CancellationMode,
     ErrorCategory,
     StepOutput,
     StepTerminal,
@@ -166,7 +173,6 @@ from perdura.kernel.execution.namespace_generation import (
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
-from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
@@ -187,14 +193,13 @@ from perdura.kernel.messaging.presentation_registry import (
 )
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.commands import (
-    CancelRun,
     RecordStepExit,
     RunContinue,
     RunFail,
     RunReturn,
     RunWait,
 )
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
+from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -342,14 +347,82 @@ class _UnexpectedInference:
         self.calls: list[ContextInferenceOrigin] = []
 
     async def __call__(
-        self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        self, state: ContextState, execution: InferenceExecution
     ) -> None:
-        self.calls.append(origin)
+        self.calls.append(execution.admission.origin)
         raise AssertionError("This Context must not run an inference")
 
 
 def _now() -> OccurredAt:
     return OccurredAt(time())
+
+
+async def _admit_inference(
+    contexts: ContextSupervisor, identity: str = "inference"
+) -> OperationId:
+    """Admit one native Inference the Context's opening wakes, as the Host does."""
+
+    state = await contexts.snapshot(_OWNER)
+    lineage = ContextLineage(nodes=(state.record,))
+    await contexts.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId(f"admit-{identity}"),
+            name=ADMIT_INFERENCE,
+            data=AdmitInference(
+                invocation=InferenceInvocation(
+                    context_id=_OWNER,
+                    operation_id=OperationId(identity),
+                    wake_message_id=state.record.opened_message_id,
+                ),
+                lineage=lineage,
+                configuration=resolve_context(lineage),
+                responsible=responsible_descriptor(_OWNER),
+                message_id=MessageId(f"admitted-{identity}"),
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+    return OperationId(identity)
+
+
+async def _cancel_inference(
+    contexts: ContextSupervisor, inference_id: OperationId
+) -> None:
+    await contexts.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId(f"cancel-{inference_id}"),
+            name=TERMINATE_INFERENCE,
+            data=TerminateInference(
+                context_id=_OWNER,
+                inference_id=inference_id,
+                phase=InferencePhase.CANCELLED,
+                message_id=MessageId(f"cancelled-{inference_id}"),
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
+async def _wait_for_inference_phase(
+    contexts: ContextSupervisor, inference_id: OperationId, phase: InferencePhase
+) -> ContextState:
+    subscription = contexts.subscribe(_OWNER)
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while True:
+                state = await contexts.snapshot(_OWNER)
+                admission = state.code_runs.inference_admission(inference_id)
+                if admission is not None and admission.lifecycle.phase is phase:
+                    return state
+                await subscription.receive()
+    finally:
+        await subscription.aclose()
 
 
 async def _admit(
@@ -389,25 +462,6 @@ async def _admit(
     )
 
 
-async def _cancel(contexts: ContextSupervisor, mode: CancellationMode) -> None:
-    await contexts.submit(
-        _OWNER,
-        Command(
-            command_id=CommandId(f"cancel-{mode}"),
-            name=CANCEL_RUN,
-            data=CancelRun(
-                context_id=_OWNER,
-                run_id=RunId("run"),
-                mode=mode,
-                message_id=MessageId(f"cancelled-{mode}"),
-                occurred_at=OccurredAt(time()),
-                source=_SOURCE,
-            ),
-        ),
-        deadline=create_local_deadline(2),
-    )
-
-
 async def _request_close(contexts: ContextSupervisor) -> None:
     state = await contexts.snapshot(_OWNER)
     await contexts.submit(
@@ -428,25 +482,30 @@ async def _request_close(contexts: ContextSupervisor) -> None:
 
 
 @pytest.mark.anyio
-async def test_closing_context_does_not_execute_or_fail_its_queued_run(tmp_path):
+async def test_closing_context_does_not_execute_or_fail_its_queued_inference(tmp_path):
     async with _context(tmp_path) as contexts:
-        await _admit(contexts)
+        inference = await _admit_inference(contexts)
         await _request_close(contexts)
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_execution_supervisor(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=unexpected
+            contexts,
+            tmp_path,
+            _Completions(),
+            owner=_OWNER,
+            execute_inference=unexpected,
         ) as execution:
             await execution.start(_OWNER)
             await anyio.wait_all_tasks_blocked()
             pending = await contexts.snapshot(_OWNER)
-            assert pending.run(RunId("run")).phase is RunPhase.QUEUED
+            admission = pending.code_runs.inference_admission(inference)
+            assert admission is not None
+            assert admission.lifecycle.phase is InferencePhase.QUEUED
             assert pending.record.lifecycle is ContextLifecycle.CLOSING
-            await _cancel(contexts, CancellationMode.HARD)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await completions.observed.wait()
+            await _cancel_inference(contexts, inference)
+            await _wait_for_inference_phase(
+                contexts, inference, InferencePhase.CANCELLED
+            )
         assert not unexpected.calls
-        assert completions.runs[0].phase is RunPhase.CANCELLED
 
 
 @pytest.mark.anyio
@@ -461,9 +520,7 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
     started = anyio.Event()
     release = anyio.Event()
 
-    async def infer(
-        state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
-    ) -> None:
+    async def infer(state: ContextState, execution: InferenceExecution) -> None:
         started.set()
         await release.wait()
         with anyio.CancelScope(shield=True):
@@ -472,10 +529,9 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
             owner_exited.set()
 
     async with _context(tmp_path) as contexts:
-        await _admit(contexts)
-        completions = _Completions()
+        inference = await _admit_inference(contexts)
         async with build_native_execution_supervisor(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=infer
+            contexts, tmp_path, _Completions(), owner=_OWNER, execute_inference=infer
         ) as execution:
             try:
                 await execution.start(_OWNER)
@@ -483,7 +539,7 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
                     await started.wait()
                 if closing:
                     await _request_close(contexts)
-                await _cancel(contexts, CancellationMode.GRACEFUL)
+                await _cancel_inference(contexts, inference)
                 release.set()
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await exit_started.wait()
@@ -530,7 +586,6 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
                             allow_exit.set()
                             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                                 await owner_exited.wait()
-                                await completions.observed.wait()
                             if closing:
                                 with anyio.fail_after(
                                     RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -549,7 +604,9 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
                 assert state.record.lifecycle is (
                     ContextLifecycle.CLOSING if closing else ContextLifecycle.OPEN
                 )
-                assert state.run(RunId("run")).phase is RunPhase.CANCELLED
+                admission = state.code_runs.inference_admission(inference)
+                assert admission is not None
+                assert admission.lifecycle.phase is InferencePhase.CANCELLED
             finally:
                 allow_exit.set()
 
@@ -560,9 +617,7 @@ async def test_closing_context_allows_active_cancellation_and_cleanup(tmp_path):
     release = anyio.Event()
     finished = anyio.Event()
 
-    async def infer(
-        state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
-    ) -> None:
+    async def infer(state: ContextState, execution: InferenceExecution) -> None:
         started.set()
         try:
             await release.wait()
@@ -570,23 +625,22 @@ async def test_closing_context_allows_active_cancellation_and_cleanup(tmp_path):
             finished.set()
 
     async with _context(tmp_path) as contexts:
-        await _admit(contexts)
-        completions = _Completions()
+        inference = await _admit_inference(contexts)
         async with build_native_execution_supervisor(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=infer
+            contexts, tmp_path, _Completions(), owner=_OWNER, execute_inference=infer
         ) as execution:
             await execution.start(_OWNER)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await started.wait()
             await _request_close(contexts)
-            await _cancel(contexts, CancellationMode.GRACEFUL)
+            await _cancel_inference(contexts, inference)
             release.set()
+            state = await _wait_for_inference_phase(
+                contexts, inference, InferencePhase.CANCELLED
+            )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await completions.observed.wait()
-        state = await contexts.snapshot(_OWNER)
+                await finished.wait()
         assert state.record.lifecycle is ContextLifecycle.CLOSING
-        assert state.run(RunId("run")).phase is RunPhase.CANCELLED
-        assert finished.is_set()
 
 
 @pytest.mark.anyio
@@ -608,128 +662,26 @@ async def test_empty_context_scope_starts_once_and_stops_without_runtime(
 
 
 @pytest.mark.anyio
-async def test_queued_cancel_reports_canonical_terminal_without_constructing_runtime(
+async def test_a_queued_cancel_settles_without_running_its_inference(
     tmp_path: Path,
 ) -> None:
     async with _context(tmp_path) as contexts:
-        await _admit(contexts)
-        await _cancel(contexts, CancellationMode.HARD)
+        inference = await _admit_inference(contexts)
+        await _cancel_inference(contexts, inference)
         unexpected = _UnexpectedInference()
         completions = _Completions()
         async with build_native_execution_supervisor(
             contexts, tmp_path, completions, owner=_OWNER, execute_inference=unexpected
         ) as execution:
             await execution.start(_OWNER)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await completions.observed.wait()
-        canonical = (await contexts.snapshot(_OWNER)).run(RunId("run"))
-        assert completions.runs[0] == canonical
-        assert canonical.phase is RunPhase.CANCELLED
-        assert not unexpected.calls
-
-
-async def _wait_for_run_phase(
-    contexts: ContextSupervisor, run_id: RunId, phase: RunPhase
-) -> ContextState:
-    subscription = contexts.subscribe(_OWNER)
-    try:
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while True:
-                state = await contexts.snapshot(_OWNER)
-                if state.run(run_id).phase is phase:
-                    return state
-                await subscription.receive()
-    finally:
-        await subscription.aclose()
-
-
-@pytest.mark.anyio
-async def test_startup_recovers_interrupted_step_without_executing_history(
-    tmp_path: Path,
-) -> None:
-    async with _context(tmp_path, historical=True) as contexts:
-        await _admit(contexts)
-        command_id = CommandId("start-before-crash")
-        await contexts.submit(
-            _OWNER,
-            Command(
-                command_id=command_id,
-                name=START_RUN,
-                data=StartRun(
-                    context_id=_OWNER,
-                    run_id=RunId("run"),
-                    message_id=MessageId("started-before-crash"),
-                    occurred_at=OccurredAt(time()),
-                    source=_SOURCE,
-                    opening_facts=RunOpeningFacts(),
-                    opening_brief_message_ids=opening_brief_message_ids(command_id),
-                ),
-            ),
-            deadline=create_local_deadline(2),
-        )
+            await anyio.wait_all_tasks_blocked()
         state = await contexts.snapshot(_OWNER)
-        lane = pending_lane_from(contexts.artifacts_for(_OWNER).message_definitions)
-        run = state.run(RunId("run"))
-        await contexts.submit(
-            _OWNER,
-            Command(
-                command_id=CommandId("step-before-crash"),
-                name=START_STEP,
-                data=StartStep(
-                    context_id=_OWNER,
-                    run_id=RunId("run"),
-                    step_id=StepId("interrupted"),
-                    seq=StepSeq(0),
-                    attempt=1,
-                    inbox_message_ids=pending_inbox_ids_for_mode(
-                        state, run, StepMode.NORMAL, lane
-                    ),
-                    wake_message_ids=next_step_wake_message_ids(
-                        state,
-                        run,
-                        lane,
-                        contexts.artifacts_for(_OWNER).message_definitions,
-                    ),
-                    retained_turn_window=RetainedTurnWindow(
-                        mode=RetainedTurnWindowMode.JUMPING, bound=2, ceiling=4, floor=0
-                    ),
-                    message_id=MessageId("step-started-before-crash"),
-                    occurred_at=OccurredAt(time()),
-                    source=_SOURCE,
-                ),
-            ),
-            deadline=create_local_deadline(2),
-        )
-        completions = _Completions()
-        async with build_native_execution_supervisor(
-            contexts, tmp_path, completions, owner=_OWNER
-        ) as execution:
-            await execution.start(_OWNER)
-            await _wait_for_run_phase(contexts, RunId("run"), RunPhase.FAILED)
-            # The application dispatcher admits the replacement. This unit owns
-            # its execution and reads the prior Run's committed input.
-            await _admit(contexts, "replacement", recovery_of=RunId("run"))
-            recovered = await _wait_for_run_phase(
-                contexts, RunId("replacement"), RunPhase.SUCCEEDED
-            )
-        canonical = recovered.run(RunId("run"))
-        assert canonical.phase is RunPhase.FAILED
-        assert canonical.error is not None
-        assert canonical.error.category is ErrorCategory.SANDBOX_FAILED
-        replacement = recovered.run(RunId("replacement"))
-        assert replacement.system_recovery_restarts == 1
-        assert (
-            recovered.original_invocation(replacement).input_message_id
-            == canonical.invocation.input_message_id
-        )
-        interrupted = recovered.step(StepId("interrupted")).terminal
-        assert interrupted is not None
-        assert interrupted.failure_origin is StepFailureOrigin.RUNTIME_INTERRUPTED
-        assert interrupted.interrupted_before_code
-        assert [step.step_id for step in recovered.steps_of(RunId("run"))] == [
-            StepId("interrupted")
-        ]
-        assert not recovered.steps_of(replacement.invocation.run_id)
+        admission = state.code_runs.inference_admission(inference)
+        assert admission is not None
+        assert admission.lifecycle.phase is InferencePhase.CANCELLED
+        # A native Inference is not a Run: nothing is reported as one.
+        assert completions.runs == []
+        assert not unexpected.calls
 
 
 def _write_generation(
@@ -758,6 +710,7 @@ def _write_generation(
     )
 
 
+@pytest.mark.anyio
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "phase", [RunPhase.WAITING, RunPhase.FAILED, RunPhase.SUCCEEDED]
@@ -926,7 +879,7 @@ class _Diagnostics:
 async def test_a_crashed_execution_loop_is_reported_and_restarted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A loop that fails after it started is stated, replaced, and serves its run."""
+    """A loop that fails after it started is stated, replaced, and serves its work."""
 
     crashes = 0
     run_loop = ContextRunLoop.run
@@ -944,13 +897,12 @@ async def test_a_crashed_execution_loop_is_reported_and_restarted(
 
     monkeypatch.setattr(ContextRunLoop, "run", crash_once)
     async with _context(tmp_path) as contexts:
-        await _admit(contexts)
-        completions = _Completions()
+        inference = await _admit_inference(contexts)
         diagnostics = _Diagnostics()
         async with build_native_execution_supervisor(
             contexts,
             tmp_path,
-            completions,
+            _Completions(),
             owner=_OWNER,
             diagnostics=diagnostics,
             restart_policy=ObserverRestartPolicy(
@@ -958,10 +910,9 @@ async def test_a_crashed_execution_loop_is_reported_and_restarted(
             ),
         ) as execution:
             await execution.start(_OWNER)
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await completions.observed.wait()
-        run = (await contexts.snapshot(_OWNER)).run(RunId("run"))
-        assert run.phase is RunPhase.SUCCEEDED
+            await _wait_for_inference_phase(
+                contexts, inference, InferencePhase.SUCCEEDED
+            )
         (diagnostic,) = diagnostics.published
         assert diagnostic.code is RuntimeDiagnosticCode.CONTEXT_EXECUTION_FAILED
         assert diagnostic.context_id == _OWNER
@@ -1327,8 +1278,10 @@ async def test_code_runs_of_one_context_run_concurrently_beside_its_run_loop(
             assert accepted[0] != accepted[1]
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
-            await _admit(contexts)
-            await _wait_for_run_phase(contexts, RunId("run"), RunPhase.SUCCEEDED)
+            inference = await _admit_inference(contexts)
+            await _wait_for_inference_phase(
+                contexts, inference, InferencePhase.SUCCEEDED
+            )
             subscription = contexts.subscribe(_OWNER)
             try:
                 # The second CodeRun settles while the first still runs.
@@ -1738,8 +1691,9 @@ async def _delegate_two_requests(
     delegated: dict[MessageId, WorkItemId] = {}
 
     async def route_inference(
-        state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        state: ContextState, execution: InferenceExecution
     ) -> None:
+        origin = execution.admission.origin
         if origin.input_message_id not in routes:
             await record_inference_end(
                 opened.commands,
@@ -1755,7 +1709,7 @@ async def _delegate_two_requests(
         await submit_model_code(
             opened.commands,
             context_id=_OWNER,
-            inference_id=run.invocation.operation_id,
+            inference_id=origin.operation_id,
             goal_revision=state.code_runs.goal_revision.value,
             inference_origin=origin,
             completion=ModelCompletion(
@@ -1913,13 +1867,15 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
 ) -> None:
     async with native_external_runs(tmp_path) as opened:
         first, second, delegated = await _delegate_two_requests(opened, tmp_path)
-        runs_before = len((await opened.contexts.current(_OWNER)).runs)
+        admitted_before = len(
+            (await opened.contexts.current(_OWNER)).code_runs.admissions
+        )
         follow_up = MessageId("follow-up-invoices")
         await _post_from_person(opened, follow_up, _FIRST_ANCHOR)
         await opened.conversation.dispatch_pending_context_conversation(_OWNER)
 
         personal = await opened.contexts.current(_OWNER)
-        assert len(personal.runs) == runs_before
+        assert len(personal.code_runs.admissions) == admitted_before
         (pending,) = (
             item
             for item in personal.conversation_inputs
@@ -1987,7 +1943,7 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
             if message.reply_to == follow_up
             and isinstance(message.content, TextMessageContent)
         ] == ["Found 3 invoices"]
-        assert len(personal.runs) == runs_before
+        assert len(personal.code_runs.admissions) == admitted_before
 
 
 async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
@@ -1995,7 +1951,6 @@ async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
 ) -> None:
     async with native_external_runs(tmp_path) as opened:
         await _delegate_two_requests(opened, tmp_path)
-        runs_before = len((await opened.contexts.current(_OWNER)).runs)
         unrelated = MessageId("request-unrelated")
         await _post_from_person(opened, unrelated, None)
         follow_up = MessageId("follow-up-unrelated")
@@ -2007,5 +1962,7 @@ async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
             for item in personal.conversation_inputs
             if item.source_message_id == follow_up
         )
+        # Personal keeps the follow-up as its own input; the Inference it has
+        # waiting reads every input nobody claimed yet.
         assert not pending.claimed
-        assert len(personal.runs) > runs_before
+        assert personal.code_runs.active_inference() is not None

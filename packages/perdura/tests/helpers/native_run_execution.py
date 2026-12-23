@@ -31,18 +31,22 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStopPoint,
     CodeRunSubmission,
-    ContextInferenceOrigin,
+    InferenceExecution,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     InterruptedOperationRecovery,
 )
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 
 NATIVE_EXECUTION_CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=2)
 
@@ -93,6 +97,19 @@ class NativeExecutionConfigurationChecks:
     ) -> tuple[ContextState, CurrentFilePolicy]:
         state = await self.contexts.snapshot(context_id)
         return state, await self.runtime_file_policy(state)
+
+    async def inference_execution(
+        self, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        """The fixture's Inferences run under the Context's current lineage."""
+
+        admission = state.code_runs.inference_admission(inference_id)
+        if admission is None:
+            raise LookupError("Inference does not belong to this Context")
+        policy = await self.runtime_file_policy(state)
+        return InferenceExecution(
+            admission=admission, configuration=resolve_context(policy.lineage)
+        )
 
 
 SimpleCodeExecutor = Callable[
@@ -153,8 +170,9 @@ def build_native_execution_supervisor(
     code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     async def finish_inference(
-        state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        state: ContextState, execution: InferenceExecution
     ) -> None:
+        origin = execution.admission.origin
         await record_inference_end(
             contexts,
             context_id=owner,
