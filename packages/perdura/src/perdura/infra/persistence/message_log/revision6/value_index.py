@@ -9,6 +9,7 @@ are not part of the upgraded SQLite copy.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from perdura.kernel.context.partitions.value import CONTEXT_VALUE
@@ -32,9 +33,12 @@ def index_values(connection: sqlite3.Connection) -> None:
         (partition.value,),
     ).fetchall()
     for key, ordinal, payload in stored:
-        entry = ResultBodyValue.of(
-            HistoryBlob.model_validate_json(unpack_record_payload(payload))
-        )
+        document = json.loads(unpack_record_payload(payload))
+        if "kind" in document:
+            # Already an index entry: a store that holds the current shape
+            # under an older revision number passes through unchanged.
+            continue
+        entry = ResultBodyValue.of(HistoryBlob.model_validate(document))
         record = ActorStateRecordValue.capture(
             partition=partition,
             record_key=value_record_key(entry),

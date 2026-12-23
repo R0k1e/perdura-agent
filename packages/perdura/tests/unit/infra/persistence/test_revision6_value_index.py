@@ -69,3 +69,14 @@ def test_an_instance_store_is_left_as_it_was(tmp_path: Path) -> None:
 
     assert connection.execute("SELECT * FROM actor_state_record").fetchall() == before
     connection.close()
+
+
+def test_an_index_entry_already_in_place_is_kept(tmp_path: Path) -> None:
+    connection = _store(tmp_path / "context.db", "context")
+    index_values(connection)
+    before = connection.execute("SELECT * FROM actor_state_record").fetchall()
+
+    index_values(connection)
+
+    assert connection.execute("SELECT * FROM actor_state_record").fetchall() == before
+    connection.close()
