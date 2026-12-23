@@ -11,6 +11,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.process_environment import HostExecutionSnapshot
+from perdura.app.code_windows import CodeWindows
 from perdura.app.config.derive import project_inference_config
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -193,8 +194,10 @@ def compose_context_execution_supervisor(
     directory: Callable[[], ContextDirectory],
     code_runtime_factory: ContextCodeRuntimeFactory,
 ) -> ContextExecutionSupervisor:
+    code_windows = CodeWindows()
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
+        code_windows=code_windows,
         configurations=context_configurations,
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory.downloads,
@@ -214,6 +217,7 @@ def compose_context_execution_supervisor(
             changed_sources=code_runtime_factory.changed_sources,
             facts=ContextInferenceFacts(python_runtime),
             state_access=context_actors,
+            code_windows=code_windows,
         ),
         complete_run=CompleteContextRun(
             context_configurations,

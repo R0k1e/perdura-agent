@@ -155,7 +155,10 @@ The open Inference holds the inputs it claimed when it started.
 
 An inference claims every pending input atomically when it starts; input
 arriving during it waits for the next inference. A settlement returned inline
-as the `code` tool's result is already claimed and wakes nothing.
+as the `code` tool's result is already claimed and wakes nothing. While a
+Context's execution starts or stops nothing is admitted: the CodeRuns a stop
+ends, or a start finds left running, settle interrupted first, and one
+inference after the start claims all of them.
 
 ## Inference
 
@@ -377,9 +380,12 @@ deliveries do not end it: the running inference reads them in its next
 request. Answers to the Agent's own questions do not either: the code or call
 that asked reads them. A Maintenance inference's window
 never ends early: what arrives during it waits for the full inference after
-it. When the window ends the inference commits
-`code_run.released` and the CodeRun runs on; nothing is interrupted. If the
-waiting inference ended first, the settlement wakes as a background one would.
+it. The window is held only in the Host that runs the inference: it opens
+before the code commits and closes when the wait ends, and the settlement
+asks under one lock whether it is still open. Ending the window records
+nothing, so it cannot expire; the CodeRun runs on and nothing is interrupted.
+A settlement after the window closed, or after the waiting inference ended
+(a Host stop included), wakes as a background one would.
 `notify=` decides which background settlements wake the model, `title=` names
 the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
 reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;

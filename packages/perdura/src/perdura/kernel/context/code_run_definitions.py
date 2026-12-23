@@ -273,7 +273,11 @@ class ClaimCodeRun(RecordCodeRunTransition):
 
 
 class CodeRunReleased(BaseModel):
-    """The submitting inference stopped waiting; the CodeRun keeps running."""
+    """Historical: an inference stopped waiting for its CodeRun.
+
+    Earlier logs recorded the end of a code window this way; nothing records
+    it now, and replaying one changes nothing.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -305,6 +309,10 @@ class CancelCodeRun(RecordCodeRunTransition):
 
 class SettleCodeRun(RecordCodeRunTransition):
     settlement: CodeRunSettlement
+    # Whether the submitting inference waited in this code's window when the
+    # settlement was decided. The window lives only in the Host that runs the
+    # inference, so the settler reads it there and states it here.
+    awaited: bool = False
     # The consecutive no-progress limit this settlement is judged against.
     progress_limit: int = Field(default=5, ge=1)
     # The resident namespace observed after this CodeRun published it, as the
@@ -442,18 +450,9 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused("Code claim requires its unclaimed submission")
         return queue.model_copy(update={"running": (*queue.running, fact)})
     if isinstance(fact, CodeRunReleased):
-        submission = queue.submission(fact.code_run_id)
-        if (
-            fact.context_id != state.record.context_id
-            or submission is None
-            or not submission.awaited_inline
-        ):
-            raise ContextCommandRefused(
-                "Only a CodeRun its inference still awaits can move to the background"
-            )
-        return _replace_submission(
-            queue, submission.model_copy(update={"awaited_inline": False})
-        )
+        if fact.context_id != state.record.context_id:
+            raise ContextCommandRefused("A CodeRun release names its own Context")
+        return queue
     if isinstance(fact, CodeRunStillRunning):
         submission = queue.running_submission(fact.claim_id)
         if (
@@ -1127,10 +1126,10 @@ def _maintenance_inference(state: ContextState, origin: ContextInferenceOrigin) 
 
 
 def _inference_still_awaits(
-    state: ContextState, submission: CodeRunSubmission | None
+    state: ContextState, submission: CodeRunSubmission | None, *, awaited: bool
 ) -> bool:
     """Whether the inference that waits for this CodeRun inline is still open."""
-    if submission is None or not submission.awaited_inline:
+    if submission is None or not awaited:
         return False
     origin = submission.inference_origin
     if origin is None:
@@ -1521,12 +1520,9 @@ def _settlement_fact(
         )
     chain, progress = _settled_progress(state, submission, fact, operations)
     limited = progress is not None and progress.streak >= data.progress_limit
-    inline = _inference_still_awaits(state, submission)
-    if submission is not None and submission.awaited_inline and not inline:
-        # The inference that waited ended first (a Host stop, a Context
-        # cancel): nobody reads this result inline, so it wakes as a
-        # background CodeRun would.
-        submission = submission.model_copy(update={"awaited_inline": False})
+    # A window that closed, or an inference that ended (a Host stop, a
+    # Context cancel), leaves the result to wake the Agent as background code.
+    inline = _inference_still_awaits(state, submission, awaited=data.awaited)
     fact = fact.model_copy(
         update={
             "progress_chain": chain,
@@ -1541,6 +1537,7 @@ def _settlement_fact(
                 "wakes": fact.claim.goal_revision == state.code_runs.goal_revision.value
                 and code_run_settlement_wakes(
                     submission,
+                    claimed_inline=inline,
                     outcome=fact.outcome,
                     operations=fact.operations,
                     progress_limited=limited,

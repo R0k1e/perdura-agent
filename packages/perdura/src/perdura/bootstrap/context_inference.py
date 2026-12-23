@@ -1,7 +1,7 @@
 """Bind each Run's inference to its selected Plugin provider registrations."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol
 
@@ -13,6 +13,7 @@ from perdura.app.code_run_submission import (
     CodeSubmissionWriter,
 )
 from perdura.app.code_tool_loop import CodeRunStateAccess
+from perdura.app.code_windows import CodeWindows
 from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
@@ -107,6 +108,7 @@ class ContextCodeInferenceExecutor:
     changed_sources: Callable[[ContextState], Awaitable[tuple[ChangedSource, ...]]]
     facts: GatherInferenceFacts
     state_access: CodeRunStateAccess | None = None
+    code_windows: CodeWindows = field(default_factory=CodeWindows)
 
     async def __call__(
         self, state: ContextState, execution: InferenceExecution
@@ -149,6 +151,7 @@ class ContextCodeInferenceExecutor:
             secret_values=self.secret_values,
             retry=configured.retry,
             state_access=self.state_access,
+            code_windows=self.code_windows,
             skill_update=partial(self.facts.skill_update, execution),
         )
         maintenance = admission.maintenance

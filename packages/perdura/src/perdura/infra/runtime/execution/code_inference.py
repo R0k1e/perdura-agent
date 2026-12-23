@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
@@ -46,6 +47,7 @@ from perdura.app.code_tool_loop import (
     render_rejected_answer,
     settled_code_run_shown,
 )
+from perdura.app.code_windows import CodeWindows
 from perdura.app.inference_prompt_record import record_inference_prompt
 from perdura.infra.runtime.execution.model_request import (
     snapshot_request_kwargs,
@@ -140,6 +142,9 @@ class RegistryCodeInference:
     # Reads the CodeRun queue for the tool window; absent, a code call ends
     # the inference.
     state_access: CodeRunStateAccess | None = None
+    # Shared with the CodeRun loop that settles this Context's code, which
+    # asks whether the inference still waits for it.
+    code_windows: CodeWindows = field(default_factory=CodeWindows)
     max_turns: int = CODE_TOOL_MAX_TURNS
     skill_update: (
         Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
@@ -272,7 +277,7 @@ class RegistryCodeInference:
                 else:
                     completion = result.unwrap()
                     try:
-                        receipt = await self._commit_answer(
+                        receipt = await self._commit_in_window(
                             completion,
                             offered=offered,
                             inference_id=inference_id,
@@ -378,13 +383,20 @@ class RegistryCodeInference:
                 return Success(
                     CodeInferenceCompletion(completion=completion, receipt=receipt)
                 )
+            if inference_origin is None or turn_key is None:
+                raise ValueError("A code window requires its inference and turn")
+            # A replayed turn opens the window it waits in; one just committed
+            # opened it before its code could settle.
+            self.code_windows.open(
+                self.context_id, inference_origin.operation_id, turn_key
+            )
             settlement = await await_code_result(
                 self.state_access,
-                self.writer,
+                self.code_windows,
                 context_id=self.context_id,
+                inference_id=inference_origin.operation_id,
+                turn=turn_key,
                 receipt=receipt,
-                occurred_at=self.clock(),
-                admission_deadline=admission_deadline(),
             )
             collisions = await code_run_name_collisions(
                 self.state_access, self.context_id, receipt
@@ -424,6 +436,53 @@ class RegistryCodeInference:
             if settlement is not None and settlement.progress_limited:
                 tools_open = False
             turn += 1
+
+    async def _commit_in_window(
+        self,
+        completion: ModelCompletion,
+        *,
+        offered: bool,
+        inference_id: OperationId,
+        goal_revision: int,
+        inference_origin: ContextInferenceOrigin | None,
+        maintenance: bool,
+        conversation_anchor: MessageId | None,
+        requested_at: OccurredAt,
+        admission_deadline: LocalDeadline,
+        turn: int | None,
+        progress_reminder: float | None,
+    ) -> CodeSubmissionReceipt | None:
+        """Commit the answer with the turn's code window open.
+
+        The window opens before the code commits, since the code may settle
+        before the wait begins; it stays open only for code that committed.
+        """
+
+        commit = partial(
+            self._commit_answer,
+            completion,
+            offered=offered,
+            inference_id=inference_id,
+            goal_revision=goal_revision,
+            inference_origin=inference_origin,
+            maintenance=maintenance,
+            conversation_anchor=conversation_anchor,
+            requested_at=requested_at,
+            admission_deadline=admission_deadline,
+            turn=turn,
+            progress_reminder=progress_reminder,
+        )
+        if inference_origin is None or turn is None:
+            return await commit()
+        window = (inference_origin.operation_id, turn)
+        self.code_windows.open(self.context_id, *window)
+        receipt = None
+        try:
+            receipt = await commit()
+        finally:
+            if receipt is None:
+                await self.code_windows.close(self.context_id, *window)
+        return receipt
 
     async def _commit_answer(
         self,

@@ -18,13 +18,7 @@ from typing import Protocol
 
 import anyio
 from loguru import logger
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.notice.message_transform import AgentContentBlockKind
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.provider_stream_liveness import (
@@ -32,21 +26,17 @@ from perdura.abi.plugin.provider_stream_liveness import (
     provider_stop_marked,
     wait_for_provider_stop,
 )
-from perdura.app.code_run_submission import CodeSubmissionReceipt, CodeSubmissionWriter
+from perdura.app.code_run_submission import CodeSubmissionReceipt
+from perdura.app.code_windows import CodeWindows
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.kernel.context.code_run_definitions import (
-    RELEASE_CODE_RUN,
-    CodeRunReleased,
-    ReleaseCodeRun,
-)
 from perdura.kernel.context.code_run_shown import code_run_shown, shown_delivery
 from perdura.kernel.context.code_run_state import (
+    CodeRunId,
     CodeRunNameCollision,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunShown,
 )
-from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.waiting_input import messages_ending_code_window
 from perdura.kernel.execution.agent_provider_message import (
@@ -55,23 +45,7 @@ from perdura.kernel.execution.agent_provider_message import (
     required_reasoning,
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import (
-    derive_downstream_command_id,
-    derive_message_id,
-)
-from perdura.primitive.identities import (
-    ContextId,
-    MessageId,
-    OccurredAt,
-    RuntimeComponentId,
-)
-
-_SOURCE = RuntimeMessageSource(
-    kind=MessageSourceKind.RUNTIME,
-    content_authority=MessageAuthority.RUNTIME,
-    component_id=RuntimeComponentId("code-tool-window"),
-)
+from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 
 async def _receive_until_stop(subscription: ContextLogAdvanceSubscription) -> None:
@@ -104,40 +78,52 @@ class CodeRunStateAccess(Protocol):
 
 async def await_code_result(
     access: CodeRunStateAccess,
-    writer: CodeSubmissionWriter,
+    windows: CodeWindows,
     *,
     context_id: ContextId,
+    inference_id: OperationId,
+    turn: int,
     receipt: CodeSubmissionReceipt,
-    occurred_at: OccurredAt,
-    admission_deadline: LocalDeadline,
 ) -> CodeRunSettlement | None:
     """The settlement this inference claims inline, or None once it runs on.
 
-    The window ends at its wait, or earlier when input that would wake the
-    Agent arrives: the code runs on untouched either way.
+    The caller opened the turn's window before it submitted the code. The
+    window ends at its wait, or earlier when input that would wake the Agent
+    arrives; closing it waits for a settlement deciding meanwhile, so one read
+    afterwards tells whether the result came inside the window. The code runs
+    on untouched either way, and nothing is recorded for the window.
 
-    Replaying a turn reads the same answer from the log: a settlement claimed
-    inline, or a release that already moved the CodeRun to the background.
+    Replaying a turn reads the answer its settlement recorded; code still
+    running then never answers inline, since its window closed with the Host.
 
     Raises:
         ProviderRequestStopped: the Host stops. Its stop interrupts the code,
             and the next start goes on with this inference.
     """
 
-    if not receipt.awaited_inline:
-        return None
     code_run_id = receipt.code_run_id
+    try:
+        if receipt.wait_seconds > 0:
+            await _wait_in_window(access, context_id, code_run_id, receipt.wait_seconds)
+    finally:
+        await windows.close(context_id, inference_id, turn)
+    settled = (await access.current(context_id)).code_runs.settlement(code_run_id)
+    return settled if settled is not None and settled.claimed_inline else None
+
+
+async def _wait_in_window(
+    access: CodeRunStateAccess,
+    context_id: ContextId,
+    code_run_id: CodeRunId,
+    wait_seconds: float,
+) -> None:
     subscription = access.subscribe(context_id)
     try:
-        with anyio.move_on_after(receipt.wait_seconds):
+        with anyio.move_on_after(wait_seconds):
             while True:
                 state = await access.current(context_id)
-                settled = state.code_runs.settlement(code_run_id)
-                if settled is not None:
-                    return settled if settled.claimed_inline else None
-                submission = state.code_runs.submission(code_run_id)
-                if submission is None or not submission.awaited_inline:
-                    return None
+                if state.code_runs.settlement(code_run_id) is not None:
+                    return
                 waiting = messages_ending_code_window(state, code_run_id)
                 if waiting:
                     logger.info(
@@ -145,46 +131,13 @@ async def await_code_result(
                         "code_run_id={} inputs={}",
                         context_id,
                         code_run_id,
-                        [
-                            f"{item}:{state.inbox.frame(item).meta.name}"
-                            if state.inbox.has_frame(item)
-                            else str(item)
-                            for item in waiting
-                        ],
+                        [str(item) for item in waiting],
                     )
-                    break
+                    return
                 await _receive_until_stop(subscription)
     finally:
         with anyio.CancelScope(shield=True):
             await subscription.aclose()
-    command_id = derive_downstream_command_id(
-        MessageId(str(code_run_id)), RELEASE_CODE_RUN
-    )
-    try:
-        await writer.submit(
-            context_id,
-            Command(
-                command_id=command_id,
-                name=RELEASE_CODE_RUN,
-                data=ReleaseCodeRun(
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=occurred_at,
-                    source=_SOURCE,
-                    release=CodeRunReleased(
-                        code_run_id=code_run_id, context_id=context_id
-                    ),
-                ),
-            ),
-            deadline=admission_deadline,
-        )
-    except ContextCommandRefused:
-        # The CodeRun settled while the release was on its way: the
-        # settlement then names this inference as its reader.
-        settled = (await access.current(context_id)).code_runs.settlement(code_run_id)
-        if settled is None:
-            raise
-        return settled if settled.claimed_inline else None
-    return None
 
 
 async def settled_code_run_shown(

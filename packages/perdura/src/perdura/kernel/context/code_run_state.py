@@ -296,9 +296,9 @@ class CodeRunSubmission(BaseModel):
     claimed_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # Whether the submitting inference is waiting for this CodeRun inline. Its
-    # settlement then answers that inference and wakes nobody.
-    awaited_inline: bool = False
+    # Historical: earlier logs stored whether the submitting inference waited
+    # inline. Ignored; the settlement decides it and records `claimed_inline`.
+    awaited_inline: bool = Field(default=False, exclude_if=lambda value: not value)
     # The turn of its inference's tool loop that called the code tool. None
     # for a submission that ended its inference.
     inference_turn: int | None = Field(default=None, ge=0)

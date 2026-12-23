@@ -415,6 +415,16 @@ def _decide_inference(
         )
     except ValueError as error:
         raise ContextCommandRefused(str(error)) from error
+    claimed = request.additional_input_ids
+    if len(set(claimed)) != len(claimed) or any(
+        input_id == request.invocation.wake_message_id
+        or not context.inbox.has_frame(input_id)
+        or context.inbox.has_consumed(input_id)
+        for input_id in claimed
+    ):
+        raise ContextCommandRefused(
+            "An inference claims only distinct pending inputs beside its wake"
+        )
     return (
         native_admission_fact(
             context,
@@ -429,6 +439,7 @@ def _decide_inference(
                 skill_is_effective,
                 request.message_id,
             ),
+            additional_input_ids=claimed,
             message_id=request.message_id,
             occurred_at=request.occurred_at,
             source=request.source,

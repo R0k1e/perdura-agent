@@ -169,6 +169,7 @@ def compose_context_lifecycle_services(
             execution,
             cleanup_timeout_seconds=shutdown_deadline,
             stop_clock=shutdown_clock,
+            admission=plugin_library_runtime.conversations,
         ),
         closing=closing,
         reclaim_workspace=WorkspaceReclaim(
