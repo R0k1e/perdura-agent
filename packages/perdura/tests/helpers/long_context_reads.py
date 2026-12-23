@@ -188,7 +188,7 @@ class LongContextObservabilityReads:
         return tuple(
             record
             for record in self.records
-            if record.context_id == context_id and record.run_id == inference_id
+            if record.context_id == context_id and record.inference_id == inference_id
         )
 
     async def inference_diagnostics(
@@ -206,7 +206,7 @@ class LongContextObservabilityReads:
                 for record in self.records
                 if record.context_id == context_id
                 and (
-                    record.run_id == inference_id
+                    record.inference_id == inference_id
                     or (
                         inference_id in native
                         and record.operation_id == native[inference_id].operation_id

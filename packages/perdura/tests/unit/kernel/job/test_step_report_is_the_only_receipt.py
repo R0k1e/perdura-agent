@@ -42,10 +42,10 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import Message
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,

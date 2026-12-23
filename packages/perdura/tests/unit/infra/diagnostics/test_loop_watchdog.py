@@ -19,7 +19,7 @@ from perdura.infra.diagnostics.loop_watchdog import (
     LoopWatchdog,
     install_faulthandler,
 )
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
 from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.primitive.identities import ContextId
 
@@ -125,8 +125,8 @@ def test_stalled_thread_stack_is_written_to_log_and_diagnostics(tmp_path: Path) 
     )
     try:
         with closing(
-            SQLiteRuntimeDiagnosticStore(
-                tmp_path / "runtime-diagnostics.db", retention_max_records=5
+            RuntimeDiagnosticFileStore(
+                tmp_path / "diagnostics.jsonl", retention_max_records=5
             )
         ) as diagnostics:
             watchdog = LoopWatchdog(

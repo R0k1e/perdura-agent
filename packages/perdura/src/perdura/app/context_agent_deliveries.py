@@ -21,6 +21,7 @@ from perdura.app.context_execution_port import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import delivery_id
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.primitive.identities import ContextId, MessageId, ResourceId
 from pydantic import TypeAdapter
 
@@ -142,10 +143,9 @@ class ContextAgentDeliveries:
     def _deliveries(
         self, state: ContextState, *, history: bool = False
     ) -> list[_Delivery]:
+        results = work_results(state)
         versions = (
-            state.results.versions
-            if history
-            else state.results.current()[:RESULT_HEAD_BOUND]
+            results.versions() if history else results.current()[:RESULT_HEAD_BOUND]
         )
         return [
             _Delivery(

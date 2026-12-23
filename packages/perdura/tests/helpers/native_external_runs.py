@@ -71,7 +71,7 @@ from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
 from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.config import ExecutionConfig
@@ -303,8 +303,8 @@ async def native_external_runs(
         if recover
         else build_empty_instance_state()
     )
-    diagnostics = SQLiteRuntimeDiagnosticStore(
-        root / "runtime-diagnostics.db", retention_max_records=100
+    diagnostics = RuntimeDiagnosticFileStore(
+        root / "diagnostics.jsonl", retention_max_records=100
     )
     try:
         async with InstanceActor.running(

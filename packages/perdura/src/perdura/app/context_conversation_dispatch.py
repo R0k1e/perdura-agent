@@ -124,14 +124,19 @@ from perdura.kernel.context.state import (
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import CANCEL_WORK
 from perdura.kernel.context.work.models import CancelWorkItem
 from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
 )
+from perdura.kernel.inbox.entries import inbox_entry_named, require_inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.retained import (
+    retained_deliveries_of_message,
+    retained_run_consumed,
+)
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -200,10 +205,7 @@ def _needs_history(
 def _is_settlement(state: ContextState, item: ContextConversationInput) -> bool:
     """Whether a pending event is a CodeRun's settlement, read and not resumed."""
 
-    return (
-        state.inbox.has_frame(item.message_id)
-        and state.inbox.frame(item.message_id).meta.name == CODE_RUN_SETTLED
-    )
+    return inbox_entry_named(state, item.message_id, CODE_RUN_SETTLED) is not None
 
 
 def _waits_for_maintenance(state: ContextState) -> frozenset[MessageId]:
@@ -427,7 +429,7 @@ class ContextConversationDispatcher:
                         self._definitions(context_id),
                         readiness=readiness,
                     )
-                    if not state.inbox.has_consumed(item.message_id)
+                    if not retained_run_consumed(state, item.message_id)
                     and item.message_id not in conversations | triggered | waiting
                 }
                 wake = min(
@@ -527,7 +529,7 @@ class ContextConversationDispatcher:
                     await self._admit_wake(
                         state,
                         wake.message_id,
-                        state.inbox.frame(wake.message_id).meta.at,
+                        require_inbox_entry(state, wake.message_id).at,
                     )
                 elif events := tuple(
                     item
@@ -582,8 +584,8 @@ class ContextConversationDispatcher:
                     continue
                 previous_runs = tuple(
                     str(delivery.run_id)
-                    for delivery in current.inbox.deliveries_of_message(
-                        actual.message_id
+                    for delivery in retained_deliveries_of_message(
+                        current, actual.message_id
                     )
                 )
                 posted = current.communication.posted_message(actual.source_message_id)
@@ -1494,7 +1496,7 @@ class ContextConversationDispatcher:
         await self._admit_wake(
             state,
             events[0].message_id,
-            state.inbox.frame(events[0].message_id).meta.at,
+            require_inbox_entry(state, events[0].message_id).at,
             claimed=tuple(item.message_id for item in events[1:]),
         )
 

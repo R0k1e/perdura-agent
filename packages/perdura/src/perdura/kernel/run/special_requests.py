@@ -12,6 +12,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
+from perdura.kernel.inbox.entries import require_inbox_entry
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -113,7 +114,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             evidence_steps=data.evidence_steps,
         )
     if any(
-        context.inbox.frame(delivery.message_id).meta.name == name
+        require_inbox_entry(context, delivery.message_id).name == name
         for delivery in deliverable_pending(context, run)
     ):
         raise ValueError("The Run already has this special request pending")

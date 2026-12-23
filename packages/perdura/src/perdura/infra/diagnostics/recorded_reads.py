@@ -35,7 +35,7 @@ from perdura.infra.diagnostics.observability_query import (
 )
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
@@ -51,7 +51,7 @@ class RecordedObservabilityReads:
     instance_root: Path
     instance: InstanceState
     span_reader: SpanFileReader | None
-    diagnostic_store: SQLiteRuntimeDiagnosticStore | None
+    diagnostic_store: RuntimeDiagnosticFileReader
     store_usage: StoreUsageReader
     # The running Host run, when one holds the Instance; Host-level
     # diagnostics another Host run recorded are not this one's to handle.
@@ -169,8 +169,6 @@ class RecordedObservabilityReads:
     async def diagnostics(
         self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
-        if self.diagnostic_store is None:
-            return ()
         if context_id is not None and inference_id is not None:
             state = await self.snapshot(context_id)
             inference_id = state.code_runs.canonical_inference_address(inference_id)
@@ -187,7 +185,7 @@ class RecordedObservabilityReads:
             partial(
                 self.diagnostic_store.list_records,
                 context_id=context_id,
-                run_id=None if inference_id is None else RunId(str(inference_id)),
+                inference_id=inference_id,
             )
         )
 
@@ -198,8 +196,6 @@ class RecordedObservabilityReads:
         inference_ids: tuple[InferenceAddress, ...],
         native_inferences: tuple[ContextInferenceOrigin, ...] = (),
     ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
-        if self.diagnostic_store is None:
-            return {}
         return await to_thread.run_sync(
             partial(
                 diagnostic_records_for_executions,

@@ -7,7 +7,6 @@ import json
 import os
 import platform
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -78,8 +77,8 @@ from perdura.infra.runtime.actor_state_recovery import (
     read_committed_context_directory,
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
-    SQLiteRuntimeDiagnosticStore,
-    resolve_runtime_diagnostic_database_path,
+    RuntimeDiagnosticFileReader,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.infra.update_surface import resolve_product_version
@@ -109,10 +108,6 @@ _INSTALL_EVIDENCE_MAX_BYTES = 1024 * 1024
 # and bounded; this is only a safety ceiling for a potentially huge archive.
 _GLOBAL_DIAGNOSTIC_RECORD_LIMIT = 100_000
 _GLOBAL_TRACE_LIMIT = 100_000
-# retention_max_records only bounds SQLiteRuntimeDiagnosticStore.publish's
-# prune step; this collector never publishes, so any valid positive value is
-# equivalent for a read-only open.
-_DIAGNOSTIC_READ_RETENTION = 1
 
 
 class _SpanCollection(NamedTuple):
@@ -488,10 +483,10 @@ def _reject_mixed_observability_scope(scope: _ObservabilityScope) -> None:
 
 
 def _read_subtree_diagnostics(
-    store: SQLiteRuntimeDiagnosticStore,
+    store: RuntimeDiagnosticFileReader,
     context_ids: tuple[str, ...],
 ) -> _DiagnosticCollection:
-    """Read one Context at a time, including records that have no run id.
+    """Read one Context at a time, including records that name no Inference.
 
     The safety ceiling bounds the whole subtree. An empty later Context does
     not count as truncation; one record past the ceiling does.
@@ -536,58 +531,50 @@ def _read_subtree_diagnostics(
 
 
 def _read_runtime_diagnostics(
-    db_path: Path,
+    path: Path,
     *,
     scope: _ObservabilityScope,
 ) -> _DiagnosticCollection:
     """Read retained diagnostics for the selected scope.
 
     A subtree calls ``list_records(context_id=...)`` for every canonical
-    selected Context. That read does not require the Context store or a run
-    id. An exact Context or Run still reads each retained pair. An Instance
+    selected Context. That read does not require the Context store or an
+    Inference. An exact Context or Run still reads each retained pair. An Instance
     reads the store without a Context filter.
     """
 
     _reject_mixed_observability_scope(scope)
-    if not db_path.is_file():
-        return _DiagnosticCollection((), DiagnosticTruncationStatus.NOT_TRUNCATED, ())
-    with closing(
-        SQLiteRuntimeDiagnosticStore(
-            db_path, retention_max_records=_DIAGNOSTIC_READ_RETENTION
+    store = RuntimeDiagnosticFileReader(path)
+    if scope.context_ids is not None:
+        return _read_subtree_diagnostics(store, scope.context_ids)
+    if scope.run_pairs is None:
+        return _DiagnosticCollection(
+            store.list_records(limit=_GLOBAL_DIAGNOSTIC_RECORD_LIMIT),
+            DiagnosticTruncationStatus.NOT_TRUNCATED,
+            (),
         )
-    ) as store:
-        if scope.context_ids is not None:
-            return _read_subtree_diagnostics(store, scope.context_ids)
-        if scope.run_pairs is None:
-            return _DiagnosticCollection(
-                store.list_records(limit=_GLOBAL_DIAGNOSTIC_RECORD_LIMIT),
-                DiagnosticTruncationStatus.NOT_TRUNCATED,
-                (),
+    collected: list[RuntimeDiagnosticRecord] = []
+    native = {
+        (owner, str(inference_public_id(origin))): origin
+        for owner, origin in scope.native_origins
+    }
+    for scoped_context_id, scoped_run_id in scope.run_pairs:
+        origin = native.get((scoped_context_id, scoped_run_id))
+        if origin is not None:
+            collected.extend(
+                store.list_records(
+                    context_id=ContextId(scoped_context_id),
+                    operation_id=origin.operation_id,
+                )
             )
-        collected: list[RuntimeDiagnosticRecord] = []
-        native = {
-            (owner, str(inference_public_id(origin))): origin
-            for owner, origin in scope.native_origins
-        }
-        for scoped_context_id, scoped_run_id in scope.run_pairs:
-            origin = native.get((scoped_context_id, scoped_run_id))
-            if origin is not None:
-                collected.extend(
-                    store.list_records(
-                        context_id=ContextId(scoped_context_id),
-                        operation_id=origin.operation_id,
-                    )
+        if origin is None or origin.run_id is not None:
+            collected.extend(
+                store.list_records(
+                    context_id=ContextId(scoped_context_id),
+                    inference_id=InferenceAddress(scoped_run_id),
                 )
-            if origin is None or origin.run_id is not None:
-                collected.extend(
-                    store.list_records(
-                        context_id=ContextId(scoped_context_id),
-                        run_id=RunId(scoped_run_id),
-                    )
-                )
-        collected = list(
-            {record.diagnostic_id: record for record in collected}.values()
-        )
+            )
+    collected = list({record.diagnostic_id: record for record in collected}.values())
     return _DiagnosticCollection(
         tuple(collected), DiagnosticTruncationStatus.NOT_TRUNCATED, ()
     )
@@ -1260,7 +1247,7 @@ def build_diagnostic_bundle(
                     ),
                 )
             )
-    diagnostic_database_path = resolve_runtime_diagnostic_database_path(root)
+    diagnostic_file_path = resolve_runtime_diagnostic_file_path(root)
     span_file_path = resolve_span_file_path(root)
     observability_scope = _observability_scope(
         selected_scope,
@@ -1269,7 +1256,7 @@ def build_diagnostic_bundle(
         native_origins=tuple(native_scope_origins),
     )
     diagnostic_collection = _read_runtime_diagnostics(
-        diagnostic_database_path, scope=observability_scope
+        diagnostic_file_path, scope=observability_scope
     )
     span_collection = _read_spans(span_file_path, scope=observability_scope)
     diagnostics.extend(diagnostic_collection.diagnostics)

@@ -30,7 +30,7 @@ from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
 from perdura.kernel.communication.attention_queries import (
     attention_by_reader,
     attention_summary,
@@ -48,11 +48,11 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
 )
 
 
@@ -102,10 +102,10 @@ def test_shared_context_attention_batch_matches_individual_readers() -> None:
 
 
 def test_one_diagnostic_batch_matches_exact_context_run_reads(tmp_path: Path) -> None:
-    store = SQLiteRuntimeDiagnosticStore(
-        tmp_path / "diagnostics.db", retention_max_records=1000
+    store = RuntimeDiagnosticFileStore(
+        tmp_path / "diagnostics.jsonl", retention_max_records=1000
     )
-    runs = tuple(RunId(f"run-{index}") for index in range(3))
+    runs = tuple(InferenceAddress(f"run-{index}") for index in range(3))
     try:
         for owner in (LONG_CONTEXT_ID, ContextId("other-context")):
             for ordinal in range(12):
@@ -118,15 +118,15 @@ def test_one_diagnostic_batch_matches_exact_context_run_reads(tmp_path: Path) ->
                         occurred_at=float(ordinal),
                         summary=f"diagnostic {ordinal}",
                         context_id=owner,
-                        run_id=runs[ordinal % 3],
+                        inference_id=runs[ordinal % 3],
                     )
                 )
-        together = store.list_run_records(
-            LONG_CONTEXT_ID, (*runs, RunId("silent-run")), limit=3
+        together = store.list_inference_records(
+            LONG_CONTEXT_ID, (*runs, InferenceAddress("silent-run")), limit=3
         )
         assert together == {
             run_id: store.list_records(
-                context_id=LONG_CONTEXT_ID, run_id=run_id, limit=3
+                context_id=LONG_CONTEXT_ID, inference_id=run_id, limit=3
             )
             for run_id in runs
         }

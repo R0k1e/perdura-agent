@@ -341,9 +341,9 @@ from perdura.infra.telemetry.capture import open_trace_capture
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
+    RuntimeDiagnosticFileStore,
     RuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
-    resolve_runtime_diagnostic_database_path,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import (
@@ -1107,8 +1107,8 @@ async def _open_validated_application_services_with_process_broker(
             )
             runtime_diagnostic_store = runtime_diagnostic_resources.enter_context(
                 closing(
-                    SQLiteRuntimeDiagnosticStore(
-                        resolve_runtime_diagnostic_database_path(paths.instance_dir),
+                    RuntimeDiagnosticFileStore(
+                        resolve_runtime_diagnostic_file_path(paths.instance_dir),
                         storage_guard=root_lease.require,
                         retention_max_records=tracing_config.retention_max_diagnostics
                         * 20,
@@ -1117,7 +1117,7 @@ async def _open_validated_application_services_with_process_broker(
                 )
             )
             runtime_diagnostic_sink.bind(
-                runtime_diagnostic_store, reads=runtime_diagnostic_store
+                runtime_diagnostic_store, latest=runtime_diagnostic_store
             )
             async with open_trace_capture(
                 otel=otel,
@@ -2004,7 +2004,7 @@ async def _build_application_services(
     asset_grants: SignedPluginAssetGrantAuthority,
     backend_server_state: BackendServerState,
     span_reader: SpanFileReader | None,
-    runtime_diagnostic_store: SQLiteRuntimeDiagnosticStore,
+    runtime_diagnostic_store: RuntimeDiagnosticFileStore,
     process_boundary: ResolvedProcessBoundary,
     mcp_oauth_state_path: Path,
     package_archive: CanonicalPluginArchiveAdapter,

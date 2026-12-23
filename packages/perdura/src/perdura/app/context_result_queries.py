@@ -22,6 +22,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCompleted
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import WorkResultHead
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.results import result_from_completion
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
@@ -196,7 +197,7 @@ class ContextResultQueries:
             await checkpoint()
             message, payload = await self._read(call, context_id, item_id, head)
             items.append(await self._project(context_id, message, payload, call))
-        for version in await to_thread.run_sync(state.results.current):
+        for version in await to_thread.run_sync(work_results(state).current):
             items.append(await self._published(call, state, version))
         items.sort(key=lambda item: item.committed_at, reverse=True)
         return DashboardContextResultListView(
@@ -213,18 +214,14 @@ class ContextResultQueries:
         result_id: MessageId,
     ) -> DashboardContextResultDetailView:
         state = await self._snapshot(call, context_id)
+        published = work_results(state).versions()
         selected = next(
-            (
-                item
-                for item in state.results.versions
-                if item.ref.version_id == result_id
-            ),
-            None,
+            (item for item in published if item.ref.version_id == result_id), None
         )
         if selected is not None:
             history = tuple(
                 item
-                for item in state.results.versions
+                for item in published
                 if item.ref.result_id == selected.ref.result_id
             )
             versions = tuple(
@@ -285,7 +282,7 @@ class ContextResultQueries:
         resource = await self._port.resource(
             call, ref.context_id, attachment.resource_id
         )
-        completion = state.results.latest_completion(
+        completion = work_results(state).latest_publication(
             ref.result_id, version_id=None if current else ref.version_id
         )
         return published_result_view(

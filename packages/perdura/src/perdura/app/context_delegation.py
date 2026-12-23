@@ -114,8 +114,14 @@ from perdura.kernel.context.work.records import (
     WorkParentRef,
     WorkPhase,
 )
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.inbox.entries import (
+    inbox_entries_named,
+    inbox_entry,
+    inbox_entry_named,
+)
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -298,8 +304,7 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         return None
     if (
         woken_by is not None
-        and state.inbox.has_frame(woken_by)
-        and state.inbox.frame(woken_by).meta.name == WORK_IDLE_REMINDED
+        and inbox_entry_named(state, woken_by, WORK_IDLE_REMINDED) is not None
     ):
         return None
     forgotten = tuple(
@@ -767,12 +772,12 @@ class ContextDelegations:
             )
         )
         message_id = derive_message_id(command_id, 0)
-        if delegator.inbox.has_frame(message_id) or (
+        if inbox_entry(delegator, message_id) is not None or (
             episode is None
             and any(
-                DelegationOwnerLost.model_validate(frame.payload).delegation_id
+                DelegationOwnerLost.model_validate(entry.body).delegation_id
                 == record.delegation_id
-                for frame in delegator.inbox.frames_named(DELEGATION_OWNER_LOST)
+                for entry in inbox_entries_named(delegator, DELEGATION_OWNER_LOST)
             )
         ):
             return
@@ -846,7 +851,7 @@ class ContextDelegations:
             source = self._resources(receiver_id)
             target = self._resources(personal_id)
             for ref in publication.refs:
-                resource = receiver.results.resolve(ref).file.resource
+                resource = work_results(receiver).resolve(ref).file.resource
                 stored = source.resolve_record(resource.resource_id)
                 resource_id = await target.register(
                     idempotency_key=IdempotencyKey(

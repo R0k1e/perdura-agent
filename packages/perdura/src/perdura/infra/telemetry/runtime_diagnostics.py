@@ -1,153 +1,56 @@
-"""SQLite boundary for bounded typed runtime diagnostics."""
+"""Bounded jsonl files of typed runtime diagnostics.
+
+One JSON record per line under the Instance's log directory. The active file
+holds half of the retention bound; when it is full it replaces the single
+rotated generation, so the pair never holds more than the bound and the oldest
+records leave first. A writer thread owns the only writes. Records are
+observation-only state: a failure to store one never changes the runtime.
+"""
 
 from __future__ import annotations
 
-import json
-import sqlite3
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from threading import Lock
+from queue import Full, Queue
+from threading import Lock, Thread
 from typing import Protocol
 from uuid import uuid4
 
 from loguru import logger
 from perdura.abi.runtime_diagnostics import (
-    RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticRecord,
-    RuntimeDiagnosticSeverity,
 )
-from perdura.infra.persistence.message_log.schema import readonly_uri
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OperationId,
+    RunId,
+)
+from pydantic import ValidationError
 
-# The diagnostics store owns its own Instance-root file. `traces.db` is the file
-# an earlier release shared between spans and diagnostics; a current Host never
-# opens or writes it, and the storage gate still admits it where it exists.
-RUNTIME_DIAGNOSTIC_DATABASE_NAME = "runtime-diagnostics.db"
+RUNTIME_DIAGNOSTIC_FILE_NAME = "diagnostics.jsonl"
+ROTATED_RUNTIME_DIAGNOSTIC_FILE_NAME = "diagnostics.1.jsonl"
+
+# Database files earlier releases kept in the Instance root. A current Host
+# never opens, writes or deletes them; the storage gate still admits them where
+# they exist and Agent code stays denied.
+LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME = "runtime-diagnostics.db"
 LEGACY_TRACE_DATABASE_NAME = "traces.db"
 
-
-def resolve_runtime_diagnostic_database_path(instance_dir: Path) -> Path:
-    """Return the Instance-owned diagnostics database location.
-
-    Observation databases live as direct children of the Instance root: the
-    storage generation gate admits them only at that depth.
-    """
-    return instance_dir / RUNTIME_DIAGNOSTIC_DATABASE_NAME
+_PENDING_RECORDS_MAX = 10_000
+# How many Inferences the running Host remembers its latest record of.
+_LATEST_INFERENCES_MAX = 4096
 
 
-# The recency indexes carry the listing order in full, so pruning the oldest
-# records and reading one Run or Step newest-first each walk an index instead
-# of sorting the table; they replace the two indexes this schema drops.
-RUNTIME_DIAGNOSTIC_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runtime_diagnostics (
-    diagnostic_id TEXT PRIMARY KEY,
-    severity      TEXT NOT NULL,
-    code          TEXT NOT NULL,
-    occurred_at   REAL NOT NULL,
-    summary       TEXT NOT NULL,
-    context_id   TEXT,
-    run_id       TEXT,
-    step_id       TEXT,
-    operation_id  TEXT,
-    trace_id      TEXT,
-    inserted_at   REAL NOT NULL,
-    attempt       INTEGER,
-    provider      TEXT,
-    delay_ms      REAL,
-    provider_category TEXT,
-    provider_code     TEXT,
-    cause_type        TEXT,
-    host_runtime_id   TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_recency
-    ON runtime_diagnostics (occurred_at, diagnostic_id);
-CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_run_recency
-    ON runtime_diagnostics (context_id, run_id, occurred_at, diagnostic_id);
-CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_operation_recency
-    ON runtime_diagnostics (context_id, operation_id, occurred_at, diagnostic_id);
-CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_step_recency
-    ON runtime_diagnostics (context_id, step_id, occurred_at, diagnostic_id);
-CREATE INDEX IF NOT EXISTS idx_runtime_diagnostics_context_recency
-    ON runtime_diagnostics (context_id, occurred_at, diagnostic_id);
-"""
+def resolve_runtime_diagnostic_file_path(instance_dir: Path) -> Path:
+    """Return the active diagnostics file; it sits beside the Host log."""
+    return instance_dir / "_instance" / "logs" / RUNTIME_DIAGNOSTIC_FILE_NAME
 
-_INSERT_SQL = """
-INSERT INTO runtime_diagnostics (
-    diagnostic_id, severity, code, occurred_at, summary, run_id,
-    step_id, operation_id, trace_id, inserted_at, attempt, provider, delay_ms,
-    provider_category, provider_code, cause_type, context_id, host_runtime_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-"""
 
-# The table as this store writes it, and the one earlier shape it still opens:
-# the same columns before a record named the Host run that stored it. A
-# writer adds that column in place and keeps every record; a reader reads the
-# earlier records as stored by no known Host run.
-_COLUMNS = (
-    "diagnostic_id",
-    "severity",
-    "code",
-    "occurred_at",
-    "summary",
-    "context_id",
-    "run_id",
-    "step_id",
-    "operation_id",
-    "trace_id",
-    "inserted_at",
-    "attempt",
-    "provider",
-    "delay_ms",
-    "provider_category",
-    "provider_code",
-    "cause_type",
-    "host_runtime_id",
-)
-_COLUMNS_BEFORE_HOST_RUN = _COLUMNS[:-1]
-_ADD_HOST_RUN_SQL = "ALTER TABLE runtime_diagnostics ADD COLUMN host_runtime_id TEXT"
-_HOST_RUN_COLUMN = "host_runtime_id"
-_NO_HOST_RUN_COLUMN = "NULL AS host_runtime_id"
-
-_SELECT_COLUMNS_SQL = """
-SELECT diagnostic_id, severity, code, occurred_at, summary, run_id,
-       step_id, operation_id, trace_id, attempt, provider, delay_ms,
-       provider_category, provider_code, cause_type, context_id, {host}
-FROM runtime_diagnostics
-"""
-_SELECT_ORDER_SQL = "ORDER BY occurred_at DESC, diagnostic_id DESC LIMIT ?"
-# One static statement per filter shape, so each reads through the index whose
-# leading column is its filter and whose order is the listing's order.
-# Each named Run's newest records, ranked newest-first within the Run so one
-# statement answers what separate per-Run reads would.
-_SELECT_EXECUTIONS_SQL = """
-SELECT diagnostic_id, severity, code, occurred_at, summary, run_id,
-       step_id, operation_id, trace_id, attempt, provider, delay_ms,
-       provider_category, provider_code, cause_type, context_id, {host}
-FROM (
-    SELECT *, ROW_NUMBER() OVER (
-        PARTITION BY {identity}
-        ORDER BY occurred_at DESC, diagnostic_id DESC
-    ) AS run_rank
-    FROM runtime_diagnostics
-    WHERE context_id = ? AND {identity} IN (SELECT value FROM json_each(?))
-)
-WHERE run_rank <= ?
-ORDER BY occurred_at DESC, diagnostic_id DESC
-"""
-
-_COUNT_SQL = "SELECT COUNT(*) FROM runtime_diagnostics"
-# Deletes the oldest records beyond the retention bound, walking the recency
-# index from its old end, so pruning costs the records it removes.
-_PRUNE_OLDEST_SQL = """
-DELETE FROM runtime_diagnostics
-WHERE diagnostic_id IN (
-    SELECT diagnostic_id
-    FROM runtime_diagnostics
-    ORDER BY occurred_at ASC, diagnostic_id ASC
-    LIMIT ?
-)
-"""
+def _rotated_path(path: Path) -> Path:
+    return path.with_name(ROTATED_RUNTIME_DIAGNOSTIC_FILE_NAME)
 
 
 class RuntimeDiagnosticSink(Protocol):
@@ -156,23 +59,272 @@ class RuntimeDiagnosticSink(Protocol):
     def publish(self, diagnostic: RuntimeDiagnosticDraft) -> None: ...
 
 
-class RuntimeDiagnosticReads(Protocol):
-    """The recorded diagnostics of one owner, newest first."""
+class RuntimeDiagnosticLatest(Protocol):
+    """The newest record the running Host made for each Inference."""
 
-    @property
-    def host_runtime_id(self) -> str | None:
-        """The Host run that records here now."""
-        ...
+    def latest_record(
+        self, context_id: ContextId, identity: str
+    ) -> RuntimeDiagnosticRecord | None: ...
+
+
+class RuntimeDiagnosticFileReader:
+    """Read the file pair; every read sees the records retained right now."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._cache_lock = Lock()
+        self._cache: tuple[object, tuple[RuntimeDiagnosticRecord, ...]] | None = None
 
     def list_records(
         self,
         *,
         context_id: ContextId | None = None,
-        run_id: RunId | None = None,
-        step_id: StepId | None = None,
+        inference_id: InferenceAddress | None = None,
         operation_id: OperationId | None = None,
         limit: int = 500,
-    ) -> tuple[RuntimeDiagnosticRecord, ...]: ...
+    ) -> tuple[RuntimeDiagnosticRecord, ...]:
+        """The newest `limit` records that match every given filter."""
+
+        if limit < 1:
+            raise ValueError(
+                "RuntimeDiagnosticFileReader.list_records: limit must be >= 1; "
+                f"actual={limit!r} path={self._path!s}"
+            )
+        if context_id is None and (
+            inference_id is not None or operation_id is not None
+        ):
+            raise ValueError(
+                "Inference and Operation diagnostic filters require their Context"
+            )
+        matching = (
+            record
+            for record in self._newest_first()
+            if (context_id is None or record.context_id == context_id)
+            and (inference_id is None or record.inference_id == inference_id)
+            and (operation_id is None or record.operation_id == operation_id)
+        )
+        return tuple(record for _, record in zip(range(limit), matching, strict=False))
+
+    def list_inference_records(
+        self,
+        context_id: ContextId,
+        inference_ids: tuple[InferenceAddress, ...],
+        *,
+        limit: int = 500,
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
+        """Each Inference's newest `limit` records in one pass."""
+
+        return self._grouped(
+            context_id,
+            frozenset(inference_ids),
+            lambda record: record.inference_id,
+            limit,
+        )
+
+    def list_operation_records(
+        self,
+        context_id: ContextId,
+        operation_ids: tuple[OperationId, ...],
+        *,
+        limit: int = 500,
+    ) -> Mapping[OperationId, tuple[RuntimeDiagnosticRecord, ...]]:
+        """Each exact Operation's newest `limit` records in one pass."""
+
+        return self._grouped(
+            context_id,
+            frozenset(operation_ids),
+            lambda record: record.operation_id,
+            limit,
+        )
+
+    def _grouped[Identity: str](
+        self,
+        context_id: ContextId,
+        identities: frozenset[Identity],
+        identity_of: Callable[[RuntimeDiagnosticRecord], Identity | None],
+        limit: int,
+    ) -> Mapping[Identity, tuple[RuntimeDiagnosticRecord, ...]]:
+        if limit < 1:
+            raise ValueError("Diagnostic limit must be positive")
+        grouped: dict[Identity, list[RuntimeDiagnosticRecord]] = {}
+        for record in self._newest_first():
+            identity = identity_of(record)
+            if (
+                identity is None
+                or record.context_id != context_id
+                or identity not in identities
+            ):
+                continue
+            records = grouped.setdefault(identity, [])
+            if len(records) < limit:
+                records.append(record)
+        return {identity: tuple(records) for identity, records in grouped.items()}
+
+    def _newest_first(self) -> tuple[RuntimeDiagnosticRecord, ...]:
+        # The active file is read first: a rotation between the two reads then
+        # repeats records instead of hiding the ones that just moved.
+        paths = (self._path, _rotated_path(self._path))
+        signature = tuple(_signature(path) for path in paths)
+        with self._cache_lock:
+            if self._cache is not None and self._cache[0] == signature:
+                return self._cache[1]
+            retained: dict[str, RuntimeDiagnosticRecord] = {}
+            for path in paths:
+                for record in _read_file(path):
+                    retained[record.diagnostic_id] = record
+            records = tuple(
+                sorted(
+                    retained.values(),
+                    key=lambda record: (record.occurred_at, record.diagnostic_id),
+                    reverse=True,
+                )
+            )
+            self._cache = (signature, records)
+            return records
+
+
+class RuntimeDiagnosticFileStore(RuntimeDiagnosticFileReader):
+    """Append diagnostics to the file pair from one writer thread.
+
+    The store never creates the Instance directory: a write after the root was
+    removed fails as an observation instead of bringing the root back.
+
+    A Host's store stamps each record with `host_runtime_id`, the Host run's own
+    identity, so a reader can tell which Host run recorded it, and remembers the
+    newest record of each Inference for as long as it runs.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        retention_max_records: int,
+        storage_guard: Callable[[], None] | None = None,
+        host_runtime_id: str | None = None,
+    ) -> None:
+        if retention_max_records < 2:
+            raise ValueError(
+                "RuntimeDiagnosticFileStore: retention_max_records must be >= 2; "
+                f"actual={retention_max_records!r} path={path!s}"
+            )
+        super().__init__(path)
+        self.host_runtime_id = host_runtime_id
+        self._generation_max = retention_max_records // 2
+        self._storage_guard = storage_guard
+        self._lock = Lock()
+        self._pending: Queue[str | None] = Queue(maxsize=_PENDING_RECORDS_MAX)
+        self._writer: Thread | None = None
+        self._closed = False
+        self._latest: OrderedDict[tuple[ContextId, str], RuntimeDiagnosticRecord] = (
+            OrderedDict()
+        )
+        # Records in the active file, counted by the writer when it first writes.
+        self._active_records: int | None = None
+
+    def publish(self, diagnostic: RuntimeDiagnosticDraft) -> None:
+        """Best-effort observation boundary; storage failure never changes runtime."""
+
+        record = RuntimeDiagnosticRecord(
+            **diagnostic.model_dump(),
+            diagnostic_id=uuid4().hex,
+            host_runtime_id=self.host_runtime_id,
+        )
+        with self._lock:
+            if self._closed:
+                self._report(record, "the store is closed")
+                return
+            self._remember(record)
+            if self._writer is None:
+                self._writer = Thread(
+                    target=self._write_pending,
+                    name="runtime-diagnostics-writer",
+                    daemon=True,
+                )
+                self._writer.start()
+            try:
+                self._pending.put_nowait(record.model_dump_json() + "\n")
+            except Full:
+                self._report(record, "the writer is too far behind")
+
+    def latest_record(
+        self, context_id: ContextId, identity: str
+    ) -> RuntimeDiagnosticRecord | None:
+        """The newest record of one Inference or Operation in this Host run."""
+
+        with self._lock:
+            return self._latest.get((context_id, identity))
+
+    def flush(self) -> None:
+        """Return once every published record was written or given up on."""
+
+        self._pending.join()
+
+    def close(self) -> None:
+        """Write what is pending and stop the writer; no further record is stored."""
+
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            writer = self._writer
+        if writer is not None:
+            self._pending.put(None)
+            writer.join()
+
+    def _newest_first(self) -> tuple[RuntimeDiagnosticRecord, ...]:
+        self.flush()
+        return super()._newest_first()
+
+    def _remember(self, record: RuntimeDiagnosticRecord) -> None:
+        if record.context_id is None:
+            return
+        for identity in {record.inference_id, record.operation_id} - {None}:
+            key = (record.context_id, str(identity))
+            self._latest[key] = record
+            self._latest.move_to_end(key)
+        while len(self._latest) > _LATEST_INFERENCES_MAX:
+            self._latest.popitem(last=False)
+
+    def _write_pending(self) -> None:
+        while True:
+            line = self._pending.get()
+            try:
+                if line is None:
+                    return
+                self._append(line)
+            except Exception as error:
+                logger.error(
+                    "Runtime diagnostic persistence failed | location={} reason={}",
+                    "RuntimeDiagnosticFileStore._append",
+                    f"{type(error).__name__}: {error}",
+                )
+            finally:
+                self._pending.task_done()
+
+    def _append(self, line: str) -> None:
+        if self._storage_guard is not None:
+            self._storage_guard()
+        # `parent.parent` must already exist: a removed Instance stays removed.
+        self._path.parent.mkdir(exist_ok=True)
+        if self._active_records is None:
+            self._active_records = _complete_last_line(self._path)
+        if self._active_records >= self._generation_max:
+            self._path.replace(_rotated_path(self._path))
+            self._active_records = 0
+        with self._path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+        self._active_records += 1
+
+    def _report(self, record: RuntimeDiagnosticRecord, reason: str) -> None:
+        logger.error(
+            "Runtime diagnostic persistence failed | location={} reason={} "
+            "context=code:{} context_id:{} inference_id:{}",
+            "RuntimeDiagnosticFileStore.publish",
+            reason,
+            record.code.value,
+            record.context_id,
+            record.inference_id,
+        )
 
 
 class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
@@ -185,7 +337,7 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
     def __init__(self) -> None:
         self._lock = Lock()
         self._target: RuntimeDiagnosticSink | None = None
-        self._reads: RuntimeDiagnosticReads | None = None
+        self._latest: RuntimeDiagnosticLatest | None = None
         self._pending: tuple[RuntimeDiagnosticDraft, ...] = ()
         self._listeners: tuple[Callable[[RuntimeDiagnosticDraft], None], ...] = ()
 
@@ -210,7 +362,7 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
         self,
         target: RuntimeDiagnosticSink,
         *,
-        reads: RuntimeDiagnosticReads | None = None,
+        latest: RuntimeDiagnosticLatest | None = None,
     ) -> None:
         with self._lock:
             if self._target is not None:
@@ -220,350 +372,73 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
             pending = self._pending
             self._pending = ()
             self._target = target
-            self._reads = reads
+            self._latest = latest
         for diagnostic in pending:
             target.publish(diagnostic)
 
     def latest_inference_record(
         self, context_id: ContextId, run_id: RunId
     ) -> RuntimeDiagnosticRecord | None:
-        """The newest diagnostic this Host run recorded for one Inference, if any.
+        """The newest record this Host run made for one historical Run, if any."""
 
-        A request an earlier Host run was making ended with that Host.
-        """
-
-        reads = self._reads
-        if reads is None:
-            return None
-        records = reads.list_records(context_id=context_id, run_id=run_id, limit=1)
-        if not records or records[0].host_runtime_id != reads.host_runtime_id:
-            return None
-        return records[0]
+        latest = self._latest
+        return None if latest is None else latest.latest_record(context_id, run_id)
 
     def latest_native_inference_record(
         self, context_id: ContextId, inference_id: OperationId
     ) -> RuntimeDiagnosticRecord | None:
-        """Read the exact native Inference diagnostic of the current Host."""
-        reads = self._reads
-        if reads is None:
-            return None
-        records = reads.list_records(
-            context_id=context_id, operation_id=inference_id, limit=1
+        """The newest record this Host run made for one native Inference."""
+
+        latest = self._latest
+        return (
+            None if latest is None else latest.latest_record(context_id, inference_id)
         )
-        if not records or records[0].host_runtime_id != reads.host_runtime_id:
-            return None
-        return records[0]
 
 
-class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
-    """Persist diagnostics through one connection that runtime threads share.
+def _signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return None
+    return status.st_ino, status.st_size, status.st_mtime_ns
 
-    The connection is opened on first use and every use of it holds the
-    store's lock. The table is observation-only state in its own database, so it
-    uses WAL and synchronous=NORMAL durability: a crash
-    of the process keeps every committed record, and a power loss may drop the
-    last ones.
 
-    The database lives in a directory its owner keeps, a Host's Instance root.
-    The store never creates that directory: a first use after the root was
-    removed fails as an observation instead of bringing the root back.
+def _complete_last_line(path: Path) -> int:
+    """Count the records of an existing file, ending a torn last line first."""
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return 0
+    if content and not content.endswith(b"\n"):
+        with path.open("ab") as handle:
+            handle.write(b"\n")
+        return content.count(b"\n") + 1
+    return content.count(b"\n")
 
-    A Host's store stamps each record it writes with `host_runtime_id`, the
-    Host run's own identity, so a reader can tell which Host run recorded it.
-    """
 
-    def __init__(
-        self,
-        db_path: Path,
-        *,
-        retention_max_records: int,
-        read_only: bool = False,
-        storage_guard: Callable[[], None] | None = None,
-        host_runtime_id: str | None = None,
-    ) -> None:
-        if retention_max_records < 1:
-            raise ValueError(
-                "SQLiteRuntimeDiagnosticStore: retention_max_records must be >= 1; "
-                f"actual={retention_max_records!r} db_path={db_path!s}"
-            )
-        self._db_path = db_path
-        self.host_runtime_id = host_runtime_id
-        self._host_column = _HOST_RUN_COLUMN
-        self._storage_guard = storage_guard
-        self._read_only = read_only
-        self._retention_max_records = retention_max_records
-        self._lock = Lock()
-        self._connection: sqlite3.Connection | None = None
-        self._closed = False
-        self._has_table = True
-        # How many records the table holds, counted once per opened connection
-        # and then kept by the store itself, so a publish knows whether it
-        # overflowed retention without counting the table.
-        self._retained_records = 0
-
-    def publish(self, diagnostic: RuntimeDiagnosticDraft) -> None:
-        """Best-effort observation boundary; storage failure never changes runtime."""
-
+def _read_file(path: Path) -> tuple[RuntimeDiagnosticRecord, ...]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ()
+    records: list[RuntimeDiagnosticRecord] = []
+    for line in text.splitlines():
         try:
-            with self._lock:
-                connection = self._open_connection()
-                retained_records = self._retained_records + 1
-                overflow = retained_records - self._retention_max_records
-                with connection:
-                    connection.execute(
-                        _INSERT_SQL,
-                        (
-                            uuid4().hex,
-                            diagnostic.severity.value,
-                            diagnostic.code.value,
-                            diagnostic.occurred_at,
-                            diagnostic.summary,
-                            None
-                            if diagnostic.run_id is None
-                            else str(diagnostic.run_id),
-                            None
-                            if diagnostic.step_id is None
-                            else str(diagnostic.step_id),
-                            None
-                            if diagnostic.operation_id is None
-                            else str(diagnostic.operation_id),
-                            diagnostic.trace_id,
-                            diagnostic.occurred_at,
-                            diagnostic.attempt,
-                            diagnostic.provider,
-                            diagnostic.delay_ms,
-                            diagnostic.provider_category,
-                            diagnostic.provider_code,
-                            diagnostic.cause_type,
-                            None
-                            if diagnostic.context_id is None
-                            else str(diagnostic.context_id),
-                            self.host_runtime_id,
-                        ),
-                    )
-                    if overflow > 0:
-                        connection.execute(_PRUNE_OLDEST_SQL, (overflow,))
-                self._retained_records = retained_records - max(overflow, 0)
-        except Exception as error:
-            logger.error(
-                "Runtime diagnostic persistence failed | location={} reason={} "
-                "context=code:{} run_id:{} step_id:{}",
-                "SQLiteRuntimeDiagnosticStore.publish",
-                f"{type(error).__name__}: {error}",
-                diagnostic.code.value,
-                diagnostic.run_id,
-                diagnostic.step_id,
-            )
-
-    def list_records(
-        self,
-        *,
-        context_id: ContextId | None = None,
-        run_id: RunId | None = None,
-        step_id: StepId | None = None,
-        operation_id: OperationId | None = None,
-        limit: int = 500,
-    ) -> tuple[RuntimeDiagnosticRecord, ...]:
-        if limit < 1:
-            raise ValueError(
-                "SQLiteRuntimeDiagnosticStore.list_records: limit must be >= 1; "
-                f"actual={limit!r} db_path={self._db_path!s}"
-            )
-        if context_id is None and (
-            run_id is not None or step_id is not None or operation_id is not None
-        ):
-            raise ValueError(
-                "Run, Step and Operation diagnostic filters require their Context"
-            )
-        filters: list[str] = []
-        values: list[str | int] = []
-        for name, value in (
-            ("context_id", context_id),
-            ("run_id", run_id),
-            ("step_id", step_id),
-            ("operation_id", operation_id),
-        ):
-            if value is not None:
-                filters.append(f"{name} = ?")
-                values.append(str(value))
-        where = "" if not filters else " WHERE " + " AND ".join(filters)
-        parameters = (*values, limit)
-        with self._lock:
-            connection = self._open_connection()
-            if not self._has_table:
-                return ()
-            # The opened table decides how the Host run column reads.
-            sql = (
-                _SELECT_COLUMNS_SQL.format(host=self._host_column)
-                + where
-                + " "
-                + _SELECT_ORDER_SQL
-            )
-            rows = connection.execute(sql, parameters).fetchall()
-        return tuple(_record(row) for row in rows)
-
-    def list_run_records(
-        self,
-        context_id: ContextId,
-        run_ids: tuple[RunId, ...],
-        *,
-        limit: int = 500,
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
-        """Each Run's newest `limit` records, as `list_records` gives one Run."""
-
-        if limit < 1:
-            raise ValueError(
-                "SQLiteRuntimeDiagnosticStore.list_run_records: limit must be "
-                f">= 1; actual={limit!r} db_path={self._db_path!s}"
-            )
-        with self._lock:
-            connection = self._open_connection()
-            if not self._has_table:
-                return {}
-            rows = connection.execute(
-                _SELECT_EXECUTIONS_SQL.format(
-                    host=self._host_column, identity="run_id"
-                ),
-                (
-                    str(context_id),
-                    json.dumps([str(run_id) for run_id in run_ids]),
-                    limit,
-                ),
-            ).fetchall()
-        grouped: dict[RunId, list[RuntimeDiagnosticRecord]] = {}
-        for row in rows:
-            record = _record(row)
-            if record.run_id is not None:
-                grouped.setdefault(record.run_id, []).append(record)
-        return {run_id: tuple(records) for run_id, records in grouped.items()}
-
-    def list_operation_records(
-        self,
-        context_id: ContextId,
-        operation_ids: tuple[OperationId, ...],
-        *,
-        limit: int = 500,
-    ) -> Mapping[OperationId, tuple[RuntimeDiagnosticRecord, ...]]:
-        """Each exact Operation's newest diagnostics in one bounded read."""
-        if limit < 1:
-            raise ValueError("Operation diagnostic limit must be positive")
-        with self._lock:
-            connection = self._open_connection()
-            if not self._has_table:
-                return {}
-            rows = connection.execute(
-                _SELECT_EXECUTIONS_SQL.format(
-                    host=self._host_column, identity="operation_id"
-                ),
-                (
-                    str(context_id),
-                    json.dumps([str(identity) for identity in operation_ids]),
-                    limit,
-                ),
-            ).fetchall()
-        grouped: dict[OperationId, list[RuntimeDiagnosticRecord]] = {}
-        for row in rows:
-            record = _record(row)
-            if record.operation_id is not None:
-                grouped.setdefault(record.operation_id, []).append(record)
-        return {identity: tuple(records) for identity, records in grouped.items()}
-
-    def close(self) -> None:
-        """Release the connection; the store accepts no further use."""
-
-        with self._lock:
-            self._closed = True
-            connection = self._connection
-            self._connection = None
-            if connection is not None:
-                connection.close()
-
-    def _open_connection(self) -> sqlite3.Connection:
-        """The store's one connection, opened and brought to the current shape once."""
-
-        if self._closed:
-            raise ValueError(
-                "SQLiteRuntimeDiagnosticStore: the store is closed; "
-                f"db_path={self._db_path!s}"
-            )
-        connection = self._connection
-        if connection is not None:
-            return connection
-        if self._storage_guard is not None:
-            self._storage_guard()
-        opened = (
-            sqlite3.connect(
-                readonly_uri(self._db_path),
-                uri=True,
-                timeout=1.0,
-                check_same_thread=False,
-            )
-            if self._read_only
-            else sqlite3.connect(self._db_path, timeout=1.0, check_same_thread=False)
-        )
-        try:
-            existing = tuple(
-                str(row[1])
-                for row in opened.execute("PRAGMA table_info(runtime_diagnostics)")
-            )
-            if existing and existing not in (_COLUMNS, _COLUMNS_BEFORE_HOST_RUN):
-                raise ValueError("Runtime diagnostic store has an unsupported schema")
-            host_column = _HOST_RUN_COLUMN
-            if self._read_only:
-                opened.execute("PRAGMA query_only=ON")
-                has_table = bool(existing)
-                if existing == _COLUMNS_BEFORE_HOST_RUN:
-                    host_column = _NO_HOST_RUN_COLUMN
-            else:
-                opened.execute("PRAGMA journal_mode=WAL")
-                opened.execute("PRAGMA synchronous=NORMAL")
-                with opened:
-                    if existing == _COLUMNS_BEFORE_HOST_RUN:
-                        opened.execute(_ADD_HOST_RUN_SQL)
-                with opened:
-                    opened.executescript(RUNTIME_DIAGNOSTIC_SCHEMA)
-                has_table = True
-            retained_records = (
-                int(opened.execute(_COUNT_SQL).fetchone()[0]) if has_table else 0
-            )
-        except BaseException:
-            opened.close()
-            raise
-        self._retained_records = retained_records
-        self._has_table = has_table
-        self._host_column = host_column
-        self._connection = opened
-        return opened
-
-
-def _record(row: tuple[object, ...]) -> RuntimeDiagnosticRecord:
-    return RuntimeDiagnosticRecord(
-        diagnostic_id=str(row[0]),
-        context_id=None if row[15] is None else ContextId(str(row[15])),
-        severity=RuntimeDiagnosticSeverity(str(row[1])),
-        code=RuntimeDiagnosticCode(str(row[2])),
-        occurred_at=float(str(row[3])),
-        summary=str(row[4]),
-        run_id=None if row[5] is None else RunId(str(row[5])),
-        step_id=None if row[6] is None else StepId(str(row[6])),
-        operation_id=None if row[7] is None else OperationId(str(row[7])),
-        trace_id=None if row[8] is None else str(row[8]),
-        attempt=None if row[9] is None else int(str(row[9])),
-        provider=None if row[10] is None else str(row[10]),
-        delay_ms=None if row[11] is None else float(str(row[11])),
-        provider_category=None if row[12] is None else str(row[12]),
-        provider_code=None if row[13] is None else str(row[13]),
-        cause_type=None if row[14] is None else str(row[14]),
-        host_runtime_id=None if row[16] is None else str(row[16]),
-    )
+            records.append(RuntimeDiagnosticRecord.model_validate_json(line))
+        except ValidationError:
+            # A torn line from an interrupted write is not a record.
+            continue
+    return tuple(records)
 
 
 __all__ = [
+    "LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME",
     "LEGACY_TRACE_DATABASE_NAME",
-    "RUNTIME_DIAGNOSTIC_DATABASE_NAME",
-    "RUNTIME_DIAGNOSTIC_SCHEMA",
+    "ROTATED_RUNTIME_DIAGNOSTIC_FILE_NAME",
+    "RUNTIME_DIAGNOSTIC_FILE_NAME",
     "BindableRuntimeDiagnosticSink",
+    "RuntimeDiagnosticFileReader",
+    "RuntimeDiagnosticFileStore",
     "RuntimeDiagnosticSink",
-    "SQLiteRuntimeDiagnosticStore",
-    "resolve_runtime_diagnostic_database_path",
+    "resolve_runtime_diagnostic_file_path",
 ]
