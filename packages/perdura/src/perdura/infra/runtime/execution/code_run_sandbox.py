@@ -93,8 +93,13 @@ class ResidentCodeRunExecutor:
         context: Callable[[], Awaitable[CodeRunContextBinding]],
         file_limit: Callable[[CodeRunSubmission], Awaitable[CodeRunFileLimit | None]]
         | None = None,
+        *,
+        restore_notes: tuple[str, ...] = (),
     ) -> None:
         self._file_limit = file_limit
+        # What the namespace this process restored lacks; the first CodeRun
+        # it runs is told.
+        self._restore_notes = restore_notes
         self._context_id = context_id
         self._context = context
         self._process = process
@@ -108,6 +113,23 @@ class ResidentCodeRunExecutor:
         claim: CodeRunClaim,
         *,
         on_namespace_reads: Callable[[tuple[str, ...]], None] | None = None,
+    ) -> CodeRunSettlement:
+        restore_notes, self._restore_notes = self._restore_notes, ()
+        settlement = await self._settle(
+            submission, claim, on_namespace_reads=on_namespace_reads
+        )
+        if not restore_notes:
+            return settlement
+        return settlement.model_copy(
+            update={"context_notes": (*restore_notes, *settlement.context_notes)}
+        )
+
+    async def _settle(
+        self,
+        submission: CodeRunSubmission,
+        claim: CodeRunClaim,
+        *,
+        on_namespace_reads: Callable[[tuple[str, ...]], None] | None,
     ) -> CodeRunSettlement:
         if (
             submission.context_id != self._context_id

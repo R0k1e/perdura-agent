@@ -91,11 +91,7 @@ def test_the_scripted_inference_server_closes_with_a_client_still_attached() -> 
 def _post_turn(
     port: int, content: str, *, tools: tuple[object, ...] = (_STEP_TOOL,)
 ) -> tuple[int, bytes]:
-    """One inference request. A served one is an SSE stream, a refusal is JSON.
-
-    An Agent Step offers its `execute_python` tool; a request that offers none
-    is a naming request.
-    """
+    """One inference request. A served one is an SSE stream, a refusal is JSON."""
     payload: dict[str, object] = {
         "messages": [{"role": "user", "content": content}],
         "model": "fake",
@@ -108,25 +104,6 @@ def _post_turn(
         timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
     )
     return response.status_code, response.content
-
-
-def test_a_naming_request_is_answered_from_its_own_queue() -> None:
-    with QueuedInferenceServer(("only turn",)) as server:
-        server.naming_answers.append(
-            queued_inference.NamingAnswer("A name", context_title="A title")
-        )
-        named_status, named = _post_turn(server.port, "name this", tools=())
-        refused_status, _refused = _post_turn(server.port, "name again", tools=())
-        step_status, _served = _post_turn(server.port, "start")
-
-    assert (named_status, refused_status, step_status) == (200, 400, 200)
-    first_chunk = json.loads(named.decode().split("\n", 1)[0].removeprefix("data: "))
-    assert json.loads(first_chunk["choices"][0]["delta"]["content"]) == {
-        "name": "A name",
-        "title": "A title",
-    }
-    assert server.request_count == 1
-    assert len(server.naming_payloads) == 2
 
 
 def test_an_exhausted_queue_names_what_the_agent_last_saw() -> None:

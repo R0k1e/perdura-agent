@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
@@ -28,9 +30,15 @@ from perdura.kernel.delivery.messages import (
     DeliveryFailed,
     DeliverySucceeded,
 )
-from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
+from perdura.kernel.delivery.notice_ownership import (
+    admitted_delivery_notice,
+    pending_activation_user_action,
+)
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.state import ContextState
 
 
 class VisibleDeliveryAbandoned(BaseModel):
@@ -229,11 +237,28 @@ def _send_delivery_succeeded(
     )
 
 
-def native_delivery_projection(message: Message) -> AgentVisibleMessageProjection:
-    """The same public outcome as the existing delivery presentation."""
+def native_delivery_projection(
+    message: Message, state: ContextState
+) -> AgentVisibleMessageProjection:
+    """The same public outcome as the existing delivery presentation.
+
+    An abandoned activation greeting names the action its still pending
+    activation needs.
+    """
     if isinstance(message.data, DeliverySucceeded):
         return project_delivery_success(message, AgentViewContext())
-    return project_delivery_failure(message, AgentViewContext())
+    abandoned = require_closed_frozen_model_instance(
+        message.data,
+        model_type=DeliveryAbandoned,
+        location="delivery.transform.native_delivery_projection",
+    )
+    action = pending_activation_user_action(state, abandoned)
+    return project_delivery_failure(
+        message,
+        AgentViewContext(
+            im_activation_user_actions=() if action is None else (action,)
+        ),
+    )
 
 
 def _delivery_is_abandoned(

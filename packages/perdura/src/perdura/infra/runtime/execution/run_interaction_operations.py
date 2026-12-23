@@ -534,6 +534,17 @@ class RunInteractionOperations:
                 if operation.phase is OperationPhase.REQUEST_COMMITTED:
                     operation_id = origin.operation_id
                     authorization_message_id = derive_message_id(command_id, 1)
+                elif isinstance(origin, CodeRunOperationSource):
+                    # A call of code in flight: its card names it, and the
+                    # call's next check finds the answer through that card.
+                    operation_id = origin.operation_id
+                    post = post.model_copy(
+                        update={
+                            "content": post.content.model_copy(
+                                update={"in_flight_operation_id": operation_id}
+                            )
+                        }
+                    )
             elif isinstance(origin, CodeRunOperationSource):
                 # The call is what proves a card that names no Run.
                 operation_id = origin.operation_id

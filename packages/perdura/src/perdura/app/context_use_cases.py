@@ -414,9 +414,7 @@ class ContextUseCases:
                         raise ValueError(
                             "Personal Context responsibility has another endpoint kind"
                         )
-                    # An unnamed Context stores no title: it shows its clipped
-                    # instructions until its first Run's naming inference
-                    # records one.
+                    # An untitled Context shows its clipped instructions.
                     intent = context_creation_intent(
                         ContextCreateOptions(
                             instructions=request.instructions, folder=folder

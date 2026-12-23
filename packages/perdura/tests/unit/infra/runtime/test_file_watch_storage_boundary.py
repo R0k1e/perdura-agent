@@ -13,7 +13,6 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
@@ -213,7 +212,7 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
 
 
 @pytest.mark.anyio
-async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
+async def test_registered_watch_sources_keep_their_approved_identity(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -240,10 +239,7 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
     )
     runtime = _Runtime(ContextState(record=record, runs=(run,)), workspace)
     authority = file_watch_authority(runtime, tmp_path / "instance")
-    roots = (DataPlaneContentRoot.RUN_WORKDIR, DataPlaneContentRoot.CONTEXT_SHARED)
     try:
-        first = await authority.runtime_sources(_OWNER, _RUN, roots)
-        assert first[DataPlaneContentRoot.RUN_WORKDIR].identity.path == str(workspace)
         refusal = ObjectPermissionRule(
             id="deny-current-workdir",
             object=FilesystemPermissionObject(
@@ -258,31 +254,9 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
             owner_context_id=_OWNER,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
         )
-        runtime.state = runtime.state.model_copy(
-            update={
-                "record": record.model_copy(
-                    update={
-                        "declarations": ContextDeclarations(
-                            permissions=PermissionConfiguration(rules=(refusal,))
-                        )
-                    }
-                )
-            }
-        )
-        denied = await authority.runtime_sources(_OWNER, _RUN, roots)
-        assert denied[DataPlaneContentRoot.RUN_WORKDIR].identity.path == str(workspace)
-        runtime.state = runtime.state.model_copy(update={"record": record})
         replacement = tmp_path / "replacement"
         replacement.mkdir()
         runtime.workspace = replacement
-        rebound = await authority.runtime_sources(_OWNER, _RUN, roots)
-        assert rebound[DataPlaneContentRoot.RUN_WORKDIR].identity.path == str(
-            replacement
-        )
-        assert (
-            rebound[DataPlaneContentRoot.RUN_WORKDIR].identity
-            != first[DataPlaneContentRoot.RUN_WORKDIR].identity
-        )
         subscriptions = []
         for name in ("first", "second"):
             directory = replacement / name

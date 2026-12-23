@@ -36,7 +36,7 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     MemoryRuntimes,
 )
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
+    SessionNetworkRouteResolver,
 )
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunIMAdmission,
@@ -103,7 +103,7 @@ class ContextPythonRuntimeFactory:
     process_home_registry: ProcessHomeRegistry
     zmq: IZmqHub
     upstream_proxy: TaskEgressUpstreamProxy | None
-    session_network_route_resolver: RunSessionNetworkRouteResolver
+    session_network_route_resolver: SessionNetworkRouteResolver
     diagnostics: RuntimeDiagnosticSink
     capture: CompletionCaptureConfig
     clock: Callable[[], OccurredAt]

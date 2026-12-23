@@ -286,12 +286,10 @@ class WorkspaceReclaim:
         deadline: Callable[[], LocalDeadline],
         clock: Callable[[], OccurredAt],
         layer: AgentRole,
-        busy: Callable[[ContextId], bool] = lambda _context_id: False,
     ) -> None:
         # On the CodeRun runtime a workspace persists and Perdura closes its
         # idle child Agents; on the Step runtime it closes settled workspaces.
         self._layer = layer
-        self._busy = busy
         self._contexts = contexts
         self._definitions = definitions
         self._directory = directory
@@ -354,10 +352,6 @@ class WorkspaceReclaim:
             except ContextRuntimeUnavailableError:
                 return False
 
-            # A Run naming still under way records the workspace's title; the
-            # commit it makes is the log advance that asks again.
-            if any(self._busy(member.record.context_id) for member in members):
-                return False
             # Whether pending input still wakes a member reads the history of
             # the results it names; bounded readiness evidence answers that
             # from the stored records, and only a notice it cannot bound

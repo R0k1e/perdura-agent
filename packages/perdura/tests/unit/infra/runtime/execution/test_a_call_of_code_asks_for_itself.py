@@ -48,11 +48,13 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
     AdmitPermissionApproval,
+    allowed_once_for_code_call,
     answered_for_the_goal,
     approval_still_applies,
     cards_of_one_code_call,
     code_waits_on_card,
     decide_admit_permission_approval,
+    unspent_approval,
 )
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -394,3 +396,146 @@ async def test_a_call_of_code_has_no_run_to_borrow(tmp_path: Path) -> None:
     assert isinstance(executor.operation_origin, CodeRunOperationOrigin)
     with pytest.raises(ValueError, match="origin"):
         replace(executor, origin_run_id=boundary.template.origin_run_id)
+
+
+def _with_answer(
+    state: ContextState, card: PostedCommunicationMessage, decision: ApprovalDecision
+) -> ContextState:
+    communication = state.communication
+    return state.model_copy(
+        update={
+            "communication": communication.model_copy(
+                update={"messages": (*communication.messages, _answer(card, decision))}
+            )
+        }
+    )
+
+
+async def test_a_call_in_flight_asks_on_a_card_that_names_it(tmp_path: Path) -> None:
+    """A spawned command's call has begun its effect; its card names the call."""
+
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(
+        boundary, _TOOL, operation_id=_CALL, phase=OperationPhase.EXECUTING
+    )
+    card = await _ask(boundary, executor)
+    assert isinstance(card.content, InteractionRequestContent)
+    assert card.content.in_flight_operation_id == _CALL
+    # No pre-effect note: the call's effect has begun.
+    assert boundary.state.operations.require(_CALL).authorization is None
+    assert code_waits_on_card(boundary.state, card.message_id)
+    assert cards_of_one_code_call(boundary.state, _CALL) == (card.message_id,)
+    # Asking again while the card waits keeps the same card.
+    again = await _ask(boundary, executor)
+    assert again.message_id == card.message_id
+
+
+async def test_the_answer_to_a_call_in_flight_is_found_again(tmp_path: Path) -> None:
+    """Allow once on its card admits the call in flight, and no other call."""
+
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(
+        boundary, _TOOL, operation_id=_CALL, phase=OperationPhase.EXECUTING
+    )
+    card = await _ask(boundary, executor)
+    assert not allowed_once_for_code_call(boundary.state, _CALL)
+    answered = _with_answer(boundary.state, card, ApprovalDecision.APPROVE)
+    assert allowed_once_for_code_call(answered, _CALL)
+    assert not allowed_once_for_code_call(answered, OperationId("another"))
+    # The answer is the call's own: no other call of code spends it.
+    assert unspent_approval(answered, _FOLDER) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            lambda command: {"operation_id": OperationId("another")}, id="another-call"
+        ),
+        pytest.param(
+            lambda command: {
+                "post": command.post.model_copy(
+                    update={
+                        "content": command.post.content.model_copy(
+                            update={"in_flight_operation_id": OperationId("another")}
+                        )
+                    }
+                )
+            },
+            id="names-another-call",
+        ),
+        pytest.param(
+            lambda command: {
+                "post": command.post.model_copy(
+                    update={
+                        "content": command.post.content.model_copy(
+                            update={"in_flight_operation_id": None}
+                        )
+                    }
+                )
+            },
+            id="names-no-call",
+        ),
+    ],
+)
+async def test_a_card_in_flight_needs_the_call_it_names(
+    tmp_path: Path, change: Callable[[AdmitPermissionApproval], dict[str, object]]
+) -> None:
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(
+        boundary, _TOOL, operation_id=_CALL, phase=OperationPhase.EXECUTING
+    )
+    before = boundary.state
+    await _ask(boundary, executor)
+    (command,) = (
+        item.data
+        for item in boundary.commands
+        if item.name == ADMIT_PERMISSION_APPROVAL
+    )
+    assert isinstance(command, AdmitPermissionApproval)
+    assert decide_admit_permission_approval(command, before)
+    with pytest.raises(ContextCommandRefused):
+        decide_admit_permission_approval(
+            command.model_copy(update=change(command)), before
+        )
+
+
+async def test_a_call_that_has_not_entered_cannot_ask_as_one_in_flight(
+    tmp_path: Path,
+) -> None:
+    boundary = NativeRunOperationBoundary(tmp_path)
+    executor = code_executor(boundary, _TOOL, operation_id=_CALL)
+    before = boundary.state
+    await _ask(boundary, executor)
+    (command,) = (
+        item.data
+        for item in boundary.commands
+        if item.name == ADMIT_PERMISSION_APPROVAL
+    )
+    assert isinstance(command, AdmitPermissionApproval)
+    named = command.post.model_copy(
+        update={
+            "content": command.post.content.model_copy(
+                update={"in_flight_operation_id": _CALL}
+            )
+        }
+    )
+    with pytest.raises(ContextCommandRefused):
+        decide_admit_permission_approval(
+            command.model_copy(update={"post": named}), before
+        )
+
+
+async def test_a_card_in_flight_expires_when_its_call_ends(tmp_path: Path) -> None:
+    boundary = NativeRunOperationBoundary(tmp_path)
+    card = await _ask(
+        boundary,
+        code_executor(
+            boundary, _TOOL, operation_id=_CALL, phase=OperationPhase.EXECUTING
+        ),
+    )
+    content = card.content
+    assert isinstance(content, InteractionRequestContent)
+    assert approval_still_applies(boundary.state, content, card.message_id)
+    ended = _settled(boundary.state, OperationOutcome.CANCELLED)
+    assert not approval_still_applies(ended, content, card.message_id)

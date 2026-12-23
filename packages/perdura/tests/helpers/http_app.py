@@ -36,8 +36,8 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.kernel.context.state import ContextState
@@ -125,8 +125,8 @@ def create_test_http_app(
     *,
     authority_reader: HttpTransportAuthorityReader | None = None,
     app_shell_invocation: RunAppShellInvocation | None = None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    task_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     ),
     shutdown_clock: ShutdownClock | None = None,
     shutdown_deadline: float | None = None,

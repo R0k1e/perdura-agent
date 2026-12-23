@@ -26,7 +26,10 @@ from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.kernel.context.unread_configuration import (
+    UnreadRunConfiguration,
+    run_interaction_mode,
+)
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -408,7 +411,7 @@ def admitted_inference_fact(
                     model_id=run.effective_model_id,
                     configuration_ref=configuration_ref(run.configuration),
                     request_flags=run_flags(run),
-                    interaction_mode=run.configuration.settings.interaction_mode
+                    interaction_mode=run_interaction_mode(run)
                     or RunInteractionMode.INTERACTIVE,
                     permission_goal_epoch=run.permission_goal_epoch,
                     goal_revision=state.code_runs.goal_revision.value,
@@ -622,12 +625,7 @@ def retained_inference_admission(
         model_id=model_id,
         evidence_message_id=evidence_message_id,
         goal_revision=state.code_runs.goal_revision.value,
-        interaction_mode=None
-        if isinstance(run.configuration, UnreadRunConfiguration)
-        else (
-            run.configuration.settings.interaction_mode
-            or RunInteractionMode.INTERACTIVE
-        ),
+        interaction_mode=run_interaction_mode(run),
     )
     return state if admission is None else project_inference_admission(state, admission)
 

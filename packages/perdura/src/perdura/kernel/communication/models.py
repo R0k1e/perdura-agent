@@ -43,6 +43,7 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SubscriptionId,
 )
@@ -99,6 +100,13 @@ class InteractionRequestContent(BaseModel):
         default_factory=PermissionDisclosureContext
     )
     subscription_id: SubscriptionId | None = None
+    # The call of code in flight that waits on this card. A call that has not
+    # entered its effect names its cards in its own authorization note, which
+    # is pre-effect evidence; a call whose effect has begun, such as a spawned
+    # command, is named here instead.
+    in_flight_operation_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def from_code(self) -> bool:
@@ -146,6 +154,10 @@ class InteractionRequestContent(BaseModel):
             self.request, ApprovalRequest
         ):
             raise ValueError("A subscription raises only approval requests")
+        if self.in_flight_operation_id is not None and not (
+            self.from_code and isinstance(self.request, ApprovalRequest)
+        ):
+            raise ValueError("Only a call of code waits on an approval in flight")
         if (
             self.permission_disclosure.kind is PermissionDisclosure.MODEL_CONFIGURATION
             and not isinstance(self.request, ApprovalRequest)

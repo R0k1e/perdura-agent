@@ -155,7 +155,7 @@ The runtime diagnostic store has its own Instance-root database,
 `runtime-diagnostics.db`. An earlier release kept diagnostics and spans together
 in `traces.db`; a current Host never opens, migrates or deletes that file. The
 storage generation gate still admits it, the protected-storage boundary still
-denies Run capabilities access to it, and an Instance that carries one starts
+denies Agent code access to it, and an Instance that carries one starts
 and upgrades normally. Its diagnostics and spans are not read.
 
 ### Context/execution observation series
@@ -467,13 +467,14 @@ dump under its execution runtime artifacts at
 prepares only the current residency's empty directory. Its OS profile allows
 that directory; managed Agent file writes still refuse diagnostic paths, and
 boot records and other residencies remain protected. The dump contains the
-exit signal, the running CodeRun ids, the signal
+exit signal, the Context and the CodeRun whose code was on the stack, the signal
 site, the agent's own locals, and the twenty most recent syscalls by name
 and `OperationId`. An exception agent code raises is never such an exit: any
 `BaseException` that is not runtime-owned control flow is an ordinary CodeRun
 failure and leaves no dump. The dying process is the only writer — an uncatchable death
 leaves no dump and the Host does not substitute one — and the artifact is
-diagnostics-only: it is collected into `core-dumps.json` under the same
+diagnostics-only: an archive selects it by the CodeRun it names, through that
+CodeRun's Inference, and collects it into `core-dumps.json` under the same
 redaction as every other member, is never projected to an agent, is never a
 canonical Message, and never participates in Actor recovery.
 

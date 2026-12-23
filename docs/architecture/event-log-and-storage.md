@@ -182,12 +182,18 @@ unread and states them as omitted; their descriptors stay in the root, so the
 root digest and every partition count are still checked. The complete read
 reads them all.
 
-Current state keeps a Step's execution record, which carries the code, the
-output and the whole namespace observation, and the Operations the Step
-originated, only while the Step's Run is executing. Every other current Step
-keeps its facts and terminal, and each unsettled Operation stays current
-whatever Step originated it. The execution and the settled Operations of a
-Step are read from the history partitions on demand, by key.
+The native Inference admission and lifecycle are materialized in the
+Inference admission partition. Its immutable authority includes the exact
+input, model and configuration reference; its terminal projection states the
+phase, terminal Message and settlement time. A CodeRun's submission and
+settlement belong to its keyed record. Each unsettled Operation stays in
+current state.
+
+Retained Step history has a separate read projection. Old snapshots may keep
+a Step's execution record, including the code, output, whole namespace
+observation and originated Operations, for a previously executing Run. The
+execution and settled Operations of ended Steps remain available from the
+history partitions on demand, by key.
 
 Host start admits a Context store from its sealed root and its metadata
 record alone, together with the schema, revision and root-digest checks; the
@@ -219,7 +225,7 @@ fields, and the content digest of each longer field. Each such field is kept
 once in `context.run_configuration_part`, so a settings change adds one small
 record and the fields it changed. A body an earlier release stored whole stays
 as it is and is read as it is. Configuration, parts and reference commit
-together. A Context opens without the configurations of its ended Runs; see
+together. A Context opens without the configurations of its ended Inferences and Runs; see
 [Current state and recovery](current-state-and-recovery.md). Typed history resolves exact references by key in the same owner,
 puts the parts back, checks the content and the referring command's committed
 range, and restores the admitted configuration. Raw history returns the stored
@@ -435,8 +441,10 @@ definition receive typed validation in their own schema version; a Plugin row wh
 installed receives envelope and JSON validation through the raw-history
 contract. That check does not reduce history into state. A CodeRun record,
 including its canonical code, belongs to its CodeRun partition. Current-state
-partitions are validated as one sealed root. Historical Step records remain
-readable raw records.
+partitions are validated as one sealed root. Historical Step and Run records
+remain readable raw records. Prior native histories with an exact provider
+request can retain their Inference admission and configuration authority from
+upgrade evidence; a retained Run is not a new execution authority.
 
 Every generation stores Work restricted-Python expressions unchanged. Message and
 Webhook CEL conditions remain independently typed values and no persistence

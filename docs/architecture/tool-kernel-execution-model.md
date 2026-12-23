@@ -173,7 +173,14 @@ Object answers update the existing object-rule authority on the requesting
 Context: workspace lifetime for a workspace answer, continuing lifetime for
 Always allow. Allow once on a card of code stores no rule. It admits the call
 whose card it is; an approval code asked for with `request_approval` admits the
-first later call that needs it. A card of a Step still leaves a
+first later call that needs it. A call of running code may ask before its
+effect or while it is in flight, such as the traffic of a command it spawned.
+Before the effect, the wait is the call's pre-effect note. In flight, the effect
+has begun, so no note is written: the card itself names the call, and the
+call's next check finds the answer through that card. Either way the card
+expires when the call settles. The interaction mode the call's Inference was
+admitted under decides whether it may wait; a Run that states none is
+interactive. A retained card of an earlier Step still leaves a
 workspace-lifetime rule. A child never inherits a rule an Allow once left.
 Changing a recorded NONE is a separate, explicit continuing operator edit of
 the rule on its actual writer. That card does not offer a workspace replacement:
@@ -229,7 +236,7 @@ inference or a CodeRun in order to ask.
 Every check asks one rule whether the origin of an Operation is live
 (`validate_live_operation_permission_origin`). The Context must be open and not
 paused, its goal epoch unchanged, and the Operation requested or executing. A
-Step then proves itself with its Run. A CodeRun proves itself with its running
+retained Operation of an earlier Step proves itself with its Run. A CodeRun proves itself with its running
 claim, the current instructions revision and no requested cancellation. A call
 that waited for an approval when its code ended proves itself with the settled
 claim (`calling_code`), under the same instructions revision and goal epoch. An
@@ -251,7 +258,7 @@ nothing. A pause, a Context cancel, a close and an instructions revision end the
 call, and its card can no longer be answered.
 
 A native channel send, card and history read check the external account and the
-person through the same requirements as a Step
+person through the same requirements earlier Step calls used
 (`channel_target_requirements`). A message from code to a Channel with an
 external member commits only with a delivery target bound to the checked
 account. Delivery refuses an account whose use was revoked; a send or a card

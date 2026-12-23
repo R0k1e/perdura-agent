@@ -1,4 +1,4 @@
-"""A Context's Inferences read and extend one conversation, and name themselves.
+"""A Context's inferences read and extend one conversation.
 
 Every case drives the public HTTP and SDK boundary of a temporary Instance with
 scripted inference. A first Run settles, a later invocation of the same
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import anyio
 import pytest
 from helpers.conversation_runs import (
     converse,
@@ -27,8 +26,6 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     SCRIPTED_PROVIDER_API_KEY,
     ExecutePythonTurn,
-    NamingAnswer,
-    ProviderRefusal,
     QueuedInferenceServer,
     ScriptedModel,
     code_tool_turn,
@@ -36,7 +33,6 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from helpers.recorded_step import RecordedStepPrompt
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import owned_context_permissions
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_store_root
@@ -123,18 +119,6 @@ async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
         what="the creation-admitted execution to settle",
     )
     return context_id
-
-
-async def _await_named(
-    host: LaneHost, context_id: str, run_id: str
-) -> dict[str, object]:
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=context_id,
-        predicate=lambda snapshot: (snapshot.recorded_name(RunId(run_id)) is not None),
-        what=f"the recorded name of {run_id}",
-    )
-    return (await _runs(host, context_id))[run_id]
 
 
 @pytest.mark.anyio
@@ -241,169 +225,7 @@ async def test_a_message_keeps_the_context_goal_and_its_own_trigger(
     assert "Hello there" in _recorded_text(boundary)
 
 
-@pytest.mark.anyio
-async def test_the_first_run_names_itself_and_its_context(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    store_root = tmp_path / "naming"
-    goal = "Track every invoice that arrives this quarter and flag late ones"
-    async with scripted_inference(
-        store_root,
-        monkeypatch,
-        (
-            code_tool_turn("Starting tracking.", "None"),
-            "Tracking started.",
-            _reply("Which ones are late?", "flagged"),
-            "Flagged.",
-        ),
-    ) as inference:
-        inference.naming_released.clear()
-        inference.naming_answers.extend(
-            (
-                NamingAnswer("Invoice intake", "Quarterly invoices"),
-                NamingAnswer("Late invoice check", "Ignored second title"),
-            )
-        )
-        async with open_lane_host(store_root) as host:
-            context_id = await _create_unnamed_context(host, goal)
-            first_run = next(iter(await _runs(host, context_id)))
-            before_rows = await _runs(host, context_id)
-            before_context = await _context(host, context_id)
-            inference.naming_released.set()
-            first_named = await _await_named(host, context_id, first_run)
-            named_context = await _context(host, context_id)
-            first_boundary = await first_step_full_context(host, context_id, first_run)
-            second_run = await converse(host, context_id, "Which ones are late?")
-            second_named = await _await_named(host, context_id, second_run)
-            after_second = await _context(host, context_id)
-            second_boundary = await first_step_full_context(
-                host, context_id, second_run
-            )
-            first_detail = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/inferences/{first_run}"
-            )
-            assert first_detail.status_code == 200, first_detail.text
-
-    assert before_rows[first_run]["name"] == goal
-    assert before_rows[first_run]["name_source"] is None
-    assert before_rows[first_run]["phase"] == "succeeded"
-    assert goal.startswith(str(before_context["title"]).removesuffix("…"))
-    assert before_context["title_source"] == "unknown"
-    assert (first_named["name"], first_named["name_source"]) == (
-        "Invoice intake",
-        "auto",
-    )
-    assert (named_context["title"], named_context["title_source"]) == (
-        "Quarterly invoices",
-        "auto",
-    )
-    assert (second_named["name"], second_named["name_source"]) == (
-        "Late invoice check",
-        "auto",
-    )
-    assert (after_second["title"], after_second["title_source"]) == (
-        "Quarterly invoices",
-        "auto",
-    )
-    assert len(inference.naming_payloads) == 2
-    assert all(
-        isinstance(payload, dict) and payload["model"] == SCRIPTED_MODEL_ID
-        for payload in inference.naming_payloads
-    )
-    naming_usage = first_detail.json()["naming_usage"]
-    assert naming_usage is not None and naming_usage["input_tokens"] > 0
-    assert (
-        _standing_instructions(first_boundary)
-        == _standing_instructions(second_boundary)
-        == goal
-    )
-
-
 _WAKES = 3
-
-
-@pytest.mark.anyio
-async def test_runs_its_own_wakes_start_are_not_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An Agent woken by successive one-shot timers pays for its first name only."""
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-    store_root = tmp_path / "wakes"
-    goal = "Poll the build until it is green"
-    turns = (
-        *(
-            turn
-            for _ in range(_WAKES)
-            for turn in (
-                code_tool_turn(
-                    "Waiting for the build.",
-                    "await events.subscribe(source=events.source.timer.after(0.1))",
-                ),
-                "The timer is armed.",
-            )
-        ),
-        "The build is green.",
-    )
-    async with scripted_inference(store_root, monkeypatch, turns) as inference:
-        inference.naming_answers.append(NamingAnswer("Build polling", "Green build"))
-        async with open_lane_host(store_root) as host:
-            created = await host.http.post(
-                "/ui-api/v1/contexts",
-                json={"instructions": goal},
-                headers={"Idempotency-Key": "create:wakes"},
-            )
-            assert created.status_code == 200, created.text
-            context_id = str(created.json()["context_id"])
-            settled = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: (
-                    len(state.runs) == _WAKES + 1
-                    and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
-                    and state.recorded_name(state.runs[0].invocation.run_id) is not None
-                ),
-                what="every woken execution to settle and the first to be named",
-            )
-            rows = await _runs(host, context_id)
-
-    assert len(inference.naming_payloads) == 1
-    first, *woken = (run.invocation.run_id for run in settled.runs)
-    assert rows[str(first)]["name"] == "Build polling"
-    for run_id in woken:
-        assert settled.recorded_name(run_id) is None
-        assert str(rows[str(run_id)]["name"]).strip()
-
-
-@pytest.mark.anyio
-async def test_a_failed_naming_leaves_the_trigger_excerpt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    store_root = tmp_path / "failed-naming"
-    async with scripted_inference(
-        store_root, monkeypatch, (_reply("Please summarise my week", "ok"), "Replied.")
-    ) as inference:
-        inference.naming_answers.append(
-            ProviderRefusal(status=400, body={"error": {"message": "refused"}})
-        )
-        async with open_lane_host(store_root) as host:
-            context_id = await personal_context_id(host)
-            run_id = await converse(host, context_id, "Please summarise my week")
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await anyio.to_thread.run_sync(
-                    inference.naming_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
-                )
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-            rows = await _runs(host, context_id)
-
-    assert state.recorded_name(RunId(run_id)) is None
-    assert rows[run_id]["name"] == "Please summarise my week"
-    assert rows[run_id]["name_source"] is None
-    assert len(inference.naming_payloads) == 1
 
 
 @pytest.mark.anyio
@@ -412,23 +234,11 @@ async def test_a_context_title_on_either_plane_is_never_overwritten(
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "rename"
-    turns = (
-        code_tool_turn("Starting.", "None"),
-        "Started.",
-        _reply("And the beans?", "two"),
-        "Answered.",
-    )
-    async with scripted_inference(root, monkeypatch, turns) as inference:
-        inference.naming_released.clear()
-        inference.naming_answers.extend(
-            (
-                NamingAnswer("Automatic execution", "Automatic title"),
-                NamingAnswer("Second automatic execution"),
-            )
-        )
+    async with scripted_inference(
+        root, monkeypatch, ("Ready.", "The beans are planned.")
+    ) as inference:
         async with open_lane_host(root) as host:
             context_id = await _create_unnamed_context(host, "Plan the garden")
-            first_run = next(iter(await _runs(host, context_id)))
             for plane, title in (("api", "Garden draft"), ("ui-api", "My garden")):
                 current = await _context(host, context_id)
                 renamed = await host.http.patch(
@@ -437,14 +247,14 @@ async def test_a_context_title_on_either_plane_is_never_overwritten(
                     headers=headers(f"title-{plane}", f"title-{plane}"),
                 )
                 assert renamed.status_code == 200, renamed.text
-            inference.naming_released.set()
-            await _await_named(host, context_id, first_run)
-            second_run = await converse(host, context_id, "And the beans?")
-            await _await_named(host, context_id, second_run)
+            await converse(host, context_id, "And the beans?")
             rows = await _runs(host, context_id)
             context = await _context(host, context_id)
-    assert {row["name_source"] for row in rows.values()} == {"auto"}
+    assert len(rows) == 2
+    assert {row["name_source"] for row in rows.values()} == {None}
     assert (context["title"], context["title_source"]) == ("My garden", "manual")
+    assert inference.request_count == 2
+    assert inference.exhausted_requests == 0
 
 
 _LONG_TEXT = "HEAD" + ("y" * OBSERVATION_TEXT_CHAR_LIMIT) + "TAIL"

@@ -1,12 +1,13 @@
 """One thing handed off is one workspace, through a real Host and scripted Agents.
 
 Personal watches no timer, file or webhook and opens a workspace. No Agent
-closes itself: an Agent ends its Run with return, and Perdura archives a workspace whose
-latest Run returned once nothing in it still runs, holds open work, subscribes,
-waits on the person or serves an app. A message reopens a workspace Perdura reclaimed, from the person
-or from Personal alike, and one that meets the reclaim still closing waits for
-it; one the person archived stays closed until restored. A reclaim closes the
-browser sessions and pages its Agents left open, and a reopen restores none.
+closes itself, and a workspace persists until the person archives it. Perdura
+closes an idle child Agent once nothing in it still runs, holds open work,
+subscribes, waits on the person or serves an app. A message reopens a child
+Agent Perdura reclaimed, from the person or from its parent alike, and one that
+meets the reclaim still closing waits for it; a workspace the person archived
+stays closed until restored. A reclaim closes the browser sessions, pages and
+shell processes its Agent left open, and a reopen restores none.
 A workspace that returns or closes spends no turn of the Personal that opened it.
 """
 
@@ -35,6 +36,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
     ProviderRefusal,
     execute_python_turn,
     scripted_inference,
@@ -400,12 +402,12 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
             )
 
 
-@pytest.mark.parametrize("sender", ["personal", "person"])
+@pytest.mark.parametrize("sender", ["parent", "person"])
 @pytest.mark.anyio
 async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    sender: Literal["personal", "person"],
+    sender: Literal["parent", "person"],
 ) -> None:
     root = tmp_path / f"mid-reclaim-{sender}"
     finishing = anyio.Event()
@@ -431,78 +433,68 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
     monkeypatch.setattr(reclaimed_workspace_reopening, "was_reclaimed", observe_closing)
     turns = (
         execute_python_turn(
-            "Hand it off.",
-            'job = await workspace.open("Answer when asked.")\nNone  # perdura-test: report returned',
+            "Hand it to a helper.",
+            'helper = await agents.create("Answer when asked.")\n' + PARK_PROGRAM,
         ),
-        execute_python_turn("Answered.", "None  # perdura-test: report returned"),
+        "Answered.",
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             personal_id = await personal_context_id(host)
-            await converse(host, personal_id, "Hand this off.")
-            (workspace_id,) = _children(host, personal_id)
+            personal_inferences = len(_current(host, personal_id).code_runs.admissions)
+            workspace_id = await _create(host, f"mid-reclaim-{sender}")
+            (helper_id,) = await _eventually_children(host, workspace_id)
             closing = await _state(
                 host,
-                workspace_id,
+                helper_id,
                 lambda state: state.record.lifecycle is ContextLifecycle.CLOSING,
-                "Perdura began reclaiming the returned workspace",
+                "Perdura began reclaiming the idle helper",
             )
-            runs = len(closing.runs)
-            outcome: dict[str, str] = {}
+            ended = _ended(closing)
 
             async def send() -> None:
-                if sender == "personal":
+                if sender == "parent":
                     inference.enqueue_response(
                         execute_python_turn(
                             "Ask it once more.",
-                            'await job.send("Once more.")\nNone  # perdura-test: report returned',
+                            'await helper.send("Once more.")\n' + PARK_PROGRAM,
                         )
                     )
-                    inference.enqueue_response(
-                        execute_python_turn(
-                            "Answered again.", "None  # perdura-test: report returned"
-                        )
-                    )
-                    outcome["run"] = await converse(host, personal_id, "Ask again.")
+                    inference.enqueue_response("Answered again.")
+                    await post_directed_message(host, workspace_id, "Ask again.")
                 else:
-                    inference.enqueue_response(
-                        execute_python_turn(
-                            "Answered again.", "None  # perdura-test: report returned"
-                        )
-                    )
-                    await post_directed_message(host, workspace_id, "Once more.")
+                    inference.enqueue_response("Answered again.")
+                    await post_directed_message(host, helper_id, "Once more.")
 
             async with anyio.create_task_group() as group:
                 group.start_soon(send)
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await waiting.wait()
-                assert _current(host, workspace_id).record.lifecycle is (
+                assert _current(host, helper_id).record.lifecycle is (
                     ContextLifecycle.CLOSING
                 )
                 finishing.set()
                 await host_server_state(
                     host.app
                 ).services.runtime.contexts.request_close_reconciliation(
-                    ContextId(workspace_id)
+                    ContextId(helper_id)
                 )
 
             answered = await _state(
                 host,
-                workspace_id,
-                lambda state: len(state.runs) > runs
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                "the message restored and woke the reclaimed workspace",
+                helper_id,
+                lambda state: _ended(state) > ended and _settled(state),
+                "the message restored and woke the reclaimed helper",
             )
-            assert answered.runs[-1].error is None, answered.runs[-1]
-            if sender == "personal":
-                personal = _current(host, personal_id)
-                assert personal.run(outcome["run"]).error is None, personal.run(
-                    outcome["run"]
-                )
-            await _state(host, workspace_id, _closed, "reclaimed again once done")
-            # Neither return spends a turn of Personal.
-            assert len(_current(host, personal_id).runs) == (
-                2 if sender == "personal" else 1
+            assert run_outcome(answered).status is RunOutcomeStatus.RETURNED
+            await _state(host, helper_id, _closed, "reclaimed again once done")
+            # The workspace persists, and no end spends a turn of Personal.
+            assert _current(host, workspace_id).record.lifecycle is (
+                ContextLifecycle.OPEN
+            )
+            assert (
+                len(_current(host, personal_id).code_runs.admissions)
+                == personal_inferences
             )
 
 
@@ -627,14 +619,20 @@ async def test_failed_subscribed_and_app_workspaces_stay_open(
 
 
 @pytest.mark.anyio
-async def test_a_settled_workspace_is_reclaimed_at_host_start(
+async def test_an_idle_helper_is_reclaimed_at_host_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "restart"
     async with scripted_inference(
         root,
         monkeypatch,
-        (execute_python_turn("Done.", "True  # perdura-test: report returned"),),
+        (
+            execute_python_turn(
+                "Hand it to a helper.",
+                'helper = await agents.create("Finish once.")\n' + PARK_PROGRAM,
+            ),
+            execute_python_turn("Done.", "True  # perdura-test: report returned"),
+        ),
     ):
         with monkeypatch.context() as held:
 
@@ -647,20 +645,24 @@ async def test_a_settled_workspace_is_reclaimed_at_host_start(
             async with open_lane_host(root) as host:
                 await personal_context_id(host)
                 workspace_id = await _create(host, "restart")
-                await _state(
-                    host,
-                    workspace_id,
-                    _settled,
-                    "Run returned",
-                )
-                assert _current(host, workspace_id).record.lifecycle is (
+                (helper_id,) = await _eventually_children(host, workspace_id)
+                await _state(host, helper_id, _settled, "the helper returned")
+                assert _current(host, helper_id).record.lifecycle is (
                     ContextLifecycle.OPEN
                 )
         async with open_lane_host(root) as host:
-            closed = await _state(
-                host, workspace_id, _closed, "reclaimed when the Host started"
+            # A closed helper is not resident; its detail tells its lifecycle.
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while True:
+                    detail = await host.http.get(f"/ui-api/v1/contexts/{helper_id}")
+                    assert detail.status_code == 200, detail.text
+                    if detail.json()["lifecycle"] == ContextLifecycle.CLOSED.value:
+                        break
+                    await anyio.sleep(0.05)
+            assert detail.json()["reopens_on_message"] is True, detail.text
+            assert _current(host, workspace_id).record.lifecycle is (
+                ContextLifecycle.OPEN
             )
-            assert _settled(closed)
 
 
 def _browser_processes() -> frozenset[psutil.Process]:
@@ -715,11 +717,22 @@ job = session.spawn([
     'else wait; fi',
     "listener", stop,
 ], timeout=None)
-if stop != "reclaim":
-    await suspend()
 "finished"  # perdura-test: report returned
 """,
 )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Inserts the scenario's stop word into a fixed agents.create hand-off program.",
+)
+def _hand_the_listener_off(stop: str) -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Hand the listener to a helper.",
+        f"helper = await agents.create('Run a local listener until {stop}')\n"
+        + PARK_PROGRAM,
+    )
+
 
 _SHELL_CANCEL_TURN = execute_python_turn(
     "Cancel the listener and try the system process inspection program.",
@@ -734,7 +747,7 @@ inspection = session.spawn(["/bin/ps", "-p", pid, "-o", "pid=,command="])
 @pytest.mark.anyio
 @pytest.mark.skipif(platform.system() != "Darwin", reason="macOS Seatbelt lifecycle")
 @pytest.mark.parametrize("stop", ["cancel", "reclaim", "shutdown"])
-async def test_workspace_shell_lifecycle_releases_its_listener(
+async def test_a_helper_shell_lifecycle_releases_its_listener(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     root = tmp_path / "instance"
@@ -764,7 +777,12 @@ with socket.socket() as sock:
     listener: psutil.Process | None = None
     try:
         async with scripted_inference(
-            root, monkeypatch, (_SHELL_LISTENER_TURN,)
+            root,
+            monkeypatch,
+            (
+                _hand_the_listener_off(stop),
+                _SHELL_LISTENER_TURN,
+            ),
         ) as inference:
             async with open_lane_host(root) as host:
                 await personal_context_id(host)
@@ -781,6 +799,7 @@ with socket.socket() as sock:
                 )
                 assert isinstance(created, Success), created
                 workspace_id = str(created.unwrap().context_id)
+                (helper_id,) = await _eventually_children(host, workspace_id)
                 ready = workspace / "listening"
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while not ready.exists():
@@ -797,14 +816,14 @@ with socket.socket() as sock:
                     if stop == "cancel":
                         inference.enqueue_response(_SHELL_CANCEL_TURN)
                         await post_directed_message(
-                            host, workspace_id, "Stop the listener."
+                            host, helper_id, "Stop the listener."
                         )
                     else:
                         (workspace / "release").touch()
                     closed = await _state(
-                        host, workspace_id, _reclaimed_or_failed, "workspace finished"
+                        host, helper_id, _reclaimed_or_failed, "helper finished"
                     )
-                    assert _closed(closed), closed.runs
+                    assert _closed(closed), inference_read_facts(closed)
                     assert _returned(closed) == "finished"
                     assert not process_identity_still_alive(identity)
                     if stop == "cancel":

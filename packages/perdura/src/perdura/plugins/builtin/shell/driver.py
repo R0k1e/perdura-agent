@@ -115,6 +115,7 @@ from perdura.abi.plugin.host_ports import (
     PreparedEffectPort,
     kernel_op,
 )
+from perdura.abi.plugin.network_permission import OngoingOperationEgressPort
 from perdura.abi.plugin.permission import (
     CommandAction,
     CommandOperation,
@@ -4180,6 +4181,12 @@ class ShellDriver(ResourceDriver):
                         )
                     )
 
+                # The command outlives this call: while its own Operation and
+                # the code that started it are live, its traffic asks through
+                # that Operation.
+                network_egress = ctx.network_egress
+                if isinstance(network_egress, OngoingOperationEgressPort):
+                    network_egress = network_egress.for_operation(str(operation_id))
                 handle, injected_secrets = await self._launch_persistent_invocation(
                     shell,
                     identity=identity,
@@ -4187,7 +4194,7 @@ class ShellDriver(ResourceDriver):
                     timeout=timeout_int,
                     env=self._coerce_env(args.get("env")),
                     stdin=self._agent_input_body(args),
-                    network_egress=ctx.network_egress,
+                    network_egress=network_egress,
                     before_release=record_before_release,
                 )
                 self._invocations[invocation_id] = _LiveShellInvocation(

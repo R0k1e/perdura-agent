@@ -86,7 +86,6 @@ from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.execution.directives import RunActivation
 from perdura.primitive.idempotency import IdempotencyKey as RuntimeIdempotencyKey
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
@@ -2536,8 +2535,8 @@ async def test_controlled_brew_uses_endpoint_grants_and_explicit_external_instal
     assert not (fixture_prefix / "Cellar" / "perdura-brew-proof").exists()
     assert not (fixture_prefix / "bin" / "perdura-brew-proof").exists()
 
-    def controlled_routes(*, activation: RunActivation) -> TaskSessionNetworkRoutes:
-        del activation
+    def controlled_routes(*, context_id: RuntimeContextId) -> TaskSessionNetworkRoutes:
+        del context_id
         return TaskSessionNetworkRoutes(
             controlled=(
                 TaskSessionControlledEgressRoute(
@@ -2739,8 +2738,8 @@ async def test_network_off_asks_for_an_endpoint_through_the_egress_proxy(
     await origin.start()
     routed_name = "network-off-origin.perdura.test"
 
-    def controlled_routes(*, activation: RunActivation) -> TaskSessionNetworkRoutes:
-        del activation
+    def controlled_routes(*, context_id: RuntimeContextId) -> TaskSessionNetworkRoutes:
+        del context_id
         return TaskSessionNetworkRoutes(
             controlled=(
                 TaskSessionControlledEgressRoute(
