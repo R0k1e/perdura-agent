@@ -244,25 +244,9 @@ def inference_displays(
         yield admission, display
 
 
-def run_trigger_excerpt(state: ContextState, run: RunRecord) -> str | None:
-    """An excerpt of the request a Run serves, if it has one."""
-
-    excerpt, _ = _request(state, run)
-    return excerpt
-
-
-def run_display_name(state: ContextState, run: RunRecord) -> str:
-    recorded = state.recorded_name(run.invocation.run_id)
-    if recorded is not None:
-        return recorded.name
-    return _single_display(state, run, recorded).name
-
-
 __all__ = [
     "RunDisplay",
     "inference_displays",
     "run_display",
-    "run_display_name",
     "run_displays",
-    "run_trigger_excerpt",
 ]
