@@ -31,6 +31,7 @@ from perdura.kernel.execution.step_prompt_record import (
     StepPromptRecord,
     recorded_state_for_prompt,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
@@ -77,7 +78,7 @@ def run_generation_turns(
             # committed and the runtime restarted the Task. It contributed no
             # turn, exactly like a recorded operation with no prompt record.
             continue
-        prompt = state.step_prompts.get(step.step_id)
+        prompt = legacy_steps.step_prompt(state, step.step_id)
         if prompt is None:
             continue
         turns.append(_generation_turn(step, operation, prompt))
@@ -156,7 +157,8 @@ def retained_generation_turns(
     )
     turns = run_generation_turns(
         state,
-        prior_steps=state.prior_history_steps(
+        prior_steps=legacy_steps.prior_history_steps(
+            state,
             before_seq=before_seq,
             at_or_above=None if lowest is None else StepSeq(lowest),
         ),
@@ -165,7 +167,7 @@ def retained_generation_turns(
     if cross_check_incremental_state() and lowest is not None:
         whole = run_generation_turns(
             state,
-            prior_steps=state.prior_history_steps(before_seq=before_seq),
+            prior_steps=legacy_steps.prior_history_steps(state, before_seq=before_seq),
             history=history,
         )
         if tuple(turn for turn in whole if int(turn.step_index) >= lowest) != turns:
@@ -208,7 +210,7 @@ def prompt_generation_turns(
     if cross_check_incremental_state():
         whole = run_generation_turns(
             state,
-            prior_steps=state.prior_history_steps(before_seq=before_seq),
+            prior_steps=legacy_steps.prior_history_steps(state, before_seq=before_seq),
             history=history,
         )
         if window.retain(whole) != window.retain(turns) or whole[:1] != turns[:1]:
@@ -235,7 +237,8 @@ def _oldest_generation_turn(
         is CompactablePrefixMode.RETAINED_TURNS_SUMMARY
         else None
     )
-    for step in state.prior_history_steps(
+    for step in legacy_steps.prior_history_steps(
+        state,
         before_seq=before_seq,
         at_or_above=(
             None if summarized_through is None else StepSeq(int(summarized_through) + 1)

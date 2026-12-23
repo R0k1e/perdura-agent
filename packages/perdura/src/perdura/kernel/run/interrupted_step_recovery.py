@@ -33,6 +33,7 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
     derive_step_execution_evidence,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.run.commands import RecoverInterruptedStep
@@ -105,7 +106,11 @@ def plan_interrupted_step_recovery(
     commands: list[Command] = []
     steps = tuple(
         sorted(
-            (step for step in state.steps if _is_active_interrupted_step(state, step)),
+            (
+                step
+                for step in legacy_steps.retained_steps(state)
+                if _is_active_interrupted_step(state, step)
+            ),
             key=lambda step: (str(step.run_id), int(step.seq), str(step.step_id)),
         )
     )
@@ -249,7 +254,7 @@ def _inbox_disposition(
             "interrupted_step_recovery._inbox_disposition: code began with no "
             f"recorded decision; step_id={step.step_id!r}"
         )
-    if state.step_prompts.get(step.step_id) is None:
+    if legacy_steps.step_prompt(state, step.step_id) is None:
         raise ValueError(
             "interrupted_step_recovery._inbox_disposition: code began with no "
             f"recorded prompt; step_id={step.step_id!r}"

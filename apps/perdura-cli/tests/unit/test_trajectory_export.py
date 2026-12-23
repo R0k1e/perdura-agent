@@ -123,13 +123,13 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_manifest
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
-from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.recorded_prompt import (
+from perdura.kernel.legacy.step_prompt import (
     assemble_recorded_prompt,
     recorded_run_history,
 )
+from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
+from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
     MessageId,

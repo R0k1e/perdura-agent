@@ -298,6 +298,8 @@ from perdura.kernel.execution.observation_shown_messages import (
     SHOW_OBSERVATION,
     PublishObservationShown,
 )
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -865,7 +867,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             )
         step_id = StepId(identity.strip())
         # A carried function may name an earlier Run in this Context's lineage.
-        step = state.find_step(step_id)
+        step = legacy_steps.find_step(state, step_id)
         if step is None or step.context_id != self.context_id:
             raise ValueError("run.canonical_code: Step belongs to a different Context")
         if step.execution is None:
@@ -885,7 +887,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         record = state.code_runs.record_for_claim(MessageId(str(identity)))
         if record is not None:
             return {"code_run_id": str(record.code_run_id), "title": record.title}
-        step = state.find_step(identity)
+        step = legacy_steps.find_step(state, identity)
         if step is None or step.context_id != self.context_id or step.execution is None:
             raise ContextAccessDenied("Defining source belongs to a different Context")
         return {"step_id": str(identity)}
@@ -942,7 +944,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "canonical_code": payload.canonical_code,
                     **defined_at,
                 }
-            step = state.find_step(prepared.step_id)
+            step = legacy_steps.find_step(state, prepared.step_id)
             if (
                 step is None
                 or step.context_id != prepared.owner_context_id
@@ -3875,7 +3877,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         source = next(
             (
                 run
-                for run in self.snapshot().runs
+                for run in legacy_runs.retained_runs(self.snapshot())
                 if run.invocation.run_id == source_run_id
             ),
             None,

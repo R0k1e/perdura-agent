@@ -33,6 +33,7 @@ from perdura.kernel.context.unread_configuration import (
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.inbox.entries import inbox_entry, inbox_entry_named
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -567,7 +568,7 @@ def project_inference_admission(
         lifecycle = (
             InferenceLifecycle()
             if position is None
-            else retained_lifecycle(state.runs[position])
+            else retained_lifecycle(legacy_runs.run_at(state, position))
         )
     projected = admission.model_copy(update={"lifecycle": lifecycle})
     return state.model_copy(
@@ -613,7 +614,7 @@ def retained_inference_admission(
     position = run_position(state, run_id)
     if position is None:
         return state
-    run = state.runs[position]
+    run = legacy_runs.run_at(state, position)
     if run.invocation.operation_id != inference_id or run.request_flags is None:
         return state
     try:

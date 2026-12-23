@@ -50,6 +50,8 @@ from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
 from perdura.kernel.delivery.messages import DeliveryAbandoned, DeliverySucceeded
 from perdura.kernel.delivery.transform import native_delivery_projection
 from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -196,7 +198,7 @@ def seeded_sections(state: ContextState) -> ContextSections:
     standing: tuple[ContextEntry, ...] = ()
     history: tuple[ContextEntry, ...] = ()
     boundaries: dict[str, str] = {}
-    maintained = state.maintained_history
+    maintained = legacy_steps.maintained_history(state)
     if maintained is not None:
         boundaries = {
             str(item.channel_id): str(item.through_message_id)
@@ -471,7 +473,7 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
                 None if staged.run_id is None else run_position(state, staged.run_id)
             )
             if position is not None:
-                phase = state.runs[position].phase
+                phase = legacy_runs.run_at(state, position).phase
                 if phase is RunPhase.SUCCEEDED:
                     sections = publish_maintenance(sections)
                 elif phase in SETTLED_RUN_PHASES:

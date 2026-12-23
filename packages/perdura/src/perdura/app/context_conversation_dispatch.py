@@ -137,6 +137,7 @@ from perdura.kernel.inbox.retained import (
     retained_run_consumed,
 )
 from perdura.kernel.inbox.wakes import context_input_wakes
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -186,7 +187,7 @@ def _controlled_phase(state: ContextState) -> str | None:
     if identity is None:
         return None
     position = run_position(state, identity)
-    return None if position is None else state.runs[position].phase.value
+    return None if position is None else legacy_runs.run_at(state, position).phase.value
 
 
 def _needs_history(
@@ -396,7 +397,7 @@ class ContextConversationDispatcher:
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
                 is None
-                for run in state.runs
+                for run in legacy_runs.retained_runs(state)
             ):
                 readiness: WakeReadinessEvidence | None = None
                 if isinstance(state, CurrentContextState) and holds_input_to_judge(
@@ -416,7 +417,10 @@ class ContextConversationDispatcher:
                     for item in state.conversation_inputs
                     if item.channel_id is not None
                 }
-                triggered = {run.invocation.wake_message_id for run in state.runs}
+                triggered = {
+                    run.invocation.wake_message_id
+                    for run in legacy_runs.retained_runs(state)
+                }
                 triggered.update(
                     admission.request_message_id
                     for admission in state.code_runs.admissions
@@ -437,7 +441,7 @@ class ContextConversationDispatcher:
                 )
                 opening = (
                     (state.record.creation_message_id or state.record.opened_message_id)
-                    if not state.runs
+                    if not legacy_runs.retained_runs(state)
                     and not state.code_runs.admissions
                     and (
                         state.record.creation_message_id is not None
@@ -505,13 +509,13 @@ class ContextConversationDispatcher:
                         state, retry, state.record.control_occurred_at
                     )
                 elif (
-                    state.runs
+                    legacy_runs.retained_runs(state)
                     and not state.code_runs.admissions
-                    and awaits_system_recovery(state.runs[-1])
+                    and awaits_system_recovery(legacy_runs.retained_runs(state)[-1])
                 ):
                     # First of all inputs: the replacement answers what its Run
                     # was started for, and reads what arrived since beside it.
-                    failed = state.runs[-1]
+                    failed = legacy_runs.retained_runs(state)[-1]
                     if (
                         failed.transition_message_id is None
                         or failed.transitioned_at is None
@@ -598,7 +602,7 @@ class ContextConversationDispatcher:
                     not candidates
                     and any(
                         run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                        for run in current.runs
+                        for run in legacy_runs.retained_runs(current)
                     )
                 ):
                     continue
@@ -613,7 +617,7 @@ class ContextConversationDispatcher:
                     and not any(
                         run.invocation.wake_message_id
                         == current.record.control_message_id
-                        for run in current.runs
+                        for run in legacy_runs.retained_runs(current)
                     )
                     and not any(
                         item.request_message_id == current.record.control_message_id
@@ -1407,7 +1411,7 @@ class ContextConversationDispatcher:
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
-                or not (state.runs or state.code_runs.admissions)
+                or not (legacy_runs.retained_runs(state) or state.code_runs.admissions)
                 or state.code_runs.active_inference() is not None
                 or (state.code_runs.pending and not _waits_for_maintenance(state))
                 or (not state.code_runs.admissions and steps_ended(state))
@@ -1415,7 +1419,7 @@ class ContextConversationDispatcher:
                     run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                     and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
                     is None
-                    for run in state.runs
+                    for run in legacy_runs.retained_runs(state)
                 )
             ):
                 return None
@@ -1452,7 +1456,7 @@ class ContextConversationDispatcher:
                 settled_at = lifecycle.settled_at
                 wake = lifecycle.terminal_message_id
             else:
-                last = state.runs[-1]
+                last = legacy_runs.retained_runs(state)[-1]
                 if (
                     last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
                     or is_idle_maintenance(last.invocation)
@@ -1471,7 +1475,7 @@ class ContextConversationDispatcher:
         identity = idle_maintenance_inference_id(context_id, wake)
         if state.code_runs.inference_admission(identity) is not None or any(
             run.invocation.run_id == idle_maintenance_run_id(context_id, wake)
-            for run in state.runs
+            for run in legacy_runs.retained_runs(state)
         ):
             return None
         try:

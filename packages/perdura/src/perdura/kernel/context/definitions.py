@@ -234,6 +234,8 @@ from perdura.kernel.execution.step_write_receipt import (
 from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input
 from perdura.kernel.inbox.retained import retained_run_consumed
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id, run_for_operation, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -368,8 +370,8 @@ def _authorize_run(data: BaseModel, state: BaseModel) -> bool:
 def _continued_skills(context: ContextState) -> tuple[InitialRunSkill, ...]:
     if context.code_runs.admissions:
         pins = context.code_runs.admissions[-1].effective_skills
-    elif context.runs:
-        pins = context.runs[-1].execution_skills
+    elif legacy_runs.retained_runs(context):
+        pins = legacy_runs.retained_runs(context)[-1].execution_skills
     else:
         return context.record.creation_skills
     return tuple(
@@ -496,13 +498,13 @@ def _decide_run(
                 at=request.occurred_at,
                 source=request.source,
             ),
-            data=RunAdmitted(run=admitted.runs[-1]),
+            data=RunAdmitted(run=legacy_runs.retained_runs(admitted)[-1]),
         ),
     )
     current: BaseModel = admitted
     authority = admitted_inference_fact(
         admitted,
-        admitted.runs[-1],
+        legacy_runs.retained_runs(admitted)[-1],
         run_admission_id=request.message_id,
         occurred_at=request.occurred_at,
         source=request.source,
@@ -514,7 +516,9 @@ def _decide_run(
     messages = (*messages, *authority)
     for index, selection in enumerate(_continued_skills(context)):
         if not skill_is_effective(
-            admitted.runs[-1].configuration, selection.plugin_name, selection.name
+            legacy_runs.retained_runs(admitted)[-1].configuration,
+            selection.plugin_name,
+            selection.name,
         ):
             continue
         activation = ActivateRunSkill(
@@ -966,7 +970,7 @@ def validate_context_post_source(
                         )
             else:
                 run = run_by_id(current, origin.run_id)
-                step = current.step(origin.step_id)
+                step = legacy_steps.step_by_id(current, origin.step_id)
                 if (
                     (step.context_id, step.run_id) != (origin.context_id, origin.run_id)
                     or run.phase in SETTLED_RUN_PHASES

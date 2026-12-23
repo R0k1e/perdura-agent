@@ -5,9 +5,10 @@ from __future__ import annotations
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.execution.operation_history_index import recorded_model_id
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id, run_position
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.projections import StepProjection
 
 
 def previous_conversation_model(state: ContextState) -> str | None:
@@ -17,7 +18,11 @@ def previous_conversation_model(state: ContextState) -> str | None:
     and a retained Step from different Runs are ordered by the committed Run
     position, not by wall-clock time or a read of historical prompts.
     """
-    previous_step = state.steps[-1] if state.steps else None
+    previous_step = (
+        legacy_steps.retained_steps(state)[-1]
+        if legacy_steps.retained_steps(state)
+        else None
+    )
     previous_turn = state.code_runs.turns[-1] if state.code_runs.turns else None
     if previous_turn is None:
         return (

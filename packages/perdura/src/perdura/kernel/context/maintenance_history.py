@@ -10,6 +10,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.run.maintenance_round import (
     MAINTENANCE_HISTORY_LIMIT,
     MaintainedContextHistory,
@@ -61,7 +62,7 @@ def _retained_edit(previous: MaintainedContextHistory | None) -> MaintenanceEdit
 def apply_maintained_history(
     state: ContextState, history: MaintainedContextHistory
 ) -> ContextState:
-    previous = state.maintained_history
+    previous = legacy_steps.maintained_history(state)
     if history.revision != (1 if previous is None else previous.revision + 1):
         raise ContextCommandRefused("Maintenance read an outdated history revision")
     communication = state.communication

@@ -25,6 +25,7 @@ from perdura.kernel.execution.step_write_receipt_assembly import (
 from perdura.kernel.execution.step_write_receipt_budget import (
     CheckableWorkItemCandidate,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RecordStepExit
 from perdura.kernel.run.decision_support import (
@@ -53,7 +54,8 @@ def decide_record_step_exit(
             (
                 (step.terminal_message_id, step.execution)
                 for step_id in reversed(recent_prior_ids)
-                if (step := context.step(step_id)).execution is not None
+                if (step := legacy_steps.step_by_id(context, step_id)).execution
+                is not None
                 and step.terminal_message_id is not None
             ),
             None,
@@ -72,7 +74,7 @@ def decide_record_step_exit(
         first_reachable=(),
         phase=project_step_exit_phase(
             run_by_id(context, data.run_id),
-            context.step(data.step_id).mode,
+            legacy_steps.step_by_id(context, data.step_id).mode,
             data.terminal,
             data.transition,
         ),

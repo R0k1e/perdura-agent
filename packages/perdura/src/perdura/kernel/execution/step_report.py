@@ -70,6 +70,7 @@ from perdura.kernel.execution.step_report_body import (
     StepReportBody,
     StepReportOutcome,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunContinue,
@@ -167,7 +168,7 @@ def build_step_report(
     """Mint a bounded report from the actual Step and its execution evidence."""
     if isinstance(command.transition, (RunFail, RunReturn)):
         return None
-    step = state.step(command.step_id)
+    step = legacy_steps.step_by_id(state, command.step_id)
     operations = state.operations
     unshown_structured_inputs = _unshown_structured_inputs(command, operations)
     outcome = (

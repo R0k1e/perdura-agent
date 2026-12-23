@@ -54,6 +54,7 @@ from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -110,7 +111,7 @@ def _granted_pre_effect_continuation(
     if step_id is None:
         return False
     try:
-        step = state.step(step_id)
+        step = legacy_steps.step_by_id(state, step_id)
     except (LookupError, ValueError):
         return False
     return step.context_id == operation.context_id and step.run_id == operation.run_id
@@ -278,7 +279,7 @@ class LocalContextExecutionAccess:
             _require_live_source(state, operation, require_interactive=False)
             return state
         step_id = state.operations.origin_step_id(operation)
-        active = state.active_step(caller.run_id)
+        active = legacy_steps.active_step(state, caller.run_id)
         owns_active_step = (
             step_id is not None and active is not None and active.step_id == step_id
         )
@@ -391,7 +392,7 @@ class LocalContextExecutionAccess:
             return state
         run = run_by_id(state, lifecycle.run_id)
         step_id = state.operations.origin_step_id(source)
-        step = None if step_id is None else state.find_step(step_id)
+        step = None if step_id is None else legacy_steps.find_step(state, step_id)
         if (
             run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
             or run.attempt is None

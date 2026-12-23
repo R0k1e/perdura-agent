@@ -41,6 +41,8 @@ from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
     configuration_digest,
 )
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -179,7 +181,7 @@ class ContextActor:
         # What was read for a query or a decision stays read.
         for configuration in {
             id(run.configuration): run.configuration
-            for run in current.runs
+            for run in legacy_runs.retained_runs(current)
             if not isinstance(run.configuration, UnreadRunConfiguration)
         }.values():
             complete = complete.with_read_configuration(configuration)
@@ -292,7 +294,7 @@ class ContextActor:
                 or anyio.current_time() - loaded_at < self._history_idle_seconds
                 or state.code_runs.active_inference() is not None
                 or historical_open_runs(state)
-                or state.has_active_step()
+                or legacy_steps.has_active_step(state)
             ):
                 return
             self._state = state.current_view()

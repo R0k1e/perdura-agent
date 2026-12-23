@@ -48,6 +48,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     MessageLogError,
@@ -56,7 +57,6 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceRecord
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,

@@ -20,7 +20,7 @@ from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import StepSeq
 
 if TYPE_CHECKING:
-    from perdura.kernel.run.projections import StepProjection
+    from perdura.kernel.legacy.steps import StepProjection
 
 
 def advance_code_history_window(

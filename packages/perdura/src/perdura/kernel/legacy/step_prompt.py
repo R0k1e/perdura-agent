@@ -40,8 +40,9 @@ from perdura.kernel.execution.step_prompt_record import (
     recorded_state_for_prompt,
 )
 from perdura.kernel.execution.transcript_presentation import present_sections
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.run.transcript import run_generation_turns
 from perdura.primitive.identities import RunId, StepId, StepSeq
 from pydantic import BaseModel, ConfigDict
@@ -63,13 +64,15 @@ def assemble_recorded_prompt(
     if resolved is None:
         return None
     record, definition = resolved
-    step = state.find_step(step_id)
+    step = legacy_steps.find_step(state, step_id)
     retained_turns: tuple[AgentGenerationTurn, ...] = ()
     if step is not None:
-        history = state.conversation.code_history
+        history = legacy_steps.conversation_lineage(state).code_history
         retained_turns = tuple(
             turn
-            for prior_step in state.prior_history_steps(before_seq=step.seq)
+            for prior_step in legacy_steps.prior_history_steps(
+                state, before_seq=step.seq
+            )
             for turn in (_history_turn(state, prior_step, history),)
             if turn is not None
         )
@@ -115,12 +118,12 @@ def recorded_run_history(
     retained turns, the first of them carrying the front that Step names.
     """
 
-    history = state.conversation.code_history
+    history = legacy_steps.conversation_lineage(state).code_history
     run = run_by_id(state, run_id)
     through = (
         StepSeq(0)
         if not run.step_ids
-        else StepSeq(int(state.step(run.step_ids[-1]).seq) + 1)
+        else StepSeq(int(legacy_steps.step_by_id(state, run.step_ids[-1]).seq) + 1)
     )
     return tuple(
         RecordedHistoryStep(
@@ -128,7 +131,7 @@ def recorded_run_history(
             turn=_history_turn(state, step, history),
             prompt=_prompt_without_retained_turns(step, state),
         )
-        for step in state.prior_history_steps(before_seq=through)
+        for step in legacy_steps.prior_history_steps(state, before_seq=through)
     )
 
 
@@ -212,10 +215,10 @@ def _state_prompt(
     from Job state: no record, no resolvable front, or an empty one.
     """
 
-    record = state.step_prompts.get(step_id)
+    record = legacy_steps.step_prompt(state, step_id)
     if record is None:
         return None
-    definition = state.prompt_definitions.get(record.definition_digest)
+    definition = legacy_steps.prompt_definition(state, record.definition_digest)
     if definition is None or not definition.static_prompt_content:
         return None
     return record, definition

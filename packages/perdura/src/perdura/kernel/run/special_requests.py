@@ -13,6 +13,7 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
 from perdura.kernel.inbox.entries import require_inbox_entry
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -85,7 +86,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     run = run_by_id(context, data.run_id)
     if (
         run.phase is not RunPhase.RUNNING
-        or context.active_step(data.run_id) is not None
+        or legacy_steps.active_step(context, data.run_id) is not None
     ):
         raise ValueError("Special request requires its Run between active Steps")
     if isinstance(data, RequestRunCompression):

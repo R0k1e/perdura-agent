@@ -7,6 +7,7 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.long_text import collect_long_text_refs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 
 
@@ -24,7 +25,7 @@ def retained_python_value_refs(
     """Collect typed refs reachable from one recovered canonical Context state."""
 
     retained: set[PythonValueRef] = set(code_run_result_refs(state))
-    for step in state.steps:
+    for step in legacy_steps.retained_steps(state):
         execution = step.execution
         if (
             execution is not None
@@ -62,7 +63,7 @@ def retained_python_value_refs(
             retained.add(PythonValueRef.model_validate(raw_result))
     for frame in state.inbox.frames:
         retained.update(collect_long_text_refs(frame.payload))
-    for record in state.step_prompts.records:
+    for record in legacy_steps.step_prompts(state).records:
         retained.update(collect_long_text_refs(record.visible_messages))
     return frozenset(retained)
 

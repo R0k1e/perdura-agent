@@ -37,8 +37,10 @@ from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.projections import StepProjectionFacts
+from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.primitive.identities import (
     EndpointId,
     InferenceAddress,
@@ -102,10 +104,16 @@ async def _is_opening_work(
     opened_at: OccurredAt | None,
     read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None,
 ) -> bool:
-    if opened_at is None or not (state.runs or state.code_runs.admissions):
+    if opened_at is None or not (
+        legacy_runs.retained_runs(state) or state.code_runs.admissions
+    ):
         return False
     native = state.code_runs.admissions[0] if state.code_runs.admissions else None
-    run = state.runs[0] if state.runs else None
+    run = (
+        legacy_runs.retained_runs(state)[0]
+        if legacy_runs.retained_runs(state)
+        else None
+    )
     if (
         run is not None
         and native is not None
@@ -148,7 +156,7 @@ async def _is_opening_work(
         return False
     later = tuple(
         candidate
-        for candidate in state.runs
+        for candidate in legacy_runs.retained_runs(state)
         if InferenceAddress(str(candidate.invocation.run_id)) != first_id
     )
     native_later = {
@@ -182,7 +190,7 @@ async def _is_opening_work(
     # Later Inferences join the episode by the work they are recorded to serve.
     admitted_runs = served | {
         InferenceAddress(str(step.run_id))
-        for step in state.steps
+        for step in legacy_steps.retained_steps(state)
         if item.work_item_id in step.work_item_ids
     }
     return all(

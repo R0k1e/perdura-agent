@@ -35,6 +35,7 @@ from perdura.kernel.execution.grounded_write_gate import (
     operation_grounded_write_versions,
 )
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
@@ -159,12 +160,12 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
             history_blobs = (*history_blobs, blob)
     prompt = requested_step_prompt(message)
     step_prompts = (
-        context.step_prompts
+        legacy_steps.step_prompts(context)
         if prompt is None
-        else context.step_prompts.recorded(prompt)
+        else legacy_steps.step_prompts(context).recorded(prompt)
     )
     definition = requested_prompt_definition(message)
-    prompt_definitions = context.prompt_definitions
+    prompt_definitions = legacy_steps.prompt_definitions(context)
     if definition is not None:
         digest = definition_segment_digest(definition)
         if digest is not None:
@@ -283,14 +284,14 @@ def syscall_origin_is_active(
     if command.run_id is None:
         return False
     run = run_by_id(context, command.run_id)
-    step = context.find_step(origin.step_id)
+    step = legacy_steps.find_step(context, origin.step_id)
     return (
         step is not None
         and step.run_id == command.run_id
         and step.attempt == run.attempt
         and run.phase in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
         and step.terminal is None
-        and context.active_step(command.run_id) == step
+        and legacy_steps.active_step(context, command.run_id) == step
     )
 
 

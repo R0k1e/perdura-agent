@@ -27,6 +27,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceLineageEntry,
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import open_runs, run_by_id
 from perdura.kernel.run.commands import (
     RunContinue,
@@ -161,13 +162,13 @@ def _reduce_step_started(context: ContextState, message: Message) -> ContextStat
     )
     step = started.step
     run = run_by_id(context, step.run_id)
-    if context.has_active_step():
+    if legacy_steps.has_active_step(context):
         raise ValueError("The conversation already has an active Step")
-    if context.find_step(step.step_id) is not None:
+    if legacy_steps.find_step(context, step.step_id) is not None:
         raise ValueError("Step identity is already committed")
     if run.phase is not RunPhase.RUNNING or run.attempt != step.attempt:
         raise ValueError("Step requires the active Run attempt")
-    lineage = context.conversation
+    lineage = legacy_steps.conversation_lineage(context)
     if step.seq != lineage.next_step_seq():
         raise ValueError("Step number must follow the conversation head")
     history = lineage.code_history
@@ -186,7 +187,8 @@ def _reduce_step_started(context: ContextState, message: Message) -> ContextStat
             retained_turn_window=step.retained_turn_window,
             steps=()
             if floor is None
-            else context.prior_history_steps(
+            else legacy_steps.prior_history_steps(
+                context,
                 before_seq=StepSeq(floor),
                 at_or_above=StepSeq(first_unrecorded),
             ),
@@ -213,7 +215,7 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
     exited = require_closed_frozen_model_instance(
         message.data, model_type=StepExitRecorded, location="run.reducer.step_exit"
     )
-    step = context.step(exited.step_id)
+    step = legacy_steps.step_by_id(context, exited.step_id)
     run = run_by_id(context, exited.run_id)
     if (
         step.context_id != exited.context_id
@@ -222,7 +224,10 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
         or run.attempt != exited.attempt
     ):
         raise ValueError("Step exit requires its exact owner and attempt")
-    if step.terminal is not None or context.active_step(exited.run_id) != step:
+    if (
+        step.terminal is not None
+        or legacy_steps.active_step(context, exited.run_id) != step
+    ):
         raise ValueError("Step exit requires the active Step")
     if run.phase not in {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}:
         raise ValueError("Step exit requires an executing Run")
@@ -357,7 +362,7 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
             phase=(RunPhase.PAUSING if recover_interrupted_step else RunPhase.PAUSED),
             pause_requested=recover_interrupted_step,
         )
-    lineage = context.conversation
+    lineage = legacy_steps.conversation_lineage(context)
     ended = updates.get("phase") in SETTLED_RUN_PHASES
     if ended:
         updates["settled_at"] = message.meta.at

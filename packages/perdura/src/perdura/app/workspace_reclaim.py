@@ -82,6 +82,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -197,9 +198,11 @@ def _quiet(
         return False
     # Input that will admit an execution, such as an answer committed while the
     # goal was settling, is still to be worked on.
-    triggered = {run.invocation.wake_message_id for run in state.runs} | {
+    triggered = {
+        run.invocation.wake_message_id for run in legacy_runs.retained_runs(state)
+    } | {
         run.invocation.communication_origin.message_id
-        for run in state.runs
+        for run in legacy_runs.retained_runs(state)
         if run.invocation.communication_origin is not None
     }
     triggered.update(
@@ -397,7 +400,7 @@ class WorkspaceReclaim:
             # settled once every Agent in it is.
             container = (
                 not record.instructions
-                and not workspace.runs
+                and not legacy_runs.retained_runs(workspace)
                 and not workspace.code_runs.admissions
             )
             if not container and not _reclaimable(workspace):

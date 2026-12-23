@@ -31,7 +31,7 @@ from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.execution.step_prompt_record import StepPromptRecord
+from perdura.kernel.legacy.steps import StepPromptRecord
 from perdura.kernel.operation.lifecycle import (
     transition_operation,
 )

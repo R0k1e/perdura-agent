@@ -802,6 +802,33 @@ allowed_importers = [
     "perdura.kernel.context.code_run_definitions",
 ]
 
+# Steps are retired records: every reader takes their decoded types and reads
+# from `perdura.kernel.legacy`. The retired Run package that still closes a
+# Step a Host left open, the Context state model with its partition contracts,
+# and the message log that decodes stored Step rows hold them as storage.
+[[tool.importlinter.contracts]]
+name = "Only kernel/legacy names the decoded Step records"
+type = "protected"
+protected_modules = [
+    "perdura.kernel.run.projections",
+    "perdura.kernel.run.step_storage",
+    "perdura.kernel.execution.step_prompt_record",
+    "perdura.kernel.execution.step_prompt_state",
+    "perdura.kernel.execution.prompt_definition_state",
+]
+allowed_importers = [
+    "perdura.kernel.legacy",
+    "perdura.kernel.run",
+    "perdura.kernel.execution.step_prompt_state",
+    "perdura.kernel.context.state",
+    "perdura.kernel.context.current_state",
+    "perdura.kernel.context.partitions",
+    "perdura.kernel.context.operation_state",
+    "perdura.infra.persistence.message_log.codec",
+    "perdura.infra.persistence.message_log.step_observations",
+    "perdura.infra.runtime.context_supervisor",
+]
+
 [tool.vulture]
 min_confidence = 80
 # No `paths` key: `[tool.perdura.python-paths] source` is the sole declaration and

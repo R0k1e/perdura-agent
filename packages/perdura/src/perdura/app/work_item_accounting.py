@@ -16,6 +16,7 @@ from perdura.kernel.execution.usage import (
     ModelPriceLookup,
     summarize_spend,
 )
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.primitive.identities import InferenceAddress, LogPosition, WorkItemId
 
 type WorkScope = tuple[WorkItemId, ...]
@@ -107,7 +108,7 @@ def project_work_item_accounting(
         previous_scope, through = scope, own_end
     buckets[()].elapsed += max(0.0, end - through)
 
-    for entry in state.run_names:
+    for entry in legacy_runs.run_names(state):
         if entry.record.usage is None:
             continue
         scopes = scopes_by_run[InferenceAddress(str(entry.run_id))]

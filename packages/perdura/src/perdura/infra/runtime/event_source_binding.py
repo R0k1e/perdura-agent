@@ -76,6 +76,7 @@ from perdura.kernel.instance.webhooks import (
     InstanceWebhookState,
     WebhookEventTarget,
 )
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
@@ -1066,13 +1067,13 @@ class _Binding:
 
         state = await self.runtime.current(self.context_id)
         runs = self._moment_runs
-        if runs is None or runs[0] is not state.runs:
+        if runs is None or runs[0] is not legacy_runs.retained_runs(state):
             live = tuple(
                 (run.invocation.run_id, run.phase, run.transition_message_id)
-                for run in state.runs
+                for run in legacy_runs.retained_runs(state)
                 if run.phase not in SETTLED_RUN_PHASES
             )
-            runs = (state.runs, live)
+            runs = (legacy_runs.retained_runs(state), live)
             self._moment_runs = runs
         subscriptions = self._moment_subscriptions
         if subscriptions is None or subscriptions[0] is not state.events.subscriptions:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
 
@@ -58,9 +59,9 @@ def steps_ended(state: ContextState) -> bool:
     this way.
     """
 
-    if state.record.layer is AgentRole.PERSONAL or not state.runs:
+    if state.record.layer is AgentRole.PERSONAL or not legacy_runs.retained_runs(state):
         return False
-    latest = state.runs[-1]
+    latest = legacy_runs.retained_runs(state)[-1]
     if state.code_runs.admissions and (
         latest.admitted_at is None
         or state.code_runs.admissions[-1].admitted_at >= latest.admitted_at

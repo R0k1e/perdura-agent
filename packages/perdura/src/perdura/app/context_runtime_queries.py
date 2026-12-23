@@ -40,6 +40,7 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import (
@@ -490,7 +491,7 @@ class ContextRuntimeQueries:
             run = next(
                 (
                     item
-                    for item in current.runs
+                    for item in legacy_runs.retained_runs(current)
                     if item.invocation.run_id == RunId(str(run_id))
                 ),
                 None,

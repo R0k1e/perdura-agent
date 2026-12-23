@@ -13,12 +13,13 @@ from perdura.app.receipt_code_run_facts import ReceiptCodeRunFact
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateCommitPlan,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.payload_digest import structure_digest
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import LogPosition, StepId
 
 RECEIPT_WORK_TABLE = "receipt_work"
@@ -106,7 +107,7 @@ def changed_receipt_buckets(
         if delta.partition is ActorStatePartition.CONTEXT_STEP:
             # This partition stores Context Steps in conversation order.
             for record in delta.upserts:
-                step = state.steps[record.ordinal]
+                step = legacy_steps.retained_steps(state)[record.ordinal]
                 if step.terminal_at is not None:
                     settled[step.step_id] = step
         elif delta.partition is ActorStatePartition.CONTEXT_CODE_RUN_RECORD:
@@ -131,7 +132,7 @@ def changed_receipt_buckets(
                 ):
                     step_id = state.operations.origin_step_id(operation)
                     if step_id is not None:
-                        step = state.step(step_id)
+                        step = legacy_steps.step_by_id(state, step_id)
                         if step.terminal_at is not None:
                             settled[step_id] = step
     if not settled and not recorded:

@@ -43,6 +43,7 @@ from perdura.kernel.context.security_commands import (
     apply_context_secret_declaration,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -896,7 +897,7 @@ def _validate_im_setup_lifecycle_completion(
         return
     run = run_by_id(context, lifecycle.run_id)
     step_id = context.operations.origin_step_id(source)
-    step = None if step_id is None else context.find_step(step_id)
+    step = None if step_id is None else legacy_steps.find_step(context, step_id)
     if (
         run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
         or run.attempt is None

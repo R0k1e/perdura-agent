@@ -31,7 +31,8 @@ from perdura.kernel.execution.usage import (
     turn_duration_ms,
     turn_spend_usages,
 )
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.identities import InferenceAddress, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
@@ -197,7 +198,9 @@ def receipt_code_run_facts(state: ContextState) -> tuple[ReceiptCodeRunFact, ...
 
     facts = [
         ReceiptCodeRunFact.from_step(state, step)
-        for step in sorted(state.steps, key=lambda step: step.seq)
+        for step in sorted(
+            legacy_steps.retained_steps(state), key=lambda step: step.seq
+        )
     ]
     if not state.code_runs.records and not state.code_runs.turns:
         return tuple(facts)
