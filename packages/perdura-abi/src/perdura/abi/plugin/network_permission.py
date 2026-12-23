@@ -60,6 +60,27 @@ class ResourceNetworkAdmissionPort(Protocol):
         ...
 
 
+@runtime_checkable
+class OngoingOperationAdmissionPort(Protocol):
+    """An admission a call can hand to the ongoing Operation it started."""
+
+    def for_operation(self, operation_id: str) -> NetworkPermissionAdmission:
+        """The same authority, asking through *operation_id*'s own card."""
+        ...
+
+
+@runtime_checkable
+class OngoingOperationEgressPort(Protocol):
+    """An egress route a call can hand to the ongoing Operation it started.
+
+    A command a call spawned outlives the call; while the Operation that
+    runs it and the code that started it are live, its traffic asks through
+    that Operation.
+    """
+
+    def for_operation(self, operation_id: str) -> NetworkEgressPort: ...
+
+
 type HeldEndpoints = Callable[[], frozenset[tuple[str, int]]]
 """The ``(host, port)`` endpoints a resource holds now."""
 
