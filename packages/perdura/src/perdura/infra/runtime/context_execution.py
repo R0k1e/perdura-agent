@@ -409,6 +409,16 @@ class ExecuteContextInference(Protocol):
     ) -> None: ...
 
 
+class AdmissionHold(Protocol):
+    """Holds inference admission for a Context while its code is recovered."""
+
+    def hold_admission(self, context_id: ContextId) -> None: ...
+    def release_admission(self, context_id: ContextId) -> None: ...
+    async def dispatch_pending_context_conversation(
+        self, context_id: ContextId
+    ) -> None: ...
+
+
 class RunCompletion(Protocol):
     async def __call__(self, run: RunRecord) -> None: ...
 
@@ -483,6 +493,7 @@ class ContextRunLoop:
         continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference,
         code_windows: CodeWindows,
+        admission: AdmissionHold | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -490,6 +501,7 @@ class ContextRunLoop:
         self.context_id = context_id
         self._contexts = contexts
         self._code_windows = code_windows
+        self._admission = admission
         self._configurations = configurations
         self._complete_run = complete_run
         self._instance_root = instance_root
@@ -2243,22 +2255,33 @@ class ContextRunLoop:
                 # on a Host that runs Steps.
                 if ends_steps:
                     await self._end_step_runs()
+            recovered_code = (
+                bool(state.code_runs.running) and self._admission is not None
+            )
             if state.code_runs.running:
                 positions = read_code_run_positions(
                     context_runtime_artifacts_root(self._instance_root, self.context_id)
                 )
-                for claim in state.code_runs.running:
-                    await self._reconcile_code_effects(
-                        state, claim, process_lives=False, host_lives=False
-                    )
-                    await self._settle_code_run(
-                        CodeRunSettlement(
-                            claim=claim,
-                            outcome=CodeRunOutcome.INTERRUPTED,
-                            detail=_HOST_STOPPED,
-                            stopped_at=positions.get(str(claim.claim_id)),
+                # Each settlement commits alone; admitting after the first
+                # would start one inference per interrupted CodeRun.
+                if self._admission is not None:
+                    self._admission.hold_admission(self.context_id)
+                try:
+                    for claim in state.code_runs.running:
+                        await self._reconcile_code_effects(
+                            state, claim, process_lives=False, host_lives=False
                         )
-                    )
+                        await self._settle_code_run(
+                            CodeRunSettlement(
+                                claim=claim,
+                                outcome=CodeRunOutcome.INTERRUPTED,
+                                detail=_HOST_STOPPED,
+                                stopped_at=positions.get(str(claim.claim_id)),
+                            )
+                        )
+                finally:
+                    if self._admission is not None:
+                        self._admission.release_admission(self.context_id)
             await self._settle_lost_code_calls(state)
             await self._end_interrupted_maintenance()
             async with anyio.create_task_group() as group:
@@ -2268,6 +2291,13 @@ class ContextRunLoop:
                     group.start_soon(self._run_code_queue, self._code_runtime_factory)
                 if self._continue_code_calls is not None:
                     group.start_soon(self._continue_calls, self._continue_code_calls)
+                if recovered_code and self._admission is not None:
+                    # What was held back commits nothing more, so nothing else
+                    # dispatches it.
+                    group.start_soon(
+                        self._admission.dispatch_pending_context_conversation,
+                        self.context_id,
+                    )
                 task_status.started()
                 while True:
                     remaining = None
@@ -2368,11 +2398,13 @@ class ContextExecutionSupervisor:
         continue_code_calls: ContinueCodeCalls | None = None,
         execute_inference: ExecuteContextInference,
         code_windows: CodeWindows | None = None,
+        admission: AdmissionHold | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
     ) -> None:
         self._contexts = contexts
+        self._admission = admission
         # Shared with the inferences of this Host: a settlement asks whether
         # its inference still waits for it.
         self._code_windows = CodeWindows() if code_windows is None else code_windows
@@ -2467,6 +2499,7 @@ class ContextExecutionSupervisor:
             continue_code_calls=self._continue_code_calls,
             execute_inference=self._execute_inference,
             code_windows=self._code_windows,
+            admission=self._admission,
             operation_recovery=self._operation_recovery,
             transcript_presentation=self._transcript_presentation,
         )

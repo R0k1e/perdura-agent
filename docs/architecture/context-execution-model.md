@@ -156,9 +156,9 @@ The open Inference holds the inputs it claimed when it started.
 An inference claims every pending input atomically when it starts; input
 arriving during it waits for the next inference. A settlement returned inline
 as the `code` tool's result is already claimed and wakes nothing. While a
-Context's execution starts or stops nothing is admitted: the CodeRuns a stop
-ends, or a start finds left running, settle interrupted first, and one
-inference after the start claims all of them.
+Context's execution stops, or its start settles the CodeRuns a previous Host
+left running, no inference is admitted, though messages still move: those
+CodeRuns settle interrupted first, and one inference claims all of them.
 
 ## Inference
 
