@@ -206,9 +206,13 @@ settings work; its workspaces stay readable, and new work in them is refused
 with Personal's cause until a restart opens it. No other Personal is created. The
 directory names an unavailable Context by the title its store records, read
 without opening its owner, and by no title when that store is unreadable too.
-Another Context's execution does not depend on it: memory resolution skips it, a held
-`AgentHandle` to it reads as unknown, and a call addressing it returns a typed
-`context_unavailable` result naming the Context and its cause.
+Another Context's execution does not depend on it: memory resolution skips it, a held or
+listed `AgentHandle` to it reads `availability: unavailable` with the cause,
+the failure kind and the sentence a call through it is refused with, and that
+call returns a typed `context_unavailable` result naming the Context and its
+cause. Its reference reads as unknown only when no cause is recorded, because
+then the owner may serve again. Personal's Workspace directory lists such a
+Workspace as unavailable with the same sentence instead of dropping it.
 
 `ContextExecutionSupervisor` separately owns each Context's execution subsystem and
 replaceable resident processes. It settles interrupted CodeRuns before

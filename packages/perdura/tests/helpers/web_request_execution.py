@@ -80,7 +80,7 @@ from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
 from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunContinue
 from perdura.kernel.run.definitions import CANCEL_RUN
-from perdura.kernel.run.inbox_lane import pending_inbox_ids
+from perdura.kernel.run.inbox_projection import deliverable_pending
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -391,7 +391,10 @@ class WebRequestExecution:
                         step_id=step_id,
                         seq=state.next_step_seq(),
                         attempt=run.attempt,
-                        inbox_message_ids=pending_inbox_ids(state, run),
+                        inbox_message_ids=tuple(
+                            delivery.message_id
+                            for delivery in deliverable_pending(state, run)
+                        ),
                         message_id=MessageId("web-fixture-step-started"),
                         occurred_at=OccurredAt(15),
                         source=source,

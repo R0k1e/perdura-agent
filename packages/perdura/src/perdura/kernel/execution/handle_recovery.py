@@ -365,7 +365,7 @@ async def plan_handle_recovery(
                         binding,
                         AgentHandleRecoveryOutcome.DROPPED,
                         f"{binding.handle_type} is a view that was not restored. "
-                        "For a message, read the original from the Mailbox or channel "
+                        "For a message, read the original with me.get(id) or the channel "
                         "history; do not send it again. For another view, read the "
                         "existing object again without repeating its external effect.",
                     )

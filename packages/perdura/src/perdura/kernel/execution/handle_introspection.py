@@ -48,14 +48,6 @@ def handle_lifecycle_kind(value: object) -> HandleLifecycleKind:
     return handle_spec_for_type_name(handle_type).lifecycle_kind
 
 
-def is_resource_handle_value(value: object) -> bool:
-    return handle_lifecycle_kind(value) is HandleLifecycleKind.RESOURCE
-
-
-def is_logical_view_handle_value(value: object) -> bool:
-    return handle_lifecycle_kind(value) is HandleLifecycleKind.LOGICAL_VIEW
-
-
 def handle_state_summary(value: object) -> str:
     """Render every state a handle object declares, or nothing for a non-handle."""
 
@@ -69,6 +61,4 @@ __all__ = [
     "handle_state_summary",
     "handle_type_name",
     "is_handle_value",
-    "is_logical_view_handle_value",
-    "is_resource_handle_value",
 ]

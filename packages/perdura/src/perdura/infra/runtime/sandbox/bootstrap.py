@@ -105,7 +105,7 @@ from perdura.infra.config.host_environment import (
     PERDURA_ZMQ_EVT_ADDR_ENV,
 )
 from perdura.infra.runtime.sandbox.agent_step_refusal import (
-    NotAvailableInAStep,
+    NotAvailableInCode,
     refusing_getattr,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
@@ -1716,7 +1716,7 @@ def _build_agent_time_module() -> _types.ModuleType:
 
     Every clock reader (``time``, ``monotonic``, ``perf_counter``, ``time_ns``,
     ...) is the stdlib's own, so a Step measures real elapsed time. ``sleep`` is
-    refused with the Agent facade's one refusal, because a Step does not wait.
+    refused because it would block the event loop every CodeRun shares.
     """
 
     agent_time = _types.ModuleType("time", time.__doc__)
@@ -1746,7 +1746,7 @@ def _refuse_unoffered_from_import(
             if callable(refuse):
                 try:
                     refuse(member)
-                except NotAvailableInAStep:
+                except NotAvailableInCode:
                     raise
                 except AttributeError:
                     continue

@@ -173,6 +173,39 @@ def test_a_configured_reasoning_effort_reaches_the_provider(
         ), inference.received_payloads
 
 
+def test_provider_test_with_no_model_named_tests_the_configured_default(
+    tmp_path: Path,
+) -> None:
+    env = _cli_env(tmp_path / "default-model-instance")
+    with QueuedInferenceServer(("default ready",)) as inference:
+        configured = _run_cli(
+            [
+                "provider",
+                "set",
+                "--model-id",
+                "primary",
+                "--protocol",
+                "openai",
+                "--model",
+                "gpt-5.4",
+                "--api-base",
+                f"http://127.0.0.1:{inference.port}/v1",
+                "--api-key-env",
+                "OPENAI_API_KEY",
+                "--default",
+            ],
+            env=env,
+        )
+        assert configured.returncode == 0, configured.stderr[-4000:]
+        tested = _run_cli(["provider", "test"], env=env)
+        requests = inference.received_payloads
+
+    assert tested.returncode == 0, tested.stdout + tested.stderr[-4000:]
+    payload = json.loads(tested.stdout)
+    assert payload["ok"] is True
+    assert [request["model"] for request in requests] == ["gpt-5.4"]
+
+
 def test_provider_authentication_failure_leaves_one_json_result_on_stdout(
     tmp_path: Path,
 ) -> None:

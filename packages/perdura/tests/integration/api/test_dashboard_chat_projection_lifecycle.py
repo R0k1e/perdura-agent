@@ -20,6 +20,7 @@ from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -182,14 +183,16 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                     parked = await wait_for_context_state(
                         state,
                         context_id=str(started.context_id),
-                        predicate=lambda snapshot: bool(snapshot.runs)
+                        predicate=lambda snapshot: bool(inference_read_facts(snapshot))
                         and any(
                             note.text == _PREPARE_REVIEW
                             for note in snapshot.code_runs.notes
                         ),
                         what="the initial Context execution waiting for Chat input",
                     )
-                    initial_execution_id = str(parked.runs[-1].invocation.run_id)
+                    initial_execution_id = str(
+                        inference_read_facts(parked)[-1].inference_id
+                    )
                 observation = await _observe(
                     token=http_app_token(app),
                     base_url=base_url,
@@ -199,16 +202,20 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                 finished = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: len(snapshot.runs) == 3
-                    and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                    predicate=lambda snapshot: len(
+                        facts := inference_read_facts(snapshot)
+                    )
+                    == 3
+                    and facts[-1].phase is RunPhase.SUCCEEDED,
                     what="three independent Chat executions with a returned Context goal",
                 )
-                assert tuple(run.phase for run in finished.runs) == (
+                facts = inference_read_facts(finished)
+                assert tuple(fact.phase for fact in facts) == (
                     RunPhase.SUCCEEDED,
                     RunPhase.SUCCEEDED,
                     RunPhase.SUCCEEDED,
                 )
-                assert len({run.invocation.run_id for run in finished.runs}) == 3
+                assert len({fact.inference_id for fact in facts}) == 3
                 completion = run_outcome(finished)
                 assert completion.status.value == "returned"
                 assert completion.output == "Completed"

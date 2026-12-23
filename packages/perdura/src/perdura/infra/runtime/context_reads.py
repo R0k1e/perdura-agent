@@ -13,7 +13,10 @@ from perdura.app.application_boundary import (
     authorize_operator_call,
 )
 from perdura.app.channel_use_cases import reader_endpoints
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_actor_access import (
+    ContextLineageNotOpen,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_applications import (
     PluginPortBindingDirectory,
     project_context_applications,
@@ -247,6 +250,13 @@ class LocalOperatorContextReads:
         configuration = await self._configurations.configuration_for(
             state, inference_id
         )
+        try:
+            # A port call of a closed Context, or of one under a closed
+            # ancestor, is refused; its apps say so with the same refusal.
+            await self._configurations.require_context_access(state.record.context_id)
+            unavailable_reason = None
+        except ContextLineageNotOpen as refusal:
+            unavailable_reason = str(refusal)
         return project_context_applications(
             self._configurations.runtime_for(configuration).registry,
             bindings=self._bindings,
@@ -254,6 +264,7 @@ class LocalOperatorContextReads:
             configuration=configuration,
             inference_id=inference_id,
             owned_only=owned_only,
+            unavailable_reason=unavailable_reason,
         )
 
     async def pending_requests(

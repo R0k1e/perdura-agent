@@ -14,7 +14,6 @@ started itself.
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import signal
@@ -224,7 +223,7 @@ class TemporaryHost:
     async def read_token(self) -> str:
         """Read the Instance API token through the public CLI."""
 
-        token_path = json.loads(await self._cli(["api-token", "path"]))["path"]
+        token_path = (await self._cli(["api-token", "path"])).strip()
         token = Path(token_path).read_text(encoding="utf-8").strip()
         if not token:
             raise HostFailure("the Instance API token is empty")

@@ -7,7 +7,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
@@ -125,14 +124,13 @@ class ContextAgentReads:
                     )
                 except ContextAccessDenied:
                     continue
-                except ContextRuntimeUnavailableError:
-                    # A Handle the Agent can still address: each call through
-                    # it states which Context is down and why.
+                except ContextRuntimeUnavailableError as unavailable:
+                    # A Handle the Agent can still address: it states which
+                    # Context is down and why, as a call through it would.
                     children.append(
                         {
-                            "context_id": context_id,
+                            **unavailable.agent_handle_fields(context_id),
                             "parent_context_id": caller.context_id,
-                            "reference": ReferenceState.UNKNOWN.value,
                         }
                     )
                     continue
@@ -181,7 +179,20 @@ class ContextAgentReads:
         arguments: JsonObject,
         before: MessageId | None = None,
         work_item_id: WorkItemId | None = None,
+        refs: tuple[str, ...] = (),
     ) -> JsonObject:
+        if refs:
+            async with self._coordinator.hold():
+                await self._access.validate_call(
+                    caller, ContextHostOperation.HISTORY, arguments
+                )
+                state = await self._access.target(
+                    caller, context_id, FileAccess.READ_ONLY
+                )
+                page = await context_execution_history(
+                    self._messages, state, limit=limit, refs=refs
+                )
+                return page.response(context_id)
         if before is not None and step_seq is not None:
             raise ValueError("History cursor and Step index cannot be combined")
         if work_item_id is not None and step_seq is not None:

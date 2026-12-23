@@ -1007,18 +1007,22 @@ async def _removal_refusal(
         None,
     )
     if package is None:
-        refused = runtime.state.plugins.refused_package(name, version)
-        if refused is None:
-            return PluginRemovalAbsentRefusal()
+        # A refused package, or a stored one whose content cannot be read.
         # Nothing depends on a refused package; only live pins keep it.
+        unreadable = runtime.state.plugins.package(name, version)
+        stored = unreadable or runtime.state.plugins.refused_package(name, version)
+        if stored is None:
+            return PluginRemovalAbsentRefusal()
         binding_references, inference_references = await _binding_references(
-            runtime, name, version, refused.content_digest
+            runtime, name, version, stored.content_digest
         )
         if binding_references or inference_references:
             return PluginRemovalBoundRefusal(
                 references=binding_references, inferences=inference_references
             )
-        return None
+        if unreadable is None:
+            return None
+        return _dependency_refusal(catalog, name, version)
     if package.artifact_location is PluginArtifactLocation.BUILTIN:
         return PluginRemovalBuiltinRefusal()
     binding_references, inference_references = await _binding_references(
@@ -1032,6 +1036,14 @@ async def _removal_refusal(
             references=binding_references,
             inferences=inference_references,
         )
+    return _dependency_refusal(catalog, name, version)
+
+
+def _dependency_refusal(
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    name: PluginName,
+    version: PluginVersion,
+) -> PluginRemovalRefusal | None:
     dependents = tuple(
         PluginPackageReference(name=candidate.name, version=candidate.version)
         for candidate in catalog

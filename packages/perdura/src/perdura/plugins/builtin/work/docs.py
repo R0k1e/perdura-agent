@@ -10,22 +10,22 @@ from perdura.plugins.builtin.work.tools.work_item_state import (
 
 
 def get_module_docs() -> ModuleDocs:
-    """Return work submodule prose with lifecycle guidance visible every Step."""
+    """Return work submodule prose with lifecycle guidance visible at every inference."""
     prompt_summary = (
-        "Track a subtask or continuing commitment within this Context's goal as a WorkItem across waits "
+        "Track a subtask or continuing commitment of this Context as a WorkItem across waits "
         "or executions, or when it needs independent acceptance; record it early. "
         "A distinct outcome you take on for the person has its own WorkItem, including "
         "short requests. An internal chain of calls may be carried by that item. "
         "State the current stage and the remaining work, "
         "an actual wait or deadline, and the evidence "
         "each commitment rests on. Update a commitment "
-        "when one of those facts materially changes. Do not record every Step or "
+        "when one of those facts materially changes. Do not record every CodeRun or "
         "micro-action, and do not invent a later stage, an ETA, or a percentage. "
         "Start each WorkItem before "
         "its work. Ordinary progress stays here and does not need a Channel message. "
         "Deleting the last name of an open WorkItem cancels it."
     )
-    info_doc = "WorkItems are the open-work ledger: keep business data in files or variables. Act through the WorkItem Handle you hold. You may start and complete a new item in its creation Step.\nLifecycle:\n  ready => active: item.start()\n  completed => active: item.start()\n  active => completed: item.complete(files=[...])\n  ready or active => cancelled: item.cancel()\n  ready or active => same phase: item.update(...)\nCompleting an item or goal does not cancel event subscriptions; review active_subscriptions returned by complete/cancel and unsubscribe those no longer needed."
+    info_doc = "WorkItems are the open-work ledger: keep business data in files or variables. Act through the WorkItem Handle you hold. You may start and complete a new item in the code that creates it.\nLifecycle:\n  ready => active: item.start()\n  completed => active: item.start()\n  active => completed: item.complete(files=[...])\n  ready or active => cancelled: item.cancel()\n  ready or active => same phase: item.update(...)\nCompleting an item does not cancel event subscriptions; review active_subscriptions returned by complete/cancel and unsubscribe those no longer needed."
     return ModuleDocs(
         prompt_summary=prompt_summary,
         info_doc=info_doc,

@@ -131,7 +131,9 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_START,
     CodeRunExit,
     CodeRunFileLimit,
+    CodeRunLoopBlock,
     SandboxCodeRunResult,
+    read_code_run_loop_block,
     read_code_run_positions,
 )
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
@@ -2834,6 +2836,11 @@ class SandboxProcess:
         """Where each running CodeRun was at the monitor's last record."""
 
         return read_code_run_positions(Path(self._runtime_artifacts_root))
+
+    def code_run_loop_block(self) -> CodeRunLoopBlock | None:
+        """The CodeRun the monitor last saw holding the event loop, if any."""
+
+        return read_code_run_loop_block(Path(self._runtime_artifacts_root))
 
     def fail_running_code(self, crash: BaseException) -> None:
         for future in tuple(self._code_run_futures.values()):
